@@ -5,7 +5,8 @@
 // - viewInNode: the view's script in Node with a small DOM (no layout): what
 //   it renders, the errors it throws, each size-changed it sends. Runs
 //   everywhere.
-//   It can click (act) and answer tools/call per tool (tools).
+//   It can click (act) and answer tools/call per tool (tools; {__lost:
+//   true}: the host gives an error, as when no answer came in time).
 // - viewInChrome: the view in an iframe of headless Chrome, sized by its
 //   size-changed as a host does (real layout: the heights are real). null
 //   when no Chrome is found (OP_CHROME names one). With csp, the view gets
@@ -134,7 +135,7 @@ export async function viewInNode(
     if (m.method === "ui/initialize") deliver({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "check", version: "1" }, hostCapabilities: {}, hostContext: { ...HOST_CONTEXT, ...(opts.hostContext || {}) } } });
     else if (m.method === "ui/notifications/initialized") deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: toolResult });
     else if (m.method === "tools/call" && opts.tools?.[m.params?.name]) {
-      Promise.resolve(opts.tools[m.params.name](m.params.arguments)).then((result) => deliver({ jsonrpc: "2.0", id: m.id, result }));
+      Promise.resolve(opts.tools[m.params.name](m.params.arguments)).then((result: any) => deliver({ jsonrpc: "2.0", id: m.id, ...(result?.__lost ? { error: { code: -32001, message: "timed out" } } : { result }) }));
     } else if (m.method === "tools/call") deliver({ jsonrpc: "2.0", id: m.id, result: toolResult });
     else if (m.id != null && m.method) deliver({ jsonrpc: "2.0", id: m.id, result: {} });
   }

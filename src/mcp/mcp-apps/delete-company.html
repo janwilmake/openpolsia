@@ -115,12 +115,17 @@
 
   // ---------- State ----------
   // mode: wait, ask (list: the first answer, its Delete works until
-  // codeUntil), here (still there, the list too old), kept, deleted, back
+  // codeUntil), here (still there, the list too old), kept, maybe (Keep it
+  // while a delete may still finish), deleted, back
   // (restored), gone (for good, or someone else's now), unknown (not
   // checked), said (only an error). Every answer may be an old one shown
   // again, so the company's state is read first (check).
   var mode = "wait", co = { id: "", name: "" }, list = null, codeUntil = 0, until = "", again = [];
   var checking = false, busy = null, error = null, note = null, choice = null, moveTo = "", timer = null;
+  // pending: a Delete without an answer, or one that runs elsewhere: it may
+  // still finish. clicked: what the model must hear when it turns out to be
+  // deleted ("delete" or "keep")
+  var pending = false, clicked = "";
   var trashId = function () { return "company:" + co.id; };
 
   function gotResult(r) {
@@ -141,7 +146,7 @@
     var to = d.boughtHere && d.boughtHere.move ? d.boughtHere.move.moveTo : [];
     if (to.length === 1) moveTo = to[0].id;
     if (timer) clearTimeout(timer);
-    timer = end > Date.now() ? setTimeout(function () { if (mode === "ask" && !busy) { mode = "here"; render(); } }, end - Date.now()) : null;
+    timer = end > Date.now() ? setTimeout(function () { if (mode === "ask" && !busy && !checking) check(); }, end - Date.now() + 50) : null;
   }
 
   // What is true now. gone already (was): a company that is there came back
@@ -150,7 +155,7 @@
     return callTool("listCompanies", {}).then(function (x) {
       var mine = (x.d.companies || []).filter(function (c) { return c.id === co.id && !c.role; })[0];
       var trash = (x.d.deleted || []).filter(function (t) { return t.id === trashId(); })[0];
-      if (trash) { co.name = trash.name; until = trash.restoreUntil; mode = "deleted"; return; }
+      if (trash) { co.name = trash.name; until = trash.restoreUntil; return deleted(); }
       if (!mine) { mode = "gone"; return; }
       co = mine;
       if (was) { mode = "back"; return; }
@@ -168,6 +173,16 @@
   function tell(text) {
     request("ui/update-model-context", { content: [{ type: "text", text: "In the delete panel: " + text }] }).catch(function () {});
   }
+
+  // It is in the trash
+  function deleted() {
+    mode = "deleted"; pending = false;
+    say("Deleted");
+    if (clicked) tell((clicked === "keep" ? "the founder chose Keep it, but the company " + co.id + " was deleted already. Tell them, and" : "the founder deleted the company " + co.id + ". It is done:") +
+      " don't call deleteCompany for it and don't ask again. Until " + until + " restoreFromTrash {id: \"" + trashId() + "\"} brings it back, or Undo in the panel.");
+    clicked = "";
+  }
+  var LOOK = " Don't call deleteCompany for it. In a minute, listCompanies says if it is still there.";
 
   // A new list with its own code (nothing is deleted)
   function fresh(why, problem) {
@@ -187,40 +202,62 @@
     var args = { company: co.id, code: list.code };
     if (list.boughtHere) args.boughtHere = choice;
     if (choice === "move") args.moveTo = moveTo;
-    busy = "go"; error = null; note = null; render();
+    busy = "go"; clicked = "delete"; error = null; note = null; render();
     say("Deleting…");
     callTool("deleteCompany", args).then(function (x) {
       busy = null;
       if (x.d.deleted !== true) {
+        clicked = "";
         take(x.d, Date.now() + x.d.codeMinutes * 60000);
         note = "Something changed. Nothing was deleted: this is the new list.";
         say(note);
         return render();
       }
-      mode = "deleted"; until = x.d.restoreUntil;
-      tell("the founder deleted the company " + co.id + ". It is done: don't call deleteCompany for it and don't ask again. Until " + until + " restoreFromTrash {id: \"" + trashId() + "\"} brings it back, or Undo in the panel.");
-      say("Deleted");
+      until = x.d.restoreUntil;
+      deleted();
       render();
     }, function (e) {
+      var running = /^It is being deleted already/.test(e.message);
+      if (e.lost || running) pending = true;
       // Maybe it was deleted already, in the chat or on the dashboard
       check().then(function () {
         busy = null;
-        if (mode !== "ask" && mode !== "here") return render();
-        say(e.message);
-        // No answer: the code may still work, and works once
-        if (e.lost) { error = e.message; return render(); }
-        if (/^This code/.test(e.message)) return fresh(OLD);
-        tell("the founder clicked Delete for the company " + co.id + ", and it was not deleted: " + JSON.stringify(e.message));
+        if (mode === "deleted" || mode === "gone" || mode === "back") { clicked = ""; return render(); }
+        // No answer, or a delete in another tab: the company may still go
+        if (running) tell("the company " + co.id + " is being deleted." + LOOK);
+        else if (e.lost) tell("the founder clicked Delete for the company " + co.id + " and no answer came: it may still be deleted." + LOOK);
+        if (mode === "unknown") return render();
+        error = running ? "It is being deleted already." : e.message;
+        say(error);
+        if (e.lost || running) return render();
+        clicked = "";
+        if (/^This code/.test(e.message)) return fresh(pending ? MAY + " This is a new list." : OLD);
+        // (the reason can have another company's name in it: only in the panel)
+        tell("the founder clicked Delete for the company " + co.id + ", and it was not deleted. The panel says why." + (choice ? " What was bought here may have been moved or closed already: look before you say it wasn't." : ""));
         return fresh(null, e.message);
       });
     });
   }
+  var MAY = "The delete may still finish.";
+  // Kept only when it is still there and no delete of it may be running
   function keep() {
-    if (busy) return;
-    mode = "kept"; error = null;
-    tell("the founder chose Keep it for the company " + co.id + ". Nothing was deleted: don't use the code and don't ask again.");
-    say("Kept");
-    render();
+    if (busy || checking) return;
+    busy = "keep"; clicked = "keep"; error = null; note = null;
+    check().then(function () {
+      busy = null;
+      var kept = "the founder chose Keep it for the company " + co.id;
+      if (mode === "unknown") tell(kept + ": don't use the code and don't ask again. If it is still there couldn't be read: see listCompanies.");
+      else if (pending && mode !== "deleted" && mode !== "gone" && mode !== "back") {
+        mode = "maybe";
+        tell(kept + ", but a delete of it may still finish." + LOOK + " If it is gone, ask them if they want it back: restoreFromTrash {id: \"" + trashId() + "\"}.");
+        say(MAY);
+      } else if (mode !== "deleted" && mode !== "gone") {
+        mode = "kept"; clicked = ""; pending = false;
+        tell(kept + ". Nothing was deleted: don't use the code and don't ask again.");
+        say("Kept");
+      }
+      render();
+    });
   }
   function undo() {
     if (busy || checking) return;
@@ -270,22 +307,25 @@
     }
     sendSize();
   }
-  var TAGS = { ask: "Delete company", here: "Not deleted", kept: "Kept", deleted: "Deleted", back: "Back", gone: "Gone" };
+  var TAGS = { ask: "Delete company", here: "Not deleted", kept: "Kept", maybe: "Not sure", deleted: "Deleted", back: "Back", gone: "Gone" };
   function draw(main) {
     main.textContent = "";
     if (mode === "wait") return void main.appendChild(el("div", "fine", "Loading…"));
     var asks = mode === "ask";
     var card = el("div", "card" + (asks ? " ask" : ""));
-    if (TAGS[mode]) card.appendChild(el("span", "tag" + (asks || mode === "deleted" ? " bad" : ""), TAGS[mode]));
+    if (TAGS[mode]) card.appendChild(el("span", "tag" + (asks || mode === "deleted" || mode === "maybe" ? " bad" : ""), TAGS[mode === "here" && pending ? "maybe" : mode]));
     if (co.name) card.appendChild(el("h2", null, co.name));
     var btns = el("div", "btns");
     if (asks) {
       drawList(card);
-      btns.appendChild(button("Keep it", "keep", keep));
+      btns.appendChild(button("Keep it", "keep", keep, "keep"));
       var name = el("bdi", null, co.name);
       var go = button(busy === "go" ? ["Deleting…"] : ["Delete ", name], "go bad", remove, "go");
       if (!ready()) go.disabled = true;
       btns.appendChild(go);
+    } else if (mode === "maybe") {
+      card.appendChild(el("div", "fine", MAY));
+      btns.appendChild(button("Check again", "", keep, "keep"));
     } else if (mode === "here") btns.appendChild(button("Delete…", "", function () { fresh(null); }, "list"));
     else if (mode === "deleted") {
       card.appendChild(el("div", "fine", "Can come back until " + day(until) + "."));
@@ -296,7 +336,7 @@
     } else if (mode === "gone") card.appendChild(el("div", "fine", "For good, or it isn't yours any more."));
     else if (mode === "unknown") {
       card.appendChild(el("div", "err", "Couldn't check if it is still there."));
-      btns.appendChild(button("Try again", "", function () { check(!list); }));
+      btns.appendChild(button("Try again", "", function () { if (clicked === "keep") keep(); else check(!list); }));
     }
     if (note) card.appendChild(el("div", "err", note));
     if (error) card.appendChild(el("div", "err", error));

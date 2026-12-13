@@ -1720,6 +1720,9 @@ const toldOf = (run: { sent: any[] }) => run.sent.filter((m) => m.method === "ui
 const enabled = (p: ViewPage) => p.buttons().filter((b) => !b.disabled).map((b) => b.label);
 /** Waits until these are the buttons that work */
 const shows = (p: ViewPage, ...labels: string[]) => until(`the buttons ${labels.join(", ") || "(none)"}; now ${JSON.stringify(p.buttons())}: ${p.text()}`, () => JSON.stringify(enabled(p)) === JSON.stringify(labels));
+const NO = { isError: true, content: [{ type: "text", text: '{"error":"down"}' }] };
+/** The host answers the view's call with an error (no answer of the tool) */
+const LOST = { __lost: true };
 const HOST_SQL = `INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('www.acme.example', 'c1', 'site', 'production', 'active', 't', 'cf1', '', '')`;
 const EVIL = `<img src=x onerror=alert(1)> ‮gnp.exe`;
 
@@ -1777,7 +1780,7 @@ await test("panel: Keep it; a code that ran out or was used gets a new list by i
     act: async (p) => {
       await shows(p, "Keep it", "Delete Acme");
       assert.ok(p.click("Keep it"));
-      assert.match(p.text(), /^Kept/);
+      await until("kept", () => /^Kept/.test(p.text()));
       await shows(p);
     }
   });
@@ -1856,12 +1859,110 @@ await test("panel: one other company: Move to it, then Delete; after Undo what m
   assert.equal(w.q(`SELECT company_id FROM domain_registration`)[0].company_id, "c2");
 }));
 
+await test("panel: Keep it after the AI deleted it in the chat: Deleted with Undo, never Kept; not readable: not Kept either", using(undefined, async (w) => {
+  const { raw, tools } = panelTools(w);
+  const first = await raw("deleteCompany", { company: "c1" });
+  let broken = false;
+  const run = await viewInNode(deletePanelHTML, first, {
+    tools: { ...tools, listCompanies: (a) => (broken ? NO : tools.listCompanies(a)) },
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Acme");
+      await raw("deleteCompany", { company: "c1", code: JSON.parse(first.content[0].text).code });
+      broken = true;
+      p.click("Keep it");
+      assert.doesNotMatch(p.text(), /Kept/);
+      await shows(p, "Try again");
+      broken = false;
+      p.click("Try again");
+      await shows(p, "Undo");
+      assert.match(p.text(), /^Deleted/);
+    }
+  });
+  const told = toldOf(run);
+  assert.equal(told.length, 2);
+  assert.match(told[0], /chose Keep it for the company c1: don't use the code/);
+  assert.match(told[1], /the founder chose Keep it, but the company c1 was deleted already\. Tell them, .* restoreFromTrash \{id: "company:c1"\}/);
+}));
+
+await test("panel: a Delete without an answer: Keep it says it may still finish, also to the AI; when it did, Deleted, and the AI hears that too", using(undefined, async (w) => {
+  const { raw, tools } = panelTools(w);
+  const first = await raw("deleteCompany", { company: "c1" });
+  // The answer is lost; the server goes on with it later
+  let late: any = null;
+  const lost = { ...tools, deleteCompany: (a: any) => ((late = { ...a }), LOST) };
+  const run = await viewInNode(deletePanelHTML, first, {
+    tools: lost,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Acme");
+      p.click("Delete Acme");
+      await until("no answer", () => /No answer came\. Try again\./.test(p.text()));
+      await shows(p, "Keep it", "Delete Acme");
+      for (const b of ["Keep it", "Check again"]) {
+        p.click(b);
+        await shows(p, "Check again");
+        assert.match(p.text(), /^Not sure.*The delete may still finish\./);
+      }
+      assert.equal(JSON.parse((await raw("deleteCompany", late)).content[0].text).deleted, true);
+      p.click("Check again");
+      await shows(p, "Undo");
+      assert.match(p.text(), /^Deleted/);
+    }
+  });
+  assert.deepEqual(run.errors, []);
+  const told = toldOf(run);
+  assert.match(told[0], /clicked Delete for the company c1 and no answer came: it may still be deleted\./);
+  assert.match(told[1], /chose Keep it for the company c1, but a delete of it may still finish\./);
+  assert.match(told.at(-1)!, /the company c1 was deleted already\. Tell them/);
+  assert.ok(told.every((t) => !/Nothing was deleted/.test(t)));
+  // The answer lost, the delete done
+  const two = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c2" }), {
+    tools: { ...tools, deleteCompany: async (a) => (await raw("deleteCompany", { ...a }), LOST) },
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Beta");
+      p.click("Delete Beta");
+      await shows(p, "Undo");
+    }
+  });
+  assert.deepEqual(toldOf(two).length, 1);
+  assert.match(toldOf(two)[0], /the founder deleted the company c2\. It is done: don't call deleteCompany/);
+}));
+
+await test("panel: a delete that runs in another tab: the AI hears that, not that nothing was deleted; a move that fails: the reason in the panel only, no name to the AI", using({ c1: "Acme", c2: EVIL }, async (w) => {
+  const { raw, tools } = panelTools(w);
+  const lock = (await lockCompany(w.env.DB, "c1", "delete")) as CompanyLock;
+  const busy = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Acme");
+      p.click("Delete Acme");
+      await until("running", () => /It is being deleted already\./.test(p.text()));
+      await shows(p, "Keep it", "Delete Acme");
+      p.click("Keep it");
+      await shows(p, "Check again");
+    }
+  });
+  await lock.release();
+  assert.match(toldOf(busy)[0], /^In the delete panel: the company c1 is being deleted\. /);
+  assert.ok(toldOf(busy).every((t) => !/not deleted|Nothing was deleted/.test(t)));
+  w.domain("acme.example.com");
+  const failed = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
+    tools: { ...tools, deleteCompany: (a) => (a.code ? { isError: true, content: [{ type: "text", text: JSON.stringify({ error: `acme.example.com didn't move: ${EVIL} is full. Nothing was deleted.` }) }] } : tools.deleteCompany(a)) },
+    act: async (p) => {
+      await shows(p, `Move to ${EVIL}`, "Delete too", "Keep it");
+      p.click(`Move to ${EVIL}`);
+      p.click("Delete Acme");
+      await until("the reason", () => p.text().includes(`didn't move: ${EVIL} is full.`));
+    }
+  });
+  assert.deepEqual(toldOf(failed), ["In the delete panel: the founder clicked Delete for the company c1, and it was not deleted. The panel says why. What was bought here may have been moved or closed already: look before you say it wasn't."]);
+  assert.ok(w.there());
+}));
+
 await test("panel: no state known, no Delete; a connection lost in between, and the same click again", using(undefined, async (w) => {
   const { raw, tools } = panelTools(w);
-  const fail = { isError: true, content: [{ type: "text", text: '{"error":"down"}' }] };
   let broken = true;
   await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {
-    tools: { ...tools, listCompanies: (a) => (broken ? fail : tools.listCompanies(a)) },
+    tools: { ...tools, listCompanies: (a) => (broken ? NO : tools.listCompanies(a)) },
     act: async (p) => {
       await shows(p, "Try again");
       assert.match(p.text(), /Couldn't check if it is still there\./);
@@ -1870,7 +1971,7 @@ await test("panel: no state known, no Delete; a connection lost in between, and 
       await shows(p, "Keep it", "Delete Acme");
     }
   });
-  const said = await viewInNode(deletePanelHTML, fail, { tools });
+  const said = await viewInNode(deletePanelHTML, NO, { tools });
   assert.deepEqual([said.buttons, said.text], [[], "down"]);
 }));
 
