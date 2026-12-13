@@ -295,7 +295,7 @@ await test("a Cloudflare day far over ours (more than CLOUD_HOLD_USD) isn't coun
   u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
   u.add("shop", { rows_written: 100 }, at("2026-12-02T10:00:00Z"));
   u.add("shop", { rows_written: 100 }, at("2026-12-03T10:00:00Z"));
-  assert.deepEqual(u.setCap(50), { cap: 50 });
+  assert.deepEqual(u.setCap(50, "paid", false, true), { cap: 50 });
   const now = at("2026-12-04T12:00:00Z");
   assert.equal(u.noteCloud([{ day: "2026-12-02", m: { rows_written: 1e12 } }]), 0, "held");
   let s = u.status("paid", now, false, true);
