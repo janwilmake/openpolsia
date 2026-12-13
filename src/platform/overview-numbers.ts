@@ -1,16 +1,17 @@
 // /dashboard's numbers per company (pages/account-pages.ts), next to its
-// social accounts: this month's visitors (with a trend) and sign-ups, its
+// social accounts: this month's visitors (with a trend) and forms sent, its
 // phone numbers, this month's revenue and cost. Each kind is one D1 read
 // for all the user's companies, from what is already stored (never a
 // company DO, Stripe's or Twilio's API on a page load); a kind's read that
 // fails leaves that kind out. Only what is worth a look is kept (the
 // thresholds below); the rest is left out, never shown as zero.
-// - Visitors and sign-ups (anyone in the company, as its analytics):
+// - Visitors and forms sent (anyone in the company, as its analytics):
 //   company_traffic_day (migration 0112, copied by the company DO from its
 //   analytics): production apps, humans only. Visitors: each app's unique
 //   visitors per day, summed over the month's days and the apps (a visitor
 //   can't be followed across days or apps: nothing stored links them).
-//   Sign-ups: the analytics' form posts and sign-ups posted by script
+//   Forms sent (signups here): every form post the analytics count, log-ins
+//   and spam included, and sign-ups posted by script
 //   (POST /signup), the one source: a static site's sign-up form, an
 //   app's form and a script's sign-up each count once there, while
 //   static_signup and the list have only some of them (analytics.ts
@@ -78,7 +79,7 @@ export interface OverviewExtras {
 // When a number is worth a line on the dashboard (else it is left out)
 /** Fewer visitors in a month is a test visit or a bot that got through, not an audience */
 export const MIN_VISITORS = 20;
-/** Every sign-up is a person who asked for more: one is news */
+/** Forms sent: one is news */
 export const MIN_SIGNUPS = 1;
 /** Below this many visitors in either period a change is noise (2 to 3 is +50%) */
 export const MIN_TREND_VISITORS = 20;

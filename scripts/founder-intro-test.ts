@@ -12,7 +12,7 @@
 // the export, the deletion; /account and its API. And webSearch and
 // webContent (mcp-web.ts): what is listed, sent, answered, refused and logged.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1041,6 +1041,18 @@ await test("in the account's own export, nobody else's", async () => {
   await intro(ada, { intro: "Ada's own words", links: ["https://example.org/ada"] });
   assert.match(JSON.stringify((await buildExport(env, "u1") as any).account.intro), /Ada's own words.*example\.org/);
   assert.doesNotMatch(JSON.stringify(await buildExport(env, "u2")), /Ada's own words/);
+});
+
+await test("one question at a time: the answer that offers the daily ideas doesn't also ask who they are; the next one does", async () => {
+  reset();
+  for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => /^012[68]_/.test(f)).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  live("c1");
+  const first = (await tool(ada.token, "promoteApp", { app: "site" })).data;
+  assert.equal(first.dailyIdeas?.offer, true);
+  assert.equal(first.founderIntro, undefined);
+  const next = (await tool(ada.token, "whoami", {})).data;
+  assert.equal(next.dailyIdeas?.offer, undefined);
+  assert.match(next.founderIntro, /call founderIntro/);
 });
 
 await test("before the migration: nothing breaks, nobody is asked", async () => {

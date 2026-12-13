@@ -8,10 +8,10 @@
 //   or end), its live apps (each to its live address) and its repos, each
 //   to its page (/repo/<slug>/<repo>), and one line of what is there:
 //   its MCP calls a day this week as a sparkline (when any), this month's
-//   visitors (with a trend) and sign-ups, revenue and cost (the owner's),
+//   visitors (with a trend) and forms sent, revenue and cost (the owner's),
 //   its phone numbers, its connected social accounts (the network's logo
 //   and the handle, to the profile); for its owner a bin to its delete
-//   page (/dashboard/<company>/delete, mcp-account.ts); Set up routines (routines-button.ts)
+//   page (/dashboard/<company>/delete, mcp-account.ts); Turn on daily ideas (routines-button.ts)
 //   and Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
@@ -427,9 +427,9 @@ function networkIcon(network: string): string {
 }
 
 const stroke = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-/** Visitors (an eye), sign-ups (a person with a plus), revenue (a line going up), cost (a card), a phone number (a handset) */
+/** Visitors (an eye), forms sent (a sheet with lines), revenue (a line going up), cost (a card), a phone number (a handset) */
 const VISITORS_ICON = stroke(`<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`);
-const SIGNUPS_ICON = stroke(`<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M19 8v6M16 11h6"/>`);
+const FORMS_ICON = stroke(`<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>`);
 const REVENUE_ICON = stroke(`<path d="M3 17l6-6 4 4 8-8M15 7h6v6"/>`);
 const COST_ICON = stroke(`<rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3 10h18"/>`);
 const PHONE_ICON = stroke(
@@ -468,7 +468,7 @@ function extrasHtml(c: OverviewCompany): string {
     const vs = t.trend ? `, ${t.trend} on the same days last month` : "";
     items.push(`<span title="Visitors this month${vs}">${VISITORS_ICON}${t.visitors.toLocaleString("en-US")}${arrow}</span>`);
   }
-  if (t.signups) items.push(`<span title="Sign-ups this month">${SIGNUPS_ICON}${t.signups.toLocaleString("en-US")}</span>`);
+  if (t.signups) items.push(`<span title="Forms sent this month, log-ins and spam included">${FORMS_ICON}${t.signups.toLocaleString("en-US")}</span>`);
   for (const r of c.money?.revenue || []) if (r.amount > 0) items.push(`<span class="rev" title="Revenue this month">${REVENUE_ICON}${escapeHtml(moneyText(r.amount, r.currency))}</span>`);
   const cost = cents(c.money?.costMicros || 0);
   if (cost > 0) {
@@ -512,11 +512,11 @@ const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
 /** /dashboard: every company of the founder's, one row each. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: Omit<RoutinesButton, "companies"> }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   const body = n
-    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton({ ...i.routines, companies: n }, brand) : ""}${addToClaude(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addToClaude(brand)}</div></div>
 ${i.routines ? ROUTINES_LINE : ""}<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
 <div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>`;
