@@ -795,7 +795,7 @@ await test("stopped halfway: /start goes on at the step, on another device too; 
   assert.ok((await other.go("/start/done")).html.includes("Use OpenPolsia to grow my company."));
 });
 
-await test("connected with something live already: /start/done and /dashboard turn daily ideas on, until they are on or stopped", async () => {
+await test("connected with something built already: /start/done and /dashboard turn daily ideas on, until they are on or stopped", async () => {
   for (const m of ["0126_daily_ideas", "0128_daily_ideas_on"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const b = new Browser();
   await signIn(b, "vic@example.com", "/dashboard");
@@ -805,10 +805,10 @@ await test("connected with something live already: /start/done and /dashboard tu
   main.prepare(`UPDATE mcp_grant SET client_id = ? WHERE id = ?`).run(CLAUDE.client_id, grant("vic@example.com", "Claude"));
   const done = async () => (await b.go("/start/done")).html.match(/href="([^"]*)"[^>]*>Turn on daily ideas</)?.[1];
   const dashboard = async () => (await b.go("/dashboard")).html;
-  assert.equal(await done(), undefined, "nothing live");
-  main.exec(`INSERT INTO company_app (company_id, name, live) VALUES ('v1', 'site', 0)`);
-  assert.equal(await done(), undefined, "only a preview");
-  main.exec(`UPDATE company_app SET live = 1 WHERE company_id = 'v1'`);
+  assert.equal(await done(), undefined, "nothing built");
+  main.exec(`INSERT INTO company_app (company_id, name, live) VALUES ('v1', 'site', -1)`);
+  assert.equal(await done(), undefined, "no website yet");
+  main.exec(`UPDATE company_app SET live = 0 WHERE company_id = 'v1'`);
   assert.equal(new URL((await done())!).searchParams.get("q"), "Turn on my daily ideas from OpenPolsia.");
   assert.ok((await dashboard()).includes('Turn on daily ideas<span class="in"> in Claude'));
   const now = Date.now();
