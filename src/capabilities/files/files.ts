@@ -1135,9 +1135,14 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appHere:
       } catch (err) {
         return { error: String((err as Error)?.message || err) };
       }
-      const here = e.scope.kind !== "app" || appHere(e.scope.app);
-      if (e.scope.kind === "app" && here === "trashed") return { error: `The app ${e.scope.app} is in the trash: restore the app first, then this file.` };
-      if (e.scope.kind === "app" && !here) return { error: `The app ${e.scope.app} doesn't exist anymore, so its file can't come back.` };
+      const { scope } = e;
+      const refused = () => {
+        const here = scope.kind !== "app" || appHere(scope.app);
+        if (scope.kind !== "app" || here === true) return null;
+        return { error: here ? `The app ${scope.app} is in the trash: restore the app first, then this file.` : `The app ${scope.app} doesn't exist anymore, so its file can't come back.` };
+      };
+      const no = refused();
+      if (no) return no;
       if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
       // Its path, or "name (2).ext" when a file took it meanwhile (also
       // between the look and the write: the write is conditional)
@@ -1150,6 +1155,9 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appHere:
         // With " (2)" it may pass a limit: then nobody could open or delete it
         if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
         if (await env.FILES.head(e.prefix + path)) continue;
+        // (deleted since the start of this restore?)
+        const gone = refused();
+        if (gone) return gone;
         const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
         if (moved === "taken") continue;
         if (!moved) return { error: "The file isn't in the trash anymore." };

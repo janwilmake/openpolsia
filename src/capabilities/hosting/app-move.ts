@@ -778,20 +778,22 @@ export class MoveIn {
   }
 
   /** The secrets, sealed for this company by the old one: new ones saved,
-   *  the same values left (check made sure no other value is overwritten). */
-  async secrets(sealed: MoveSecret[], app: string): Promise<{ ok: true; added: string[]; addedApp: string[] } | Err> {
+   *  the same values left (check made sure no other value is overwritten).
+   *  The app's own get its created_at, the move's start: how a move that
+   *  fails knows them from the founder's (removeAppData). */
+  async secrets(sealed: MoveSecret[], app: string): Promise<{ ok: true; added: string[] } | Err> {
     const secret = this.p.authSecret();
     const companyId = await this.p.companyId();
     const added: string[] = [];
-    const addedApp: string[] = [];
     const now = new Date().toISOString();
     for (const s of sealed) {
       if (s.app && !app) return err(`The secret ${s.name} is the app's own, but no app was named.`);
       if ((await openAt(secret, s.app ? appLevel(app) : "company", companyId, null, s.name, s.sealed)) === null) return err(`The secret ${s.name} couldn't be read here.`);
       if (s.app) {
+        const a = this.p.app(app);
+        if (!a || a.disabled_by !== "move") return err(`${app} isn't being moved here.`);
         if ([...this.p.sql.exec("SELECT 1 FROM app_secret WHERE app = ? AND name = ?", app, s.name)][0]) continue;
-        this.p.sql.exec("INSERT INTO app_secret (app, name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", app, s.name, s.sealed, now, now);
-        addedApp.push(s.name);
+        this.p.sql.exec("INSERT INTO app_secret (app, name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", app, s.name, s.sealed, a.created_at, now);
         continue;
       }
       const r = [...this.p.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", s.name)][0];
@@ -799,7 +801,7 @@ export class MoveIn {
       this.p.sql.exec("INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?)", s.name, s.sealed, now, now);
       added.push(s.name);
     }
-    return { ok: true, added, addedApp };
+    return { ok: true, added };
   }
 
   /** One import phase on one of the new app's objects here. */
@@ -850,7 +852,7 @@ export class MoveIn {
    *  (the app, its versions, objects and their data, the documents and
    *  secrets it added). removed: its app was there; anything else with the
    *  name (another move's copy, an app deployed meanwhile) stays. */
-  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[]; appSecrets?: string[] }): { ok: true; removed: boolean } {
+  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[] }): { ok: true; removed: boolean } {
     const a = this.p.app(name);
     const removed = !!a && !!o.incarnation && a.created_at === o.incarnation;
     if (removed) {
@@ -864,7 +866,6 @@ export class MoveIn {
     }
     for (const id of o.documents || []) this.p.sql.exec("DELETE FROM document WHERE id = ?", id);
     for (const s of o.secrets || []) this.p.sql.exec("DELETE FROM company_secret WHERE name = ?", s);
-    for (const s of o.appSecrets || []) this.p.sql.exec("DELETE FROM app_secret WHERE app = ? AND name = ?", name, s);
     return { ok: true, removed };
   }
 }

@@ -4111,7 +4111,7 @@ export class CompanyApps {
   /** Everything an app has in this DO and its AppHosts, for good (a purge
    *  from the trash, the company deleted, a move that failed). secrets:
    *  which of the name's are its own (forgetAppSecrets; default all). */
-  private removeAppData(a: AppRow, secrets?: { before?: string; since?: string }) {
+  private removeAppData(a: AppRow, secrets?: { before?: string; madeAt?: string }) {
     const name = a.name;
     this.recordsChanged();
     // Its Durable Objects (AppHosts) and their data go, in the background
@@ -4982,9 +4982,9 @@ export class CompanyApps {
       objectsFull: (tier) => this.objectsFull(tier),
       objectLimit: (tier) => APP_OBJECT_LIMITS[tier].objects,
       takeOut: (a) => this.takeOut(a as unknown as AppRow),
-      // (a half copy: secrets saved before its move began are the founder's)
+      // (a half copy: only the secrets its move brought, the others are the founder's)
       removeAppData: (a) => {
-        this.removeAppData(a as unknown as AppRow, { since: a.created_at });
+        this.removeAppData(a as unknown as AppRow, { madeAt: a.created_at });
         this.changed();
       },
       afterEnable: (name) => {

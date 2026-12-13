@@ -432,14 +432,14 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
 
   // ----- The copy -----
   const incarnation = new Date().toISOString();
-  const added = { documents: [] as string[], secrets: [] as string[], appSecrets: [] as string[] };
+  const added = { documents: [] as string[], secrets: [] as string[] };
   let began = false;
   let held = false;
   let frozenAt = 0;
   let signupsAfter = 0;
   const alarms: { env: string; cls: string; name: string; at: number }[] = [];
   const abort = async (why: string) => {
-    if (began) await dst("inAbort", { name: there, incarnation, documents: added.documents, secrets: added.secrets, appSecrets: added.appSecrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
+    if (began) await dst("inAbort", { name: there, incarnation, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
     if (held) await src("outUnfreeze", { name }).catch(() => {});
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
@@ -489,7 +489,6 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     const s = await dst("inSecrets", { sealed: sec.sealed, name: there });
     if (isErr(s)) return abort(s.error);
     added.secrets.push(...s.added);
-    added.appSecrets.push(...(s.addedApp || []));
     // The files, a first pass while the app still runs
     await copyFiles(false);
 

@@ -414,12 +414,14 @@ await test("a failed move leaves the secrets the founder saved there before it; 
     const there = () => [...c2.sql.exec("SELECT name, value_enc FROM app_secret WHERE app = 'site'")];
     const before = there();
     assert.equal(before.length, 1);
+    // Saved just before the move, by a clock that is ahead of the worker's
+    c2.sql.exec("UPDATE app_secret SET created_at = ?1, updated_at = ?1 WHERE app = 'site'", new Date(Date.now() + 60_000).toISOString());
     for (const step of ["inSecrets", "outFreeze", "inEnable"]) {
       w.failing.set(step, 1);
       assert.match((await w.move({ name: "notes", as: "site" })).body.error, new RegExp(`step ${step} failed`));
       assert.deepEqual(there(), before, step);
     }
-    // One cut off halfway, cleared by the next
+    // One cut off halfway, cleared by the next: also what was saved after it stays
     w.stubs.set("inAbort", () => ({ ok: true }));
     w.failing.set("inEnable", 1);
     assert.ok((await w.move({ name: "notes", as: "site" })).error);
@@ -428,10 +430,10 @@ await test("a failed move leaves the secrets the founder saved there before it; 
     const long = new Date(Date.now() - 2 * 3600_000).toISOString();
     c2.sql.exec("UPDATE app SET created_at = ? WHERE name = 'site'", long);
     c2.sql.exec("UPDATE app_secret SET created_at = ? WHERE app = 'site' AND name = 'API_KEY'", long);
-    c2.sql.exec("UPDATE app_secret SET created_at = '2020-01-01T00:00:00.000Z' WHERE app = 'site' AND name = 'OTHER_KEY'");
+    assert.ok(!("error" in (await saveSecret(c2.sql, "test-auth-secret", "c2", { name: "LATER_KEY", value: SECRET_VALUE }, "app:site"))));
     w.failing.set("inSecrets", 1);
     assert.ok((await w.move({ name: "notes", as: "site" })).error);
-    assert.deepEqual(there(), before);
+    assert.deepEqual(there().map((s: any) => s.name).sort(), ["LATER_KEY", "OTHER_KEY"]);
   } finally {
     w.cleanup();
   }

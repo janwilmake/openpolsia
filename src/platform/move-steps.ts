@@ -73,8 +73,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       const out = apps.moveIn.abort(s(a.name), {
         incarnation: a.incarnation ? s(a.incarnation) : undefined,
         documents: Array.isArray(a.documents) ? a.documents.map(s) : [],
-        secrets: Array.isArray(a.secrets) ? a.secrets.map(s) : [],
-        appSecrets: Array.isArray(a.appSecrets) ? a.appSecrets.map(s) : []
+        secrets: Array.isArray(a.secrets) ? a.secrets.map(s) : []
       });
       // The files copied so far go too (queued: the cron finishes it)
       if (a.files && out.removed) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));

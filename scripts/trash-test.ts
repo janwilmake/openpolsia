@@ -812,6 +812,9 @@ await test("files: an app's file can't come back once its app is gone for good",
   assert.equal(trashRow(a.sql, id)?.id, id, "it stays in the trash");
   const waits = new CompanyTrash(a.sql, { file: fileTrashHandler(a.env, "c1", () => "trashed") });
   assert.match(String(((await waits.restore(id)) as any).error), /shop is in the trash: restore the app first/);
+  let looks = 0;
+  const meanwhile = new CompanyTrash(a.sql, { file: fileTrashHandler(a.env, "c1", () => (looks++ ? "trashed" : true)) });
+  assert.match(String(((await meanwhile.restore(id)) as any).error), /restore the app first/, "deleted while it is restored");
   assert.ok(!r2.objects.has("c1/apps/shop/preview/x.txt"), "stored now, it would outlive the app");
   assert.ok(!((await a.trash().restore(id)) as any).error, "with the app back it comes back");
 });
