@@ -8,7 +8,7 @@ import { companyBrand } from "../../platform/brand";
 
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
-import { ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
+import { COLD_MAIL_REFUSAL, CONTACTED_VIA_HINT, ELSEWHERE_LIMITS, blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
@@ -63,6 +63,7 @@ export function mailTools(ctx: ToolContext) {
         if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
         const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
         const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia });
+        if ("error" in out && out.error === COLD_MAIL_REFUSAL) return { error: `${COLD_MAIL_REFUSAL} ${CONTACTED_VIA_HINT}` };
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)

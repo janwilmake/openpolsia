@@ -10,7 +10,7 @@
 // address known:
 //
 // - Blocked: an address that said no (a "no" reply to an earlier outreach
-//   email, the opt-out link, markNoReply saidNo), bounced or complained, for
+//   email, the opt-out link, markNoReply saidNo, a clear stop), bounced or complained, for
 //   this company (outreach_suppression, its SQLite) and for every company of
 //   the same founder (D1 outreach_block, by user, hashed: it survives
 //   deleting and recreating a company). Lifted only by a mail the person
@@ -51,12 +51,16 @@
 //   unsubscribed.
 // - Anyone else: refused.
 //
+// A clear stop ("STOP", "unsubscribe": asksToStop) as someone's whole answer
+// blocks them too, by itself (readStop). That automatic block ("stop") holds
+// for the company's own email, not for what its apps send them (receipts,
+// sign-in links: app-mail.ts). Every other "no" is for the AI to read:
+// markNoReply saidNo (a prompt rule in answer-email).
+//
 // What earlier outreach email (until December 2026) leaves: its answers are
-// still tagged (email.outreach "reply") and a plain "no" to it still blocks
-// (outreach_sent, kept keepDays), its opt-out links still work, and its late
-// bounces and complaints still block the address and count for the breaker.
-// The AI marks any other "no" with markNoReply saidNo (a prompt rule in
-// answer-email).
+// still tagged (email.outreach "reply"; outreach_sent, kept keepDays), its
+// opt-out links still work, and its late bounces and complaints still block
+// the address and count for the breaker.
 
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
@@ -69,8 +73,9 @@ import { breakerTripped, countMailStat, pruneMailStat } from "./app-mail";
 /** Why a first email or a follow-up to a stranger doesn't go out */
 export const COLD_MAIL_REFUSAL =
   "Not sent: email to someone who never wrote to the company, signed up or bought goes from your own mailbox, through your own Google or Microsoft connection in your AI.";
-/** ... and what to do when they contacted the founder elsewhere */
-const COLD_REFUSAL = `${COLD_MAIL_REFUSAL} If this person contacted the founder elsewhere (WhatsApp, a call, an app), use sendMail with contactedVia to say how; if you don't know, ask the founder.`;
+/** ... and what the AI does when they contacted the founder elsewhere
+ *  (sendMail's answer only) */
+export const CONTACTED_VIA_HINT = "If this person contacted the founder elsewhere (WhatsApp, a call, an app), use sendMail with contactedVia to say how; if you don't know, ask the founder.";
 
 /** Mail to people who seem to have written or signed up, without proof */
 export const UNPROVEN_LIMITS = {
@@ -139,10 +144,8 @@ export const OUTREACH_SQL = [
     PRIMARY KEY (address, source, ref)
   )`,
   `CREATE INDEX IF NOT EXISTS mail_contact_by_ref ON mail_contact (ref)`,
-  // An answer to earlier outreach email that didn't reach the inbox
-  // (forwarded or dropped by a routing rule, inbound-mail.ts): when, and
-  // whether a person wrote it, so only their first reply is read for a
-  // plain "no" (outreachHeard). Its text isn't kept
+  // Answers to earlier outreach email that a routing rule forwarded or
+  // dropped. Nothing writes it now; its rows go after keepDays
   `CREATE TABLE IF NOT EXISTS outreach_heard (
     address TEXT NOT NULL,
     at TEXT NOT NULL,
@@ -165,9 +168,10 @@ export function ensureOutreach(sql: any) {
   ready.add(sql);
 }
 
-export type OutreachSuppressReason = "no" | "optout" | "bounced" | "complained" | "suppressed";
+export type OutreachSuppressReason = "no" | "stop" | "optout" | "bounced" | "complained" | "suppressed";
 const REASON_TEXT: Record<string, string> = {
   no: "they said no",
+  stop: "they answered with a stop",
   optout: "they used the opt-out link",
   bounced: "an earlier email to it bounced",
   complained: "they marked an earlier email as spam",
@@ -257,20 +261,6 @@ function lastHuman(sql: any, key: string): string | null {
 function mailDomains(key: string): string[] {
   const domain = key.slice(key.lastIndexOf("@") + 1);
   return domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain];
-}
-
-/** Inbound mail a person wrote from this address key (authenticated or not;
- *  never automated mail such as auto-replies), newest first: its id and
- *  time. By key, so a dot or +tag variant counts. "A person wrote" is
- *  email.person, set when it arrived (needs_reply changes once answered). */
-function inboundFrom(sql: any, key: string): { id: string; at: string }[] {
-  const out: { id: string; at: string }[] = [];
-  for (const d of mailDomains(key)) {
-    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND person = 1 AND instr(lower(from_addr), ?) > 0 ORDER BY created_at DESC LIMIT 200", `@${d}`)) {
-      if (addressKey(singleAddress(String(r.from_addr || "")) || "") === key) out.push({ id: String(r.id), at: String(r.created_at || "") });
-    }
-  }
-  return out.sort((a, b) => (a.at < b.at ? 1 : -1));
 }
 
 /** Once per company (company-do.ts ensureInit): people who wrote to it
@@ -436,11 +426,16 @@ export async function pruneOutreach(db: D1Database): Promise<void> {
 
 // ---------- Blocks (said no, bounced, complained) ----------
 
+/** An automatic stop renews the block that is there and keeps its reason; so
+ *  does a no, except over a stop (the others hold app email for longer). */
+const BLOCK_AGAIN = (table: string) =>
+  `reason = CASE WHEN excluded.reason = 'stop' OR (excluded.reason = 'no' AND ${table}.reason != 'stop') THEN ${table}.reason ELSE excluded.reason END, at = excluded.at`;
+
 /** Put an address on the company's outreach suppression list (its SQLite). */
 export function outreachSuppress(sql: any, address: string, reason: OutreachSuppressReason): { ok: true } {
   ensureOutreach(sql);
   const one = singleAddress(address);
-  if (one) sql.exec("INSERT INTO outreach_suppression (address, reason, at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET reason = excluded.reason, at = excluded.at", addressKey(one), reason, new Date().toISOString());
+  if (one) sql.exec(`INSERT INTO outreach_suppression (address, reason, at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET ${BLOCK_AGAIN("outreach_suppression")}`, addressKey(one), reason, new Date().toISOString());
   return { ok: true };
 }
 
@@ -452,7 +447,7 @@ export async function blockForFounder(env: { DB: D1Database; OUTREACH_HASH_KEY?:
     if (!hash) return;
     const row = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string | null }>();
     if (!row?.user_id) return;
-    await env.DB.prepare(`INSERT INTO outreach_block (user_id, address_hash, reason, at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, address_hash) DO UPDATE SET reason = excluded.reason, at = excluded.at`)
+    await env.DB.prepare(`INSERT INTO outreach_block (user_id, address_hash, reason, at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, address_hash) DO UPDATE SET ${BLOCK_AGAIN("outreach_block")}`)
       .bind(row.user_id, hash, reason, new Date().toISOString())
       .run();
   } catch (e) {
@@ -465,8 +460,8 @@ export async function blockForFounder(env: { DB: D1Database; OUTREACH_HASH_KEY?:
 /** The decision for one email (sendCompanyEmail, before it takes a place of
  *  the daily budget): why not, or ok. release: gives back the places it took
  *  when it isn't sent; optOut: it carries the link to stop (a sign-up,
- *  contacted elsewhere). */
-export type RecipientGate = { ok: true; release?: () => void; optOut?: true } | { error: string };
+ *  contacted elsewhere); elsewhere: only contacted elsewhere. */
+export type RecipientGate = { ok: true; release?: () => void; optOut?: true; elsewhere?: true } | { error: string };
 
 /** callGuest: the follow-up card of a call (cards.ts, origin "meeting");
  *  replyTo: the stored email a reply card answers (its id); contactedVia:
@@ -517,7 +512,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   const unproven = known ? null : unprovenBecause(sql, key, how.replyTo, left) || (how.callGuest ? "guest" : !left && how.contactedVia?.trim() ? "elsewhere" : null);
   if (!known && !unproven) {
     if (left) return { error: `Not sent: ${to} unsubscribed from this company's email. Once they write to the company, it can answer.` };
-    return { error: COLD_REFUSAL };
+    return { error: COLD_MAIL_REFUSAL };
   }
 
   // Known only from a payment, or not proven: the platform's list counts
@@ -577,7 +572,7 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   }
   // (The places stay used: the list can't be probed for free)
   if (listed) return refusal;
-  return { ok: true, release, ...(optOut ? { optOut: true as const } : {}) };
+  return { ok: true, release, ...(optOut ? { optOut: true as const } : {}), ...(unproven === "elsewhere" ? { elsewhere: true as const } : {}) };
 }
 
 /** The opt-out link's signature (HMAC, BETTER_AUTH_SECRET). */
@@ -637,96 +632,91 @@ export function outreachEvent(sql: any, ev: OutreachEvent): { ok: true; block?: 
 
 // ---------- Replies (the company DO stores inbound mail) ----------
 
-/** A reply that says no: its first line of new text (or, when empty, the
- *  subject without Re:) is one of these, give or take case and punctuation.
- *  Only plain refusals: anything longer is for the AI to read (markNoReply
- *  saidNo). */
-export const NO_REPLIES = [
-  "no", "no thanks", "no thank you", "no thanks bye", "stop", "unsubscribe", "unsubscribe me", "remove me", "please remove me", "remove me from your list",
-  "take me off your list", "please take me off your list", "not interested", "no interest", "do not contact me", "don t contact me", "don t email me", "do not email me",
+/** A clear stop: one of these as all they wrote, apart from a greeting, a
+ *  sign-off and the quoted mail. A plain "no" isn't one (it may answer a
+ *  question), nor is anything longer: those are for the AI to read. */
+const STOPS = new Set([
+  "stop", "stop emailing me", "stop mailing me", "stop emails", "unsubscribe", "unsubscribe me", "remove me", "remove me from your list", "remove me from the list", "take me off your list",
+  "do not contact me", "don t contact me", "do not email me", "don t email me",
   // Dutch, German, French, Spanish, Italian, Portuguese
-  "nee", "nee dank je", "nee dank u", "nee bedankt", "geen interesse", "afmelden", "niet geïnteresseerd",
-  "nein", "nein danke", "kein interesse", "abmelden", "bitte abmelden",
-  "non", "non merci", "pas intéressé", "pas intéressée", "désabonner", "désinscription",
-  "no gracias", "no me interesa", "baja", "darme de baja",
-  "no grazie", "non mi interessa", "disiscrivimi", "cancellami",
-  "não", "não obrigado", "não obrigada", "não tenho interesse"
-];
+  "stoppen", "afmelden", "uitschrijven", "niet meer mailen", "mail me niet meer", "abmelden", "abbestellen", "désabonner", "désinscription", "darme de baja", "disiscrivimi", "cancellami", "descadastrar"
+]);
+const POLITE = "please|thanks|thank you|aub|a u b|svp|s v p|graag|bedankt|bitte|danke|merci|por favor|gracias|per favore|grazie|obrigado|obrigada";
+const GREETING = /^(hi|hello|hey|hallo|hoi|beste|dag|geachte|goede\p{L}+|dear|guten \p{L}+|bonjour|hola|ciao|buongiorno|olá)( \p{L}+){0,3}$/u;
+/** "Best,", before a name or alone */
+const SIGN_OFF =
+  /^((kind |best |warm )?regards|best( wishes)?|cheers|thanks|thank you|sincerely|(met )?(vriendelijke |hartelijke )?(groet|groeten|groetjes)|mvg|gr|bedankt|(mit )?(freundlichen |freundliche |viele |liebe |beste )?(grüßen|grüße|gruß)|lg|vg|mfg|danke|cordialement|merci|saludos|gracias|saluti|grazie|obrigad[oa])(?!\p{L})[\s,.!]*/iu;
+const NAME = /^(\p{Lu}[\p{L}.'-]*|van|de|der|den|von)( (\p{Lu}[\p{L}.'-]*|van|de|der|den|von)){0,3}$/u;
+const DEVICE = /^(sent from|get outlook|verstuurd vanaf|verzonden vanaf|von meinem|gesendet von|envoyé de|enviado desde|enviado do|inviato da) /i;
+/** "On Sunday, Acme wrote:" as mail programs write it above what they quote */
+const QUOTED_FROM = /^(on|op|am|le|el|il|em)\s/i;
+const QUOTED = /^(on|op|am|le|el|il|em)\s.{3,400}(\bwrote|\bschreef\b.*|\bgeschreven|\bschrieb\b.*|\sa écrit|\bescribió|\bha scritto|\bescreveu)\s*:$/i;
+/** Outlook's line, and the headers under it: the rest is the quoted mail */
+const QUOTED_REST = /^(_{10,}|-{2,}\s*(original message|oorspronkelijk bericht|ursprüngliche nachricht|message d.origine).*|(from|van|von|de|da)\s?:\s.*)$/i;
 
-export function saysNo(subject: string, body: string): boolean {
-  const norm = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  // The new text: up to the quoted earlier mail or a signature
-  const lines: string[] = [];
-  for (const raw of String(body || "").split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith(">") || /^-{2,}\s*original message/i.test(line) || /^on .{3,200} wrote:?$/i.test(line) || /^from:\s/i.test(line) || line === "--") break;
-    if (line) lines.push(line);
+export function asksToStop(subject: string, body: string): boolean {
+  const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
+  const isStop = (s: string) => !s.includes("?") && STOPS.has(words(s).replace(new RegExp(`^(${POLITE}) | (${POLITE})$`, "g"), ""));
+  // (an empty body is stored as "(empty)")
+  const lines = (body === "(empty)" ? "" : body).split(/\r?\n/).map((l) => l.trim().slice(0, 1000)).filter(Boolean);
+  const mine: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith(">")) continue;
+    // (the header is wrapped over two or three lines at times; a line that
+    // could start one itself isn't the rest of it)
+    const n = [1, 2, 3].find((n) => i + n <= lines.length && !lines.slice(i + 1, i + n).some((l) => QUOTED_FROM.test(l)) && QUOTED.test(lines.slice(i, i + n).join(" ")));
+    if (n) {
+      i += n - 1;
+      // Without ">" it isn't clear where the quote ends
+      if (lines[i + 1]?.startsWith(">")) continue;
+      break;
+    }
+    if (lines[i] === "--" || QUOTED_REST.test(lines[i])) break;
+    if (mine.push(lines[i]) > 6) return false;
   }
-  const first = lines[0] || String(subject || "").replace(/^\s*((re|aw|sv|antw)\s*:\s*)+/i, "");
-  // Only a plain refusal: anything more than a short sign-off ("Jane",
-  // "Best, Jane Doe") after it, or a question, is an answer for the AI
-  const rest = lines.slice(1).join(" ");
-  if (rest.includes("?") || norm(rest).split(" ").filter(Boolean).length > 4) return false;
-  return NO_REPLIES.includes(norm(first));
+  // Nothing written: the subject, when it is their own
+  if (!lines.length) return isStop(subject);
+  if (mine.length > 1 && GREETING.test(words(mine[0]))) mine.shift();
+  const signs = (l: string) => DEVICE.test(l) || l.replace(SIGN_OFF, "") === "" || NAME.test(l.replace(SIGN_OFF, ""));
+  return mine.length > 0 && isStop(mine[0]) && mine.slice(1).every(signs);
 }
 
-/** An inbound email just stored (company DO, POST /emails): when it comes
- *  from an address the company sent outreach to, it is tagged "reply"; the
- *  first reply after a first contact that is a plain no (needs_reply: a
- *  person wrote it) blocks the address and is tagged "said_no". It stays in
- *  the waiting list either way (a lead is never hidden). Returns the tag (or
- *  null) and the block for the founder. */
+/** Whether a person's email asks to stop, and then their block. proven:
+ *  their From was authenticated; else only someone the company sent the link
+ *  to stop (or earlier outreach): anyone can write as others. */
+export function readStop(sql: any, mail: { from_addr: string; subject: string; body: string }, proven: boolean): { address: string; reason: "stop" } | null {
+  ensureOutreach(sql);
+  const address = singleAddress(mail.from_addr);
+  if (!address || !asksToStop(String(mail.subject || ""), String(mail.body || ""))) return null;
+  const key = addressKey(address);
+  if (
+    !proven &&
+    !maybe(sql, "SELECT 1 AS ok FROM outreach_sent WHERE address = ? LIMIT 1", key).length &&
+    !maybe(sql, "SELECT to_addr FROM email WHERE origin = 'sent' AND instr(body, ?) > 0", `${OUTREACH_OPTOUT_PATH}?`).some((r) => addressKey(String(r.to_addr)) === key)
+  ) {
+    return null;
+  }
+  outreachSuppress(sql, address, "stop");
+  return { address, reason: "stop" };
+}
+
+/** An inbound email just stored (company DO, POST /emails): a clear stop of
+ *  a person (needs_reply) blocks them and is tagged "said_no"; an answer to
+ *  earlier outreach is tagged "reply". It stays in the waiting list either
+ *  way (a lead is never hidden). Returns the tag (or null) and the block for
+ *  the founder. */
 export function outreachInbound(
   sql: any,
-  email: { id: string; from_addr: string; subject: string; body: string; needs_reply: boolean }
+  email: { id: string; from_addr: string; subject: string; body: string; needs_reply: boolean },
+  proven = false
 ): { tag: "reply" | "said_no" | null; block?: { address: string; reason: OutreachSuppressReason } } {
   ensureOutreach(sql);
   const from = singleAddress(email.from_addr);
   if (!from) return { tag: null };
-  const key = addressKey(from);
-  const sent = [...sql.exec("SELECT MAX(at) AS at FROM outreach_sent WHERE address = ? AND status != 'sending'", key)][0] as { at: number | null } | undefined;
-  if (!sent?.at) return { tag: null };
-  // Only their first reply since that first contact is read for a "no"
-  const since = new Date(sent.at).toISOString();
-  const earlier = inboundFrom(sql, key).some((m) => m.id !== email.id && m.at >= since);
-  const no = email.needs_reply && !earlier && saysNo(email.subject, email.body);
-  if (no) outreachSuppress(sql, from, "no");
-  const tag = no ? "said_no" : "reply";
-  maybe(sql, "UPDATE email SET outreach = ? WHERE id = ?", tag, email.id);
-  return { tag, ...(no ? { block: { address: from, reason: "no" as const } } : {}) };
-}
-
-/** Mail from someone the company sent outreach to that a routing rule
- *  forwarded or dropped (inbound-mail.ts), so it never reaches the inbox:
- *  remembered as heard (when, and whether a person wrote it), and its first
- *  reply since the last outreach email is read for a plain "no" as
- *  outreachInbound does. Nothing for an address without outreach. Being
- *  heard only stops follow-ups and ends the 30-day wait; it makes nobody
- *  known (an authenticated forward does, recordContact). */
-export function outreachHeard(
-  sql: any,
-  mail: { from_addr: string; subject: string; body: string; person: boolean },
-  now = new Date().toISOString()
-): { heard: boolean; block?: { address: string; reason: OutreachSuppressReason } } {
-  ensureOutreach(sql);
-  const from = singleAddress(mail.from_addr);
-  if (!from) return { heard: false };
-  const key = addressKey(from);
-  const sent = [...sql.exec("SELECT MAX(at) AS at FROM outreach_sent WHERE address = ? AND status != 'sending'", key)][0] as { at: number | null } | undefined;
-  if (!sent?.at) return { heard: false };
-  const since = new Date(sent.at).toISOString();
-  const earlier =
-    inboundFrom(sql, key).some((m) => m.at >= since) || [...sql.exec("SELECT 1 AS ok FROM outreach_heard WHERE address = ? AND person = 1 AND at >= ? LIMIT 1", key, since)].length > 0;
-  sql.exec("INSERT INTO outreach_heard (address, at, person) VALUES (?, ?, ?)", key, now, mail.person ? 1 : 0);
-  const no = mail.person && !earlier && saysNo(mail.subject, mail.body);
-  if (!no) return { heard: true };
-  outreachSuppress(sql, from, "no");
-  return { heard: true, block: { address: from, reason: "no" } };
+  const block = email.needs_reply ? readStop(sql, email, proven) : null;
+  const tag = block ? "said_no" : [...sql.exec("SELECT 1 AS ok FROM outreach_sent WHERE address = ? AND status != 'sending' LIMIT 1", addressKey(from))].length ? "reply" : null;
+  if (tag) maybe(sql, "UPDATE email SET outreach = ? WHERE id = ?", tag, email.id);
+  return { tag, ...(block ? { block } : {}) };
 }
 
 /** markNoReply saidNo: the AI read a reply asking not to be written to. */
@@ -750,8 +740,9 @@ export interface OutreachDoor {
   outreachContact(address: string, source: "forward" | "stripe" | "invoice", ref?: string): Promise<{ ok: true }>;
   /** A full refund or a dispute: the Stripe contacts of those payments go */
   outreachForgetPayments(refs: string[]): Promise<{ ok: true }>;
-  /** Mail a routing rule forwarded or dropped (outreachHeard) */
-  outreachHeard(mail: { from_addr: string; subject: string; body: string; person: boolean }): Promise<{ ok: true }>;
+  /** Mail of a person that a routing rule forwarded or dropped (readStop);
+   *  contact: their authenticated From */
+  outreachHeard(mail: { from_addr: string; subject: string; body: string; contact?: string }): Promise<{ ok: true }>;
 }
 
 export function outreachDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): OutreachDoor {
