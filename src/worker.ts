@@ -20,7 +20,9 @@ import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
-import { pruneIdeas, retryIdeas, settleIdeas } from "./platform/ideas/ideas";
+import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
+import { ideasStatus } from "./platform/ideas/state";
+import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
@@ -408,6 +410,8 @@ const worker = {
       ctx.waitUntil(finishAccountDeletions(env, (p) => ctx.waitUntil(p)).catch((e) => console.log("account deletions failed", String(e).slice(0, 120))));
       // Daily ideas emails without a clear answer from the mail service (ideas/)
       ctx.waitUntil(retryIdeas(env).then((n) => n && console.log("ideas emails sent again", n)).catch((e) => console.log("ideas retry failed", String(e).slice(0, 120))));
+      // Daily ideas: the one email a founder said yes to for this morning (ideas/)
+      ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
@@ -898,15 +902,16 @@ const worker = {
         }
         return html(companyPageHTML({ ...page, company, secrets, team, pay }));
       }
-      const [companies, loose, clients] = await Promise.all([
+      const [companies, loose, clients, ideas] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
           console.error("connected clients not read", String(e).slice(0, 120));
           return null;
-        })
+        }),
+        ideasStatus(env.DB, session.user.id).catch(() => null)
       ]);
-      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, lang: langOf(request), phone: isPhone(request) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, ideas, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

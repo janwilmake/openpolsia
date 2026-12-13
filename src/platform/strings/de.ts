@@ -127,15 +127,15 @@ export const de: Strings = {
     confirm: "Als {email}.",
     signsOut: "Du bist als {email} angemeldet: Dieses Konto wird abgemeldet."
   },
-  routines: {
-    one: "Richte meine {brand}-Routinen ein, um mein Unternehmen aufzubauen.",
-    many: "Richte meine {brand}-Routinen ein, um mein Unternehmen aufzubauen, für alle meine Unternehmen."
-  },
   ideas: {
+    turnOnMessage: "Schalte meine täglichen Ideen von {brand} ein.",
+    turnOn: "Tägliche Ideen einschalten",
+    everyDay: "Jeden Tag erhalten",
     active: "Zuletzt aktiv: {when}",
-    visitors: "Besucher {n} (zuvor {before})",
-    signups: "Anmeldungen {n} (zuvor {before})",
-    revenue: "Umsatz {n} (zuvor {before})",
+    visitors: "Besucher {n}",
+    signups: "gesendete Formulare {n}",
+    revenue: "Umsatz {n}",
+    was: " (zuvor {before})",
     week: "7 Tage: ",
     message: "Lass uns diese Idee von {brand} umsetzen: {title} ({code})",
     remove: "{company} löschen",

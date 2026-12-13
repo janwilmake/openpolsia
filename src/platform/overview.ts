@@ -125,7 +125,7 @@ export interface OverviewCompany {
   depth?: number;
   /** /dashboard only: its connected social accounts, in the order connected */
   socials?: OverviewSocial[];
-  /** /dashboard only: this month's visitors, trend and sign-ups, each when worth showing (overview-numbers.ts) */
+  /** /dashboard only: this month's visitors, trend and forms sent, each when worth showing (overview-numbers.ts) */
   traffic?: OverviewTraffic;
   /** /dashboard only: MCP calls per UTC day, last 7 days ending today, when any (overview-numbers.ts) */
   mcpCalls?: number[];

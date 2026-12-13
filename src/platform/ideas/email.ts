@@ -24,7 +24,7 @@ export const unlinked = (s: string): string => s.replace(/(?<=\S)[.@:/。．](?=
 export const NUMBERS = ["visitors", "visitorsBefore", "signups", "signupsBefore", "revenue", "revenueBefore"] as const;
 const numberText = (n: Numbers, key: (typeof NUMBERS)[number], lang: Lang): string => {
   const v = n[key];
-  return typeof v === "number" ? v.toLocaleString(langTag(lang)) : moneyLine(v);
+  return typeof v === "number" ? v.toLocaleString(langTag(lang)) : moneyLine(v, key === "revenue" ? n.revenueBefore : n.revenue);
 };
 export const fillNumbers = (s: string, n: Numbers, lang: Lang): string => s.replace(/\{(\w+)\}/g, (m, k) => ((NUMBERS as readonly string[]).includes(k) ? numberText(n, k as (typeof NUMBERS)[number], lang) : m));
 
@@ -50,7 +50,8 @@ export interface EmailIdea {
   url: string;
 }
 
-/** "Last active yesterday · 7 days: visitors 41 (was 30) · sign-ups 2 (was 1)": ours, only what isn't zero */
+/** "Last active yesterday · 7 days: visitors 41 (was 30) · forms sent 2 (was 1)": ours,
+ *  only what isn't zero, and no "was" for a company that is new here */
 export function statusLine(i: Pick<EmailIdea, "lastActive" | "numbers">, lang: Lang, now: number): string {
   const s = stringsOf(lang).ideas;
   const parts: string[] = [];
@@ -60,14 +61,18 @@ export function statusLine(i: Pick<EmailIdea, "lastActive" | "numbers">, lang: L
   }
   const n = i.numbers;
   const t = (k: (typeof NUMBERS)[number]) => numberText(n, k, lang);
+  const was = (k: (typeof NUMBERS)[number], known = n.measuredBefore) => (known ? fill(s.was, { before: t(k) }) : "");
   const week = [
-    ...(n.visitors || n.visitorsBefore ? [fill(s.visitors, { n: t("visitors"), before: t("visitorsBefore") })] : []),
-    ...(n.signups || n.signupsBefore ? [fill(s.signups, { n: t("signups"), before: t("signupsBefore") })] : []),
-    ...(n.revenue.length || n.revenueBefore.length ? [fill(s.revenue, { n: t("revenue"), before: t("revenueBefore") })] : [])
+    ...(n.visitors || n.visitorsBefore ? [fill(s.visitors, { n: t("visitors") }) + was("visitorsBefore")] : []),
+    ...(n.signups || n.signupsBefore ? [fill(s.signups, { n: t("signups") }) + was("signupsBefore")] : []),
+    ...(n.revenue.length || n.revenueBefore.length ? [fill(s.revenue, { n: t("revenue") }) + was("revenueBefore", n.measuredBefore || !!n.revenueBefore.length)] : [])
   ];
   if (week.length) parts.push(s.week + week.join(" · "));
   return parts.join(" · ");
 }
+
+/** A company nobody visits or works on: its email offers to delete it */
+const left = (i: Pick<EmailIdea, "lastActive" | "numbers">, now: number): boolean => i.numbers.quiet && !!i.lastActive && now - Date.parse(i.lastActive) >= 7 * 86400_000;
 
 export const deleteUrl = (brand: Brand, companyId: string): string => `https://${brand.siteDomain}/dashboard/${encodeURIComponent(companyId)}/delete`;
 
@@ -86,7 +91,7 @@ body{margin:0;background:#fff;color:#1d1d1b}
 .f{font-size:13px;color:#6a6862}
 @media (prefers-color-scheme:dark){body{background:#161614!important;color:#f0efe9!important}.i{border-color:#34332f}.m,.f,.d a,.f a{color:#a9a69d!important}.b{background:#8fd0a8!important;color:#10261a!important}}`;
 
-export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; stopUrl: string; now: number; /** Several emails did nothing: ask what would */ ask?: boolean }): { text: string; html: string } {
+export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; stopUrl: string; now: number; /** Several emails did nothing: ask what would */ ask?: boolean; /** The one to see what it is like: the button that turns it on */ turnOn?: string }): { text: string; html: string } {
   const s = stringsOf(o.lang).ideas;
   const e = escapeHtml;
   const text: string[] = [];
@@ -94,16 +99,20 @@ export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; st
   for (const i of o.ideas) {
     const [name, status, title, pitch, button] = [i.company.name, i.status, i.title, i.pitch, i.button].map(unlinked);
     const ours = statusLine(i, o.lang, o.now);
-    const remove = fill(s.remove, { company: name });
+    const remove = left(i, o.now) ? fill(s.remove, { company: name }) : "";
     const del = deleteUrl(o.brand, i.company.id);
-    text.push(name, ...(ours ? [ours] : []), ...(status ? [status] : []), "", title, pitch, "", `${button}: ${i.url}`, "", `${remove}: ${del}`, "", "---", "");
+    text.push(name, ...(ours ? [ours] : []), ...(status ? [status] : []), "", title, pitch, "", `${button}: ${i.url}`, "", ...(remove ? [`${remove}: ${del}`, ""] : []), "---", "");
     html +=
       `<div class="i"><div class="c">${e(name)}</div><div class="m">${[ours, status].filter(Boolean).map(e).join("<br>")}</div>` +
-      `<h2>${e(title)}</h2><p>${e(pitch)}</p><a class="b" style="${BUTTON}" href="${e(i.url)}">${e(button)}</a><div class="d"><a href="${e(del)}">${e(remove)}</a></div></div>`;
+      `<h2>${e(title)}</h2><p>${e(pitch)}</p><a class="b" style="${BUTTON}" href="${e(i.url)}">${e(button)}</a>${remove ? `<div class="d"><a href="${e(del)}">${e(remove)}</a></div>` : ""}</div>`;
   }
   if (o.ask) {
     text.push(s.ask, "");
     html += `<p>${e(s.ask)}</p>`;
+  }
+  if (o.turnOn) {
+    text.push(`${s.everyDay}: ${o.turnOn}`, "");
+    html += `<p><a class="b" style="${BUTTON}" href="${e(o.turnOn)}">${e(s.everyDay)}</a></p>`;
   }
   const [before, after] = s.footer.split("{stop}");
   text.push(`${before}${s.stop}: ${o.stopUrl}`);

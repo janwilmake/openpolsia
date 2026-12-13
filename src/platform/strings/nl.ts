@@ -127,15 +127,15 @@ export const nl: Strings = {
     confirm: "Als {email}.",
     signsOut: "Je bent ingelogd als {email}: dat account wordt uitgelogd."
   },
-  routines: {
-    one: "Stel mijn {brand}-routines in om mijn bedrijf op te bouwen.",
-    many: "Stel mijn {brand}-routines in om mijn bedrijf op te bouwen, voor al mijn bedrijven."
-  },
   ideas: {
+    turnOnMessage: "Zet mijn dagelijkse ideeën van {brand} aan.",
+    turnOn: "Dagelijkse ideeën aanzetten",
+    everyDay: "Elke dag ontvangen",
     active: "Laatst actief: {when}",
-    visitors: "bezoekers {n} (was {before})",
-    signups: "aanmeldingen {n} (was {before})",
-    revenue: "omzet {n} (was {before})",
+    visitors: "bezoekers {n}",
+    signups: "formulieren verstuurd {n}",
+    revenue: "omzet {n}",
+    was: " (was {before})",
     week: "7 dagen: ",
     message: "Laten we dit idee van {brand} doen: {title} ({code})",
     remove: "{company} verwijderen",

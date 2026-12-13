@@ -127,15 +127,15 @@ export const ptBr: Strings = {
     confirm: "Como {email}.",
     signsOut: "Você entrou como {email}: essa conta vai sair."
   },
-  routines: {
-    one: "Configure minhas rotinas do {brand} para fazer meu negócio crescer.",
-    many: "Configure minhas rotinas do {brand} para fazer meu negócio crescer, para todos os meus negócios."
-  },
   ideas: {
+    turnOnMessage: "Ative minhas ideias do dia do {brand}.",
+    turnOn: "Ativar as ideias do dia",
+    everyDay: "Receber todo dia",
     active: "Última atividade: {when}",
-    visitors: "visitantes {n} (antes {before})",
-    signups: "cadastros {n} (antes {before})",
-    revenue: "receita {n} (antes {before})",
+    visitors: "visitantes {n}",
+    signups: "formulários enviados {n}",
+    revenue: "receita {n}",
+    was: " (antes {before})",
     week: "7 dias: ",
     message: "Vamos fazer esta ideia do {brand}: {title} ({code})",
     remove: "Excluir {company}",
