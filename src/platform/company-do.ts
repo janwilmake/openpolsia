@@ -68,7 +68,7 @@ import type { McpAppCompany } from "../mcp/mcp-apps";
 import type { CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
-import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachHeard, outreachInbound, outreachSuppress, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertAdmins, alertOwner } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
@@ -697,17 +697,12 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true };
   }
 
-  /** Mail from an outreach correspondent that a routing rule forwarded or
-   *  dropped (inbound-mail.ts): heard, and a plain "no" blocks them. */
-  async outreachHeard(mail: { from_addr: string; subject: string; body: string; person: boolean }): Promise<{ ok: true }> {
+  /** Mail of a person that a routing rule forwarded or dropped
+   *  (inbound-mail.ts): a clear stop blocks them. */
+  async outreachHeard(mail: { from_addr: string; subject: string; body: string; contact?: string }): Promise<{ ok: true }> {
     await this.ensureInit();
-    const out = outreachHeard(this.ctx.storage.sql, {
-      from_addr: String(mail?.from_addr || ""),
-      subject: String(mail?.subject || "").slice(0, 1000),
-      body: String(mail?.body || "").slice(0, 20_000),
-      person: mail?.person === true
-    });
-    if (out.block) await this.blockForFounder(out.block.address, out.block.reason);
+    const block = readStop(this.ctx.storage.sql, { from_addr: String(mail?.from_addr || ""), subject: String(mail?.subject || "").slice(0, 1000), body: String(mail?.body || "").slice(0, 20_000) }, !!mail?.contact);
+    if (block) await this.blockForFounder(block.address, block.reason);
     return { ok: true };
   }
 
@@ -1372,7 +1367,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "reply_to", "TEXT"],
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
-      // An answer to mail with the link to stop or earlier outreach email: reply | said_no (outreach.ts)
+      // An answer to earlier outreach email: reply | said_no (outreach.ts)
       ["email", "outreach", "TEXT"],
       // What the receiving server said about an inbound email (SPF, DKIM, DMARC)
       ["email", "auth", "TEXT"],
@@ -1875,9 +1870,9 @@ export class CompanyDO extends DurableObject<Env> {
         try {
           // A person who wrote, as the receiving server proved: known (outreach.ts)
           if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
-          // A reply to mail with the link to stop, or to earlier outreach: tagged; a plain "no"
-          // blocks that address for the company and the founder
-          const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
+          // A clear stop blocks that address for the company and the
+          // founder; a reply to earlier outreach email is tagged
+          const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply }, !!body.contact);
           if (r.block) await this.blockForFounder(r.block.address, r.block.reason);
         } catch (e) {
           console.error("outreach reply check failed", String(e).slice(0, 200));

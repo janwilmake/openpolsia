@@ -43,17 +43,17 @@ import {
   markSaidNo,
   optOutUrl,
   outreachEvent,
-  outreachHeard,
+  asksToStop,
+  readStop,
   outreachInbound,
   outreachSuppress,
   platformListAdmin,
   pruneOutreach,
   recordContact,
-  saysNo,
   stripeCustomerEmail,
   type OutreachEvent
 } from "../src/capabilities/email/outreach";
-import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
+import { handleOutboundEvent, parseAppEmail } from "../src/capabilities/email/app-mail";
 import { CARD_TABLE_SQL, decideCard, draftReply, editCard, isAutomatedEmail, tellOutreachCards } from "../src/platform/cards";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { companyAddress } from "../src/platform/hosts";
@@ -592,14 +592,14 @@ async function inboundWorld() {
   let n = 0;
   const send = async (to: string, contactedVia?: string, co = "c1") => r(await tools[co].sendMail.execute({ to, subject: "Prices", body: `Mail ${++n}`, ...(contactedVia ? { contactedVia } : {}) }, {} as any));
   /** They write to the company; what it keeps of it */
-  const write = async (from: string, text: string, headers: Record<string, string> = {}) => {
+  const write = async (from: string, text: string, headers: Record<string, string> = {}, dmarc = "pass") => {
     await new Promise((res) => setTimeout(res, 3)); // (after the last email or block)
     const id = `in-${++n}`;
     received.set(id, {
       object: "email", id, to: ["hello@acme.example"], from, subject: "Re: Prices", text, html: null,
       headers: { from: `Someone <${from}>`, "return-path": `<${from}>`, "message-id": `<${id}@mail.example>`, ...headers },
       message_id: `<${id}@mail.example>`,
-      authentication: { spf: "pass", dkim: "pass", dmarc: "pass" }
+      authentication: { spf: "pass", dkim: "pass", dmarc }
     });
     const body = JSON.stringify({ type: "email.received", data: { email_id: id, from, to: ["hello@acme.example"], cc: [] } });
     const ts = Math.floor(Date.now() / 1000);
@@ -618,60 +618,125 @@ async function inboundWorld() {
     const kept = [...sql.c1.exec("SELECT outreach, needs_reply FROM email WHERE body = ? ORDER BY rowid DESC LIMIT 1", text)][0] as any;
     return kept && { outreach: kept.outreach, needs_reply: kept.needs_reply };
   };
-  return { main, sql, send, write };
+  return { main, env, sql, tools, send, write, objects };
 }
-const SAID_NO = /asked not to get email from this company \(they said no/;
+const STOPPED = /asked not to get email from this company \(they answered with a stop/;
 
-await test("a plain no to a contactedVia email, through the inbound webhook: blocks them for the company and the founder's others, also when sent twice; a later normal email lifts it; an ordinary answer makes them known", async () => {
+await test("a clear stop: the whole answer, with a greeting, a sign-off and the quote of the usual mail programs; never a plain no, a longer answer or where it isn't clear what they wrote", () => {
+  const quote = "> As promised.\n>\n> --\n> No more email from us: https://openpolsia.com/outreach/no?c=c1";
+  const stops = [
+    "STOP", "  Stop!! ", "Please stop.", "Unsubscribe, thanks", "Please take me off your list", "Don't email me", "Afmelden aub", "Bitte abmelden", "Désabonner svp", "Darme de baja, por favor",
+    "Hi Acme,\n\nStop emailing me.\n\nKind regards,\nJane Doe\nCEO Shop BV", "STOP\nGroeten, Jan", "Stop\nMet vriendelijke groet,\nJan de Vries", "Stop\n\nSent from my iPhone", "Stop\n\n--\nJane Doe\n+31 6 1234, call me",
+    // Gmail: English in one line and wrapped, Dutch, German, French; Apple Mail in Dutch
+    "STOP\n\nOn Sun, 13 Dec 2026 at 10:00, Acme <hi@acme.example> wrote:\n" + quote,
+    "STOP\r\n\r\nOn Sun, Dec 13, 2026 at 10:00 AM Acme <hi@acme.example>\r\nwrote:\r\n\r\n" + quote,
+    "Afmelden\n\nOp zo 13 dec 2026 om 10:00 schreef Acme <hi@acme.example>:\n\n" + quote,
+    "Abmelden\n\nAm So., 13. Dez. 2026 um 10:00 Uhr schrieb Acme <\nhi@acme.example>:\n\n" + quote,
+    "Stop\n\nLe dim. 13 déc. 2026 à 10:00, Acme <hi@acme.example> a écrit :\n\n" + quote,
+    "Stop\n\nOp 13 dec 2026, om 10:00 heeft Acme <hi@acme.example> het volgende geschreven:\n\n" + quote,
+    // Outlook
+    "STOP\n\n________________________________\nFrom: Acme <hi@acme.example>\nSent: Sunday", "STOP\n\nVan: Acme <hi@acme.example>\nVerzonden: zondag\nAan: x", "Stop\n-----Oorspronkelijk bericht-----\nVan: Acme",
+    // Under the quote
+    quote + "\n\nSTOP", "On Sun, 13 Dec 2026, Acme <hi@acme.example> wrote:\n" + quote + "\n\nSTOP\nJane",
+    htmlToText('<div>STOP</div><br><div class="gmail_quote"><div>Op zo 13 dec 2026 schreef Acme &lt;hi@acme.example&gt;:<br></div><blockquote>Hello</blockquote></div>')
+  ];
+  for (const s of stops) assert.ok(asksToStop("Re: Hello", s), s);
+  for (const body of ["", "(empty)"]) assert.deepEqual([asksToStop("Unsubscribe", body), asksToStop("Re: Stop", body)], [true, false]);
+  const others = [
+    "No", "Nee", "No thanks", "No.\n\nSent from my iPhone", "Nee dank je\n\nGroeten, Jan", "Not interested", "Nein danke", "Baja", "Nee hoor, prima zo!",
+    "Stop maar op maandag", "Stop\nmaar op maandag graag", "Stop?", "Stop\nOr can you call me?", "Please don't stop", "I can't unsubscribe from Netflix", "Stop\nThanks, but do send the invoice",
+    quote, quote + "\n\nYes please!", "Yes please\n\nOn Sun, 13 Dec 2026, Acme wrote:\n> stop", "STOP\n\nOn Sun, 13 Dec 2026, Acme wrote:\n" + quote + "\n\nBut the newsletter is fine",
+    "Stop\nAm Montag gerne wieder\nAm So., 13. Dez. 2026 schrieb Acme <hi@acme.example>:\n" + quote,
+    // Quoted without ">": what is theirs isn't clear
+    "On Sun, 13 Dec 2026, Acme wrote:\nShall we go on?\n\nSTOP", "Je kunt altijd antwoorden met:\nSTOP"
+  ];
+  for (const s of others) assert.ok(!asksToStop("Re: Hello", s), s);
+});
+
+await test("a clear stop, through the inbound webhook: blocks them for the company and the founder's others, known or not, again after they were blocked; a later ordinary email lifts it; a plain no is an answer", async () => {
   const w = await inboundWorld();
   assert.equal((await w.send("lead@x.example", VIA)).sent, true);
   assert.deepEqual(await w.write("lead@x.example", "STOP"), { outreach: "said_no", needs_reply: 1 }, "still shown to the founder");
-  assert.match((await w.send("lead@x.example")).error, SAID_NO);
-  assert.match((await w.send("lead@x.example", VIA)).error, SAID_NO);
-  assert.match((await w.send("lead@x.example", VIA, "c2")).error, SAID_NO, "the founder's other company");
+  assert.match((await w.send("lead@x.example")).error, STOPPED);
+  assert.match((await w.send("lead@x.example", VIA)).error, STOPPED);
+  assert.match((await w.send("lead@x.example", VIA, "c2")).error, STOPPED, "the founder's other company");
   assert.equal((await w.send("lead@x.example", VIA, "c3")).sent, true, "another founder");
-  assert.deepEqual(await w.write("lead@x.example", "Stop!"), { outreach: "said_no", needs_reply: 1 });
-  assert.match((await w.send("lead@x.example")).error, SAID_NO, "a second no isn't writing again");
-  // They write again themselves
-  assert.deepEqual(await w.write("lead@x.example", "I changed my mind, what does it cost?"), { outreach: "reply", needs_reply: 1 });
+  await w.write("lead@x.example", "Stop!");
+  assert.match((await w.send("lead@x.example")).error, STOPPED, "a second stop isn't writing again");
+  // They write again themselves; a plain no in the conversation is only an answer
+  await w.write("lead@x.example", "I changed my mind, what does it cost?");
   assert.equal((await w.send("lead@x.example")).sent, true);
-  assert.equal(resend.calls.at(-1).headers, undefined, "known now");
-  assert.deepEqual(await w.write("lead@x.example", "No"), { outreach: "reply", needs_reply: 1 }, "an answer in a conversation");
-  assert.equal((await w.send("lead@x.example")).sent, true);
-
-  // Ordinary answers, also ones that start with no, make them known
-  for (const [who, text] of [["a", "Yes please, send me the offer."], ["b", "No, but tell me the price for 10."], ["c", "No,\nwe don't have a supplier yet. Tell me more?"]]) {
-    assert.equal((await w.send(`${who}@x.example`, VIA)).sent, true);
-    assert.deepEqual(await w.write(`${who}@x.example`, text), { outreach: "reply", needs_reply: 1 }, text);
-    const n = resend.calls.length;
-    assert.equal((await w.send(`${who}@x.example`)).sent, true, text);
-    assert.equal(resend.calls[n].headers, undefined, "no link to stop");
+  for (const no of ["No", "Nee", "No thanks"]) {
+    assert.deepEqual(await w.write("lead@x.example", no), { outreach: null, needs_reply: 1 });
+    assert.equal((await w.send("lead@x.example")).sent, true, no);
   }
-  w.sql.c1.exec(`DELETE FROM mail_quota`); // (the 5 a day)
-  // An automated "no" is nobody's, and a no from someone never mailed is just an email
+  w.sql.c1.exec(`DELETE FROM mail_quota`);
+
+  // Answered, clicked the link to stop, then mailed STOP
+  assert.equal((await w.send("link@x.example", VIA)).sent, true);
+  await w.write("link@x.example", "Thanks, tell me more");
+  await w.objects.get("c1").outreachOptOut("link@x.example");
+  await w.write("link@x.example", "STOP");
+  assert.match((await w.send("link@x.example")).error, /they used the opt-out link/, "the link's own block stays");
+  // Known, the AI marked saidNo, then mailed STOP
+  await w.write("known@x.example", "Hi, what does it cost?");
+  await w.write("known@x.example", "Please leave me alone from now on");
+  const id = ([...w.sql.c1.exec("SELECT id FROM email WHERE body LIKE 'Please leave%'")][0] as any).id;
+  assert.equal((await w.tools.c1.markNoReply.execute({ emailId: id, saidNo: true }, {} as any)).saidNo, true);
+  await w.write("known@x.example", "STOP");
+  assert.match((await w.send("known@x.example")).error, /they said no/);
+
+  // Not a person's, or not proven and never sent the link: nothing. Not proven, but sent the link: blocked
   assert.equal((await w.send("away@x.example", VIA)).sent, true);
-  assert.deepEqual(await w.write("away@x.example", "no", { "auto-submitted": "auto-replied" }), { outreach: "reply", needs_reply: 0 });
+  assert.deepEqual(await w.write("away@x.example", "stop", { "auto-submitted": "auto-replied" }), { outreach: null, needs_reply: 0 });
   assert.equal((await w.send("away@x.example", VIA)).sent, true);
-  assert.deepEqual(await w.write("new@x.example", "No"), { outreach: null, needs_reply: 1 });
-  assert.equal((await w.send("new@x.example")).sent, true);
+  await w.write("customer@x.example", "Hi, what does it cost?");
+  assert.deepEqual(await w.write("customer@x.example", "STOP", {}, "fail"), { outreach: null, needs_reply: 1 });
+  assert.equal((await w.send("customer@x.example")).sent, true);
+  assert.deepEqual(await w.write("away@x.example", "STOP", {}, "none"), { outreach: "said_no", needs_reply: 1 });
+  assert.match((await w.send("away@x.example")).error, STOPPED);
+
+  // Also when a routing rule drops the answer
+  w.sql.c1.exec(`DELETE FROM mail_quota`);
+  assert.equal((await w.send("drop@x.example", VIA)).sent, true);
+  w.main.prepare(`INSERT INTO mail_route (domain, company_id, local_part, action, created_at) VALUES ('acme.example', 'c1', 'hello', 'drop', '2026-11-01')`).run();
+  for (const stop of ["Unsubscribe me", "Please stop!"]) {
+    assert.equal(await w.write("drop@x.example", stop), undefined);
+    assert.match((await w.send("drop@x.example")).error, STOPPED, stop);
+  }
 });
 
-await test("a plain no to a sign-up's email blocks too, also when a routing rule dropped it", async () => {
+await test("an automatic stop doesn't hold an app's email (a receipt); the link to stop does; a no the AI marked does until they write again", async () => {
   const w = await inboundWorld();
-  w.sql.c1.exec(`CREATE TABLE IF NOT EXISTS static_signup (id INTEGER PRIMARY KEY, app TEXT, env TEXT, email TEXT)`);
-  const signUp = (email: string) => w.sql.c1.exec(`INSERT INTO static_signup (app, env, email) VALUES ('site', 'production', ?)`, email);
-  signUp("sign@x.example");
-  signUp("drop@x.example");
-  assert.equal((await w.send("sign@x.example")).sent, true);
-  assert.deepEqual(await w.write("sign@x.example", "Unsubscribe me"), { outreach: "said_no", needs_reply: 1 });
-  assert.match((await w.send("sign@x.example")).error, SAID_NO);
-  // Dropped: not in the inbox, still heard, twice
-  assert.equal((await w.send("drop@x.example")).sent, true);
-  w.main.prepare(`INSERT INTO mail_route (domain, company_id, local_part, action, created_at) VALUES ('acme.example', 'c1', 'hello', 'drop', '2026-11-01')`).run();
-  for (const no of ["No thanks", "STOP"]) {
-    assert.equal(await w.write("drop@x.example", no), undefined);
-    assert.match((await w.send("drop@x.example")).error, SAID_NO, no);
-  }
+  const d = w.objects.get("c1");
+  d.hasApps = () => true;
+  d.apps.mail.h.enabled = () => true;
+  const receipt = async (to: string) => {
+    w.sql.c1.exec("DELETE FROM app_mail_rcpt"); // (3 an hour)
+    const a = await d.appMailSend("shop", "production", (parseAppEmail({ from: "Acme <acme@openpolsia.app>", to, subject: "Your receipt", html: "<p>Paid</p>" }) as any).email);
+    return a.status === 200 ? "sent" : a.body.message;
+  };
+  await w.write("buyer@x.example", "I ordered a mug");
+  await w.send("buyer@x.example");
+  await w.write("buyer@x.example", "No");
+  assert.equal(await receipt("buyer@x.example"), "sent", "a plain no to a question");
+  await w.write("buyer@x.example", "STOP");
+  assert.match((await w.send("buyer@x.example")).error, STOPPED);
+  assert.equal(await receipt("buyer@x.example"), "sent");
+  await w.write("buyer@x.example", "Where is my mug?");
+  assert.equal((await w.send("buyer@x.example")).sent, true);
+  assert.equal(await receipt("buyer@x.example"), "sent");
+  // Marked by the AI, also on top of a stop
+  const id = ([...w.sql.c1.exec("SELECT id FROM email WHERE body = 'STOP'")][0] as any).id;
+  await w.tools.c1.markNoReply.execute({ emailId: id, saidNo: true }, {} as any);
+  assert.match(await receipt("buyer@x.example"), /asked this company not to email them/);
+  await w.write("buyer@x.example", "STOP");
+  assert.equal((await w.send("buyer@x.example")).sent, undefined);
+  await w.write("buyer@x.example", "I ordered another one");
+  assert.equal(await receipt("buyer@x.example"), "sent");
+  await d.outreachOptOut("buyer@x.example");
+  await w.write("buyer@x.example", "And where is that one?");
+  assert.match(await receipt("buyer@x.example"), /asked this company not to email them/, "the link, as before");
 });
 
 await test("the guest of a call: only the follow-up card of that call reaches them, within the small limit", async () => {
@@ -799,39 +864,20 @@ await test("the small limit: 20 a day per company, 30 per founder over all their
   assert.equal(r(await k.send("known@x.example")).sent, true);
 });
 
-await test("replies to earlier outreach: only the first reply is read for a plain no (more languages, HTML-only), it stays waiting; the block covers the founder's companies until they write again; markNoReply saidNo", async () => {
-  for (const s of ["No.", "  STOP!!  ", "no thanks", "Not interested.", "Please take me off your list", "Unsubscribe me", "Nee, dank je", "Nein danke", "Non merci", "No gracias"]) assert.ok(saysNo("Re: Hello", s), s);
-  assert.ok(saysNo("Unsubscribe", ""));
-  assert.ok(!saysNo("Re: Hello", "No, but tell me the price for 10."));
-  assert.ok(!saysNo("Re: Hello", "No,\nwe don't have a supplier yet. Tell me more?"), "a lead, not a no");
-  assert.ok(saysNo("Re: Hello", "No thanks\nBest, Jane Doe"), "a sign-off is fine");
-  assert.ok(!saysNo("Re: no", "Sounds good, call me Tuesday."));
-  assert.ok(!saysNo("Re: Hello", "> no\nYes please"));
-  assert.ok(saysNo("Re: Hello", htmlToText("<div>No</div><div><br></div><div>On Mon, Acme wrote:</div><blockquote>A personal note.</blockquote>")));
-
-  const t = setup();
-  earlierOutreach(t.c.sql, "jane@business.example");
-  const inbound = (id: string, body: string, needs = true) => {
-    t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Re: Hello', ?, 'jane@business.example', 'acme@openpolsia.app', 'external', ?, ?)`).run(id, body, needs ? 1 : 0, new Date(Date.now() + 1000).toISOString());
-    return outreachInbound(t.c.sql, { id, from_addr: "jane@business.example", subject: "Re: Hello", body, needs_reply: needs });
-  };
-  // An auto-reply "no" isn't hers; it's still the first person's reply that counts
-  assert.deepEqual(inbound("a1", "no", false), { tag: "reply" });
-  // Her first reply: a real answer. A later "No" (to another question) is just an answer
-  t.c.co.exec(`DELETE FROM email WHERE id = 'a1'`);
-  assert.deepEqual(inbound("in-1", "Yes, interested!"), { tag: "reply" });
-  assert.deepEqual(inbound("in-2", "No\n\nOn Mon, Acme wrote:\n> Do you need delivery on Tuesday?"), { tag: "reply" });
-  assert.equal((t.c.co.prepare(`SELECT needs_reply FROM email WHERE id = 'in-2'`).get() as any).needs_reply, 1);
-
-  // Lee says no in his first reply: tagged, still waiting, blocked for the founder
+await test("answers to earlier outreach are tagged and stay waiting; a clear stop blocks the founder's companies until they write again, a plain no doesn't; markNoReply saidNo", async () => {
   const l = setup();
   earlierOutreach(l.c.sql, "lee@business.example");
-  l.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('n1', 'Re: Hello', 'No', 'lee@business.example', 'acme@openpolsia.app', 'external', 1, ?)`).run(new Date().toISOString());
-  const no = outreachInbound(l.c.sql, { id: "n1", from_addr: "lee@business.example", subject: "Re: Hello", body: "No", needs_reply: true });
-  assert.equal(no.tag, "said_no");
-  await blockForFounder(l.workerEnv, "c1", no.block!.address, no.block!.reason);
+  const inbound = (id: string, body: string, needs = true) => {
+    l.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Re: Hello', ?, 'lee@business.example', 'acme@openpolsia.app', 'external', ?, ?)`).run(id, body, needs ? 1 : 0, new Date().toISOString());
+    return outreachInbound(l.c.sql, { id, from_addr: "lee@business.example", subject: "Re: Hello", body, needs_reply: needs });
+  };
+  assert.deepEqual(inbound("a1", "stop", false), { tag: "reply" }, "an auto-reply isn't his");
+  assert.deepEqual(inbound("a2", "No"), { tag: "reply" });
+  const stop = inbound("n1", "Stop");
+  assert.deepEqual(stop, { tag: "said_no", block: { address: "lee@business.example", reason: "stop" } });
+  await blockForFounder(l.workerEnv, "c1", stop.block!.address, stop.block!.reason);
   assert.deepEqual({ ...(l.c.co.prepare(`SELECT outreach, needs_reply FROM email WHERE id = 'n1'`).get() as any) }, { outreach: "said_no", needs_reply: 1 }, "a lead is never hidden");
-  assert.match(r(await l.send("lee@business.example")).error, /asked not to get email from this company \(they said no/);
+  assert.match(r(await l.send("lee@business.example")).error, STOPPED);
   assert.match(r(await l.send("lee@business.example", {}, l.companies.c3)).error, /asked not to/, "the founder's other company");
   l.wrote("lee@business.example", undefined, l.companies.c2);
   assert.equal(r(await l.send("lee@business.example", {}, l.companies.c2)).sent, true, "another founder isn't blocked");
@@ -858,21 +904,10 @@ await test("replies to earlier outreach: only the first reply is read for a plai
   assert.match(r(await m.send("kai@business.example")).error, /asked not to/);
   assert.match(String((markSaidNo(m.c.sql, "nope") as any).error), /isn't an email/);
 
-  // The first reply is found by address key: a +tag variant's later "No" is not their first reply
-  const k = setup();
-  earlierOutreach(k.c.sql, "lee@gmail.com");
-  inbox(k.c.co, "l.ee+x@googlemail.com", { body: "Tell me more" });
-  const later = new Date(Date.now() + 2000).toISOString();
-  k.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('f2', 'Re', 'No', 'lee@gmail.com', 'acme@openpolsia.app', 'external', 1, ?)`).run(later);
-  assert.equal(outreachInbound(k.c.sql, { id: "f2", from_addr: "lee@gmail.com", subject: "Re", body: "No", needs_reply: true }).tag, "reply");
-
-  // A plain no that a routing rule forwarded or dropped blocks too; of someone never written to, nothing is kept
-  const h = setup();
-  earlierOutreach(h.c.sql, "bo@prospect.example");
-  assert.deepEqual(outreachHeard(h.c.sql, { from_addr: "bo@prospect.example", subject: "Re: Hello", body: "No thanks", person: true }), { heard: true, block: { address: "bo@prospect.example", reason: "no" } });
-  inbox(h.c.co, "bo@prospect.example", { at: new Date(Date.now() - 2 * 86400_000).toISOString() });
-  assert.match(String(r(await h.send("bo@prospect.example")).error), /asked not to get email.*they said no/);
-  assert.deepEqual(outreachHeard(h.c.sql, { from_addr: "stranger@x.example", subject: "Hi", body: "No", person: true }), { heard: false });
+  // An automatic stop after it keeps that reason; someone never written to can't be stopped by an unproven mail
+  assert.deepEqual(readStop(m.c.sql, { from_addr: "Kai <kai@business.example>", subject: "Re", body: "Stop" }, true), { address: "kai@business.example", reason: "stop" });
+  assert.equal((m.c.co.prepare(`SELECT reason FROM outreach_suppression`).get() as any).reason, "no");
+  assert.equal(readStop(m.c.sql, { from_addr: "stranger@x.example", subject: "Hi", body: "Stop" }, false), null);
 });
 
 await test("the opt-out link of an email sent earlier still works: signed, a page with a button (scanners change nothing), the POST blocks this company and the founder's others", async () => {

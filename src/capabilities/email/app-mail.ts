@@ -1349,10 +1349,15 @@ export class CompanyAppMail {
     }
     const sup = this.suppressed(email.to);
     if (sup) return refuse(fail(422, "suppressed", `${email.to} is on this company's suppression list (${SUPPRESS_TEXT[sup.reason] || sup.reason}): OpenPolsia doesn't send to it again.`));
-    // Someone who said no to the company's email (outreach.ts) gets none from its apps either
+    // Someone who said no to the company's email (outreach.ts) gets none from its apps either.
+    // Not so for an automatic stop, nor after a "no" once they wrote again
     const saidNo = (() => {
       try {
-        return [...this.sql.exec("SELECT 1 AS ok FROM outreach_suppression WHERE address = ?", addressKey(email.to))].length > 0;
+        return [...this.sql.exec(
+          `SELECT 1 AS ok FROM outreach_suppression s WHERE address = ? AND reason != 'stop'
+             AND NOT (reason = 'no' AND EXISTS (SELECT 1 FROM mail_contact c WHERE c.address = s.address AND c.source IN ('mail', 'forward') AND c.at > s.at))`,
+          addressKey(email.to)
+        )].length > 0;
       } catch {
         return false;
       }
