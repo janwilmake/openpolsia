@@ -301,6 +301,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   deleteRoutineTrigger: "admin",
   testRoutineTrigger: "admin",
   connectSocial: "admin",
+  // The location after a Google sign-in (social-connect.ts): only the founder whose sign-in it was, the owner
+  pickSocialAccount: "admin",
   inviteSocial: "admin",
   disconnectSocial: "admin",
   deletePost: "admin",

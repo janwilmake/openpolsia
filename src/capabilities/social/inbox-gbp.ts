@@ -3,8 +3,9 @@
 // side effects here):
 //
 // - poll(since): the location's reviews new or changed since the cursor,
-//   oldest first (kind review, the stars in meta.rating), at most every
-//   GBP_POLL_MINUTES. An edited review comes again with the same external
+//   oldest first (kind review, the stars in meta.rating), and the cursor to
+//   keep (it moves on also when nothing changed, and stays when a poll
+//   couldn't read every changed review), at most every GBP_POLL_MINUTES. An edited review comes again with the same external
 //   id: the inbox updates it in place (edited).
 // - reply: the location's answer to a review (updateReply), only after the
 //   founder approved its card; Google keeps one per review (a new one
@@ -27,10 +28,12 @@ function refusal(msg: Pick<SocialMessage, "network" | "kind">): string | null {
 export const gbpInbox: InboxProvider = {
   network: "gbp",
   pollEveryMs: GBP_POLL_MINUTES * 60_000,
-  poll: async (env, account, since) => (account.network === "gbp" && socialAvailable(env, "gbp") ? pollGbpReviews(env, account, since, (force) => accessToken(env, account, force)) : []),
+  poll: async (env, account, since) =>
+    account.network === "gbp" && socialAvailable(env, "gbp") ? pollGbpReviews(env, account, since, (force) => accessToken(env, account, force)) : { messages: [], cursor: since },
   canReply: (msg) => refusal(msg),
   canDm: () => "Google Business Profile has no messages to reviewers: answer the review in public (mode reply).",
-  reply: async (env, account, msg, text) => {
+  // No answer meta here (no metaProblem: the inbox refuses meta for gbp)
+  reply: async (env, account, msg, text, _opts) => {
     const why = refusal(msg) || (account.network !== "gbp" || msg.account_key !== account.account_key ? "Google Business Profile answers its own location's reviews only." : null);
     if (why) throw new InboxError(why, { close: true });
     if (!socialAvailable(env, "gbp")) throw new InboxError(notAvailable("gbp"));

@@ -28,8 +28,8 @@
 // - Reviews (v4 accounts.locations.reviews, the inbox core's poll:
 //   inbox-gbp.ts, at most every GBP_POLL_MINUTES): newest first, only those
 //   changed since the cursor, page after page while all are new (up to
-//   GBP_MAX_PAGES); a poll that couldn't read them all keeps the cursor
-//   where it was. An edited review comes again with the same external id
+//   GBP_MAX_PAGES); the poll gives the cursor to keep, which stays where it
+//   was when it couldn't read them all. An edited review comes again with the same external id
 //   (the inbox updates it in place). A reply (updateReply, after the founder approved it)
 //   replaces the location's one reply to that review; deleteReply takes it
 //   back.
@@ -394,13 +394,16 @@ export const reviewIdOf = (m: { thread_ref?: string | null; external_id?: string
 };
 
 /** The location's reviews new or changed since the cursor (an ISO time;
- *  null: the first poll, one page), oldest first. When a poll couldn't
- *  read every changed review (a page limit, the caps, an error), its last
- *  message carries meta.cursor = the old cursor, so the next poll reads
- *  them again instead of skipping past. */
-export async function pollGbpReviews(env: Env, row: AccountRow, since: string | null, token: TokenFn): Promise<InboxMessage[]> {
+ *  null: the first poll, one page), oldest first, and the cursor to keep:
+ *  the newest review time read, or when there was none, the time the poll
+ *  started (so a first poll of a location without reviews still ends the
+ *  "first poll"). When a poll couldn't read every changed review (a page
+ *  limit, the caps, an error), the cursor stays where it was, so the next
+ *  poll reads them again instead of skipping past. */
+export async function pollGbpReviews(env: Env, row: AccountRow, since: string | null, token: TokenFn): Promise<{ messages: InboxMessage[]; cursor: string | null }> {
   const place = placeOf(row);
-  if (!place || row.last_error === "reconnect" || !gbpAvailable(env)) return [];
+  if (!place || row.last_error === "reconnect" || !gbpAvailable(env)) return { messages: [], cursor: since };
+  const started = new Date().toISOString();
   const from = since && !Number.isNaN(Date.parse(since)) ? Date.parse(since) : 0;
   const out: InboxMessage[] = [];
   let page = "";
@@ -431,12 +434,11 @@ export async function pollGbpReviews(env: Env, row: AccountRow, since: string | 
     }
   }
   out.sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt));
-  if (!complete && since && out.length) {
-    console.log("gbp reviews: not all read this poll", out.length);
-    const last = out[out.length - 1];
-    last.meta = { ...last.meta, cursor: since };
+  if (!complete) {
+    if (out.length) console.log("gbp reviews: not all read this poll", out.length);
+    return { messages: out, cursor: since };
   }
-  return out;
+  return { messages: out, cursor: out.length ? out[out.length - 1].receivedAt : since || started };
 }
 
 /** The location's reply to a review (approval only): Google keeps one per

@@ -136,6 +136,8 @@ const co = fakeCompany({ companyId: "c1" });
 co.sql.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
 co.sql.exec("CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, created_at TEXT NOT NULL, reply_to TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, origin TEXT)");
 const notes: string[] = [];
+/** The inbox's messages forgotten (company:account) on a disconnect */
+const forgotten: string[] = [];
 const KEYS = { GBP_CLIENT_ID: "gbp-client", GBP_CLIENT_SECRET: "gbp-secret" };
 const env: any = {
   DB,
@@ -148,6 +150,7 @@ const env: any = {
     idFromName: (n: string) => n,
     get: (id: string) => ({
       mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`),
+      socialInboxForget: async (key: string) => (forgotten.push(`${id}:${key}`), 0),
       socialMedia: async (path: string) => (id === "c1" ? docImage(co.sql, path) : null)
     })
   }
@@ -441,12 +444,12 @@ loadInboxProviders();
 const gbp = () => INBOX_PROVIDERS.gbp!;
 const row = () => acct() as any;
 const reviewReads = () => sent(REVIEWS).filter((s) => s.method === "GET").length;
-/** The core's cursor after a poll (inbox.ts cursorAfter): the last message's meta.cursor, else its receivedAt */
-const cursorAfter = (msgs: InboxMessage[], was: string | null) => {
-  const last = msgs.at(-1);
-  if (!last) return was;
-  return typeof last.meta?.cursor === "string" ? (last.meta.cursor as string) : last.receivedAt;
-};
+/** One poll as the core calls it: the provider's messages and the cursor it gives */
+async function poll(since: string | null): Promise<{ messages: InboxMessage[]; cursor: string | null }> {
+  const got = await gbp().poll!(env, row(), since);
+  assert.ok(!Array.isArray(got), "gbp gives {messages, cursor}");
+  return { messages: got.messages, cursor: got.cursor ?? null };
+}
 /** A message as the core stores it (social_message) */
 const stored = (m: InboxMessage): SocialMessage => ({
   id: "sm_" + m.externalId,
@@ -490,7 +493,15 @@ await test("the provider is listed in inbox-all (the core's contract): hourly, r
   assert.equal(typeof p.poll, "function");
   assert.equal(p.dm, undefined);
   freshDay();
-  polled = await p.poll!(env, row(), null);
+  // A location without reviews: nothing, but the first poll is over (the cursor is a time)
+  const keepReviews = reviews;
+  reviews = [];
+  const none = await poll(null);
+  assert.deepEqual(none.messages, []);
+  assert.ok(none.cursor && !Number.isNaN(Date.parse(none.cursor)), "the cursor moves on also when nothing came");
+  reviews = keepReviews;
+  const first = await poll(null);
+  polled = first.messages;
   assert.deepEqual(
     polled.map((m) => [m.externalId, m.kind, m.meta?.rating, m.authorName, m.body]),
     [
@@ -507,12 +518,12 @@ await test("the provider is listed in inbox-all (the core's contract): hourly, r
   assert.equal(m.url, "https://maps.google.com/maps?cid=123456789");
   assert.equal(m.receivedAt, "2026-12-01T10:00:00.000Z");
   assert.equal(m.meta?.replied, false);
-  assert.equal(m.meta?.cursor, undefined);
+  assert.equal(m.meta?.cursor, undefined, "no cursor in a message's meta");
   const asked = new URL(sent(REVIEWS).at(-1)!.url);
   assert.equal(asked.searchParams.get("orderBy"), "updateTime desc");
   assert.equal(asked.searchParams.get("pageSize"), "50");
-  cursor = cursorAfter(polled, null);
-  assert.equal(cursor, "2026-12-03T10:00:00.000Z");
+  cursor = first.cursor;
+  assert.equal(cursor, "2026-12-03T10:00:00.000Z", "the newest review read");
   assert.equal(p.canReply!(stored(m)), null);
   assert.match(p.canReply!({ ...stored(m), kind: "comment" })!, /reviews only/);
   assert.match(p.canDm!(stored(m))!, /no messages to reviewers/);
@@ -520,13 +531,14 @@ await test("the provider is listed in inbox-all (the core's contract): hourly, r
 
 await test("review ingest dedup: nothing at or before the cursor; an edited review again with the same id (stars and text new, meta.edited); a new one once", async () => {
   freshDay();
-  assert.deepEqual(await gbp().poll!(env, row(), cursor), [], "nothing new");
+  assert.deepEqual(await poll(cursor), { messages: [], cursor }, "nothing new: the cursor stays");
   // The core's store (inbox.ts): the first three new
   assert.equal(storeInboxMessages(co.sql, polled).length, 3);
   assert.deepEqual(storeInboxMessages(co.sql, polled), [], "the same again: nothing");
   reviews[1] = review("AbC_2", "FOUR", "Slow service, but kind staff", "2026-12-02T10:00:00Z", "2026-12-10T09:00:00Z", { isAnonymous: true });
   reviews.push(review("AbC_4", "ONE", "Closed when it said open", "2026-12-11T08:00:00Z"));
-  const next = await gbp().poll!(env, row(), cursor);
+  const got = await poll(cursor);
+  const next = got.messages;
   assert.deepEqual(
     next.map((m) => [m.externalId, m.threadRef, m.meta?.rating, m.meta?.edited, m.body]),
     [
@@ -544,9 +556,9 @@ await test("review ingest dedup: nothing at or before the cursor; an edited revi
   assert.equal(row2[0].body, "Slow service, but kind staff");
   assert.equal(JSON.parse(row2[0].meta).rating, 4);
   assert.ok(row2[0].edited_at);
-  cursor = cursorAfter(next, cursor);
+  cursor = got.cursor;
   assert.equal(cursor, "2026-12-11T08:00:00.000Z");
-  assert.deepEqual(await gbp().poll!(env, row(), cursor), [], "seen");
+  assert.deepEqual((await poll(cursor)).messages, [], "seen");
 });
 
 await test("a poll that can't read every changed review keeps the cursor (pages on while all are new); outside text loses bidi and zero-width characters, the owner's reply too", async () => {
@@ -555,22 +567,21 @@ await test("a poll that can't read every changed review keeps the cursor (pages 
   const base = Date.parse("2026-12-12T00:00:00Z");
   reviews = [...keep, ...Array.from({ length: 120 }, (_, i) => review(`Bulk_${i}`, "FIVE", `Great ${i}`, new Date(base + i * 60_000).toISOString()))];
   // All 120 new: three pages in one poll
-  const all = await gbp().poll!(env, row(), cursor);
-  assert.equal(all.length, 120);
-  assert.equal(all[0].externalId, "Bulk_0", "oldest first");
-  assert.equal(all.at(-1)!.meta?.cursor, undefined, "complete: the cursor moves on");
+  const all = await poll(cursor);
+  assert.equal(all.messages.length, 120);
+  assert.equal(all.messages[0].externalId, "Bulk_0", "oldest first");
+  assert.equal(all.cursor, all.messages.at(-1)!.receivedAt, "complete: the cursor moves on");
   // The second page fails: what was read comes, the cursor stays
   failPage = 2;
-  const part = await gbp().poll!(env, row(), cursor);
-  assert.equal(part.length, 50);
-  assert.equal(part.at(-1)!.meta?.cursor, cursor, "not past the unread ones");
-  assert.equal(cursorAfter(part, cursor), cursor);
+  const part = await poll(cursor);
+  assert.equal(part.messages.length, 50);
+  assert.equal(part.cursor, cursor, "not past the unread ones");
   failPage = 0;
   reviews = [
     ...keep,
     review("Evil_1", "THREE", "fine‮​gnirts⁦x⁩", "2026-12-13T10:00:00Z", "2026-12-13T10:00:00Z", { displayName: "Bo‮b‍" }, "Thanks‮ for​ coming")
   ];
-  const evil = (await gbp().poll!(env, row(), cursor)).find((m) => m.externalId === "Evil_1")!;
+  const evil = (await poll(cursor)).messages.find((m) => m.externalId === "Evil_1")!;
   assert.equal(evil.body, "finegnirtsx");
   assert.equal(evil.authorName, "Bob");
   assert.equal(evil.meta?.reply, "Thanks for coming");
@@ -608,7 +619,7 @@ await test("budgets: polls that used up gbp_poll leave replies their room; the c
   const day = new Date().toISOString().slice(0, 10);
   main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'gbp_poll', 7500)`).run(day);
   const reads = reviewReads();
-  assert.deepEqual(await gbp().poll!(env, row(), cursor), []);
+  assert.deepEqual((await poll(cursor)).messages, []);
   assert.equal(reviewReads(), reads, "no poll past gbp_poll");
   assert.deepEqual(await gbp().reply(env, row(), to, "Thanks"), { url: "https://maps.google.com/maps?cid=123456789" }, "a reply still goes");
   freshDay();
@@ -620,7 +631,7 @@ await test("budgets: polls that used up gbp_poll leave replies their room; the c
   setKeys(false);
   const before = seen.length;
   assert.equal(await thrown(gbp().reply(env, row(), to, "x")), "Not available yet: Google Business Profile API access pending.");
-  assert.deepEqual(await gbp().poll!(env, row(), cursor), []);
+  assert.deepEqual((await poll(cursor)).messages, []);
   assert.equal(seen.length, before);
   setKeys(true);
 });
@@ -740,8 +751,10 @@ await test("never revoked at Google: one Google user's locations of two accounts
   assert.equal((await pickInChat("9001")).json.connected, true);
   assert.equal(acct().account_id, "9001");
   assert.equal(revokes(), before, "the replace revoked nothing");
+  const key = acct().account_key;
   const d = await tool("disconnectSocial", { network: "gbp" });
   assert.equal(d.json.disconnected, true);
+  assert.ok(forgotten.includes(`c1:${key}`), "its reviews leave the inbox");
   assert.match(d.json.note, /myaccount\.google\.com/);
   await forgetSocialAccounts(env, "c2");
   assert.equal(revokes(), before, "nothing revoked at Google");
