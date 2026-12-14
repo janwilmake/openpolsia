@@ -90,6 +90,16 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     // The apps here that answer calls (a phone's move points its numbers at one)
     case "phoneApps":
       return read(apps.phoneApps());
+    // Payments (stripe-move.ts): the apps here that ask for "stripe"; the
+    // company's Stripe account of those modes went (its keys here go) or came
+    case "stripeApps":
+      return read(apps.stripeApps().map((x) => x.app));
+    case "stripeMoved": {
+      const modes = (Array.isArray(a.modes) ? a.modes : []).filter((m: unknown): m is "test" | "live" => m === "test" || m === "live");
+      if (a.gone === true) return read({ forgotten: await apps.stripe.forgetModes(modes) });
+      apps.stripe.fresh();
+      return read({ ok: true });
+    }
     // A repo (repos.ts)
     case "repoSource":
       return read(await repoMoveSource(await d.repoCtx(), s(a.name)));
