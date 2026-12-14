@@ -127,7 +127,7 @@ import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
-import { GUIDE_PAGES, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
+import { GUIDE_PAGES, GUIDE_REDIRECTS, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH, sitePage } from "./platform/site-seo";
 import { refreshSitePages, sitePageDays } from "./platform/site-pages";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
@@ -1030,6 +1030,9 @@ const worker = {
     if (url.pathname === "/call") return Response.redirect(CALL_URL, 302);
     // The About page is gone: the landing page says it
     if (url.pathname === "/about" || url.pathname === "/about.html") return Response.redirect(url.origin + "/", 301);
+    // A guide that moved (/vs/polsia is /alternatives/polsia): guides.ts GUIDE_REDIRECTS
+    const movedGuide = Object.hasOwn(GUIDE_REDIRECTS, url.pathname) ? GUIDE_REDIRECTS[url.pathname] : null;
+    if (movedGuide) return Response.redirect(url.origin + movedGuide + url.search, 301);
 
     // Reports about ads and hosted pages (DSA art. 16: ads-notice.ts), on both brands
     if (url.pathname === NOTICE_PATH || url.pathname === `${NOTICE_PATH}/confirm`) return handleNotice(request, env, brandOfHost(hostname));
@@ -1086,7 +1089,7 @@ const worker = {
       "/docs/google-workspace-mail": googleMailDocHTML,
       "/docs/microsoft-365-mail": microsoftMailDocHTML,
       // One page per AI client (/claude, /chatgpt, ..., /agents) and the
-      // comparisons (/vs/polsia, /vs/diy): pages/guides.ts
+      // comparisons (/alternatives/*, /vs/diy): pages/guides.ts
       ...GUIDE_PAGES
     };
     const staticPage = staticPages[url.pathname];

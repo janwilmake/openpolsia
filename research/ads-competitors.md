@@ -136,7 +136,7 @@ All work on the business's own ad accounts. None takes a % of spend.
 
 ### Suggestions
 
-1. **Say the fee plainly, with the comparison.** "Network cost + 10%. No monthly fee." On /vs/polsia, add the effective fee line: $10 vs $25 per $100 of media. Link Polsia's and Wix's own pages as sources.
+1. **Say the fee plainly, with the comparison.** "Network cost + 10%. No monthly fee." On /alternatives/polsia, add the effective fee line: $10 vs $25 per $100 of media. Link Polsia's and Wix's own pages as sources.
 2. **Use the networks' own automation.** Launch Google as Performance Max (Smart campaigns are gone) and Meta as Advantage+ through the API, where the founder's goal fits. That closes most of the optimization gap at no build cost.
 3. **A daily check, not only a weekly report.** A routine (`setup-routines`) that reads `ads` daily and proposes one change as a card: pause a weak ad, move budget. Each change stays behind the founder's click, like Ryze and GoMarble.
 4. **Better creatives in the skill.** Add image and short-video patterns to `run-ads` creatives.md, and ask for 2 to 3 variations per campaign so the network can test them. Prompt rules, no new platform feature.

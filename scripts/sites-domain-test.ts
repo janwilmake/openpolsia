@@ -566,7 +566,7 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
   assert.equal(op.status, 200);
 });
 
-await test("the guides (/agents, /claude, ..., /vs/polsia, /vs/diy) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.ai with its own connector URL", async () => {
+await test("the guides (/agents, /claude, ..., /alternatives/polsia, /vs/diy) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.ai with its own connector URL", async () => {
   const env = envWith(fakeDb([]));
   assert.ok(Object.keys(GUIDE_PAGES).length >= 10);
   for (const path of Object.keys(GUIDE_PAGES)) {
@@ -624,7 +624,7 @@ await test("search engines: one address per page (/pricing/, /pricing.html, /ind
     ["/claude/?x=1", "/claude?x=1"],
     ["/pricing.html", "/pricing"],
     ["/index.html", "/"],
-    ["/vs/polsia/", "/vs/polsia"]
+    ["/vs/diy/", "/vs/diy"]
   ]) {
     const r = await get(env, `https://firmkit.ai${from}`, html);
     assert.equal(r.status, 301, from);

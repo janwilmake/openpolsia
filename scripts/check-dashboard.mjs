@@ -71,7 +71,7 @@ writeFileSync(
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
     `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
-    `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
+    `export { GUIDE_PAGES, GUIDE_REDIRECTS, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
     `export { SEO_HOME, SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH, homeUrl, sitePage } from ${JSON.stringify(join(root, "src/platform/site-seo.ts"))};`,
     `export { default as mcpPageHTML } from ${JSON.stringify(join(root, "public/mcp.html"))};`,
@@ -758,7 +758,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb", "/for/smb", "/for/agencies", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/vs/diy", "/works-with", "/capabilities", "/cloudflare", "/mkb", "/for/smb", "/for/agencies", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -805,7 +805,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     } catch {}
     const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
-    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder") {
+    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
       const shown = (html.match(/<details/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
@@ -943,17 +943,38 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check("/cofounder: every page's footer links it", Object.values(m.GUIDE_PAGES).every((h) => h.includes(`<a href="/cofounder">We're looking for a co-founder</a>`)));
 
-  // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
+  // /capabilities (compare.ts): one compact table, a row per capability (capability, OpenPolsia, the usual tool, price), each row linking its own page; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
-  const cmpTables = [...cmp.matchAll(/<section class="cmp" id="([a-z]+)">[\s\S]*?<\/section>/g)];
+  const cmpRows = [...cmp.matchAll(/<tr id="([a-z]+)">([\s\S]*?)<\/tr>/g)];
   check(
-    "/capabilities: a section per capability (website, email, domains, payments, phone, booking, video calls, social, ads, analytics, repos), each with one table of OpenPolsia and one other product, a sign-up row and a price row",
-    ["website", "email", "domains", "payments", "phone", "booking", "meetings", "social", "ads", "analytics", "repos"].every((id) => cmpTables.some((t) => t[1] === id)) &&
-      cmpTables.every((t) => (t[0].match(/<table>/g) || []).length === 1 && /<tr><th><\/th><th>OpenPolsia<\/th><th>[^<]+<\/th><\/tr>/.test(t[0]) && t[0].includes("<td>Sign-up and bill</td>") && t[0].includes('<tr class="price"><td>Price</td>'))
+    "/capabilities: one table, a row per capability (website, email, domains, payments, phone, booking, video calls, social, ads, analytics, repos) with 4 cells and both prices",
+    (cmp.match(/<table>/g) || []).length === 1 &&
+      cmp.includes("<tr><th>Capability</th><th>OpenPolsia</th><th>The usual tool</th><th>Price</th></tr>") &&
+      ["website", "email", "domains", "payments", "phone", "booking", "meetings", "social", "ads", "analytics", "repos"].every((id) => cmpRows.some((r) => r[1] === id)) &&
+      cmpRows.every((r) => (r[2].match(/<td>/g) || []).length === 4 && /<small>[^<]+: [^<]+<\/small><\/td>$/.test(r[2]))
   );
-  check("/capabilities: each section links its capability page", ["/website", "/email", "/domains", "/payments", "/booking", "/social"].every((p) => cmp.includes(`More: <a href="${p}">`)));
+  check(
+    "/capabilities: each row links its capability page",
+    m.CAPABILITIES.map((k) => k.path).filter((p) => p !== "/newsletter").every((p) => cmpRows.some((r) => r[2].startsWith(`<td><a href="${p}">`)))
+  );
+  check("/capabilities: coming from Cloudflare links /cloudflare", cmp.includes('<a href="/cloudflare">'));
   check("/capabilities: Add to Claude at the top and the bottom, with its own ref", (cmp.match(/connectorUrl=https%3A%2F%2Fopenpolsia\.com%2Fmcp%3Fref%3Dcapabilities/g) || []).length === 2);
   check("/capabilities: ads say they aren't open to every company yet", /id="ads">[\s\S]*?Opening soon/.test(cmp));
+
+  // /cloudflare (cloudflare.ts): the comparison, the steps with real tool names, who should stay, a FAQ; HowTo and FAQPage
+  const cf = m.GUIDE_PAGES["/cloudflare"];
+  const cfLd = JSON.parse(cf.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])["@graph"];
+  const cfHow = cfLd.find((x) => x["@type"] === "HowTo");
+  const cfTools = [...cf.matchAll(/<td><code>[\s\S]*?<\/td>/g)].flatMap((x) => [...x[0].matchAll(/<code>(\w+)<\/code>/g)].map((y) => y[1]));
+  check(
+    "/cloudflare: the comparison, 10 steps, who should stay and the FAQ, in that order; HowTo with the same 10 steps",
+    /Cloudflare or OpenPolsia[\s\S]*The move, step by step[\s\S]*Who should stay on Cloudflare[\s\S]*Questions/.test(cf) &&
+      cfHow?.step?.length === 10 &&
+      cfHow.step.every((s, i) => s["@type"] === "HowToStep" && s.position === i + 1 && cf.includes(`<td>${i + 1}. ${s.name}</td>`))
+  );
+  check("/cloudflare: the tools named in the steps are real tools", cfTools.length >= 8 && cfTools.every((n) => real.has(n)), cfTools.filter((n) => !real.has(n)).join(", "));
+  check("/cloudflare: links the blog post; the post links back", cf.includes('href="/blog/moving-from-cloudflare-to-firmkit"') && readFileSync(join(root, "blog/moving-from-cloudflare-to-firmkit.md"), "utf8").includes("](/cloudflare)"));
+  check("/cloudflare: in the footer of every page, and in llms.txt", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/cloudflare">From Cloudflare</a>')) && m.llmsTxt("https://openpolsia.com").includes("https://openpolsia.com/cloudflare\n"));
 
   // /agents
   const agents = m.GUIDE_PAGES["/agents"];
@@ -964,14 +985,51 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !agents.includes('class="tags"') &&
       !agents.includes("Each guide: the steps")
   );
-  check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
+  check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/alternatives/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
+
+  // /alternatives (alternatives.ts): Polsia, Lovable and Base44, each with its H1, the table, who should choose them, the FAQ (FAQPage), the trademark line, the date checked, one CTA (Get started); the index lists them; the footer and llms.txt link it
+  const altPaths = ["/alternatives/polsia", "/alternatives/lovable", "/alternatives/base44"];
+  const altNames = { "/alternatives/polsia": "Polsia", "/alternatives/lovable": "Lovable", "/alternatives/base44": "Base44" };
+  check("/alternatives: the index and the three pages exist, in the sitemap", ["/alternatives", ...altPaths].every((p) => paths.includes(p) && m.SITE_PATHS.includes(p)));
+  for (const p of altPaths) {
+    const html = m.GUIDE_PAGES[p];
+    const name = altNames[p];
+    const ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])["@graph"];
+    check(
+      `${p}: title, H1, table, who should choose, FAQPage, trademark line, date checked`,
+      html.includes(`<title>${name} alternative: OpenPolsia`) &&
+        html.includes(`<h1>${name} alternative: OpenPolsia</h1>`) &&
+        html.includes(`<tr><th></th><th>${name}</th><th>OpenPolsia</th></tr>`) &&
+        html.includes('<tr class="price"><td>Price</td>') &&
+        html.includes(`<h2>Who should choose ${name}</h2>`) &&
+        ld.some((x) => x["@type"] === "FAQPage") &&
+        html.includes(`${name} is a trademark of its owner, named only to compare; OpenPolsia is not affiliated with it.`) &&
+        html.includes("checked 14 December 2026")
+    );
+    check(`${p}: one CTA, Get started to /start (top and bottom), no logo of theirs`, (html.match(/class="btn /g) || []).length === 2 && (html.match(/<a class="btn btn-ink" href="\/start">Get started<\/a>/g) || []).length === 2 && !/<(svg|img)[^>]*(aria-label|alt)="(Polsia|Lovable|Base44)/i.test(html));
+    check(`${p}: links the index and /capabilities`, html.includes('href="/alternatives"') && html.includes('href="/capabilities"'));
+  }
+  const altIndex = m.GUIDE_PAGES["/alternatives"];
+  check("/alternatives: links each page, every trademark line, Get started", altPaths.every((p) => altIndex.includes(`href="${p}"`)) && Object.values(altNames).every((n) => altIndex.includes(`${n} is a trademark of its owner`)) && altIndex.includes('href="/start">Get started</a>'));
+  check("/alternatives: in every guide's footer and in llms.txt", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/alternatives">Alternatives</a>')) && m.llmsTxt("https://openpolsia.com").includes("https://openpolsia.com/alternatives\n"));
+  check(
+    "/vs/polsia: gone, a 301 to /alternatives/polsia; not a page, not in the sitemap, linked nowhere",
+    m.GUIDE_REDIRECTS["/vs/polsia"] === "/alternatives/polsia" &&
+      !paths.includes("/vs/polsia") &&
+      !m.SITE_PATHS.includes("/vs/polsia") &&
+      !m.llmsTxt("https://openpolsia.com").includes("/vs/polsia") &&
+      Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/vs/polsia"')) &&
+      !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/vs/polsia"') &&
+      Object.values(m.GUIDE_REDIRECTS).every((to) => paths.includes(to))
+  );
+  check("/alternatives/polsia: says where OpenPolsia comes from", m.GUIDE_PAGES["/alternatives/polsia"].includes("OpenPolsia started as an open-source take on the same idea."));
 
   // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
   const docs = m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs", { toc: true });
-  const docLinks = [...clientPaths, "/agents", "/vs/polsia", "/vs/diy"];
+  const docLinks = [...clientPaths, "/agents", "/alternatives", "/vs/diy"];
   check("docs: links every client page, /agents and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("landing page footer: /agents, /vs/polsia, /vs/diy", ['<a href="/agents">', '<a href="/vs/polsia">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
+  check("landing page footer: /agents, /alternatives, /vs/diy", ['<a href="/agents">', '<a href="/alternatives">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
   check("landing page: every text filled in, the forest stays", !/<!--lp:|\{\{|\{brand\}/.test(lp) && lp.includes('id="stage"'));
@@ -1019,7 +1077,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       locs.length === m.SITE_PATHS.length &&
       locs.every((l) => l.startsWith("https://openpolsia.com/") && !/[?#]/.test(l) && (l === "https://openpolsia.com/" || !l.endsWith("/"))) &&
       locs.includes("https://openpolsia.com/claude") &&
-      !xml.includes("firmkit")
+      !/firmkit\.(ai|cc)/.test(xml)
   );
   check("sitemap.xml: <lastmod> where known, a post's date before that", xml.includes("<loc>https://openpolsia.com/claude</loc><lastmod>2026-12-14</lastmod>") && /<loc>https:\/\/openpolsia\.com\/blog\/[^<]+<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(xml));
   check("sitemap: no address that redirects or is noindex (/mcp, /start, /dashboard, ?ref=)", !m.SITE_PATHS.some((p) => /^\/(mcp|start|dashboard|account|admin|sign-in|oauth|connect)(\/|$)|[?#]/.test(p)));
