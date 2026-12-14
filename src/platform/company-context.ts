@@ -23,8 +23,9 @@ const KPI_PERIOD_MAX = 30;
 /** Who wrote the fields last: the founder or a teammate in a chat, a
  *  routine (an unattended run), or a one-time pass over companies */
 export type ContextSource = "founder" | "teammate" | "routine" | "pass";
-/** What a call says it is (updateCompany and companyLog's source) */
-export const RUN_SOURCES = ["chat", "routine", "pass"] as const;
+/** What a call over MCP says it is (updateCompany and companyLog's
+ *  source). A one-time pass ("pass") comes only from the admin API. */
+export const RUN_SOURCES = ["chat", "routine"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 
 export interface Kpi {
@@ -161,31 +162,41 @@ export function mergeKpis(saved: Kpi[], updates: KpiUpdate[], now = Date.now()):
  *  or an unattended run. routine and pass only from the owner's own
  *  connection (ownConnection); from anyone else they are ignored. */
 export const sourceOf = (run: RunSource | undefined, owner: boolean, ownConnection = owner): ContextSource =>
-  ownConnection && run === "routine" ? "routine" : ownConnection && run === "pass" ? "pass" : owner ? "founder" : "teammate";
+  ownConnection && run === "routine" ? "routine" : owner ? "founder" : "teammate";
 
 /** Save a change: only the fields it names. When and who (updated-at and
  *  source) are for the one line and the stage (and a profile the pass
  *  wrote: profile), not for KPI values, which carry their own day. */
 export async function saveContext(db: D1Database, companyId: string, change: ContextChange, source: ContextSource, now = Date.now(), o: { profile?: boolean } = {}): Promise<{ ok: true } | { error: string }> {
-  const sets: string[] = [];
-  const values: unknown[] = [];
   try {
-    if (change.oneLiner !== undefined) sets.push("context_line = ?"), values.push(change.oneLiner);
-    if (change.stage !== undefined) sets.push("context_stage = ?"), values.push(change.stage);
-    if (change.kpis !== undefined) {
-      let kpis: Kpi[] = [];
-      if (change.kpis) {
-        const row = await db.prepare(`SELECT context_kpis FROM "company" WHERE id = ?`).bind(companyId).first<{ context_kpis: string | null }>();
-        const merged = mergeKpis(contextOf(row).kpis, change.kpis, now);
-        if ("error" in merged) return merged;
-        kpis = merged.kpis;
+    // KPIs merge with what is saved: written only if that is still what is
+    // saved (another write in between: read and merge once more)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const sets: string[] = [];
+      const values: unknown[] = [];
+      let was: string | null | undefined;
+      if (change.oneLiner !== undefined) sets.push("context_line = ?"), values.push(change.oneLiner);
+      if (change.stage !== undefined) sets.push("context_stage = ?"), values.push(change.stage);
+      if (change.kpis !== undefined) {
+        let kpis: Kpi[] = [];
+        if (change.kpis) {
+          const row = await db.prepare(`SELECT context_kpis FROM "company" WHERE id = ?`).bind(companyId).first<{ context_kpis: string | null }>();
+          was = row?.context_kpis ?? null;
+          const merged = mergeKpis(contextOf(row).kpis, change.kpis, now);
+          if ("error" in merged) return merged;
+          kpis = merged.kpis;
+        }
+        sets.push("context_kpis = ?"), values.push(kpis.length ? JSON.stringify(kpis) : null);
       }
-      sets.push("context_kpis = ?"), values.push(kpis.length ? JSON.stringify(kpis) : null);
+      if (change.oneLiner !== undefined || change.stage !== undefined || o.profile) sets.push("context_updated_at = ?", "context_source = ?"), values.push(new Date(now).toISOString(), source);
+      if (!sets.length) return { ok: true };
+      const res = await db
+        .prepare(`UPDATE "company" SET ${sets.join(", ")} WHERE id = ?${was !== undefined ? " AND context_kpis IS ?" : ""}`)
+        .bind(...values, companyId, ...(was !== undefined ? [was] : []))
+        .run();
+      if (was === undefined || Number(res?.meta?.changes) > 0) return { ok: true };
     }
-    if (change.oneLiner !== undefined || change.stage !== undefined || o.profile) sets.push("context_updated_at = ?", "context_source = ?"), values.push(new Date(now).toISOString(), source);
-    if (!sets.length) return { ok: true };
-    await db.prepare(`UPDATE "company" SET ${sets.join(", ")} WHERE id = ?`).bind(...values, companyId).run();
-    return { ok: true };
+    return { error: "The KPIs changed at the same time: nothing was saved. Try again." };
   } catch (e) {
     if (contextMissing(e)) return { error: "The company's context isn't on yet (a database change still has to be applied): nothing was saved." };
     throw e;

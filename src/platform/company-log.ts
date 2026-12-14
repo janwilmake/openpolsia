@@ -18,23 +18,11 @@
 // Momentum: per ISO week, the entries done by the founder and team, and
 // those done by the engine (pushMomentum writes both to D1).
 import { isoWeek, saveMomentum, weekStart, type Momentum } from "./company-context";
+import { ensureLog } from "./company-log-table";
 
-export const LOG_SQL = `
-  CREATE TABLE IF NOT EXISTS company_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    at TEXT NOT NULL,
-    who TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    intention TEXT NOT NULL,
-    did TEXT NOT NULL DEFAULT '',
-    result TEXT NOT NULL DEFAULT 'pending',
-    note TEXT,
-    updated_at TEXT NOT NULL,
-    done_at TEXT,
-    resolved_by TEXT
-  );
-  CREATE INDEX IF NOT EXISTS company_log_done ON company_log (done_at) WHERE result = 'done';
-`;
+export { LOG_SQL, ensureLog } from "./company-log-table";
+
+
 
 export const LOG_MODES = ["founder", "teammate", "engine", "pass"] as const;
 export type LogMode = (typeof LOG_MODES)[number];
@@ -66,14 +54,6 @@ export interface LogEntry {
 }
 
 type Sql = { exec: (q: string, ...a: unknown[]) => Iterable<Record<string, unknown>> & { toArray?: () => unknown[]; rowsWritten?: number } };
-
-const ready = new WeakSet<object>();
-/** The table, once per database */
-export function ensureLog(sql: Sql): void {
-  if (ready.has(sql)) return;
-  sql.exec(LOG_SQL);
-  ready.add(sql);
-}
 
 const rows = (sql: Sql, q: string, ...a: unknown[]): Record<string, unknown>[] => [...sql.exec(q, ...a)] as Record<string, unknown>[];
 const oneLine = (v: unknown): string => String(v ?? "").replace(/\s+/g, " ").trim();
@@ -224,10 +204,22 @@ export function logExport(sql: Sql): LogEntry[] {
   }
 }
 
-/** Someone deleted their account: their entries say "deleted account" */
+/** Someone deleted their account: the entries they wrote or resolved say
+ *  "deleted account" */
 export function forgetLogPerson(sql: Sql, email: string): number {
   try {
-    return Number(sql.exec("UPDATE company_log SET who = 'deleted account' WHERE lower(who) = ?", email).rowsWritten) || 0;
+    ensureLog(sql);
+    const e = email.trim().toLowerCase();
+    return (
+      Number(
+        sql.exec(
+          `UPDATE company_log SET who = CASE WHEN lower(who) = ?1 THEN 'deleted account' ELSE who END,
+                  resolved_by = CASE WHEN lower(resolved_by) = ?1 THEN 'deleted account' ELSE resolved_by END
+            WHERE lower(who) = ?1 OR lower(resolved_by) = ?1`,
+          e
+        ).rowsWritten
+      ) || 0
+    );
   } catch {
     return 0;
   }

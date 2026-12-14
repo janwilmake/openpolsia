@@ -312,8 +312,40 @@ await test("updateCompany: a member may change the context only; a teammate is t
   await tool(ada, "updateCompany", { company: "bakery", stage: "10 paying customers", source: "routine" });
   assert.equal(central("c1").context_source, "routine");
   await tool(ada, "updateCompany", { company: "bakery", kpis: [{ name: "visitors", value: 130, asOf: "2026-12-15" }] });
-  await tool(ada, "updateCompany", { company: "bakery", stage: "first paying customer", source: "pass" });
-  assert.equal(central("c1").context_source, "pass");
+  // "pass" is the admin API's alone: not a source over MCP
+  const pass = await tool(ada, "updateCompany", { company: "bakery", stage: "first paying customer", source: "pass" });
+  assert.equal(pass.isError, true);
+  assert.equal(central("c1").context_stage, "10 paying customers");
+  assert.equal((await tool(ada, "companyLog", { company: "bakery", action: "add", intention: "x", source: "pass" })).isError, true);
+  await tool(ada, "updateCompany", { company: "bakery", stage: "first paying customer" });
+  assert.equal(central("c1").context_source, "founder");
+});
+
+await test("KPIs: the merge is written only over what it read; a write in between is merged once more", async () => {
+  let between = true;
+  const racing = {
+    prepare: (q: string) => {
+      const s = DB.prepare(q);
+      if (!/^UPDATE "company" SET/.test(q) || !between) return s;
+      return {
+        bind: (...a: unknown[]) => {
+          const b = (s as any).bind(...a);
+          return {
+            run: async () => {
+              // Another write lands between the read and this one
+              between = false;
+              run(`UPDATE "company" SET context_kpis = ? WHERE id = 'c2'`, JSON.stringify([{ name: "other", value: 1, asOf: "2026-12-01" }]));
+              return b.run();
+            }
+          };
+        }
+      };
+    }
+  } as unknown as D1Database;
+  run(`UPDATE "company" SET context_kpis = NULL WHERE id = 'c2'`);
+  assert.deepEqual(await saveContext(racing, "c2", { kpis: [{ name: "visitors", value: 5 }] }, "founder"), { ok: true });
+  assert.deepEqual(JSON.parse(central("c2").context_kpis).map((k: any) => k.name), ["other", "visitors"], "both kept");
+  run(`UPDATE "company" SET context_kpis = NULL WHERE id = 'c2'`);
 });
 
 // ---------- The log ----------
@@ -606,9 +638,24 @@ await test("the export has the whole log, oldest first; a deleted account's entr
   addEntry(f.sql, { who: "Bob@Example.com", mode: "teammate", intention: "Ask for reviews" });
   const out = await d.accountExport(100_000);
   assert.deepEqual(out.log.map((e: any) => e.intention), ["Launch", "Ask for reviews"]);
-  assert.equal(await d.forgetPerson("bob@example.com"), 1);
-  assert.equal(listEntries(f.sql)[0].who, "deleted account");
+  const adas = listEntries(f.sql).find((e) => e.intention === "Launch")!;
+  resolveEntry(f.sql, adas.id, { result: "done", note: "checked" }, { email: "bob@example.com", anyEntry: true });
+  assert.equal(await d.forgetPerson("bob@example.com"), 2);
+  const after = listEntries(f.sql);
+  assert.equal(after[0].who, "deleted account");
+  assert.equal(after[1].who, "ada@example.com", "someone else's entry keeps its author");
+  assert.equal(after[1].resolvedBy, "deleted account", "and says who resolved it no more");
+  assert.ok(!JSON.stringify(await d.accountExport(100_000)).toLowerCase().includes("bob@example.com"));
   assert.equal(forgetLogPerson(f.sql, "nobody@example.com"), 0);
+});
+
+await test("a log table of an earlier shape (no resolved_by) gets the column", () => {
+  const f = fakeCompany({ companyId: "old-log" });
+  f.sql.exec("CREATE TABLE company_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, who TEXT NOT NULL, mode TEXT NOT NULL, intention TEXT NOT NULL, did TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT 'pending', note TEXT, updated_at TEXT NOT NULL, done_at TEXT)");
+  f.sql.exec("INSERT INTO company_log (at, who, mode, intention, updated_at) VALUES ('2026-12-01', 'a@x', 'founder', 'old', '2026-12-01')");
+  const r = resolveEntry(f.sql, 1, { result: "done" }, { email: "a@x", anyEntry: false }) as any;
+  assert.equal(r.resolvedBy, "a@x");
+  assert.equal(forgetLogPerson(f.sql, "a@x"), 1);
 });
 
 await test("deleting a company removes its log", async () => {

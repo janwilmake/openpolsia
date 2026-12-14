@@ -9,8 +9,8 @@ import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
 import { late } from "../late";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
-import { LOG_SQL, forgetLogPerson, logExport, pushMomentum } from "./company-log";
-import { passMaterial, passWrite, profilePath, type PassMaterial } from "./context-pass";
+import { ensureLog } from "./company-log-table";
+import type { PassMaterial, passWrite } from "./context-pass";
 
 import {
   visitorHash,
@@ -1086,7 +1086,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** A light read for a list of many companies: no init, no alarm */
   async passProfile(): Promise<string | null> {
     if (this.inTrash()) return null;
-    return profilePath(this.ctx.storage.sql);
+    return (await late()).profilePath(this.ctx.storage.sql);
   }
 
   async passMaterial(): Promise<PassMaterial> {
@@ -1095,12 +1095,13 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       apps = this.apps.list(await this.storedSlug());
     } catch {}
-    return passMaterial(this.ctx.storage.sql, apps);
+    return (await late()).passMaterial(this.ctx.storage.sql, apps);
   }
 
   async passWrite(o: { profileMarkdown?: string; did: string }): Promise<ReturnType<typeof passWrite>> {
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
+    const { passWrite, pushMomentum } = await late();
     const out = passWrite(sql, o);
     if ("conflict" in out) return out;
     if (out.document) this.onTaskData("document");
@@ -1133,7 +1134,7 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
     }
     // ... and the log entries they wrote (company-log.ts)
-    return n + forgetLogPerson(sql, e);
+    return n + (await late()).forgetLogPerson(sql, e);
   }
 
   /** The company's part of its owner's data export (account.ts): document
@@ -1144,7 +1145,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  answers nothing. */
   async accountExport(docBudget: number): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { empty: true };
-    const { listRepos } = await late();
+    const { listRepos, logExport } = await late();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const all = (q: string, ...args: unknown[]): Record<string, unknown>[] => {
@@ -1458,7 +1459,7 @@ export class CompanyDO extends DurableObject<Env> {
     // What an agent deleted, kept for 7 days (trash.ts)
     sql.exec(TRASH_SQL);
     // What the team meant, did and how it went (company-log.ts)
-    sql.exec(LOG_SQL);
+    ensureLog(sql);
     // (Dropped on 30 Nov 2026: the tables site_day, site_visitor, site_ref,
     // site_migration, lead and signup_ip; the columns task.assigned_to and
     // company_secret.hosts.)
