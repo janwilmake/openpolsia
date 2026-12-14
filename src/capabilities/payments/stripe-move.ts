@@ -192,8 +192,14 @@ export function paymentsSwitch(env: Env, p: PaymentsMovePlan): { go: () => Promi
   const db = env.DB;
   let at = "";
   const live = p.accounts.some((x) => x.mode === "live");
+  // (The tables by name: a variable there reads as a domain's owner to host-near-test.ts)
   const rules = (from: Side, to: Side, fromApp: string, toApp: string) =>
-    live ? ["stripe_app_rule", "stripe_app_refusal"].map((t) => db.prepare(`UPDATE OR IGNORE ${t} SET company_id = ?, app = ? WHERE company_id = ? AND app = ?`).bind(to.id, toApp, from.id, fromApp)) : [];
+    live
+      ? [
+          db.prepare("UPDATE OR IGNORE stripe_app_rule SET company_id = ?, app = ? WHERE company_id = ? AND app = ?").bind(to.id, toApp, from.id, fromApp),
+          db.prepare("UPDATE OR IGNORE stripe_app_refusal SET company_id = ?, app = ? WHERE company_id = ? AND app = ?").bind(to.id, toApp, from.id, fromApp)
+        ]
+      : [];
   const forward = () => [
     ...p.accounts.flatMap((x) => [
       // Only while both companies are still the founder's (a handover meanwhile: nothing switches)
