@@ -34,7 +34,7 @@ export class CompanyDO extends DurableObject {
   // The index of the files, as CompanyDO has it (file-index.ts): the tool,
   // running in this object, reaches it through its own stub
   fileIndex(companyId, op) {
-    this.files ??= new FileIndexObject({ sql: this.ctx.storage.sql, db: this.env.DB, storedCompanyId: async () => "c1", destroyed: async () => false, background: (p) => this.ctx.waitUntil(p) });
+    this.files ??= new FileIndexObject({ sql: this.ctx.storage.sql, db: this.env.DB, storedCompanyId: async () => "c1", destroyed: async () => false, background: (p) => this.ctx.waitUntil(p), move: () => import("./src/capabilities/files/file-index-move") });
     return this.files.fileIndex(companyId, op);
   }
   fileIndexBackfill(companyId, o) {

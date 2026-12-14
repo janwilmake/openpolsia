@@ -4,7 +4,8 @@
 import type { Env } from "./types";
 import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
-import { appFilesSize, cleanupFiles, cleanupPrefix, copyAppFilesPage } from "../capabilities/files/files";
+import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
+import { copyAppFilesPage } from "../capabilities/files/files-cron";
 import { MoveInSteps, MoveOutSteps } from "../capabilities/hosting/app-move-steps";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 

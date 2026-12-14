@@ -52,8 +52,9 @@ import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabiliti
 import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
 import { pruneDailyCaps } from "./platform/caps";
 import { sweepCompanyTrash } from "./platform/company-trash";
-import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files";
-import { moveFileIndexes } from "./capabilities/files/file-index";
+import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
+import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
+import { moveFileIndexes } from "./capabilities/files/file-index-move";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
   STRIPE_API_HOST,

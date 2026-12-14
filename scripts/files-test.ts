@@ -30,19 +30,17 @@ import {
   deleteFilesUnder,
   queueFilesCleanup,
   runFilesCleanup,
-  reconcileFileUsage,
-  sweepFileCleanups,
   usedBytes,
   FILE_FREE_BYTES,
   fileQuotaBytes,
   trashFileKey,
-  copyAppFilesPage,
   storageBlocked,
   forgetBlocked,
   FILE_DAILY_OPS,
   MAX_FILE_BYTES,
   FILES_API_PATH
 } from "../src/capabilities/files/files";
+import { reconcileFileUsage, sweepFileCleanups, copyAppFilesPage } from "../src/capabilities/files/files-cron";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
 import { COUNT_COMPANY_SQL, FILE_COMPANIES_SQL, companyFileBytes, countCompany, forgetCounts, recountCompany } from "../src/platform/file-total";

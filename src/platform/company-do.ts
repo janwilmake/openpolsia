@@ -144,7 +144,9 @@ export class CompanyDO extends DurableObject<Env> {
       db: this.env.DB,
       storedCompanyId: () => this.ctx.storage.get("companyId") as Promise<string | undefined>,
       destroyed: async () => !!(await this.ctx.storage.get(DESTROYED_KEY)),
-      background: (p) => this.ctx.waitUntil(p)
+      background: (p) => this.ctx.waitUntil(p),
+      // (the backfill and the reset: the cron's, with the second part)
+      move: () => late()
     }));
   }
 

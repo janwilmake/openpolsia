@@ -20,6 +20,7 @@ export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
 export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
 export { saveStagedFiles } from "./mcp/mcp-file-transfer";
 export { companyTrash } from "./mcp/tools/context";
+export { backfillHost, resetHost, flushD1, coldLocal } from "./capabilities/files/file-index-move";
 export { founderCard } from "./platform/founder-cards";
 export { runMoveStep } from "./platform/move-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";

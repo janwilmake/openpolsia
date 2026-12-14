@@ -20,8 +20,11 @@
 // D1 and the object's SQLite are Node's SQLite; R2 is in memory.
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, runFilesCleanup, reconcileFileUsage, copyAppFilesPage, appFilesSize, usedBytes, fileTrashHandler } from "../src/capabilities/files/files";
-import { BACKFILL_PAGE_SQL, FileIndexObject, fileIndex, moveFileIndexes, type FileIndexOp } from "../src/capabilities/files/file-index";
+import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, runFilesCleanup, appFilesSize, usedBytes, fileTrashHandler } from "../src/capabilities/files/files";
+import { reconcileFileUsage, copyAppFilesPage } from "../src/capabilities/files/files-cron";
+import { FileIndexObject, fileIndex, type FileIndexOp } from "../src/capabilities/files/file-index";
+import * as move from "../src/capabilities/files/file-index-move";
+import { BACKFILL_PAGE_SQL, moveFileIndexes } from "../src/capabilities/files/file-index-move";
 import { forgetCounts } from "../src/platform/file-total";
 
 let failures = 0;
@@ -167,7 +170,7 @@ function companies(db: any, turnMs?: number) {
       const pending: Promise<unknown>[] = [];
       const rec: any = { sql, stored: name, destroyed: false, calls: 0, pending, broken: false };
       // (also after an eviction: a new object on the same storage)
-      rec.wake = () => (rec.door = new FileIndexObject({ sql, db, storedCompanyId: async () => rec.stored, destroyed: async () => rec.destroyed, background: (p: Promise<unknown>) => void pending.push(p), turnMs }));
+      rec.wake = () => (rec.door = new FileIndexObject({ sql, db, storedCompanyId: async () => rec.stored, destroyed: async () => rec.destroyed, background: (p: Promise<unknown>) => void pending.push(p), turnMs, move: async () => move }));
       rec.wake();
       objects.set(name, rec);
       o = rec;
@@ -582,6 +585,58 @@ console.log("the rollback (state reset)");
   db.raw.exec("UPDATE file_index SET state = 'copying' WHERE state = 'held'");
   await moveFileIndexes(env);
   ok(mode(o) === "do" && same(doRows(o), d1Rows(db, "c1")), "set to copying by hand: copied again from the start, through");
+}
+
+// ---------- The rollback with the stop row (the runbook) ----------
+console.log("the rollback: the stop row");
+{
+  const db = d1();
+  const r2 = new FakeR2();
+  const co = companies(db);
+  const env = { DB: db, COMPANY_DO: co.ns };
+  const filesOf = (c: string) => new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: c, tier: "paid", scope: { kind: "company" } });
+  const state = () => Object.fromEntries(rowsOf(db.raw, "SELECT company_id, state FROM file_index ORDER BY company_id").map((x: any) => [x.company_id, x.state]));
+  const safe = () => state()["*"] === "held" && Number((db.raw.prepare("SELECT COUNT(*) AS n FROM file_index WHERE company_id != '*' AND state NOT IN ('held', 'gone')").get() as any).n) === 0;
+  await filesOf("c1").put("a", "a");
+  await moveFileIndexes(env);
+  ok(mode(co.object("c1")) === "do", "c1 moved");
+  // c2 gets files after that run (no row yet); then the stop row
+  await filesOf("c2").put("x", "xxxxx");
+  db.raw.prepare("INSERT INTO file_index (company_id, state, copied, updated_at) VALUES ('*', 'held', 0, ?) ON CONFLICT(company_id) DO UPDATE SET state = 'held'").run(new Date().toISOString());
+  await moveFileIndexes(env);
+  await co.settle();
+  ok(mode(co.object("c1")) === "d1" && state().c1 === "held" && state().c2 === undefined && mode(co.object("c2")) === "d1", "stopped: c1 back to D1 deciding (held); c2 never copied, not even started", state());
+  ok(safe(), "the gate: the stop row held and no row but held or gone: safe to revert", state());
+  for (let i = 0; i < 3; i++) await moveFileIndexes(env);
+  ok(mode(co.object("c2")) === "d1" && state().c2 === undefined, "while stopped, nothing is copied");
+  // The old code (reverted) writes D1 alone
+  db.raw.exec("INSERT INTO file_object VALUES ('c2/files/y', 'c2', 1000, 'v', 'x'), ('c1/files/z', 'c1', 7, 'v', 'x')");
+  // Roll forward: the stop row goes, held to copying
+  db.raw.exec("DELETE FROM file_index WHERE company_id = '*'; UPDATE file_index SET state = 'copying' WHERE state = 'held'");
+  ok((await fileIndex(env, "c2").total()) === 1005 && (await fileIndex(env, "c1").total()) === 8, "rolled forward: each total is D1's, with what the old code wrote");
+  for (let i = 0; i < 3; i++) await moveFileIndexes(env);
+  ok(mode(co.object("c1")) === "do" && mode(co.object("c2")) === "do" && same(doRows(co.object("c1")), d1Rows(db, "c1")) && same(doRows(co.object("c2")), d1Rows(db, "c2")), "copied again from the start: both moved, the same as D1");
+
+  // A cron run going on while a company is reset: the reset wins, no switch
+  db.raw.exec("UPDATE file_index SET state = 'copying' WHERE company_id = 'c1'");
+  co.object("c1").sql.db.exec("UPDATE file_index_state SET mode = 'd1', cursor = NULL, copied = 0");
+  let release!: () => void;
+  db.fail.hang = { match: /^SELECT COUNT\(\*\) AS n, COALESCE\(SUM\(size\), 0\) AS b FROM file_object WHERE company_id/, release: new Promise<void>((r) => (release = r)) };
+  const running = moveFileIndexes(env);
+  await new Promise((r) => setTimeout(r, 30));
+  db.raw.exec("UPDATE file_index SET state = 'reset' WHERE company_id = 'c1'");
+  release();
+  await running;
+  ok(mode(co.object("c1")) !== "do" && state().c1 === "reset", "a reset while the cron was switching it: no switch, and the row stays reset (not done)", [mode(co.object("c1")), state()]);
+  await moveFileIndexes(env);
+  ok(state().c1 === "held", "the next run holds it");
+
+  // An unplanned revert: the code went back while c2's object decided,
+  // the old code wrote D1 alone; before this code is back, the stop row
+  db.raw.exec("INSERT INTO file_object VALUES ('c2/files/w', 'c2', 50, 'v', 'x')");
+  db.raw.prepare("INSERT INTO file_index (company_id, state, copied, updated_at) VALUES ('*', 'held', 0, ?) ON CONFLICT(company_id) DO UPDATE SET state = 'held'").run(new Date().toISOString());
+  co.object("c2").wake();
+  ok(mode(co.object("c2")) === "do" && (await fileIndex(env, "c2").total()) === 1055 && mode(co.object("c2")) === "d1", "this code back with the stop row: the object checks on waking and goes back to D1 deciding before it answers");
 }
 
 // ---------- The cron ----------
