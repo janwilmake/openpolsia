@@ -20,7 +20,7 @@ import type { Env } from "../../platform/types";
 import { mayMoveSql } from "../../platform/company-lock";
 import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
-import { DOMAIN_SALES, connectBought, getReg, nextRenewalPriceCents, regView, type DnsRow, type RegRow } from "./domain-sales";
+import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
 import { promotePrimary } from "./domains";
 
@@ -135,7 +135,7 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
   if (!on) {
     if (paid) return { ok: false, error: `This year's renewal of ${row.domain} is paid already: it renews at Cloudflare. Turn auto-renew off after it renewed (the end date moves on), or reply to one of our emails to cancel it with a refund.` };
   } else {
-    if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
+    if (transferringOut(row)) return { ok: false, error: TRANSFERRING_OUT };
     if (exp && Date.parse(exp) <= now) return { ok: false, error: `${row.domain} ended on ${day(exp)}: reply to one of our emails to get it back.` };
     if (!row.sandbox) {
       if (exp && row.renewal_failed_for === exp && !paid) return { ok: false, error: `This year's renewal charge failed: pay it on the domains page (it turns auto-renew on again).`, payUrl: `${page}?renew=${encodeURIComponent(row.domain)}` };

@@ -1692,6 +1692,11 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
 
 // ---------- Renewals ----------
 
+/** A transfer to another registrar was requested: the new registrar renews
+ *  it, so nothing renews it here (by hand, auto-renew or the daily run) */
+export const transferringOut = (r: Pick<RegRow, "transfer_state">): boolean => r.transfer_state === "requested";
+export const TRANSFERRING_OUT = "A transfer to another registrar was requested: the new registrar renews it.";
+
 /** The founder pays a renewal by hand: only when it is due (within
  *  RENEW_DAYS of the end), its charge failed, or it waits for the owner
  *  above the cap (overRenewalCap: this click confirms the new price), not
@@ -1704,7 +1709,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   if (Date.parse(row.expires_at) <= now) return { ok: false, error: "The domain has expired: write to support to get it back." };
   const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
   if (!due && row.renewal_failed_for !== row.expires_at && !overRenewalCap(row)) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
-  if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
+  if (transferringOut(row)) return { ok: false, error: TRANSFERRING_OUT };
   const page = pageUrl(env, row, o.origin);
   // Pricing v3: the owner's click pays from their wallet (recharged from
   // their card when short); not possible: Stripe's page below, by card
@@ -2174,6 +2179,9 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
   let failed = 0;
   for (const row of results || []) {
     const left = (Date.parse(row.expires_at!) - now) / DAY;
+    // Being transferred out: never charged, as the page refuses it (a
+    // renewal charged before the request is refunded when it has gone)
+    if (transferringOut(row)) continue;
     if (row.renewal_paid_for === row.expires_at) {
       if (left < 25) {
         await alertOwner(env, `domain_not_renewed:${row.id}:${row.expires_at}`, `Domain ${row.domain}: paid but not renewed`, `<p>The founder paid the renewal of ${escapeHtml(row.domain)}, but Cloudflare still shows it ending ${escapeHtml(day(row.expires_at))}. Check the card on the Cloudflare account and renew it in Domain Registration.</p>`, DAY);
@@ -2244,6 +2252,7 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       cur.stripe_customer_id !== row.stripe_customer_id ||
       cur.expires_at !== row.expires_at ||
       cur.renewal_paid_for === cur.expires_at ||
+      transferringOut(cur) ||
       overRenewalCap(cur)
     )
       continue;
