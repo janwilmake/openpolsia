@@ -24,7 +24,7 @@ export function mailTools(ctx: ToolContext) {
     sendMail: tool({
       description:
         "Email someone from the company; it goes out at once. " +
-        `Only to people who wrote to the company, signed up, bought, are in its team, or contacted the founder elsewhere (contactedVia; at most ${ELSEWHERE_LIMITS.daily} a day). No cold email: anyone else is refused; write it for the founder's own mailbox instead (readSkill answer-email). ` +
+        `Only to people who wrote to the company, signed up, bought, are in its team, or contacted the founder elsewhere (contactedVia; at most ${ELSEWHERE_LIMITS.daily} a day). No cold email: anyone else is refused; write it for the founder's own mailbox instead, never through an app's email (readSkill answer-email). ` +
         "A daily limit per company. from: an address on a verified own email domain (default: the company's).",
       inputSchema: z.object({
         to: z.string().describe("Recipient"),
