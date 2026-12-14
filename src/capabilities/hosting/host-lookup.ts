@@ -38,7 +38,7 @@ const trialSql = (id: string) => `SELECT expires_at FROM agent_trial WHERE compa
  *  page loads, company-host.ts; live: its status active or
  *  active_redeploying, as app-address.ts LIVE_STATUSES, and its certificate
  *  active). Short: every server starts with it. */
-const DOMAIN_SQL = `SELECT d.*,(SELECT t.hostname FROM custom_domain t WHERE t.company_id=d.company_id AND t.app_name IS d.app_name AND t.env=d.env AND(t.hostname='www.'||d.hostname OR d.hostname='www.'||t.hostname)AND t.status||t.ssl_status LIKE'active%active')twin FROM custom_domain d WHERE d.hostname=?1`;
+const DOMAIN_SQL = `SELECT d.*,(SELECT t.hostname FROM custom_domain t WHERE t.company_id=d.company_id AND t.app_name IS d.app_name AND t.env=d.env AND(t.hostname='www.'||d.hostname OR d.hostname='www.'||t.hostname)AND t.status LIKE'active%'AND t.ssl_status='active')twin FROM custom_domain d WHERE d.hostname=?1`;
 
 const trialOf = (row: { expires_at: string } | null | undefined): Trial => (!row ? "none" : Date.parse(row.expires_at) > Date.now() ? "open" : "expired");
 

@@ -779,9 +779,13 @@ await test("the move tool keeps x and www.x as they were: moved into an app with
     assert.deepEqual(await go("https://voice-co.com/a"), { status: 200, location: null, app: "shop" });
     assert.deepEqual(await go("https://www.y-co.com/a"), { status: 200, location: null, app: "shop" });
     assert.deepEqual(await go("https://www.voice-co.com/hooks", "POST"), { status: 200, location: null, app: "shop" }, "a POST is served, as before");
-    // The twin not live: served, never sent on to a dead host
-    db.prepare(`UPDATE custom_domain SET status = 'pending', ssl_status = 'pending_validation' WHERE hostname = 'voice-co.com'`).run();
-    assert.deepEqual(await go("https://www.voice-co.com/a"), { status: 200, location: null, app: "shop" });
+    // The twin not live, or live without an active certificate: served, never sent on to it
+    for (const [status, ssl] of [["pending", "pending_validation"], ["active", "inactive"], ["active", "staging_active"], ["active_redeploying", "inactive"]]) {
+      db.prepare(`UPDATE custom_domain SET status = ?, ssl_status = ? WHERE hostname = 'voice-co.com'`).run(status, ssl);
+      assert.deepEqual(await go("https://www.voice-co.com/a"), { status: 200, location: null, app: "shop" }, `${status} / ${ssl}`);
+    }
+    db.prepare(`UPDATE custom_domain SET status = 'active_redeploying', ssl_status = 'active' WHERE hostname = 'voice-co.com'`).run();
+    assert.deepEqual(await go("https://www.voice-co.com/a?b=1"), { status: 301, location: "https://voice-co.com/a?b=1", app: null }, "active_redeploying with its certificate: live");
     db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'voice-co.com'`).run();
     // y-co.com made shop's main: its page loads stay, www.y-co.com goes on to it
     assert.equal((await connect(moveEnv, "c1", "y-co.com", { app: "shop", env: "production" }, { primary: true })).ok, true);
