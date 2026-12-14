@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { AppEdge } from "../src/capabilities/hosting/app-edge";
 import { MAIN_APP, type AppTarget } from "../src/capabilities/hosting/app-serve";
-import { MAX_REDIRECTS, llmsTxt, parseRedirects, redirectLocation } from "../src/capabilities/hosting/app-seo";
+import { MAX_REDIRECTS, MAX_REDIRECTS_BYTES, llmsResponse, llmsTxt, parseRedirects, redirectLocation, redirectResponse } from "../src/capabilities/hosting/app-seo";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { AI_AGENTS, AnalyticsBuffer, DIRECT, MAX_404_PATHS_PER_DAY, OTHER, analyticsSummary, classifyAgent, ensureAnalytics, hitFrom, notFoundPaths } from "../src/capabilities/analytics/analytics";
 import { fakeCompany, edgeControlOf } from "./app-fakes";
@@ -133,6 +133,8 @@ await test("missing pages: the top source per path, direct when there is no refe
     // No sec-fetch-dest: a page-like path counts, a file doesn't
     assert.equal(r("/a")?.notFound, true);
     assert.equal(r("/style.css")?.notFound, undefined);
+    // Opened from the OpenPolsia dashboard: not a visitor's missing page (as with views)
+    assert.equal(r("/a", "https://openpolsia.com/dashboard")?.notFound, undefined);
     for (let i = 0; i < 3; i++) b.add(r("/a", "https://google.com/search"));
     for (let i = 0; i < 2; i++) b.add(r("/a"));
     b.add(r("/b"));
@@ -165,7 +167,9 @@ await test("redirects: a 301 before the files with the query kept; a prefix keep
           { from: "/blog/*", to: "/news/*" },
           { from: "/docs/*", to: "https://docs.example.com/*" },
           { from: "/shop", to: "https://shop.example.com/?from=acme" },
-          { from: "/über-uns", to: "/about" }
+          { from: "/über-uns", to: "/about" },
+          { from: "/menu", to: "/café" },
+          { from: "/japan", to: "/日本" }
         ]
       })
     });
@@ -179,6 +183,8 @@ await test("redirects: a 301 before the files with the query kept; a prefix keep
     assert.equal((await t.go(SITE + "/docs/api/a%20b", s, person())).headers.get("location"), "https://docs.example.com/api/a%20b");
     assert.equal((await t.go(SITE + "/shop?utm_source=x", s, person())).headers.get("location"), "https://shop.example.com/?from=acme&utm_source=x");
     assert.equal((await t.go(SITE + "/%C3%BCber-uns", s, person())).headers.get("location"), SITE + "/about");
+    assert.equal((await t.go(SITE + "/menu", s, person())).headers.get("location"), SITE + "/caf%C3%A9");
+    assert.equal((await t.go(SITE + "/japan?x=1", s, person())).headers.get("location"), SITE + "/%E6%97%A5%E6%9C%AC?x=1");
     const post = await t.go(SITE + "/old", s, { method: "POST", body: "a=1", headers: { "content-type": "application/x-www-form-urlencoded" } });
     assert.equal(post.status, 308);
     assert.equal((await t.go(SITE + "/", s, person())).status, 200);
@@ -228,6 +234,10 @@ await test("redirects are checked at deploy: loops, bad paths and addresses, a *
     [[{ from: "/a", to: "/new#x" }], /"to"/],
     [[{ from: "/a", to: "/b/*" }], /\*/],
     [[{ from: "/a", to: "/b", status: 302 }], /only "from" and "to"/],
+    // An address whose host the visitor's part of the path could change
+    [[{ from: "/x/*", to: "https://example.com*" }], /"\/" after the address's domain/],
+    [[{ from: "/x/*", to: "https://example.com.*" }], /"\/" after the address's domain/],
+    [Array.from({ length: 150 }, (_, i) => ({ from: `/old/${"p".repeat(60)}${i}`, to: `/new/${"q".repeat(60)}${i}` })), new RegExp(`over ${MAX_REDIRECTS_BYTES / 1024} KB`)],
     [[{ from: "/a", to: "/b" }, { from: "/a", to: "/c" }], /twice/],
     [[{ from: "/a" }], /"from" and "to"/],
     [Array.from({ length: MAX_REDIRECTS + 1 }, (_, i) => ({ from: `/p${i}`, to: "/" })), /at most 200/]
@@ -240,6 +250,22 @@ await test("redirects are checked at deploy: loops, bad paths and addresses, a *
     value: [{ from: "/a", to: "/b" }, { from: "/b", to: "/c" }, { from: "/ü", to: "https://example.com/x?y=1" }]
   });
   assert.equal(redirectLocation([{ from: "/a", to: "/b" }, { from: "/b", to: "/c" }], "/a"), "/b", "one hop per request");
+  assert.equal(MAX_REDIRECTS_BYTES, 16 * 1024);
+  // A "to" is stored as a URL writes it: a Location is ASCII
+  assert.deepEqual(parseRedirects([{ from: "/a", to: "/café" }, { from: "/b", to: "/日本?q=ü&x=1" }, { from: "/c/*", to: "https://example.com/日本/*" }, { from: "/d", to: "/caf%C3%A9" }]), {
+    value: [
+      { from: "/a", to: "/caf%C3%A9" },
+      { from: "/b", to: "/%E6%97%A5%E6%9C%AC?q=%C3%BC&x=1" },
+      { from: "/c/*", to: "https://example.com/%E6%97%A5%E6%9C%AC/*" },
+      { from: "/d", to: "/caf%C3%A9" }
+    ]
+  });
+  // A rule from before the check (or made by hand) whose host the visitor
+  // could pick is never followed
+  const evil = redirectResponse([{ from: "/x/*", to: "https://example.com*" }], new Request("https://acme.openpolsia.app/x/.evil.com/a"));
+  assert.equal(evil, null, "example.com.evil.com is another host");
+  assert.equal(redirectResponse([{ from: "/x/*", to: "https://example.com/*" }], new Request("https://acme.openpolsia.app/x/.evil.com/a"))?.headers.get("location"), "https://example.com/.evil.com/a");
+  assert.equal(redirectResponse([{ from: "/x/*", to: "/*" }], new Request("https://acme.openpolsia.app/x//evil.com/a"))?.headers.get("location"), "https://acme.openpolsia.app//evil.com/a", "a path stays on the app's host");
   // openpolsia.json takes the key; deploy refuses a bad list and keeps what is live
   assert.ok(!("error" in parseAppSettings(JSON.stringify({ redirects: [{ from: "/a", to: "/b" }] }))));
   const t = setup();
@@ -296,6 +322,7 @@ await test("llms.txt: made for a live app without one, with the home page's name
       "index.html": PAGE("Acme bakery", "Fresh bread every morning in Utrecht."),
       "about.html": PAGE("About [us]", "Who bakes"),
       "blog/index.html": PAGE("Blog"),
+      "thanks.html": '<html><head><title>Thanks</title><meta name="robots" content="noindex, follow"></head></html>',
       "404.html": PAGE("missing"),
       "openpolsia.json": JSON.stringify({ sitemap: ["/events/launch"] })
     });
@@ -324,6 +351,18 @@ await test("llms.txt: made for a live app without one, with the home page's name
     // og:site_name wins over the title; no pages: the host
     assert.match(await llmsTxt(SITE, { files: ["index.html"], serverModules: [] }, async () => '<title>Home | Acme</title><meta property="og:site_name" content="Acme">'), /^# Acme\n/);
     assert.match(await llmsTxt("https://api.example.com", { files: ["index.js"], serverModules: ["index.js"] }, async () => null), /^# api\.example\.com\n/);
+    // Made once per version and address; HEAD reads nothing
+    let reads = 0;
+    const v = { id: "v-cache", filesId: "v-cache", hash: "h", files: ["index.html", "a.html"], serverModules: [] };
+    const read = async (f: string) => (reads++, PAGE(f));
+    assert.equal(await (await llmsResponse({ origin: SITE }, v, read, "HEAD")).text(), "");
+    assert.equal(reads, 0, "HEAD: nothing read");
+    const first = await (await llmsResponse({ origin: SITE }, v, read)).text();
+    assert.equal(reads, 2);
+    assert.equal(await (await llmsResponse({ origin: SITE }, v, read)).text(), first);
+    assert.equal(reads, 2, "the second from the cache");
+    await llmsResponse({ origin: "https://other.example.com" }, v, read);
+    assert.equal(reads, 4, "another address: its own");
     await t.settle();
   } finally {
     t.cleanup();
@@ -345,6 +384,15 @@ await test("llms.txt: the app's own wins (a file, or a worker's answer); a worke
     const made = await t.go("https://api--acme.openpolsia.app/llms.txt", api);
     assert.equal(made.status, 200);
     assert.equal(await made.text(), "# api--acme.openpolsia.app\n\n## Pages\n\n- [/items/1](https://api--acme.openpolsia.app/items/1)\n");
+    // A worker's HTML files may be served only after sign-in: paths, no titles
+    await t.okDeploy("members", {
+      "index.js": `export default { fetch() { return new Response("sign in first", { status: 404 }); } };`,
+      "account.html": PAGE("Secret account page", "Your invoices")
+    });
+    const members = await t.go("https://members--acme.openpolsia.app/llms.txt", t.target("members", "production", { canonical: "https://members--acme.openpolsia.app" }));
+    const mt = await members.text();
+    assert.match(mt, /- \[\/account\]\(https:\/\/members--acme\.openpolsia\.app\/account\)/);
+    assert.ok(!/Secret|invoices/.test(mt), mt);
     // A preview: noindex, so none
     await t.okDeploy("blog", { "index.html": PAGE("Blog") }, false);
     const tok = t.token("blog");

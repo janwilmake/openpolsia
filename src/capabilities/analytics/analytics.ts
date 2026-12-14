@@ -350,7 +350,7 @@ export function hitFrom(
       return hit;
     }
   }
-  if (method === "GET" && status === 404) {
+  if (method === "GET" && status === 404 && !DASHBOARD_REFERER.test(h.get("referer") || "")) {
     const dest = h.get("sec-fetch-dest");
     if (dest === "document" || (!dest && pageLike(path))) {
       hit.notFound = true;

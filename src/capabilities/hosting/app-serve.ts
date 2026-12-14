@@ -1028,7 +1028,8 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
       : want === "sitemap" && !ctx.noindex
         ? sitemapResponse(ctx, v, request.method)
         : want === "llms" && !ctx.noindex
-          ? llmsResponse(ctx, v, (file) => deps.file(v, file), request.method)
+          ? // A worker's code may serve a page only after sign-in: its titles aren't read
+            llmsResponse(ctx, v, (file) => deps.file(v, file), request.method, fromFiles)
           : null;
   // Served from files (a static app, or the website without the plan) and
   // the version has no such file
