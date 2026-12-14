@@ -107,7 +107,7 @@ function panelBody(i: MailPanelInput): string {
       return html + '<div class="dp-muted">Email on your own domain needs a card with auto-recharge. <a href="/billing" style="color:inherit">Billing</a></div>';
     }
     return html
-      + `<div class="dp-form"><input class="dp-input" data-mp-local type="text" value="hello" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="The part before the @" style="flex:0 1 120px">`
+      + `<div class="dp-form"><input class="dp-input" data-mp-local type="text" value="hello" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="The part before the @" style="flex:0 1 88px">`
       + `<span style="align-self:center">@</span>`
       + `<input class="dp-input" data-mp-domain type="text" inputmode="url" placeholder="mybusiness.com" value="${e(i.suggest || "")}" maxlength="253" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your domain">`
       + `<button type="button" class="dp-btn" data-mp="create">Set up</button></div>`
@@ -134,7 +134,7 @@ function panelBody(i: MailPanelInput): string {
       + receivingLine(v, brandAddress(i));
     if (v.receivingPlanned && !v.receiving) html += steps(v);
     return html
-      + `<div class="dp-form" style="margin-top:10px"><input class="dp-input" data-mp-local type="text" value="${e(v.localPart)}" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="The part before the @" style="flex:0 1 120px">`
+      + `<div class="dp-form" style="margin-top:10px"><input class="dp-input" data-mp-local type="text" value="${e(v.localPart)}" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="The part before the @" style="flex:0 1 88px">`
       + `<span style="align-self:center">@${e(v.domain)}</span><button type="button" class="dp-btn dp-btn-ghost" data-mp="local">Change</button></div>`
       + `<div class="dp-foot">${remove}</div>${err}`;
   }

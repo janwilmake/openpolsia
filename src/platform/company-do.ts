@@ -54,7 +54,7 @@ import { WINDOW_MS, WritePace } from "./write-pace";
 import { REPO_TABLE_SQL, REPO_COLUMN_MIGRATIONS, REPO_PROXY_TOKEN_TABLE_SQL } from "../capabilities/git/repo-tables";
 import type { RepoCtx } from "../capabilities/git/repos";
 import { indexedApps, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
-import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, moveSecret, parseLevel, setAccountSecretsFor } from "./secrets";
+import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
 import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
@@ -873,48 +873,33 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The company page's Secrets card (account-pages.ts), after the worker
    *  checked the session is an admin or the owner here: names, levels and
-   *  the apps, never a value; the owner's account secrets for the owner. */
+   *  the apps that use each, never a value; the owner's account secrets for
+   *  the owner. */
   async secretsCard(userId: string): Promise<SecretsCardView> {
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const account = await this.apps.accountSecrets(true);
     const owner = !!account.ownerId && account.ownerId === String(userId);
-    let apps: string[] = [];
-    try {
-      apps = ([...sql.exec("SELECT name FROM app ORDER BY name")] as { name: string }[]).map((a) => String(a.name));
-    } catch {}
     return {
       secrets: listSecrets(sql, account, owner).map((s) => ({ name: s.name, level: s.level, apps: s.apps })),
-      apps,
       owner,
       accountOn: account.on,
       shared: account.shared
     };
   }
 
-  /** The card's Move to… (move: copy false) and the owner's switch for
-   *  their account secrets here, after the worker checked the session is an
-   *  admin or the owner; the account level the owner only. */
-  async secretsCardAction(userId: string, input: { op?: unknown; name?: unknown; from?: unknown; to?: unknown; on?: unknown }): Promise<{ ok: true } | { error: string }> {
+  /** The owner's switch for their account secrets here (the card's only
+   *  action; moving a secret is the MCP's moveSecret), after the worker
+   *  checked the session is an admin or the owner. */
+  async secretsCardAction(userId: string, input: { op?: unknown; on?: unknown }): Promise<{ ok: true } | { error: string }> {
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const account = await this.apps.accountSecrets(true);
     const owner = !!account.ownerId && account.ownerId === String(userId);
-    if (input?.op === "account") {
-      if (!owner) return { error: "Only the owner turns their account secrets on here." };
-      setAccountSecretsFor(sql, input.on === true ? account.ownerId : null);
-      this.apps.accountSecretsChanged();
-      this.onTaskData("secrets");
-      return { ok: true };
-    }
-    if (input?.op !== "move") return { error: "Unknown action." };
-    const from = parseLevel(input.from);
-    const to = parseLevel(input.to);
-    if (typeof from !== "string" || typeof to !== "string") return { error: "Unknown level." };
-    if ((from === "account" || to === "account") && !owner) return { error: "Account secrets are the owner's own: only the owner moves them." };
-    const out = await moveSecret({ sql, db: this.env.DB, authSecret: this.env.BETTER_AUTH_SECRET, companyId: await this.companyIdNow(), ownerId: account.ownerId, name: String(input.name ?? ""), from, to });
-    if ("error" in out) return out;
-    await this.afterSecretChange(out.name, true, from === "account" || to === "account" ? account.ownerId! : undefined);
+    if (input?.op !== "account") return { error: "Unknown action." };
+    if (!owner) return { error: "Only the owner turns their account secrets on here." };
+    setAccountSecretsFor(sql, input.on === true ? account.ownerId : null);
+    this.apps.accountSecretsChanged();
     this.onTaskData("secrets");
     return { ok: true };
   }

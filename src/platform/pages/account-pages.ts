@@ -21,8 +21,8 @@
 //   a link to each one's settings, the parked domains, the apps-domain
 //   address, the email address), its live apps (each to its live
 //   address), its repos and its domain pages; for admins and the owner
-//   its secrets with their level and Move to… (the owner's account
-//   secrets and their switch here: the owner only).
+//   its secrets with their level (the owner's account secrets and their
+//   switch here: the owner only; moving one is the MCP's moveSecret).
 // - /account: About you (who the founder is, founder-intro.ts: text, links,
 //   Edit, Delete); Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
@@ -139,19 +139,15 @@ const CONFIRM_SCRIPT = `function confirmInChat(box) {
     .catch(back);
 }`;
 
-// The Secrets card: Move to… and the owner's switch for their account
-// secrets here (POST /api/company/<id>/secrets/..., worker.ts; names and
-// levels only, never a value)
+// The Secrets card: the owner's switch for their account secrets here (POST
+// /api/company/<id>/secrets/account, worker.ts; never a value)
 const SECRETS_SCRIPT = `function secretsPost(path, body, el) {
   var id = document.getElementById('secrets').getAttribute('data-company');
   el.disabled = true;
   fetch('/api/company/' + encodeURIComponent(id) + '/secrets/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(body) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) { location.reload(); return; } alert((d && d.error) || 'Try again.'); el.disabled = false; if (el.tagName === 'SELECT') el.value = ''; })
+    .then(function(d) { if (d && d.ok) { location.reload(); return; } alert((d && d.error) || 'Try again.'); el.disabled = false; })
     .catch(function() { el.disabled = false; });
-}
-function moveSecret(sel) {
-  if (sel.value) secretsPost('move', { name: sel.getAttribute('data-name'), from: sel.getAttribute('data-from'), to: sel.value }, sel);
 }
 function accountSecrets(btn) {
   secretsPost('account', { on: btn.getAttribute('data-on') === '1' }, btn);
@@ -199,8 +195,9 @@ const TREE_SCRIPT = `(function () {
   });
 })();`;
 
-// The billing page's tokens (pages/billing.ts, public/pricing.html)
-const STYLE = `
+// The billing page's tokens (pages/billing.ts, public/pricing.html); the
+// domain page (domain-page.ts) uses it too
+export const DASHBOARD_CSS = `
 :root{--red:#b42318;--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46;--leaf:rgba(47,93,70,.08);--leaf-line:rgba(47,93,70,.28);--rule:rgba(20,19,15,.14);--card:#fffdf8;--amber:#b7791f;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--serif:Georgia,'Times New Roman',serif}
 @media (prefers-color-scheme:dark){:root{--red:#d9534f;--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5;--leaf:rgba(143,195,165,.08);--leaf-line:rgba(143,195,165,.3);--rule:rgba(236,235,229,.16);--card:#171a16;--amber:#e3b55b}}
 *{margin:0;padding:0;box-sizing:border-box}
@@ -230,7 +227,6 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 button{font:600 13px var(--sans);border-radius:999px;padding:5px 12px;cursor:pointer;border:1px solid var(--rule);background:transparent;color:var(--ink);white-space:nowrap}
 button:hover{border-color:var(--muted)}
 button:disabled{opacity:.5;cursor:default}
-select{font:13px var(--sans);border-radius:999px;padding:4px 8px;border:1px solid var(--rule);background:transparent;color:var(--ink)}
 /* rows: one per company, address or agent */
 ul.rows{list-style:none}
 .rows li{display:flex;align-items:center;gap:10px 14px;padding:9px 0;border-top:1px solid var(--rule);min-width:0}
@@ -355,7 +351,7 @@ function shell(o: { title: string; brand: Brand; current: AccountPage | null; em
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
 <title>${escapeHtml(o.title)} — ${escapeHtml(brandText("Open Polsia", o.brand))}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<style>${STYLE}</style>
+<style>${DASHBOARD_CSS}</style>
 </head>
 <body>
 ${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand })}
@@ -649,7 +645,7 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
     .join("")}${extrasHtml(c)}</span>${under.length ? totalsHtml(c, under) : ""}${bin(c)}</li>`;
 }
 
-function siteFooter(brand: Brand): string {
+export function siteFooter(brand: Brand): string {
   return `<a href="/pricing">Pricing</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
 }
 
@@ -683,22 +679,13 @@ ${i.routines ? ROUTINES_LINE : ""}<div class="card" data-me="${escapeHtml(i.me?.
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and
  *  levels ("account", "company", "app:<name>"), never a value */
-export type SecretsCardView = { secrets: { name: string; level: string; apps: string[] }[]; apps: string[]; owner: boolean; accountOn: boolean; shared: boolean };
+export type SecretsCardView = { secrets: { name: string; level: string; apps: string[] }[]; owner: boolean; accountOn: boolean; shared: boolean };
 
 const levelLabel = (l: string) => (l.startsWith("app:") ? `App ${l.slice(4)}` : l === "account" ? "Account" : "Company");
 
 function secretsCard(companyId: string, v: SecretsCardView): string {
-  const levels = ["account", "company", ...v.apps.map((a) => `app:${a}`)];
   const rows = v.secrets
-    .map((s) => {
-      const to = s.level === "account" && !v.owner ? [] : levels.filter((l) => l !== s.level && (l !== "account" || v.owner));
-      const move = to.length
-        ? `<select aria-label="Move ${escapeHtml(s.name)} to" data-name="${escapeHtml(s.name)}" data-from="${escapeHtml(s.level)}" onchange="moveSecret(this)"><option value="">Move to…</option>${to
-            .map((l) => `<option value="${escapeHtml(l)}">${escapeHtml(levelLabel(l))}</option>`)
-            .join("")}</select>`
-        : "";
-      return `<li><span class="name">${escapeHtml(s.name)}</span><span class="end">${s.apps.length ? escapeHtml(s.apps.join(", ")) : ""}<span class="pill off">${escapeHtml(levelLabel(s.level))}</span>${move}</span></li>`;
-    })
+    .map((s) => `<li><span class="name">${escapeHtml(s.name)}</span><span class="end">${s.apps.length ? escapeHtml(s.apps.join(", ")) : ""}<span class="pill off">${escapeHtml(levelLabel(s.level))}</span></span></li>`)
     .join("");
   const account =
     v.owner && v.shared

@@ -341,6 +341,15 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     const c = catchalls.find((x) => x.zone === zone);
     return c ? { zone, app: c.app_name, live: c.state === "live", ...(c.error ? { problem: c.error } : {}) } : { zone, app: null, live: false };
   });
+  // Bought here: when each renews or ends (on its row above)
+  const registered = (
+    await env.DB.prepare(
+      `SELECT domain, substr(expires_at, 1, 10) AS ends, (auto_renew = 1 AND auto_renew_off_at IS NULL) AS renews FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0`
+    )
+      .bind(company.id)
+      .all<{ domain: string; ends: string | null; renews: number }>()
+      .catch(() => ({ results: [] as { domain: string; ends: string | null; renews: number }[] }))
+  ).results?.map((r) => ({ domain: r.domain, ends: r.ends, renews: !!r.renews })) ?? [];
   // Email from hello@<their domain>: on the website's page only
   let mail: string | null = null;
   let emailTick = false;
@@ -376,6 +385,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     mail,
     wildcards,
     catchall,
+    registered,
     emailTick,
     // Zones of this app's addresses without "*": offered with one tick
     wildcardOffer: zones.filter((z) => !wildcards.some((w) => w.zone === z)),

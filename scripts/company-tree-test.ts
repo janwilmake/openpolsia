@@ -155,7 +155,7 @@ const COMPANY_DO = {
       return mcpRunTool(mcpContext({ sql: co.sql, db: DB, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: true, mailDryRun: true } as any, caller), name, args);
     },
     mcpAccountNote: async () => {},
-    secretsCard: async () => ({ secrets: [], apps: [], owner: true, accountOn: false, shared: false }),
+    secretsCard: async () => ({ secrets: [], owner: true, accountOn: false, shared: false }),
     fetch: async () => Response.json({ ok: true })
   })
 };
