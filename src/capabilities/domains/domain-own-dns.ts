@@ -81,9 +81,11 @@ export async function ownDns(env: Env, row: Row): Promise<OwnDns | null> {
   return { ...base, state: "missing" };
 }
 
-/** Make the missing record of a preview's address (the caller made its
- *  hostname at Cloudflare first). */
-export async function makeOwnRecord(env: Env, row: Row): Promise<OwnDns | null> {
+/** Make the missing record of a preview's address, only once its hostname
+ *  is made at Cloudflare: a record to us without one is Cloudflare's error
+ *  1014 for every visitor. */
+export async function makeOwnRecord(env: Env, row: Row & Pick<CustomDomainRow, "cf_id">): Promise<OwnDns | null> {
+  if (!row.cf_id) return { hostname: clean(row.hostname), zone: clean(row.zone || getDomain(clean(row.hostname), { allowPrivateDomains: true }) || ""), state: "failed", why: "its hostname isn't made at Cloudflare yet" };
   const z = await zoneHere(env, row);
   if (!z) return null;
   if ("failed" in z) return z.failed;

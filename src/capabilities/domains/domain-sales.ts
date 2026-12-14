@@ -78,7 +78,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { createOrGetCustomer, getStripe } from "../payments/stripe";
 import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
-import { addAlias, bareIsMain, MAIN_APP, type DomainRow } from "./domain-setup";
+import { addAlias, bareIsMain, checkNow, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { claimsLeft, heldByOther, heldNames, releaseClaims } from "./domain-claims";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
@@ -1630,14 +1630,22 @@ export async function connectBought(env: Env, row: RegRow, opts: { turn?: string
   const ours = await heldNames(env.DB, names, row.company_id);
   if (!ours.has(address)) return fail("Its address was removed while it was set up.");
   if (!(await holds())) return lost;
-  for (const name of missing.filter((n) => ours.has(n))) {
+  // Only a name whose custom hostname is made (ours.get: its cf_id): a CNAME
+  // to us without one is Cloudflare's error 1014 for every visitor
+  const made: string[] = [];
+  for (const name of missing.filter((n) => ours.get(n))) {
     const a = await addDns(env, z.id, { type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
-    if (a.ok) continue;
+    if (a.ok) {
+      made.push(name);
+      continue;
+    }
     // Made meanwhile, as it should be: done too
     const at = await listDns(env, z.id);
     if (at.ok && (at.result || []).some((r) => r.name.toLowerCase() === name && r.type === "CNAME" && r.content.toLowerCase() === CNAME_TARGET)) continue;
     return fail(`Cloudflare refused the DNS record for ${name} (${a.error?.message || a.status}).`);
   }
+  // Cloudflare checked the hostnames before their records were there: now
+  await checkNow(env, made).catch((e) => console.log("check after the records failed", String(e).slice(0, 120)));
   const w = await env.DB.prepare(`UPDATE domain_registration SET connected_at = ?4, connect_error = NULL, updated_at = ?4 WHERE ${MINE}`).bind(row.id, row.company_id, turn, now).run();
   if (!w.meta.changes) return lost;
   return { ok: true, other: names.every((n) => ours.get(n)) };

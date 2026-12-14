@@ -394,7 +394,9 @@ async function pointPreview(env: Env, row: DomainRow): Promise<OwnDns | null> {
   let now = await getRow(env.DB, row.hostname);
   if (now && !now.cf_id) now = (await refreshDomain(env, now, true)) as DomainRow | null;
   if (!now?.cf_id || d.state !== "missing") return d;
-  return makeOwnRecord(env, now);
+  const made = await makeOwnRecord(env, now);
+  if (made?.state === "made") await checkNow(env, [now.hostname]);
+  return made;
 }
 
 /** A preview's address that isn't live, in a zone that is the company's
@@ -513,8 +515,10 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   if (!alias.cf_id) {
     // Wait for the founder's record (nothing at Cloudflare until then; behind
     // Cloudflare's proxy it can't answer before it is made, so "maybe" will do); a
-    // move without downtime is made now (its records come first)
-    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await reachesUsNow(env, alias))) {
+    // move without downtime is made now (its records come first). A record
+    // that leads here already while its hostname isn't made is what
+    // visitors see as Cloudflare's error 1014: made at once (leadsHere)
+    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await leadsHere(env, alias))) {
       await touch();
       return getAliasByHostname(env.DB, alias.hostname);
     }
@@ -565,6 +569,60 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   }
   await saveAlias(env.DB, alias.hostname, h, alias.move);
   return getAliasByHostname(env.DB, alias.hostname);
+}
+
+/** A bare domain's record leads to us now. In a zone of ours the record
+ *  itself says so (public DNS may not show it yet, or not answer: then the
+ *  name already reaches Cloudflare's edge with no hostname of ours, error
+ *  1014); else what public DNS shows, or the proxy's answer ("maybe" counts). */
+async function leadsHere(env: Env, alias: AliasRow): Promise<boolean> {
+  const own = await ownRecord(env, alias).catch(() => null);
+  if (own?.toUs === true) return true;
+  return !!(await reachesUsNow(env, alias));
+}
+
+/** Tries and pause of checkNow: about 6 seconds at most */
+const CHECK_NOW_TRIES = 4;
+const CHECK_NOW_EVERY_MS = 1500;
+
+/** We just made these addresses' records to us (a domain bought here, a
+ *  preview's address): their hostnames were made before (so a record never
+ *  leads to nothing of ours), but Cloudflare checked them then, without the
+ *  record, and would only look again at its next retry. Until it does,
+ *  visitors get Cloudflare's error 1014. So it is asked to check now, again
+ *  every CHECK_NOW_EVERY_MS while it says "pending". */
+export async function checkNow(env: Env, names: string[]): Promise<void> {
+  const left: { table: "custom_domain" | "domain_alias"; hostname: string; cfId: string; txt: boolean; move: string | null }[] = [];
+  for (const hostname of names) {
+    for (const table of ["custom_domain", "domain_alias"] as const) {
+      const r = await env.DB.prepare(`SELECT hostname, cf_id, ssl_status, verification, move FROM ${table} WHERE hostname = ?`)
+        .bind(hostname)
+        .first<{ hostname: string; cf_id: string | null; ssl_status: string | null; verification: string | null; move: string | null }>();
+      if (!r?.cf_id) continue;
+      let method: string | null = null;
+      try {
+        method = JSON.parse(r.verification || "{}")?.ssl_method || null;
+      } catch {}
+      left.push({ table, hostname: r.hostname, cfId: r.cf_id, txt: method === "txt" && r.ssl_status === "active", move: r.move });
+    }
+  }
+  for (let i = 0; i < CHECK_NOW_TRIES && left.length; i++) {
+    if (i) await new Promise((r) => setTimeout(r, CHECK_NOW_EVERY_MS));
+    for (const m of [...left]) {
+      const r = await patchCustomHostname(env, m.cfId, m.txt ? "txt" : "http");
+      // Cloudflare didn't answer, or with no status: nothing to go by
+      if (!r.ok || !r.result.status) {
+        left.splice(left.indexOf(m), 1);
+        continue;
+      }
+      if (m.table === "custom_domain") {
+        const row = await getRow(env.DB, m.hostname);
+        if (row) await saveFromCloudflare(env, row, r.result);
+      } else await saveAlias(env.DB, m.hostname, r.result, m.move);
+      if (r.result.status !== "pending") left.splice(left.indexOf(m), 1);
+    }
+  }
+  if (left.length) console.log("records made: hostname not active yet after asking", left.length);
 }
 
 async function saveAlias(db: D1Database, hostname: string, h: Parameters<typeof verificationOf>[0], move?: string | null) {

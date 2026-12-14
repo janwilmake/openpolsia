@@ -618,6 +618,17 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   const zone = cf.zones.get("mybakery.com")!;
   const recs = cf.dns.get(zone)!;
   assert.deepEqual(recs.map((r) => [r.type, r.name, r.content, (r as any).proxied]).sort(), [["CNAME", "mybakery.com", "fallback.openpolsia.com", false], ["CNAME", "www.mybakery.com", "fallback.openpolsia.com", false]]);
+  // Each name's custom hostname before its record (a CNAME to us with no
+  // hostname is Cloudflare's error 1014), and Cloudflare asked to check
+  // again once the records are there
+  const at = (f: (c: (typeof cf.calls)[number]) => boolean) => cf.calls.findIndex(f);
+  for (const name of ["mybakery.com", "www.mybakery.com"]) {
+    const hostname = at((c) => c.method === "POST" && c.path.endsWith("/custom_hostnames") && c.body?.hostname === name);
+    const record = at((c) => c.method === "POST" && c.path.endsWith("/dns_records") && c.body?.name === name);
+    assert.ok(hostname >= 0 && record > hostname, `${name}: its hostname, then its record`);
+    const asked = cf.calls.findIndex((c, i) => i > record && c.method === "PATCH" && c.path.endsWith("/custom_hostnames/ch_" + name));
+    assert.ok(asked > record, `${name}: checked again after its record`);
+  }
   const cd = q(db, `SELECT * FROM custom_domain WHERE company_id = 'c1'`)[0];
   assert.equal(cd.hostname, "mybakery.com");
   assert.equal(cd.app_name, "site");
@@ -4016,6 +4027,9 @@ await test("the purchase's email and checkDomain name www only when it works", a
   cf.refused.add("www.mybakery.com");
   const row = await registered(db, env, "mybakery.com", 300);
   assert.ok(row.connected_at);
+  // No custom hostname for www: no CNAME to us for it either (Cloudflare's
+  // error 1014 for every visitor), only the domain itself's
+  assert.deepEqual(cnames(), ["mybakery.com"]);
   assert.match(yours()[0], /on your website now: that takes minutes/);
   assert.doesNotMatch(yours()[0], /www/);
   db.exec(`DELETE FROM domain_alias`);
