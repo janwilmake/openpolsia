@@ -81,6 +81,9 @@ import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mc
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { unipileTick } from "./capabilities/social/unipile";
+import { handleUnipileHook } from "./capabilities/social/unipile-connect";
+import { pollUnipileInboxes } from "./capabilities/social/inbox-unipile";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
@@ -351,6 +354,8 @@ const worker = {
       ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
+      // Accounts through Unipile (unipile.ts): months charged, unpaid ones stopped then disconnected, Unipile's list reconciled
+      ctx.waitUntil(unipileTick(env).then((r) => (r.charged || r.unpaid || r.disconnected || r.deleted) && console.log("unipile tick", JSON.stringify(r))).catch((e) => console.log("unipile tick failed", String(e).slice(0, 120))));
       // Domains bought here (domain-sales.ts): read back from Cloudflare, then
       // renewals charged 35 days before expiry, then the account reconciled
       // (whenever the registrar is set)
@@ -443,6 +448,8 @@ const worker = {
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
       // The social inbox (social/inbox.ts): comments, mentions and DMs read from the networks that are polled
       ctx.waitUntil(pollSocialInboxes(env).then((r) => r.added && console.log("social inbox", r.polled, "polled", r.added, "new")).catch((e) => console.log("social inbox poll failed", String(e).slice(0, 120))));
+      // ... and comments on the own posts of accounts through Unipile (inbox-unipile.ts; their DMs come by webhook)
+      ctx.waitUntil(pollUnipileInboxes(env).then((n) => n && console.log("unipile inbox", n, "new")).catch((e) => console.log("unipile inbox poll failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
       // Events that waited out their 15 minutes start the founder's routines
@@ -783,6 +790,13 @@ const worker = {
     // to their apps (no auth, RSA signature verified; meet-events.ts) ---
     if (url.pathname === MEET_WEBHOOK_PATH && request.method === "POST") {
       return handleMeetWebhook(request, meetEventDeps(env, (p) => ctx.waitUntil(p)));
+    }
+
+    // --- Unipile's webhooks and sign-in results (the Unipile-Auth header,
+    // or the notify URL's signature; unipile-connect.ts) ---
+    if (url.pathname.startsWith("/webhooks/unipile")) {
+      const hook = await handleUnipileHook(request, env, url);
+      if (hook) return hook;
     }
 
     // --- The BV's Stripe webhook: the ad balance (no auth, signature verified; ads-stripe-hook.ts) ---

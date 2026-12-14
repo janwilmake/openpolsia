@@ -303,6 +303,16 @@ export interface Env {
    *  (docs/gbp-api-access.md) */
   GBP_CLIENT_ID?: string;
   GBP_CLIENT_SECRET?: string;
+  /** Unipile (unipile.ts): founders connect their own LinkedIn, Instagram,
+   *  WhatsApp or Telegram login (unofficial, opt-in per account). Off
+   *  ("Not available yet") until all three are set. UNIPILE_DSN: the
+   *  workspace's host and port from Unipile's dashboard
+   *  (apiN.unipile.com:PORT); UNIPILE_API_KEY: an access token there;
+   *  UNIPILE_WEBHOOK_SECRET: our own random value, sent back by Unipile's
+   *  webhooks in the Unipile-Auth header (and signing our notify URLs) */
+  UNIPILE_DSN?: string;
+  UNIPILE_API_KEY?: string;
+  UNIPILE_WEBHOOK_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

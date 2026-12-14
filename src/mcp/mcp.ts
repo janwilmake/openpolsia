@@ -299,6 +299,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   callApp: ["body"],
   // A code, and a secret's value (confirm-in-chat.ts)
   confirmAction: ["code", "value"],
+  // The panel's one-time code (unipile-app.ts)
+  connectUnipile: ["code"],
   // A command can hold a customer's details or a key (logArgs: what it changed)
   bash: ["command"],
   bashWrite: ["command"],
@@ -830,7 +832,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) {

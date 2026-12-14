@@ -158,6 +158,7 @@ import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-a
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
 import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
+import { UNIPILE_URI } from "../src/capabilities/social/unipile-app";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
@@ -646,12 +647,12 @@ const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain",
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro", "confirmAction", "listInvites"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
-const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
+const APP_TOOLS = ["connectUnipile", "decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 // What an AI sees (tool-surface.ts): some of those as they are, some as a few behind an action
 const ALL_TOOLS = [
   "account", "adBalance", "adCampaign", "adsStatus", "appLogs", "appUsage", "bash", "bashWrite",
   "businessFit", "buyDomain", "buyPhoneNumber", "changeAppData", "changePost", "commitFolder", "companyLog", "companyOverview", "confirmAction",
-  "connectSocial", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
+  "connectSocial", "connectUnipile", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
   "deleteFile", "deployApp", "domainStatus", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
   "listApprovals", "listApps", "listCompanies", "listConnections", "listFiles", "listMail", "listRepos", "listSecrets",
   "listSubscribers", "manageRepo", "manageSecret", "manageTeam", "markNoReply", "moveToCompany", "phoneStatus", "promoteApp",
@@ -5711,7 +5712,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
     // The approvals view shows a post card's video and images from the platform host
     const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
@@ -5722,7 +5723,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -5755,7 +5756,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   // The handshake as the spec has it (and the SDK's App.connect): only
   // ui/initialize until the host answers, then ui/notifications/initialized,
   // then the sizes. Each view's script runs here against a fake host.
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     const v = runView(text);
     await tick();
