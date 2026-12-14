@@ -14,7 +14,8 @@
 //   arrow that closes it to one line of totals (totalsHtml, TREE_SCRIPT);
 //   for its owner a bin to its delete page (/dashboard/<company>/delete,
 //   mcp-account.ts); Turn on daily ideas (routines-button.ts) and Add to
-//   Claude.
+//   Claude. With none: the signed-in address, Get started, and Use
+//   another account (Log out, then the sign-in page).
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
@@ -39,7 +40,7 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
-import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
+import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
@@ -290,6 +291,8 @@ ul.rows{list-style:none}
 .links{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
 .links a{color:var(--forest)}
 .empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
+.empty strong{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.empty .other{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 0}
 .act{display:grid;gap:6px;justify-items:start;padding:16px 0}
 .sw{display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer}
 .sw input{appearance:none;flex:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--muted);position:relative;cursor:pointer;transition:background .15s}
@@ -653,7 +656,14 @@ function siteFooter(brand: Brand): string {
 const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
-/** /dashboard: every company of the founder's, one row each. */
+/** An empty dashboard's way out for a founder who signed in with another
+ *  address than the one their companies are on: Log out, then the sign-in
+ *  page (with Google's account chooser). The same words for everyone: it
+ *  never says whether another account exists. */
+const otherAccount = `<form class="other" method="post" action="${SIGN_OUT_PATH}"><input type="hidden" name="then" value="${SIGN_OUT_THEN_SIGN_IN}"><span class="muted">Signed up with another email?</span><button type="submit">Use another account</button></form>`;
+
+/** /dashboard: every company of the founder's, one row each; none: the
+ *  signed-in address, Get started and Use another account. */
 export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[] }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
@@ -667,7 +677,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addToClaude(brand)}</div></div>
 ${i.routines ? ROUTINES_LINE : ""}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
-<div class="empty"><span class="muted">None yet.</span><a class="cta big" href="/start">Get started</a></div>${loose}`;
+<div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n && i.routines ? ROUTINES_SCRIPT : ""] });
 }
 

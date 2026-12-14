@@ -310,11 +310,13 @@ const LOCK =
  *  each carrying where to go after (next, already checked). No script.
  *  brand: the host's (brand.ts), for the name at the top. As a step of
  *  "Get started" it looks like the other steps: signInStepHTML (start-pages.ts). */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand; lang: Lang}): string {
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; chooseAccount?: boolean; brand?: Brand; lang: Lang}): string {
   const brand = v.brand || DEFAULT_BRAND;
   const s = stringsOf(v.lang).signIn;
   const t = (k: keyof typeof s) => escapeHtml(s[k]);
   const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
+  // Another account asked for (switch=1): Google shows its account chooser
+  const choose = v.chooseAccount ? `<input type="hidden" name="switch" value="1">` : "";
   const action = escapeHtml(v.action);
   // The email form open when it has something to say (a typed address back)
   const open = v.email !== undefined ? " open" : "";
@@ -322,12 +324,12 @@ export function signInPageHTML(v: { action: string; next: string; microsoft: boo
 <html lang="${langTag(v.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>${t("title")} · ${escapeHtml(brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${SIGN_IN_STYLE}${LANG_MENU_CSS}.lang{position:absolute;top:18px;right:22px}</style></head><body>${langMenu(v.lang, (l) => langHref(`${v.action}?next=${encodeURIComponent(v.next)}${v.signedInAs ? "&switch=1" : ""}`, l))}<main>
+<style>${SIGN_IN_STYLE}${LANG_MENU_CSS}.lang{position:absolute;top:18px;right:22px}</style></head><body>${langMenu(v.lang, (l) => langHref(`${v.action}?next=${encodeURIComponent(v.next)}${v.signedInAs || v.chooseAccount ? "&switch=1" : ""}`, l))}<main>
 <a class="brand" href="/">${MARK}<span>${escapeHtml(brand.name)}</span></a>
 <div class="card">
 <h1>${t("title")}</h1>
 ${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.signedInAs }))}</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post" action="${action}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${t("google")}</span></button>${
+<form method="post" action="${action}">${next}${choose}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${t("google")}</span></button>${
     v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${t("microsoft")}</span></button>` : ""
   }</div></form>
 <div class="or">${t("or")}</div>

@@ -25,6 +25,10 @@ export type AccountPage = (typeof ACCOUNT_PAGES)[number][0] | "account";
 
 /** Log out: the menu's form POST, same origin only (worker.ts isCrossSiteWrite); no GET signs out */
 export const SIGN_OUT_PATH = "/sign-out";
+/** Its form's field then=sign-in: on to the sign-in page (with Google's
+ *  account chooser) instead of the landing page: an empty dashboard's
+ *  "Use another account" (account-pages.ts) */
+export const SIGN_OUT_THEN_SIGN_IN = "sign-in";
 
 /** A person's picture: a circle, the initial when there is no picture. */
 export const AVATAR_CSS = `

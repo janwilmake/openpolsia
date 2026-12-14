@@ -376,9 +376,18 @@ await test("/dashboard: the website only once deployed (its company_app row, rep
   }
 });
 
-await test("/dashboard with no companies: one line and Get started", () => {
-  const html = dashboardHTML({ email: "x@example.com", companies: [] });
-  assert.match(html, /None yet\.<\/span><a class="cta big" href="\/start">Get started<\/a>/);
+await test("/dashboard with no companies: the signed-in address, Get started, and Use another account (the same words for everyone)", () => {
+  const html = dashboardHTML({ email: "x<b>@example.com", companies: [] });
+  assert.match(html, /No companies for <strong>x&lt;b&gt;@example\.com<\/strong>\.<\/span><a class="cta big" href="\/start">Get started<\/a>/);
+  assert.ok(!html.includes("x<b>"), "escaped");
+  assert.ok(
+    html.includes('<form class="other" method="post" action="/sign-out"><input type="hidden" name="then" value="sign-in"><span class="muted">Signed up with another email?</span><button type="submit">Use another account</button></form>')
+  );
+  // Nothing about other accounts beyond that line: the same words for anyone
+  const empty = (h: string, email: string) => h.match(/<div class="empty">[^]*?<\/div>/)![0].replaceAll(email, "E");
+  assert.equal(empty(html, "x&lt;b&gt;@example.com"), empty(dashboardHTML({ email: "y@example.com", companies: [] }), "y@example.com"));
+  // With companies: no such line
+  assert.ok(!dashboardHTML({ email: "x@example.com", companies: [{ id: "c1", name: "Acme", role: "owner", domains: [], parked: [], apps: [], repos: [], people: [] } as any] }).includes("Use another account"));
 });
 
 await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 repos: two D1 reads, every company listed", async () => {
@@ -602,6 +611,28 @@ await test("Log out: a same-origin POST to /sign-out ends the session and goes t
   assert.ok(res.headers.getSetCookie().some((c) => /better-auth\.session_token=;/.test(c) && /Max-Age=0/i.test(c)), "the cookie cleared");
   assert.equal(sessions(), n - 1, "the session row gone");
   assert.equal((await page("/account", cookie)).status, 302, "signed out now");
+});
+
+await test("Use another account: the same Log out, then the sign-in page with Google's account chooser; another then is the landing page", async () => {
+  const form = { "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" };
+  for (const [body, to] of [
+    ["then=sign-in", ORIGIN + "/sign-in?next=%2Fdashboard&switch=1"],
+    ["then=https%3A%2F%2Fevil.example", ORIGIN + "/"],
+    ["then=sign-in&x=" + "a".repeat(300), ORIGIN + "/"]
+  ]) {
+    const cookie = await sessionCookie("u1");
+    const res = await call("/sign-out", { method: "POST", headers: { cookie, ...form }, body });
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get("location"), to, body.slice(0, 40));
+    assert.equal((await page("/account", cookie)).status, 302, "signed out");
+  }
+  // The cross-site rule as for Log out
+  const cookie = await sessionCookie("u1");
+  assert.equal((await call("/sign-out", { method: "POST", headers: { cookie, ...form, "sec-fetch-site": "cross-site" }, body: "then=sign-in" })).status, 403);
+  assert.equal((await page("/account", cookie)).status, 200, "still signed in");
+  // Signed out on the sign-in page: its Google button asks for the chooser
+  const html = await (await call("/sign-in?next=%2Fdashboard&switch=1")).text();
+  assert.match(html, /<input type="hidden" name="next" value="\/dashboard"><input type="hidden" name="switch" value="1"><div class="idp">/);
 });
 
 await test("the billing page and the domain pages carry the same menu (Billing / Companies marked)", async () => {

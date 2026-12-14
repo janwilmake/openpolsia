@@ -135,7 +135,7 @@ const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, sta
   return pageOf(o.title, o.line, status, { lang: langTag(lang), button });
 };
 /** The sign-in page, as a step of "Get started" or on its own */
-const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; signedInAs?: string }): string => {
+const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; signedInAs?: string; chooseAccount?: boolean }): string => {
   const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, ...o };
   if (!isStartPath(next)) return signInPageHTML(v);
   const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
@@ -167,7 +167,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
     // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
     const error = url.searchParams.get("failed") === "microsoft" ? s.microsoftFailed : undefined;
-    const html = signInPage(request, env, at, { error, signedInAs: session ? String(session.user.email || "") : undefined });
+    // switch=1 (another account asked for): Google's account chooser too
+    const html = signInPage(request, env, at, { error, signedInAs: session ? String(session.user.email || "") : undefined, chooseAccount: url.searchParams.get("switch") === "1" });
     return withFirstTouch(request, url, new Response(html, { status: 200, headers: CONSENT_HEADERS }));
   }
 
@@ -175,7 +176,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const via = String(form?.get("via") || "");
   // From "Get started" (start-flow.ts): the step counted, no one named
   if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
-  if (via === "google") return (await googleSignInRedirect(auth, request, next).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);
+  if (via === "google") return (await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1" }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);
   if (via === "microsoft") {
     const failed = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}&failed=microsoft`;
     return (await microsoftSignInRedirect(auth, env, request, next, { errorCallbackURL: failed }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Microsoft" }, again);
