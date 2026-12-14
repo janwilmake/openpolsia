@@ -12,7 +12,7 @@ import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedN
 import { ACCOUNT_PATH, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
-import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
+import { appsBrandOf, brandOfHost, faviconResponse, formerSiteBrandOf, siteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
@@ -120,7 +120,9 @@ import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
-import { GUIDE_PAGES, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
+import { GUIDE_PAGES, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
+import { SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH, sitePage } from "./platform/site-seo";
+import { refreshSitePages, sitePageDays } from "./platform/site-pages";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
@@ -249,6 +251,32 @@ function formerSiteRedirect(request: Request, url: URL, hostname: string): Respo
   return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "no-store", Vary: "Accept" } });
 }
 
+/** The public pages: in the sitemap, without noindex (siteRobots) */
+const PUBLIC_PATHS = new Set(SITE_PATHS);
+
+/** Another address of a public page (/index.html, /pricing/,
+ *  /pricing.html): that page's path, else null. */
+function onePagePath(path: string): string | null {
+  if (path === "/index.html" || path === "/index.htm") return "/";
+  const bare = path.length > 1 && path.endsWith("/") ? path.replace(/\/+$/, "") : path.endsWith(".html") ? path.slice(0, -5) : null;
+  return bare && bare !== path && PUBLIC_PATHS.has(bare) && !bare.startsWith("/blog") ? bare : null;
+}
+
+/** Search engines on the brand sites: an HTML page that isn't a public one
+ *  (the dashboard, the account, the admin, sign-in, OAuth consent, /start,
+ *  a missing page) says noindex (X-Robots-Tag), unless it says something
+ *  itself. /mcp for a browser is the landing page with its canonical (/),
+ *  which noindex would contradict. Company hosts are app-seo.ts's. */
+function siteRobots(request: Request, res: Response): Response {
+  const url = new URL(request.url);
+  if (!siteBrandOf(url.hostname) || res.status === 101 || res.headers.has("x-robots-tag")) return res;
+  if (!(res.headers.get("content-type") || "").toLowerCase().startsWith("text/html")) return res;
+  if (res.status === 200 && (PUBLIC_PATHS.has(url.pathname) || url.pathname === MCP_PATH)) return res;
+  const out = new Response(res.body, res);
+  out.headers.set("X-Robots-Tag", "noindex");
+  return out;
+}
+
 const worker = {
   // Monitoring: daily report at 07:00 UTC (also the reminder to connect
   // an AI, weekly-review.ts); custom domains that aren't live
@@ -265,6 +293,10 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // The public pages that changed: their <lastmod>, and IndexNow hears
+      // (site-pages.ts); none changed, nothing sent
+      const get = selfFetch(env, ctx);
+      if (get && env.LOCAL_DEV !== "1") ctx.waitUntil(refreshSitePages(env, get).then((sent) => sent.length && console.log("site pages to IndexNow", sent.length)).catch((e) => console.log("site pages failed", String(e).slice(0, 120))));
       // "Jan builds it for me": a reminder on the day one is due (start-build.ts)
       ctx.waitUntil(remindJan(env).catch((e) => console.log("start build reminders failed", String(e).slice(0, 120))));
       // Old daily counters (caps.ts)
@@ -424,6 +456,10 @@ const worker = {
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext, began = Date.now(), fresh = false): Promise<Response> {
+    return siteRobots(request, await worker.serve(request, env, ctx, began, fresh));
+  },
+
+  async serve(request: Request, env: Env, ctx: ExecutionContext, began: number, fresh: boolean): Promise<Response> {
     // --- A request from the catch-all's edge worker (edge-forward.ts): the
     // visitor's own request (host, IP) when its signature is valid now,
     // else 403. Any other request: untouched ---
@@ -517,14 +553,25 @@ const worker = {
     }
 
     // The brand site's robots.txt and sitemap.xml (pages/guides.ts): the
-    // landing page, pricing, docs, terms, privacy and the guides, on this
-    // brand's own host. Founders' apps have their own (app-seo.ts, above)
+    // landing page, pricing, docs, terms, privacy, the guides and the blog,
+    // on SEO_HOME from every brand host (site-seo.ts). Founders' apps have
+    // their own (app-seo.ts, above)
     if (url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" || url.pathname === "/llms.txt") {
-      const origin = `https://${brandOfHost(hostname).siteDomain}`;
       const xml = url.pathname === "/sitemap.xml";
-      return new Response(xml ? sitemapXml(origin) : url.pathname === "/llms.txt" ? llmsTxt(origin) : robotsTxt(origin), {
+      const body = xml ? sitemapXml(await sitePageDays(env.DB)) : url.pathname === "/llms.txt" ? llmsTxt(`https://${brandOfHost(hostname).siteDomain}`) : robotsTxt();
+      return new Response(body, {
         headers: { "Content-Type": xml ? "application/xml; charset=utf-8" : "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
       });
+    }
+    // The site's IndexNow key (site-seo.ts): public by design
+    if (url.pathname === SITE_INDEXNOW_PATH) {
+      return new Response(SITE_INDEXNOW_KEY, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=86400" } });
+    }
+    // One address per public page: /index.html, /pricing/ and /pricing.html
+    // on to / and /pricing (the blog does its own)
+    if (request.method === "GET" || request.method === "HEAD") {
+      const one = onePagePath(url.pathname);
+      if (one) return Response.redirect(`${url.origin}${one}${url.search}`, 301);
     }
 
     // security.txt (RFC 9116) of the brand's site: where to report a
@@ -961,7 +1008,7 @@ const worker = {
     const version = request.method === "GET" || request.method === "HEAD" ? versionPage(url.pathname) : null;
     if (version) {
       // In the site's look (info-pages.ts); the text, and its hash, as written
-      return new Response(brandText(inSiteLook(await renderLegalPage(version.page, version.html, env), url.pathname), brandOfHost(hostname)), {
+      return new Response(sitePage(inSiteLook(await renderLegalPage(version.page, version.html, env), url.pathname), brandOfHost(hostname), url.pathname), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       });
     }
@@ -975,7 +1022,7 @@ const worker = {
       }
       const html = path === "/blog" ? blogIndexHtml() : blogPostHtml(path.slice("/blog/".length));
       if (!html) return new Response("Not found", { status: 404 });
-      return withFirstTouch(request, url, new Response(brandText(html, brandOfHost(hostname)), {
+      return withFirstTouch(request, url, new Response(sitePage(html, brandOfHost(hostname), path), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "public, max-age=300" }
       }));
     }
@@ -1018,7 +1065,7 @@ const worker = {
       // Terms, privacy, security, DPA and docs in the site's look, their text as written (info-pages.ts)
       const info = INFO_PAGES[url.pathname];
       const html = info ? inSiteLook(rendered, url.pathname, info) : rendered;
-      return withFirstTouch(request, url, new Response(brandText(html, brandOfHost(hostname)), {
+      return withFirstTouch(request, url, new Response(sitePage(html, brandOfHost(hostname), url.pathname), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));
     }

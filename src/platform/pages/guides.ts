@@ -10,9 +10,10 @@
 // through brandText, so firmkit.ai shows Firmkit. The connector URL
 // carries ?ref=<client> (mcp-oauth.ts refOf), so connections are counted
 // per page. /sitemap.xml and /robots.txt of the brand sites list these
-// (sitemapXml, robotsTxt); founders' apps have their own (app-seo.ts).
+// (sitemapXml, robotsTxt) on SEO_HOME (site-seo.ts); founders' apps have
+// their own (app-seo.ts).
 
-import { brandOfHost, brandText } from "../brand";
+import { BRANDS, brandOfHost, brandText } from "../brand";
 import { LANG_CODES, landingPath } from "../strings";
 import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
 import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
@@ -48,7 +49,8 @@ import { mkbPage } from "./mkb";
 import { forSmbPage } from "./for-smb";
 import { forAgenciesPage } from "./for-agencies";
 import { cofounderPage } from "./cofounder";
-import { BLOG_PATHS } from "./blog-posts";
+import { BLOG_PATHS, POSTS } from "./blog-posts";
+import { SEO_HOME } from "../site-seo";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
@@ -494,17 +496,22 @@ export function securityTxt(origin: string): string {
   ].join("\n");
 }
 
-/** /sitemap.xml of a brand's site (https://<siteDomain>) */
-export function sitemapXml(origin: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${SITE_PATHS.map((p) => `  <url><loc>${origin}${p}</loc></url>`).join("\n")}\n</urlset>\n`;
+/** /sitemap.xml, the same on every brand host: every public page on
+ *  SEO_HOME (site-seo.ts), with the day its page last changed where known
+ *  (site_page, kept by the daily cron: site-pages.ts; before that a post's
+ *  date). */
+export function sitemapXml(lastmod: Record<string, string> = {}): string {
+  const day = (p: string) => lastmod[p] || POSTS.find((x) => `/blog/${x.slug}` === p)?.meta.date;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${SITE_PATHS.map((p) => `  <url><loc>${SEO_HOME}${p}</loc>${day(p) ? `<lastmod>${day(p)}</lastmod>` : ""}</url>`).join("\n")}\n</urlset>\n`;
 }
 
 /** /llms.txt of a brand's site: for an agent that hears the name and looks
- *  us up. The server's address and how to connect; the front page has few
- *  words, and few agents try /mcp by themselves. */
+ *  us up. The server's address on this brand's site and how to connect; the
+ *  pages on SEO_HOME, like every page's canonical (site-seo.ts). The front
+ *  page has few words, and few agents try /mcp by themselves. */
 export function llmsTxt(origin: string): string {
   const brand = brandOfHost(new URL(origin).hostname);
-  return brandText(
+  const connect = brandText(
     `# OpenPolsia
 
 > The company MCP: your AI starts and runs a company with you. Website, apps, email, domain, customers and payments, from the AI you already use.
@@ -514,21 +521,22 @@ export function llmsTxt(origin: string): string {
 - MCP server: https://openpolsia.com/mcp
 - Transport: Streamable HTTP. Sign-in: OAuth in the browser (the client registers itself; no API key).
 - It acts for the person who signs in. Ask them before you add it.
-- Steps for each AI: https://openpolsia.com/agents
-
-## More
-
-- Prices: https://openpolsia.com/pricing
-- Docs: https://openpolsia.com/docs
-- Security: https://openpolsia.com/security
-- Source: https://github.com/janwilmake/openpolsia
 `,
     brand
   );
+  return `${connect}- Steps for each AI: ${SEO_HOME}/agents
+
+## More
+
+- Prices: ${SEO_HOME}/pricing
+- Docs: ${SEO_HOME}/docs
+- Security: ${SEO_HOME}/security
+- Source: ${BRANDS.openpolsia.repo}
+`;
 }
 
-/** /robots.txt of a brand's site: everything but the signed-in and API
- *  paths, and where the sitemap is */
-export function robotsTxt(origin: string): string {
-  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\nDisallow: /start\n\nSitemap: ${origin}/sitemap.xml\n`;
+/** /robots.txt, the same on every brand host: everything but the signed-in
+ *  and API paths, and where the sitemap is (on SEO_HOME) */
+export function robotsTxt(): string {
+  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
 }
