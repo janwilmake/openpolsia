@@ -995,7 +995,7 @@ async function copyObject(c: Ctx, app: { name: string; there: string; incarnatio
   let page = await out(null);
   if (isErr(page)) return page;
   const schema = page.schema;
-  await put({ phase: "tables", tables: schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) });
+  await put({ phase: "tables", tables: schema.tables.map((t: { name: string; sql: string }) => ({ name: t.name, sql: t.sql })) });
   let cur = page.cursor;
   for (let i = 0; cur; i++) {
     if (i >= 200_000) return { error: `${object.cls} "${object.name}" has more pages than a move copies.` };

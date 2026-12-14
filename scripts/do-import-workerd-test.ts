@@ -6,7 +6,9 @@
 // schema rows in rowsWritten, which must not refuse them); a CREATE that
 // writes rows, makes more than itself or makes a table from a query is
 // refused and rolled back (__createOne). Full-text tables (fts5): the kit
-// in workerd, importObjects and the phases end to end, MATCH after.
+// in workerd, importObjects and the phases end to end, MATCH after; and the
+// wrapper's own move export into another object and a restore point and
+// back with them (the same hits); other virtual tables still refused.
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
@@ -291,6 +293,121 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
     } finally {
       await old.dispose();
     }
+  });
+
+  // A move between companies and a restore point, on full-text tables: the
+  // wrapper's own export (MOVE_EXPORT_OP) into another object's import
+  // phases, and __backup / __restore, all in workerd
+  const seedSearch = async (object: string) => {
+    await sql(object, "CREATE TABLE notes (id INTEGER PRIMARY KEY, txt TEXT)");
+    await sql(object, "CREATE VIRTUAL TABLE docs USING fts5(title, body, tokenize = 'porter')");
+    await sql(object, "CREATE VIRTUAL TABLE notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id')");
+    await sql(object, "CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END");
+    await sql(object, "CREATE INDEX notes_txt ON notes (txt)");
+    await sql(object, "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < 1200) INSERT INTO docs (rowid, title, body) SELECT i * 2, 'title ' || i, CASE WHEN i % 7 = 0 THEN 'running foxes jump' ELSE 'plain words ' || i END FROM c");
+    await sql(object, "INSERT INTO notes (id, txt) VALUES (3, 'a note about turtles'), (8, 'another note')");
+  };
+  const hits = async (object: string, q: string, t = "docs") => (await sql(object, `SELECT rowid AS r FROM ${t} WHERE ${t} MATCH '${q}' ORDER BY rowid`)).rows.map((x: any) => x.r);
+  const searches = async (object: string) => ({ run: await hits(object, "run"), plain: (await hits(object, "plain")).length, turtles: await hits(object, "turtles", "notes_fts"), note: await hits(object, "note", "notes_fts") });
+  const tableNames = async (object: string) => (await sql(object, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE '_openpolsia_%' ORDER BY name")).rows.map((x: any) => x.name);
+  const exportOp = (object: string, body: unknown) => call(object, "op", { op: MOVE_EXPORT_OP, body });
+  /** One object moved into another as the move tool does (app-move-steps.ts): small pages */
+  const moveObject = async (from: string, to: string) => {
+    const first = await exportOp(from, { cursor: null });
+    if (!first.ok) return first;
+    const s = first.schema;
+    assert.deepEqual(await op(to, { phase: "begin" }), { ok: true, had: false });
+    const t = await op(to, { phase: "tables", tables: s.tables.map((x: any) => ({ name: x.name, sql: x.sql })) });
+    assert.equal(t.ok, true, JSON.stringify(t));
+    let cursor = first.cursor;
+    let pages = 0;
+    while (cursor) {
+      const page = await exportOp(from, { cursor, maxBytes: 10000 });
+      assert.equal(page.ok, true, JSON.stringify(page).slice(0, 300));
+      if (page.rows.length) {
+        const r = await op(to, { phase: "rows", rows: page.rows });
+        assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300));
+      }
+      cursor = page.cursor;
+      pages++;
+    }
+    const f = await op(to, { phase: "finish", others: s.others, seq: s.seq });
+    assert.equal(f.ok, true, JSON.stringify(f).slice(0, 300));
+    return { ok: true, schema: s, pages, finish: f };
+  };
+
+  await test("a move copies full-text tables (fts5 with its text, and with external content): exported by their rows after the other tables, shadow tables left out, made again there; the same hits; counts equal; the trigger goes on", async () => {
+    await seedSearch("fts-from");
+    const before = await searches("fts-from");
+    assert.equal(before.run.length, 171);
+    const m = await moveObject("fts-from", "fts-to");
+    assert.equal(m.ok, true, JSON.stringify(m));
+    assert.deepEqual(m.schema.tables.map((t: any) => t.name), ["notes", "docs", "notes_fts"], "no shadow tables; full-text tables last");
+    assert.deepEqual(m.schema.others.map((o: any) => o.name), ["notes_txt", "notes_ai"]);
+    assert.ok(m.pages > 3, `several pages: ${m.pages}`);
+    assert.deepEqual(await searches("fts-to"), before, "the same hits after the move");
+    assert.deepEqual((await sql("fts-to", "SELECT title FROM docs WHERE rowid = 2400")).rows, [{ title: "title 1200" }], "rowids kept");
+    assert.deepEqual(await tableNames("fts-to"), await tableNames("fts-from"), "the same tables, shadow tables made by fts5 itself");
+    const counts = async (o: string) => (await call(o, "op", { op: MOVE_COUNTS_OP, body: {} })).tables;
+    assert.deepEqual(await counts("fts-to"), await counts("fts-from"));
+    assert.deepEqual(Object.keys(await counts("fts-to")).sort(), ["docs", "notes", "notes_fts"]);
+    await sql("fts-to", "INSERT INTO notes (id, txt) VALUES (20, 'a zebra')");
+    assert.deepEqual(await hits("fts-to", "zebra", "notes_fts"), [20], "the trigger (made after the rows) indexes new notes");
+    assert.equal((await sql("fts-to", "SELECT COUNT(*) AS n FROM notes_fts WHERE notes_fts MATCH 'note'")).rows[0].n, 2, "nothing indexed twice");
+    // FTS5's own integrity check over the copy
+    await sql("fts-to", "INSERT INTO docs (docs) VALUES ('integrity-check')");
+    await sql("fts-to", "INSERT INTO notes_fts (notes_fts, rank) VALUES ('integrity-check', 1)");
+  });
+
+  await test("a restore point holds full-text tables: rows with their rowids, no shadow tables copied; a restore after the script dropped and changed them gives the same hits", async () => {
+    await seedSearch("fts-bk");
+    const before = await searches("fts-bk");
+    const b = await call("fts-bk", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+    assert.equal(b.ok, true, b.error);
+    assert.equal(b.out.tables, 3, "notes, docs and notes_fts: no shadow table");
+    const listed = JSON.parse((await sql("fts-bk", "SELECT objects FROM _openpolsia_backups WHERE id = 'p1'")).rows[0].objects);
+    assert.deepEqual(listed.filter((o: any) => o.type === "table").map((o: any) => [o.name, !!o.rid]), [["notes", false], ["docs", true], ["notes_fts", true]]);
+    // What a script might do: drop one full-text table, change the other, add a row
+    await sql("fts-bk", "DROP TABLE docs");
+    await sql("fts-bk", "DELETE FROM notes_fts WHERE rowid = 3");
+    await sql("fts-bk", "INSERT INTO notes (id, txt) VALUES (9, 'a third note')");
+    assert.deepEqual(await hits("fts-bk", "note", "notes_fts"), [8, 9]);
+    const r = await call("fts-bk", "restore", { id: "p1" });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.out.rows, 2 + 1200 + 2);
+    assert.deepEqual(await searches("fts-bk"), before, "the same hits after the restore");
+    assert.deepEqual((await sql("fts-bk", "SELECT title FROM docs WHERE rowid = 14")).rows, [{ title: "title 7" }]);
+    assert.ok((await tableNames("fts-bk")).includes("docs_data"), "fts5 made its shadow tables again");
+    await sql("fts-bk", "INSERT INTO docs (docs) VALUES ('integrity-check')");
+    await sql("fts-bk", "INSERT INTO notes_fts (notes_fts, rank) VALUES ('integrity-check', 1)");
+    // Restored twice over the full-text tables of now
+    const again = await call("fts-bk", "restore", { id: "p1" });
+    assert.equal(again.ok, true, again.error);
+    assert.deepEqual(await searches("fts-bk"), before);
+  });
+
+  await test("still refused, naming the module: another virtual table (fts5vocab) in a move and a restore point; a contentless full-text table (content = '') too; nothing changed", async () => {
+    await sql("vt-no", "CREATE TABLE t (x)");
+    await sql("vt-no", "CREATE VIRTUAL TABLE f USING fts5(a)");
+    await sql("vt-no", "INSERT INTO f (a) VALUES ('hello')");
+    await sql("vt-no", "CREATE VIRTUAL TABLE v USING fts5vocab(f, row)");
+    const x = await exportOp("vt-no", { cursor: null });
+    assert.equal(x.ok, false);
+    assert.match(x.error, /^NO_MOVE: the virtual table "v" \(fts5vocab\) can't be copied: only full-text tables \(fts5\) can\.$/);
+    const b = await call("vt-no", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+    assert.equal(b.ok, false);
+    assert.match(b.error, /^NO_BACKUP: the virtual table "v" \(fts5vocab\) can't be copied/);
+    assert.deepEqual((await sql("vt-no", "SELECT name FROM sqlite_master WHERE name LIKE '_openpolsia_%'")).rows, [], "no restore point left (rolled back)");
+    await sql("vt-no", "DROP TABLE v");
+    await sql("vt-no", "CREATE VIRTUAL TABLE c USING fts5(a, content = '')");
+    const c = await exportOp("vt-no", { cursor: null });
+    assert.match(c.error, /^NO_MOVE: the full-text table "c" is contentless \(content = ''\)/);
+    const cb = await call("vt-no", "backup", { id: "p2", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+    assert.match(cb.error, /^NO_BACKUP: the full-text table "c" is contentless/);
+    await sql("vt-no", "DROP TABLE c");
+    const ok = await exportOp("vt-no", { cursor: null });
+    assert.equal(ok.ok, true, ok.error);
+    assert.deepEqual(ok.schema.tables.map((t: any) => t.name), ["t", "f"]);
   });
 
   // The whole wrapper (app-runtime.ts wrapperSource) around an app class

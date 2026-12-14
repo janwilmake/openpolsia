@@ -429,6 +429,48 @@ await test("restore with a generated column: stored columns only, generated ones
   }
 });
 
+await test("restore with full-text tables (fts5, and over an external content table): the restore point holds their rows, the restore gives the same hits; another virtual table refuses the restore point, naming its module", async () => {
+  const c = await setup();
+  try {
+    c.write(
+      "apps/booking/scripts/fts.sql",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, txt TEXT);\nCREATE VIRTUAL TABLE docs USING fts5(title, body, tokenize = 'porter');\nCREATE VIRTUAL TABLE notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id');\nCREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END;\nINSERT INTO docs (rowid, title, body) VALUES (5, 'one', 'running foxes'), (7, 'two', 'plain words');\nINSERT INTO notes (id, txt) VALUES (3, 'a note about turtles'), (8, 'another note')"
+    );
+    assert.equal((await c.run("scripts/fts.sql", "preview")).ok, true);
+    assert.equal((await c.run("scripts/fts.sql", "production")).ok, true);
+    const hits = async () => ({
+      run: (await c.rows("production", "SELECT rowid AS r FROM docs WHERE docs MATCH 'run' ORDER BY rowid")).map((r: any) => r.r),
+      note: (await c.rows("production", "SELECT rowid AS r FROM notes_fts WHERE notes_fts MATCH 'note' ORDER BY rowid")).map((r: any) => r.r)
+    });
+    const before = await hits();
+    assert.deepEqual(before, { run: [5], note: [3, 8] });
+    c.write("apps/booking/scripts/wipe.sql", "DROP TABLE docs;\nDELETE FROM notes_fts WHERE rowid = 3;\nINSERT INTO notes (id, txt) VALUES (9, 'a third note')");
+    assert.equal((await c.run("scripts/wipe.sql", "preview")).ok, true);
+    const wipe = await c.run("scripts/wipe.sql", "production");
+    assert.equal(wipe.ok, true, JSON.stringify(wipe));
+    assert.deepEqual((await c.rows("production", "SELECT rowid AS r FROM notes_fts WHERE notes_fts MATCH 'note' ORDER BY rowid")).map((r: any) => r.r), [8, 9]);
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: wipe.run }, {} as any);
+    assert.ok(ask.cardId, JSON.stringify(ask));
+    const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
+    const done = await decideCard(sender, ask.cardId, "approve", undefined, undefined, c.apps.cardActions());
+    assert.ok(!("error" in done), JSON.stringify(done));
+    assert.deepEqual(await hits(), before, "the same hits after the restore");
+    // Another virtual table: no restore point for the next run, so nothing runs (unless withoutUndo)
+    c.write("apps/booking/scripts/rtree.sql", "CREATE VIRTUAL TABLE IF NOT EXISTS boxes USING rtree(id, x0, x1)");
+    assert.equal((await c.run("scripts/rtree.sql", "preview")).ok, true);
+    assert.equal((await c.run("scripts/rtree.sql", "production")).ok, true);
+    c.write("apps/booking/scripts/more.sql", "INSERT INTO notes (id, txt) VALUES (10, 'more')");
+    assert.equal((await c.run("scripts/more.sql", "preview")).ok, true);
+    const refused = await c.run("scripts/more.sql", "production");
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /the virtual table "boxes" \(rtree\) can't be copied: only full-text tables \(fts5\) can\./);
+    assert.match(refused.next, /withoutUndo: true/);
+    assert.equal((await c.rows("production", "SELECT COUNT(*) AS n FROM notes WHERE id = 10"))[0].n, 0, "nothing ran");
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("a script can't touch restore points: checked after it, in its transaction", async () => {
   const c = await setup();
   try {

@@ -77,7 +77,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r35";
+export const RUNTIME_VERSION = "r36";
 
 export * from "./runtime-api";
 import {
@@ -87,6 +87,7 @@ import {
   DB_BYTES_HEADER,
   IMPORT_MARK_TABLE,
   SERVED_MARK_TABLE,
+  FTS5_TABLE,
   USAGE_HEADER,
   FILE_OPS_PER_REQUEST,
   ROWS_PER_SECOND,
@@ -336,13 +337,18 @@ export const BACKUP_TABLE_PREFIX = "_openpolsia_backup_";
  *   from PRAGMA table_xinfo without generated ones) and the schema
  *   (sqlite_master sql of tables, indexes, views, triggers), the columns,
  *   row counts and sqlite_sequence are listed in _openpolsia_backups.
+ *   A full-text table (fts5) is copied by its rows with their rowid, its
+ *   shadow tables left out; any other virtual table, or a contentless
+ *   full-text table, refuses the restore point (__virtuals, "NO_BACKUP: ").
  * - After the script, still in its transaction, every restore point must
  *   be as it was before the script (same copies, same row counts), else the
  *   run fails and rolls back.
  * - op "restore": in one transactionSync, the user tables, views and
  *   triggers of now are dropped and the listed ones recreated from the
  *   restore point's schema and copies, with explicit column lists
- *   (foreign keys deferred).
+ *   (foreign keys deferred). A full-text table is made again with its own
+ *   statement, after the other tables, and its rows (rowid kept) indexed
+ *   again; virtual tables are dropped before the other tables.
  * User objects: everything in sqlite_master except sqlite_*, _cf_* (the
  *   runtime's own, e.g. _cf_KV) and _openpolsia_* (the restore points).
  */
@@ -361,6 +367,35 @@ function __shadows(sql) {
   return out;
 }
 const __VTABLE = /^\\s*CREATE\\s+VIRTUAL\\s+TABLE\\s/i;
+/** A full-text table's statement (runtime-api.ts FTS5_TABLE) */
+const __FTS5 = new RegExp(${JSON.stringify(FTS5_TABLE.source)}, "i");
+/** The virtual tables among objs (a move's or a restore point's copy):
+ *  full-text tables (fts5) with their text stored are copied by their rows
+ *  (rowid kept) and made again with their own statement, which indexes the
+ *  rows again; their shadow tables (fts5's _data, _idx, _content, _docsize,
+ *  _config) stay out. Any other module, or a contentless full-text table
+ *  (content = '': no text to copy), throws, the error starting with no. */
+function __virtuals(sql, objs, no) {
+  const vts = objs.filter((o) => o.type === "table" && __VTABLE.test(String(o.sql)));
+  const shadows = vts.length ? __shadows(sql) : new Set();
+  for (const v of vts) {
+    const name = JSON.stringify(String(v.name)).slice(0, 80);
+    if (!__FTS5.test(String(v.sql))) {
+      const m = /\\bUSING\\s+([A-Za-z0-9_]+)/i.exec(String(v.sql));
+      throw new Error(no + "the virtual table " + name + " (" + (m ? m[1].toLowerCase() : "unknown module") + ") can't be copied: only full-text tables (fts5) can.");
+    }
+    if (/\\bcontent\\s*=\\s*(''|"")/i.test(String(v.sql))) throw new Error(no + "the full-text table " + name + " is contentless (content = ''): its text isn't stored, so it can't be copied. Drop it, and fill it again afterwards from where its text comes from.");
+    for (const x of ["_data", "_idx", "_content", "_docsize", "_config"]) shadows.add(v.name + x);
+  }
+  return { names: new Set(vts.map((v) => v.name)), shadows };
+}
+/** objs without the shadow tables, the full-text tables after the other
+ *  tables (an external content table is filled before its index) */
+function __withoutShadows(objs, vt) {
+  const own = objs.filter((o) => !vt.shadows.has(o.name) && !vt.shadows.has(o.tbl_name));
+  const isVt = (o) => o.type === "table" && vt.names.has(o.name);
+  return own.filter((o) => o.type === "table" && !isVt(o)).concat(own.filter(isVt), own.filter((o) => o.type !== "table"));
+}
 function __changes(sql) {
   try { return Number(sql.exec("SELECT total_changes() AS n").toArray()[0].n); } catch (e) { return null; }
 }
@@ -398,8 +433,8 @@ function __backup(sql, b) {
   sql.exec("CREATE TABLE IF NOT EXISTS ${BACKUP_LIST_TABLE} (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, objects TEXT NOT NULL, seq TEXT NOT NULL)");
   const old = sql.exec("SELECT id, objects, created_at FROM ${BACKUP_LIST_TABLE} ORDER BY created_at DESC").toArray();
   old.forEach((row, i) => { if (i >= b.keep - 1 || Date.parse(row.created_at) < b.now - b.maxAgeMs) __dropBackup(sql, row); });
-  const objs = __userObjects(sql);
-  if (objs.some((o) => /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql))) throw new Error("NO_BACKUP: this database has a virtual table (full-text search), which a restore point can't hold.");
+  const all = __userObjects(sql);
+  const objs = __withoutShadows(all, __virtuals(sql, all, "NO_BACKUP: "));
   let bytes = 0;
   for (const o of objs) {
     if (o.type !== "table") continue;
@@ -415,7 +450,9 @@ function __backup(sql, b) {
     if (o.type !== "table") continue;
     o.copy = "${BACKUP_TABLE_PREFIX}" + b.id + "_" + i++;
     const cols = o.cols.map(__q).join(", ");
-    sql.exec("CREATE TABLE " + __q(o.copy) + " AS SELECT " + (cols || "*") + " FROM " + __q(o.name));
+    // A full-text table's rowid too (what its rows are found by)
+    o.rid = __VTABLE.test(String(o.sql));
+    sql.exec("CREATE TABLE " + __q(o.copy) + " AS SELECT " + (o.rid ? "rowid AS _openpolsia_rid, " : "") + (cols || "*") + " FROM " + __q(o.name));
     o.rows = __count(sql, o.copy);
   }
   let seq = [];
@@ -449,15 +486,19 @@ function __restore(sql, id) {
   for (const o of objs) if (o.copy && !__exists(sql, o.copy)) throw new Error("NO_RESTORE_POINT: a part of this restore point is missing.");
   try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
   const now = __userObjects(sql);
+  // A virtual table first: its shadow tables go with it (never by themselves)
+  const sh = __shadows(sql);
   for (const o of now) if (o.type === "trigger") sql.exec("DROP TRIGGER IF EXISTS " + __q(o.name));
   for (const o of now) if (o.type === "view") sql.exec("DROP VIEW IF EXISTS " + __q(o.name));
-  for (const o of now) if (o.type === "table") sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
+  for (const o of now) if (o.type === "table" && __VTABLE.test(String(o.sql))) sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
+  for (const o of now) if (o.type === "table" && !sh.has(o.name) && !__VTABLE.test(String(o.sql))) sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
   let rows = 0;
   for (const o of objs) {
     if (o.type !== "table") continue;
     sql.exec(o.sql);
     const cols = (o.cols || []).map(__q).join(", ");
-    sql.exec(cols ? "INSERT INTO " + __q(o.name) + " (" + cols + ") SELECT " + cols + " FROM " + __q(o.copy) : "INSERT INTO " + __q(o.name) + " SELECT * FROM " + __q(o.copy));
+    if (o.rid) sql.exec("INSERT INTO " + __q(o.name) + " (rowid" + (cols ? ", " + cols : "") + ") SELECT _openpolsia_rid" + (cols ? ", " + cols : "") + " FROM " + __q(o.copy));
+    else sql.exec(cols ? "INSERT INTO " + __q(o.name) + " (" + cols + ") SELECT " + cols + " FROM " + __q(o.copy) : "INSERT INTO " + __q(o.name) + " SELECT * FROM " + __q(o.copy));
     rows += __count(sql, o.name);
   }
   for (const o of objs) if (o.type !== "table") sql.exec(o.sql);
@@ -567,8 +608,12 @@ async function __scriptOp(ctx, env, op, request) {
  *   the key-value API's keys (storage.list), each value in a tagged form
  *   that keeps what structured clone keeps (Date, Map, Set, bytes, BigInt,
  *   undefined). A value that can't be kept that way (a class instance, a
- *   cycle) or a virtual table (full-text search) refuses the move:
- *   "NO_MOVE: ...". BLOBs as base64.
+ *   cycle) refuses the move: "NO_MOVE: ...". BLOBs as base64. A full-text
+ *   table (fts5) is exported by its rows like a table, after the others,
+ *   its shadow tables left out; the import makes it with its own statement
+ *   (__createOne) and the rows index it again, as an import from Cloudflare
+ *   does (do-import.ts). Any other virtual table, or a contentless one,
+ *   refuses the move, naming its module (__virtuals).
  * - import "begin": the new object is emptied (what its constructor made
  *   on start: tables, keys); "tables": the source's tables made; "rows":
  *   one page inserted in one transaction (rowid kept); "kv": keys put;
@@ -650,7 +695,7 @@ function __createOne(sql, stmt, type, name) {
   const all = () => new Set(sql.exec("SELECT type, name FROM sqlite_master").toArray().map(key));
   const virtual = type === "table" && __VTABLE.test(String(stmt));
   const what = "the " + type + " " + JSON.stringify(String(name || "")).slice(0, 60);
-  if (virtual && !/^\\s*CREATE\\s+VIRTUAL\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|\\x60[^\\x60]*\\x60|\\[[^\\]]*\\]|[^\\s("'\\x60\\[]+)\\s+USING\\s+fts5\\s*\\(/i.test(String(stmt))) throw new Error("NO_MOVE: " + what + " is a virtual table: only full-text tables (fts5) are made.");
+  if (virtual && !__FTS5.test(String(stmt))) throw new Error("NO_MOVE: " + what + " is a virtual table: only full-text tables (fts5) are made.");
   const had = all();
   const before = new Set(__userObjects(sql).map(key));
   const tc = __changes(sql);
@@ -737,9 +782,13 @@ async function __moveOp(ctx, op, request, info) {
       let cur = body.cursor || null;
       const out = { ok: true };
       if (!cur) {
-        const objs = __userObjects(sql);
-        if (objs.some((o) => /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql))) throw new Error("NO_MOVE: this database has a virtual table (full-text search), which a move can't copy yet.");
-        const tables = __tableOrder(sql, objs.filter((o) => o.type === "table")).map((o) => {
+        // Full-text tables (fts5) by their rows, after the other tables;
+        // their shadow tables stay out (__virtuals)
+        const all = __userObjects(sql);
+        const vt = __virtuals(sql, all, "NO_MOVE: ");
+        const objs = __withoutShadows(all, vt);
+        const ordered = __tableOrder(sql, objs.filter((o) => o.type === "table"));
+        const tables = ordered.filter((o) => !vt.names.has(o.name)).concat(ordered.filter((o) => vt.names.has(o.name))).map((o) => {
           const cols = __columns(sql, o.name);
           return { name: o.name, sql: o.sql, cols, rowid: __hasRowid(o), rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
         });

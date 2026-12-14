@@ -6,7 +6,8 @@
 // migration, an in-memory R2 bucket); each company DO's moveStep is the
 // real runMoveStep, its arguments and answers copied as RPC copies them.
 // Covered: an app with versions (rollback history), documents, a Durable
-// Object's SQL rows (BLOBs too) and keys (a Date, a Map), a KV namespace,
+// Object's SQL rows (BLOBs too) and keys (a Date, a Map), full-text tables
+// (fts5, also over external content; another virtual table refused), a KV namespace,
 // files (env.FILES), a secret (copied sealed; its value never in an
 // answer), a cron, sign-ups; dryRun; name clashes; owner only; its own
 // domain (refused without withDomains, moved with it); a failure on the way
@@ -51,6 +52,7 @@ import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 import { fanOutEvent, handleConnectWebhook, newApiKey, registerKey, resolveKey, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { seal } from "../src/platform/secrets";
+import { oldRuntimeFtsHint } from "../src/capabilities/hosting/runtime-api";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 // No wait for the edge's host cache after a domain switch here
@@ -405,6 +407,82 @@ await test("an app moves with everything: versions, documents, its object's rows
     );
     assert.match(audit[0].detail, /^app notes: acme -> beta$/);
     assert.deepEqual(w.notes, ["c1: moved app notes to Beta", "c2: moved app notes here from Acme"]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+/** An app with full-text search in its object: fts5 with its text stored,
+ *  and one over an external content table kept by a trigger. */
+const SEARCH_JS = `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, txt TEXT)");
+    sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(title, body, tokenize = 'porter')");
+    sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id')");
+    sql.exec("CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END");
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    const sql = this.ctx.storage.sql;
+    try {
+      if (url.pathname === "/seed") {
+        for (let i = 1; i <= 300; i++) sql.exec("INSERT INTO docs (rowid, title, body) VALUES (?, ?, ?)", i * 3, "title " + i, i % 5 === 0 ? "running foxes" : "plain words " + i);
+        sql.exec("INSERT INTO notes (id, txt) VALUES (4, 'a note about turtles'), (9, 'another note')");
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/rtree") {
+        sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS boxes USING rtree(id, x0, x1)");
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/note") {
+        sql.exec("INSERT INTO notes (id, txt) VALUES (?, ?)", Number(url.searchParams.get("id")), url.searchParams.get("t"));
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/search") {
+        const hits = (t, q) => sql.exec("SELECT rowid AS r FROM " + t + " WHERE " + t + " MATCH ? ORDER BY rowid", q).toArray().map((x) => x.r);
+        return Response.json({ run: hits("docs", "run"), plain: hits("docs", "plain").length, turtles: hits("notes_fts", "turtles"), note: hits("notes_fts", "note"), zebra: hits("notes_fts", "zebra") });
+      }
+    } catch (e) {
+      return Response.json({ error: String((e && e.message) || e) }, { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  }
+}
+export default { fetch: (request, env) => env.APP.get(env.APP.idFromName("main")).fetch(request) };
+`;
+
+await test("an app with full-text search (fts5: its text stored, and over an external content table) moves: the same hits there, new notes indexed by its trigger; an rtree table refuses the move, naming its module", async () => {
+  const w = world();
+  try {
+    const c1 = w.companies.c1;
+    c1.write("apps/search/index.js", SEARCH_JS);
+    const v = await c1.apps.deploy({ name: "search", goLive: true }, "acme");
+    assert.equal(v.error, undefined, String(v.error));
+    assert.deepEqual((await w.req("c1", "search", "/seed")).json, { ok: true });
+    const before = (await w.req("c1", "search", "/search")).json;
+    assert.deepEqual([before.run.length, before.plain, before.turtles, before.note], [60, 240, [4], [4, 9]], JSON.stringify(before));
+    const out = await w.move({ name: "search" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.moved, true);
+    assert.deepEqual((await w.req("c2", "search", "/search")).json, before, "the same hits after the move");
+    assert.deepEqual((await w.req("c2", "search", "/note?id=20&t=a%20zebra")).json, { ok: true });
+    assert.deepEqual((await w.req("c2", "search", "/search")).json.zebra, [20], "the trigger indexes new notes there");
+    // Another virtual table: refused before anything moves, naming it
+    c1.write("apps/other/index.js", SEARCH_JS);
+    assert.equal((await c1.apps.deploy({ name: "other", goLive: true }, "acme")).error, undefined);
+    assert.deepEqual((await w.req("c1", "other", "/rtree")).json, { ok: true });
+    const no = await w.move({ name: "other" });
+    assert.equal(no.error, true, no.text);
+    assert.match(no.text, /the virtual table \\?"boxes\\?" \(rtree\) can't be copied: only full-text tables \(fts5\) can/);
+    assert.ok(c1.apps.list("acme").some((a: any) => a.name === "other"), "it stays");
+    assert.deepEqual((await w.req("c1", "other", "/search")).json.turtles, [], "and runs as before");
+    // An object on a runtime before r36 still refuses full-text tables: the answer says to deploy again
+    assert.match(oldRuntimeFtsHint("this database has a virtual table (full-text search), which a move can't copy yet."), /can't copy yet\. Deploy the app again \(deployApp\)/);
+    assert.match(oldRuntimeFtsHint("this database has a virtual table (full-text search), which a restore point can't hold."), /Deploy the app again/);
+    assert.equal(oldRuntimeFtsHint("the key \"x\" holds a function"), "the key \"x\" holds a function");
   } finally {
     w.cleanup();
   }

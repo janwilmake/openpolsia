@@ -302,6 +302,7 @@ import {
   MOVE_IMPORT_OP,
   SCRIPT_OP,
   RESTORE_OP,
+  oldRuntimeFtsHint,
   SCHEDULED_OP,
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
@@ -6484,7 +6485,7 @@ export class CompanyApps {
     const ok = data.ok === true;
     const rawError = ok ? null : String(data.error || "The script failed.");
     const noBackup = !!rawError && rawError.includes("NO_BACKUP:");
-    const error = rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null;
+    const error = rawError ? mask(oldRuntimeFtsHint(rawError.replace(/^(?:Error: )?NO_BACKUP: /, ""))).slice(0, 2000) : null;
     const rowsChanged = ok ? Math.max(0, Number(data.rowsChanged) || 0) : 0;
     const consoleLines = logs.filter((l) => l.level !== "request");
     const output = consoleLines.length ? formatLogLines(consoleLines.map((l) => ({ at: new Date(l.at).toISOString(), level: l.level, status: null, text: l.text }))).slice(0, SCRIPT_LIMITS.outputChars) : null;
