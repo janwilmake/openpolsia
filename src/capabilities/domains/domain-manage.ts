@@ -23,6 +23,7 @@ import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
 import { TWIN_SQL, promotePrimary, twinHostname } from "./domains";
+import { followDomainMove } from "../analytics/gsc";
 
 const DAY = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -513,6 +514,8 @@ export async function applyDomainMove(
       .run()
       .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
   }
+  // Google Search Console (gsc.ts): a domain now all the new company's takes its property and data along
+  if (names.length || reg) await followDomainMove(db, from.id, to.id, [...names, ...(reg ? [reg.domain] : [])]).catch((e) => console.log("domain move: search console not moved", String(e).slice(0, 200)));
   // Nothing on it moved: whatever was on it before is the new company's to
   // connect again, without a TXT proof
   if (reg && !names.length) {
