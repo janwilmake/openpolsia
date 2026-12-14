@@ -75,9 +75,10 @@ const postUrl = (uri: string, who: string) => {
 /** Replies, mentions and quotes after the cursor (first poll: the last day),
  *  page after page back to it (NOTIFICATION_PAGES); newest: the latest time
  *  read (also of one left out), or null. */
-async function notifications(s: Session, row: AccountRow, after: string): Promise<{ msgs: InboxMessage[]; newest: string | null }> {
+async function notifications(s: Session, row: AccountRow, after: string): Promise<{ msgs: InboxMessage[]; newest: string | null; skipped: boolean }> {
   const all: any[] = [];
   let page: string | undefined;
+  let skipped = false;
   for (let i = 0; i < NOTIFICATION_PAGES; i++) {
     const q = new URLSearchParams({ limit: "50" });
     for (const r of ["reply", "mention", "quote"]) q.append("reasons", r);
@@ -91,6 +92,8 @@ async function notifications(s: Session, row: AccountRow, after: string): Promis
     const oldest = iso(r.json.notifications[r.json.notifications.length - 1]?.indexedAt);
     page = typeof r.json.cursor === "string" && r.json.cursor.length <= 200 ? r.json.cursor : undefined;
     if (!page || !oldest || oldest <= after) break;
+    // The last page read and still past the cursor: the older ones are skipped (Bluesky pages from the newest back)
+    if (i === NOTIFICATION_PAGES - 1) skipped = true;
   }
   const newest = all.reduce((m: string | null, n: any) => {
     const at = iso(n?.indexedAt);
@@ -129,8 +132,10 @@ async function notifications(s: Session, row: AccountRow, after: string): Promis
       meta: { cid, root: rootRef, reason }
     });
   }
-  return { msgs: out, newest };
+  return { msgs: out, newest, skipped };
 }
+
+export const BSKY_SKIPPED_NOTE = "More Bluesky replies and mentions came since the last read than a read takes (150): the oldest of them weren't read. Look in Bluesky's notifications for those.";
 
 /** New DMs from others after the cursor, or "no-access" (an app password
  *  without DMs). The conversations with news, oldest news first, up to
@@ -205,15 +210,13 @@ export const blueskyInbox: InboxProvider = {
     const dayAgo = new Date(Date.now() - DAY_MS).toISOString();
     const notes = await notifications(s, row, c.n || dayAgo);
     let direct: { msgs: InboxMessage[]; newest: string | null } = { msgs: [], newest: null };
-    if (!s.privileged) await setInboxNote(env, row, BSKY_DM_NOTE);
-    else {
+    let dmNote = s.privileged ? null : BSKY_DM_NOTE;
+    if (s.privileged) {
       const d = await dms(s, row, c.d || dayAgo);
-      if (d === "no-access") await setInboxNote(env, row, BSKY_DM_NOTE);
-      else {
-        direct = d;
-        await setInboxNote(env, row, null);
-      }
+      if (d === "no-access") dmNote = BSKY_DM_NOTE;
+      else direct = d;
     }
+    await setInboxNote(env, row, [dmNote, notes.skipped ? BSKY_SKIPPED_NOTE : null].filter(Boolean).join(" ") || null);
     const all = [...notes.msgs, ...direct.msgs].sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0));
     const max = (a: string | null, b: string | null) => (a && b ? (a > b ? a : b) : a || b);
     return { messages: all, cursor: JSON.stringify({ n: max(c.n, notes.newest), d: max(c.d, direct.newest) }) };

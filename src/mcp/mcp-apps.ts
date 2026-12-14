@@ -847,6 +847,8 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
             ["On", net],
             ["To", wrapUntrusted(`the handle of someone on ${net}`, String(p.to || ""))],
             ["Their message", wrapUntrusted(`a ${net} message from outside`, String(p.original || ""))],
+            // What goes with it (a WhatsApp template and its variables): the agent's, checked by the network's provider
+            ...(p.meta && typeof p.meta === "object" ? ([["With", JSON.stringify(p.meta).slice(0, 600)]] as [string, string][]) : []),
             ...(p.originalUrl ? ([["Link", String(p.originalUrl)]] as [string, string][]) : [])
           ],
           preview: String(p.text || "")

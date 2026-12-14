@@ -44,8 +44,10 @@ import {
 } from "../src/capabilities/social/inbox";
 import { INBOX_PROVIDERS, InboxError, registerInboxProvider } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
-import { answerRefusal, forgetInboxAccount, updateInboxState } from "../src/capabilities/social/inbox";
-import { TELEGRAM_ELSEWHERE_NOTE, TELEGRAM_TWICE_NOTE } from "../src/capabilities/social/inbox-telegram";
+import { answerRefusal, forgetInboxAccount, pruneInboxMessages, pruneSocialInboxes, updateInboxState } from "../src/capabilities/social/inbox";
+import { X_SKIPPED_NOTE } from "../src/capabilities/social/inbox-x";
+import { BSKY_SKIPPED_NOTE } from "../src/capabilities/social/inbox-bluesky";
+import { TELEGRAM_ELSEWHERE_NOTE, TELEGRAM_REMOVED_NOTE, TELEGRAM_TWICE_NOTE } from "../src/capabilities/social/inbox-telegram";
 import { forgetSocialAccounts } from "../src/capabilities/social/social";
 import { mastodonText } from "../src/capabilities/social/inbox-mastodon";
 import { mentionsOnPurpose, X_DM_RULE, X_REPLY_RULE } from "../src/capabilities/social/inbox-x";
@@ -117,6 +119,7 @@ const env: any = {
     get: () => ({
       socialInboxIngest: async (msgs: InboxMessage[]) => storeInboxMessages(co.sql, msgs),
       socialInboxForget: async (key: string) => forgetInboxAccount(co.sql, key),
+      socialInboxPrune: async () => pruneInboxMessages(co.sql),
       mcpAccountNote: async () => {}
     })
   }
@@ -876,6 +879,122 @@ await test("an answer cut off mid-send (the DO restarted) isn't sent again by ap
   const again = await tool("replySocial", { messageId: m.id, text: "One more time" });
   assert.equal((await approve(again.json.card)).status, 200);
   assert.equal(sent(`${M}/api/v1/statuses`).length, 1);
+});
+
+// ---------- Follow-ups ----------
+
+await test("a provider's accounts: only this company's, never a key of a social_account row, each key once", async () => {
+  const mastodonKey = K.mastodon;
+  registerInboxProvider({
+    network: "fakewatwo",
+    label: "Fake2",
+    accounts: async () =>
+      [
+        { company_id: "c1", network: "fakewatwo", account_key: "ok1", account_id: "1", owner_kind: "founder" },
+        { company_id: "c2", network: "fakewatwo", account_key: "theirs", account_id: "2", owner_kind: "founder" },
+        { company_id: "c1", network: "fakewatwo", account_key: mastodonKey, account_id: "3", owner_kind: "founder" },
+        { company_id: "c1", network: "fakewatwo", account_key: "ok1", account_id: "4", owner_kind: "founder" }
+      ] as any[],
+    reply: async () => ({})
+  });
+  const { inboxAccounts, messageAccount } = await import("../src/capabilities/social/inbox");
+  const rows = (await inboxAccounts(env, DB, "c1")).filter((r) => r.network === "fakewatwo");
+  assert.deepEqual(rows.map((r) => [r.account_key, r.account_id]), [["ok1", "1"]]);
+  assert.equal(await messageAccount(env, DB, "c1", { network: "fakewatwo", account_key: "theirs" }), null);
+  assert.equal(await messageAccount(env, DB, "c1", { network: "fakewatwo", account_key: mastodonKey }), null, "can't stand in for the Mastodon account");
+  delete INBOX_PROVIDERS.fakewatwo;
+});
+
+await test("meta on the approval card (With), afterWindow gets the context, and a meta check that couldn't run at approval leaves the card waiting", async () => {
+  const seenCtx: any[] = [];
+  let checkFails = false;
+  registerInboxProvider({
+    network: "fakewathree",
+    label: "Fake3",
+    accounts: async () => [{ company_id: "c1", network: "fakewathree", account_key: "w3", account_id: "+1", owner_kind: "founder" } as any],
+    reply: async () => ({}),
+    dm: async () => ({}),
+    metaProblem: async () => {
+      if (checkFails) throw new Error("twilio down");
+      return null;
+    },
+    afterWindow: (_meta, ctx) => {
+      seenCtx.push({ account: ctx.account.account_key, msg: ctx.msg.external_id, mode: ctx.mode, text: ctx.text, company: ctx.companyId });
+      return true;
+    }
+  });
+  await ingestSocialMessages(env, "c1", [base({ network: "fakewathree", accountKey: "w3", kind: "dm", externalId: "w3-1", authorId: "+2", windowEndsAt: new Date(Date.now() - 1000).toISOString() })]);
+  const c = await tool("replySocial", { messageId: msgByExt("w3-1").id, text: "Hello", meta: { contentSid: "HX1", variables: { "1": "Ann" } } });
+  assert.equal(c.isError, false, c.text);
+  assert.deepEqual(seenCtx[0], { account: "w3", msg: "w3-1", mode: "reply", text: "Hello", company: "c1" });
+  const v = cardView(formatCard(card(c.json.card), site));
+  assert.deepEqual(v.details.find(([k]) => k === "With"), ["With", '{"contentSid":"HX1","variables":{"1":"Ann"}}']);
+  checkFails = true;
+  const out = await approve(c.json.card);
+  assert.equal(out.status, 400);
+  assert.match(String(out.body.error), /couldn't check meta now/);
+  assert.equal(card(c.json.card).status, "pending", "waits: the check couldn't run");
+  checkFails = false;
+  assert.equal((await approve(c.json.card)).status, 200);
+  delete INBOX_PROVIDERS.fakewathree;
+});
+
+await test("a new draft doesn't clear the mid-send mark while an answer to that message is being sent now", async () => {
+  const m = msgByExt("s2");
+  const busy = crypto.randomUUID();
+  co.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, 'social_reply', 'x', '', ?, 'sending', 'mcp', ?)", busy, JSON.stringify({ _action: "social_reply", messageId: m.id }), now);
+  co.sql.exec("UPDATE social_message SET sending_at = ? WHERE id = ?", now, m.id);
+  await tool("replySocial", { messageId: m.id, text: "Another" });
+  assert.equal(msgByExt("s2").sending_at, now, "kept");
+  co.sql.exec("UPDATE card SET status = 'done' WHERE id = ?", busy);
+  await tool("replySocial", { messageId: m.id, text: "Another one" });
+  assert.equal(msgByExt("s2").sending_at, null, "cleared once nothing is sending");
+});
+
+await test("Telegram: our webhook removed since (empty) isn't set again by the poll; the note mentions getUpdates; turning it on again sets it", async () => {
+  await saveAccount(env, "c1", "telegram", { profile: { id: "-1001234567890", handle: "acme_news", ownerId: "777" }, tokens: { access: TG }, grantId: "g1" });
+  const key = await keyOf("telegram");
+  main.prepare(`INSERT OR REPLACE INTO social_inbox (company_id, account_key, network, enabled, hook_id, hook_meta) VALUES ('c1', ?, 'telegram', 1, ?, '{"v":1,"botId":777}')`).run(key, "E".repeat(32));
+  tgHookUrl = "";
+  seen.length = 0;
+  await INBOX_PROVIDERS.telegram!.poll!(env, (await accountByKey(DB, "c1", key))!, null);
+  assert.equal(sent(TGAPI + "setWebhook").length, 0);
+  const note = q("SELECT note FROM social_inbox WHERE account_key = ?", key)[0].note;
+  assert.equal(note, TELEGRAM_REMOVED_NOTE);
+  assert.match(note, /getUpdates/);
+  assert.equal((await tool("connectSocial", { network: "telegram", inbox: true })).json.inbox, "on");
+  await INBOX_PROVIDERS.telegram!.poll!(env, (await accountByKey(DB, "c1", key))!, null);
+  assert.equal(sent(TGAPI + "setWebhook").length, 1);
+});
+
+await test("X and Bluesky: a burst past what a poll reads leaves a note that the oldest were skipped (they page back from the newest)", async () => {
+  resetDay();
+  const keep = xMentions;
+  xMentions = { data: [{ id: "900", text: "@acme hi", author_id: "2", created_at: now }], includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "900", next_token: "more1" } };
+  const xr = (await accountByKey(DB, "c1", K.x))!;
+  await INBOX_PROVIDERS.x!.poll!(env, xr, "503");
+  assert.equal(sent(`https://api.x.com/2/users/${XID}/mentions`).filter((x) => x.url.includes("pagination_token")).length >= 2, true);
+  assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.x)[0].note, X_SKIPPED_NOTE);
+  xMentions = { ...keep, meta: { newest_id: "503" } };
+  await INBOX_PROVIDERS.x!.poll!(env, xr, null);
+  assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.x)[0].note, null);
+  xMentions = keep;
+  // Bluesky: three full pages, all newer than the cursor
+  const keepN = notifications;
+  const fresh = new Date().toISOString();
+  routes[`${PDS}/xrpc/app.bsky.notification.listNotifications`] = () => Response.json({ notifications: [{ uri: `at://${THEM}/app.bsky.feed.post/3zz`, cid: "bafyzzzzzzzz", reason: "mention", indexedAt: fresh, author: { did: THEM }, record: { text: "x" } }], cursor: "next" });
+  await INBOX_PROVIDERS.bluesky!.poll!(env, (await accountByKey(DB, "c1", K.bluesky))!, JSON.stringify({ n: new Date(Date.now() - 3600_000).toISOString(), d: null }));
+  assert.match(String(q("SELECT note FROM social_inbox WHERE account_key = ?", K.bluesky)[0].note), new RegExp(BSKY_SKIPPED_NOTE.slice(0, 40)));
+  routes[`${PDS}/xrpc/app.bsky.notification.listNotifications`] = () => Response.json({ notifications });
+  notifications = keepN;
+});
+
+await test("the daily cron prunes old messages also where nothing new came", async () => {
+  const old = new Date(Date.now() - 200 * 86400_000).toISOString();
+  co.sql.exec("INSERT INTO social_message (id, network, account_key, kind, external_id, author_id, body, received_at) VALUES ('sm_old', 'bluesky', ?, 'comment', 'ext-old-cron', 'x', 'b', ?)", K.bluesky, old);
+  assert.ok(msgByExt("ext-old-cron"));
+  assert.ok((await pruneSocialInboxes(env)) >= 1);
+  assert.equal(msgByExt("ext-old-cron"), undefined);
 });
 
 await test("a deleted company: its social_inbox rows go and our Telegram webhooks are dropped", async () => {

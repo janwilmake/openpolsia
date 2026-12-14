@@ -49,6 +49,8 @@ async function botToken(env: Env, row: AccountRow): Promise<string> {
 
 export const TELEGRAM_ELSEWHERE_NOTE =
   "This Telegram bot already sends its messages elsewhere (a webhook that isn't ours): we don't take it over. To read them here, remove that webhook (or use a new bot), then connectSocial telegram inbox true again.";
+export const TELEGRAM_REMOVED_NOTE =
+  "This Telegram bot's webhook to us was removed (the bot may read its updates with getUpdates or elsewhere now): we don't set it again by ourselves. To read its messages here, connectSocial telegram inbox true again.";
 export const TELEGRAM_TWICE_NOTE = "This Telegram bot's messages are read for another account already: one bot is read for one account. Use a bot of its own here.";
 /** Our own webhook address's id, when url is one (on one of our sites), else null */
 function ourHookId(url: string): string | null {
@@ -84,6 +86,11 @@ async function ensureWebhook(env: Env, row: AccountRow): Promise<void> {
   if (state?.hook_id && theirs === state.hook_id && meta?.v === HOOK_VERSION) return;
   if (now && !theirs) {
     await setInboxNote(env, row, TELEGRAM_ELSEWHERE_NOTE);
+    return;
+  }
+  // Ours once, now none: someone removed it (deleteWebhook, or getUpdates elsewhere); not set again until turned on again
+  if (!now && state?.hook_id) {
+    await setInboxNote(env, row, TELEGRAM_REMOVED_NOTE);
     return;
   }
   const me = await tg(token, "getMe", {});

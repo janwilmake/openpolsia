@@ -272,15 +272,45 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
     if (rows.length) added.push({ id: rows[0].id, network: m.network, kind: m.kind, ...(rows[0].edited_at ? { edited: true as const } : {}) });
   }
   if (added.length) {
-    // Old ones go: DMs after 90 days, the rest after 180
-    const ago = (d: number) => new Date(Date.now() - d * 86400_000).toISOString();
-    sql.exec("DELETE FROM social_message WHERE (kind = 'dm' AND received_at < ?) OR received_at < ?", ago(KEEP_DAYS.dm), ago(KEEP_DAYS.other));
+    pruneInboxMessages(sql);
     const n = ([...sql.exec("SELECT COUNT(*) AS n FROM social_message")][0] as { n: number }).n;
     if (n > MAX_STORED_MESSAGES) {
       sql.exec("DELETE FROM social_message WHERE id IN (SELECT id FROM social_message ORDER BY received_at ASC LIMIT ?)", n - MAX_STORED_MESSAGES);
     }
   }
   return added;
+}
+
+/** In the company's DO: old messages go (DMs after 90 days, the rest after
+ *  180): on each ingest, and daily (pruneSocialInboxes). How many. */
+export function pruneInboxMessages(sql: any, now = Date.now()): number {
+  ensureInboxTable(sql);
+  const ago = (d: number) => new Date(now - d * 86400_000).toISOString();
+  return [...sql.exec("DELETE FROM social_message WHERE (kind = 'dm' AND received_at < ?) OR received_at < ? RETURNING id", ago(KEEP_DAYS.dm), ago(KEEP_DAYS.other))].length;
+}
+
+/** The daily cron: old messages pruned in every company that has social
+ *  accounts (also those no new message came to). Companies done. */
+export async function pruneSocialInboxes(env: Env, limit = 2000): Promise<number> {
+  if (!env?.DB || !env.COMPANY_DO) return 0;
+  let ids: string[] = [];
+  try {
+    const { results } = await env.DB.prepare(`SELECT DISTINCT company_id FROM social_account LIMIT ?`).bind(limit).all<{ company_id: string }>();
+    ids = (results || []).map((r) => r.company_id);
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const id of ids) {
+    try {
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { socialInboxPrune(): Promise<number> };
+      await stub.socialInboxPrune();
+      n++;
+    } catch (e) {
+      console.log("social inbox prune failed", String((e as Error)?.name || "error").slice(0, 60));
+    }
+  }
+  return n;
 }
 
 /** In the company's DO: an account disconnected (or a colleague gone):
@@ -503,15 +533,27 @@ export function netLabel(network: string): string {
   return NETWORK_LABEL[network as SocialNetwork] || INBOX_PROVIDERS[network]?.label || network;
 }
 
-/** The accounts providers give that aren't social_account rows (WhatsApp, Unipile) */
+/** The accounts providers give that aren't social_account rows (WhatsApp,
+ *  Unipile): only this company's, of the provider's own network, each key
+ *  once and never one of the company's social_account keys (a provider
+ *  can't stand in for another account: such a row is left out, logged). */
 async function providerAccounts(env: Env | undefined, companyId: string): Promise<AccountRow[]> {
   loadInboxProviders();
   if (!env) return [];
+  const taken = new Set((await companyAccounts(env.DB, companyId)).map((r) => r.account_key));
   const out: AccountRow[] = [];
   for (const p of Object.values(INBOX_PROVIDERS)) {
     if (!p?.accounts) continue;
     const rows = await p.accounts(env, companyId).catch(() => [] as AccountRow[]);
-    out.push(...rows.filter((r) => r && r.network === p.network && typeof r.account_key === "string"));
+    for (const r of rows) {
+      if (!r || r.network !== p.network || r.company_id !== companyId || typeof r.account_key !== "string" || !r.account_key) continue;
+      if (taken.has(r.account_key)) {
+        console.log("social inbox: a provider's account key is taken", p.network);
+        continue;
+      }
+      taken.add(r.account_key);
+      out.push(r);
+    }
   }
   return out;
 }
@@ -530,20 +572,24 @@ export async function messageAccount(env: Env | undefined, db: D1Database, compa
   return a && a.network === m.network ? a : null;
 }
 
-/** replySocial meta checked (null: fine, or none): a small object its provider's metaProblem takes */
-export async function metaRefusal(network: string, meta: unknown, ctx: InboxMetaContext): Promise<string | null> {
+/** replySocial meta checked: null (fine, or none), or why not; transient:
+ *  the check itself failed (the network didn't answer), so an approval
+ *  leaves the card waiting rather than closing it. */
+export async function metaRefusal(network: string, meta: unknown, ctx: InboxMetaContext): Promise<{ error: string; transient?: true } | null> {
   if (meta === undefined || meta === null) return null;
-  if (typeof meta !== "object" || Array.isArray(meta)) return "meta: an object.";
+  if (typeof meta !== "object" || Array.isArray(meta)) return { error: "meta: an object." };
   // The card's payload stays under its 4,000 characters (cards.ts) with the text and what it answers
-  if (JSON.stringify(meta).length > 1200) return "meta: at most 1,200 characters (as JSON).";
+  if (JSON.stringify(meta).length > 1200) return { error: "meta: at most 1,200 characters (as JSON)." };
   loadInboxProviders();
   const p = INBOX_PROVIDERS[network];
-  if (!p?.metaProblem) return `${netLabel(network)} takes no meta: leave it out.`;
+  if (!p?.metaProblem) return { error: `${netLabel(network)} takes no meta: leave it out.` };
   try {
-    return await p.metaProblem(meta as Record<string, unknown>, ctx);
+    const why = await p.metaProblem(meta as Record<string, unknown>, ctx);
+    return why ? { error: why } : null;
   } catch (e) {
     console.log("social meta check failed", network, String((e as Error)?.name || "error").slice(0, 60));
-    return e instanceof InboxError ? e.message.slice(0, 500) : `${netLabel(network)} couldn't check meta now. Try again later.`;
+    if (e instanceof InboxError) return e.close ? { error: e.message.slice(0, 500) } : { error: e.message.slice(0, 500), transient: true };
+    return { error: `${netLabel(network)} couldn't check meta now. Try again later.`, transient: true };
   }
 }
 
@@ -571,7 +617,7 @@ export function dmRefusal(sql: any, msg: Pick<SocialMessage, "network" | "accoun
 
 /** Why this answer can't be sent (null: it can), for the mode; meta: the
  *  answer's (afterWindow may let a DM go after its window). */
-export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now = Date.now(), meta?: Record<string, unknown>): string | null {
+export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now = Date.now(), meta?: Record<string, unknown>, metaCtx?: InboxMetaContext): string | null {
   loadInboxProviders();
   const p = INBOX_PROVIDERS[msg.network];
   const label = netLabel(msg.network);
@@ -585,7 +631,7 @@ export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now
     if (mode === "dm" && !p.dm) return `DMs on ${label} aren't available here: answer in public (mode reply).`;
     const own = p.canDm?.(msg);
     if (own) return own;
-    return dmRefusal(sql, msg, now, !!meta && !!p.afterWindow?.(meta));
+    return dmRefusal(sql, msg, now, !!meta && !!metaCtx && !!p.afterWindow?.(meta, metaCtx));
   }
   return p.canReply?.(msg) ?? null;
 }
@@ -627,7 +673,11 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   // A provider's own accounts (accounts()): it checks its availability itself
   if (!p?.accounts && (!isSocialNetwork(account.network) || !socialAvailable(env, account.network))) return { error: `${label} isn't available right now. Approve again later.` };
   const meta = metaOfPayload(payload.meta);
-  const why = (await metaRefusal(msg.network, meta, { env, companyId, account, msg, mode, text })) || answerRefusal(sql, msg, mode, Date.now(), meta) || replyTextProblem(msg.network, text);
+  const mctx: InboxMetaContext = { env, companyId, account, msg, mode, text };
+  const bad = await metaRefusal(msg.network, meta, mctx);
+  // The check couldn't run now: the card waits to be approved again
+  if (bad?.transient) return { error: bad.error };
+  const why = bad?.error || answerRefusal(sql, msg, mode, Date.now(), meta, mctx) || replyTextProblem(msg.network, text);
   if (why || !p) return { error: why || `Answering on ${label} isn't available yet.`, close: true };
   const day = capDay();
   const key = `social_reply:${companyId}:${account.network}:${account.account_key}`;
@@ -846,9 +896,10 @@ export function socialInboxTools(ctx: ToolContext) {
         const label = netLabel(m.network);
         const account = await messageAccount(ctx.env, db, ctx.companyId, m);
         if (!account) return { error: `The ${label} account this came to isn't connected any more: answer in ${label} itself.` };
+        const mctx: InboxMetaContext | undefined = ctx.env ? { env: ctx.env, companyId: ctx.companyId, account, msg: m, mode, text } : undefined;
         const why =
-          (ctx.env ? await metaRefusal(m.network, meta, { env: ctx.env, companyId: ctx.companyId, account, msg: m, mode, text }) : meta ? "meta can't be checked here." : null) ||
-          answerRefusal(sql, m, mode, Date.now(), meta) ||
+          (mctx ? (await metaRefusal(m.network, meta, mctx))?.error : meta ? "meta can't be checked here." : null) ||
+          answerRefusal(sql, m, mode, Date.now(), meta, mctx) ||
           replyTextProblem(m.network, text);
         if (why) return { error: why };
         const accounts = accountsMap(await inboxAccounts(ctx.env, db, ctx.companyId));
@@ -885,7 +936,10 @@ export function socialInboxTools(ctx: ToolContext) {
         );
         if (!("card" in made)) return made;
         if (old) sql.exec("UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE id = ? AND status = 'pending'", new Date().toISOString(), "Replaced by a newer draft.", old.id);
-        sql.exec("UPDATE social_message SET reply_card_id = ?, sending_at = NULL WHERE id = ?", made.card.id, m.id);
+        // A new draft may be sent once more after one cut off mid-send, but
+        // never while an answer to this message is being sent right now
+        const live = [...sql.exec("SELECT 1 FROM card WHERE kind = 'social_reply' AND status = 'sending' AND json_valid(payload) AND json_extract(payload, '$.messageId') = ? LIMIT 1", m.id)].length > 0;
+        sql.exec(`UPDATE social_message SET reply_card_id = ?${live ? "" : ", sending_at = NULL"} WHERE id = ?`, made.card.id, m.id);
         ctx.onDataChange?.("card");
         const out: Record<string, unknown> = {
           card: made.card.id,

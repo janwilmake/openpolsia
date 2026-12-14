@@ -2038,7 +2038,10 @@ async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean
     await ctx.db
       .prepare(
         `INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(company_id, account_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at${on ? "" : ", hook_id = NULL, hook_secret_hash = NULL, hook_meta = NULL"}`
+         ON CONFLICT(company_id, account_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at${
+           // Off: the hook is forgotten; on: set up afresh (a removed one is set again only now)
+           on && network !== "telegram" ? "" : ", hook_id = NULL, hook_secret_hash = NULL, hook_meta = NULL, note = NULL"
+         }`
       )
       .bind(ctx.companyId, row.account_key, network, on ? 1 : 0, Date.now())
       .run();
