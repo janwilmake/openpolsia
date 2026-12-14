@@ -755,7 +755,8 @@ await test("a provider's own accounts (accounts, label), meta (metaProblem, stor
       return { url: "https://example.com/m/1" };
     },
     dm: async () => ({}),
-    metaProblem: (meta) => (typeof meta.template === "string" ? null : "meta: give template."),
+    // Async, with what it answers (a template's body asked of the network)
+    metaProblem: async (meta, mc) => (typeof meta.template !== "string" ? "meta: give template." : mc.text.length > 100 || mc.account.account_key !== "wa1" || mc.msg.external_id !== "wa-1" ? "not this template" : null),
     afterWindow: (meta) => typeof meta.template === "string"
   });
   await ingestSocialMessages(env, "c1", [base({ network: "fakewa", accountKey: "wa1", kind: "dm", externalId: "wa-1", authorId: "+3161111", windowEndsAt: new Date(Date.now() - 60_000).toISOString() })]);

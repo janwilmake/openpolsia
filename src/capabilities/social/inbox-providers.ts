@@ -54,8 +54,9 @@
 //   polls only social_account rows: such a network reads by its own webhook
 //   or cron and calls ingestSocialMessages.
 // - meta: what the agent puts on an answer (replySocial meta, a JSON object
-//   of at most 1,200 characters; WhatsApp: a template {contentSid, variables}). metaProblem(meta)
-//   checks it when drafted and again when approved (without metaProblem,
+//   of at most 1,200 characters; WhatsApp: a template {contentSid, variables}). metaProblem(meta, ctx)
+//   (may be async: e.g. a template's real body asked of Twilio) checks it
+//   when drafted and again when approved (without metaProblem,
 //   meta is refused); it is stored on the card and given to reply and dm as
 //   opts.meta. afterWindow(meta): true when an answer with this meta may go
 //   after the DM's window_ends_at (an approved template); canDm and the
@@ -76,6 +77,16 @@ export interface InboxSendOpts {
   meta?: Record<string, unknown>;
 }
 
+/** What metaProblem gets besides the meta */
+export interface InboxMetaContext {
+  env: Env;
+  companyId: string;
+  account: AccountRow;
+  msg: SocialMessage;
+  mode: "reply" | "dm" | "private_reply";
+  text: string;
+}
+
 export interface InboxProvider {
   network: string;
   /** How the network reads when social.ts's NETWORK_LABEL doesn't have it */
@@ -93,7 +104,7 @@ export interface InboxProvider {
   /** null = allowed, else why not (X: only posts that mention or quote the account) */
   canReply?(msg: SocialMessage): string | null;
   /** replySocial meta: null = fine, else why not. Without it, meta is refused */
-  metaProblem?(meta: Record<string, unknown>): string | null;
+  metaProblem?(meta: Record<string, unknown>, ctx: InboxMetaContext): string | null | Promise<string | null>;
   /** An answer with this meta may go after the DM's window_ends_at */
   afterWindow?(meta: Record<string, unknown>): boolean;
   /** How often the cron polls this network at most (default 15 minutes) */

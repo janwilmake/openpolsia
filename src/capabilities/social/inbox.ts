@@ -50,7 +50,7 @@ import { SOCIAL_READS_PER_DAY, SOCIAL_REPLIES_PER_DAY } from "./inbox-caps";
 import { createCard, formatCard, wrapUntrusted, type CardActionDone, type CardActionFailed, type CardActions, type SiteRef } from "../../platform/cards";
 import { routineEvent } from "../../mcp/routine-triggers";
 import { emailColleagues } from "./social-team";
-import { INBOX_PROVIDERS, InboxError, type InboxProvider } from "./inbox-providers";
+import { INBOX_PROVIDERS, InboxError, type InboxMetaContext, type InboxProvider } from "./inbox-providers";
 import { loadInboxProviders } from "./inbox-all";
 import {
   NETWORK_LABEL,
@@ -531,7 +531,7 @@ export async function messageAccount(env: Env | undefined, db: D1Database, compa
 }
 
 /** replySocial meta checked (null: fine, or none): a small object its provider's metaProblem takes */
-export function metaRefusal(network: string, meta: unknown): string | null {
+export async function metaRefusal(network: string, meta: unknown, ctx: InboxMetaContext): Promise<string | null> {
   if (meta === undefined || meta === null) return null;
   if (typeof meta !== "object" || Array.isArray(meta)) return "meta: an object.";
   // The card's payload stays under its 4,000 characters (cards.ts) with the text and what it answers
@@ -539,7 +539,12 @@ export function metaRefusal(network: string, meta: unknown): string | null {
   loadInboxProviders();
   const p = INBOX_PROVIDERS[network];
   if (!p?.metaProblem) return `${netLabel(network)} takes no meta: leave it out.`;
-  return p.metaProblem(meta as Record<string, unknown>);
+  try {
+    return await p.metaProblem(meta as Record<string, unknown>, ctx);
+  } catch (e) {
+    console.log("social meta check failed", network, String((e as Error)?.name || "error").slice(0, 60));
+    return e instanceof InboxError ? e.message.slice(0, 500) : `${netLabel(network)} couldn't check meta now. Try again later.`;
+  }
 }
 
 const metaOfPayload = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
@@ -622,7 +627,7 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   // A provider's own accounts (accounts()): it checks its availability itself
   if (!p?.accounts && (!isSocialNetwork(account.network) || !socialAvailable(env, account.network))) return { error: `${label} isn't available right now. Approve again later.` };
   const meta = metaOfPayload(payload.meta);
-  const why = metaRefusal(msg.network, meta) || answerRefusal(sql, msg, mode, Date.now(), meta) || replyTextProblem(msg.network, text);
+  const why = (await metaRefusal(msg.network, meta, { env, companyId, account, msg, mode, text })) || answerRefusal(sql, msg, mode, Date.now(), meta) || replyTextProblem(msg.network, text);
   if (why || !p) return { error: why || `Answering on ${label} isn't available yet.`, close: true };
   const day = capDay();
   const key = `social_reply:${companyId}:${account.network}:${account.account_key}`;
@@ -841,7 +846,10 @@ export function socialInboxTools(ctx: ToolContext) {
         const label = netLabel(m.network);
         const account = await messageAccount(ctx.env, db, ctx.companyId, m);
         if (!account) return { error: `The ${label} account this came to isn't connected any more: answer in ${label} itself.` };
-        const why = metaRefusal(m.network, meta) || answerRefusal(sql, m, mode, Date.now(), meta) || replyTextProblem(m.network, text);
+        const why =
+          (ctx.env ? await metaRefusal(m.network, meta, { env: ctx.env, companyId: ctx.companyId, account, msg: m, mode, text }) : meta ? "meta can't be checked here." : null) ||
+          answerRefusal(sql, m, mode, Date.now(), meta) ||
+          replyTextProblem(m.network, text);
         if (why) return { error: why };
         const accounts = accountsMap(await inboxAccounts(ctx.env, db, ctx.companyId));
         const acc = accounts.get(account.account_key);
