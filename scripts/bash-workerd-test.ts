@@ -19,6 +19,7 @@ import { companyTrash } from "./src/mcp/tools/context";
 import { DOC_REV_SQL } from "./src/platform/doc-store";
 import { TRASH_SQL } from "./src/platform/trash";
 import { ScopedFiles } from "./src/capabilities/files/files";
+import { FileIndexObject } from "./src/capabilities/files/file-index";
 import { SHELL_LIMITS, runInShell } from "./src/capabilities/shell/run-shell";
 const caller = { userId: "u1", grantId: "g1", client: "Claude", origin: "https://firmkit.test" };
 const encoder = new TextEncoder();
@@ -29,6 +30,16 @@ export class CompanyDO extends DurableObject {
     for (const s of ["CREATE TABLE IF NOT EXISTS document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)", DOC_REV_SQL, TRASH_SQL,
       "CREATE TABLE IF NOT EXISTS app (name TEXT PRIMARY KEY)", "INSERT OR IGNORE INTO app VALUES ('shop')",
       "CREATE TABLE IF NOT EXISTS chat_message (id TEXT PRIMARY KEY, role TEXT, type TEXT, source TEXT, content TEXT, created_at TEXT)"]) sql.exec(s);
+  }
+  // The index of the files, as CompanyDO has it (file-index.ts): the tool,
+  // running in this object, reaches it through its own stub
+  fileIndex(companyId, op) {
+    this.files ??= new FileIndexObject({ sql: this.ctx.storage.sql, db: this.env.DB, storedCompanyId: async () => "c1", destroyed: async () => false, background: (p) => this.ctx.waitUntil(p) });
+    return this.files.fileIndex(companyId, op);
+  }
+  fileIndexBackfill(companyId, o) {
+    this.fileIndex(companyId, { op: "total" });
+    return this.files.fileIndexBackfill(companyId, o);
   }
   deps() {
     const storage = this.ctx.storage;
@@ -47,7 +58,7 @@ export class CompanyDO extends DurableObject {
     for (let i = 0; i < n; i++) sql.exec("INSERT INTO document VALUES (?, ?, ?, ?)", "d" + i, "notes/" + (i % 40) + "/note-" + i + ".md", ("# Note " + i + "\\nneedle\\n" + line.repeat(Math.ceil(bytes / line.length))).slice(0, bytes), new Date(1e12 + i * 1000).toISOString());
   }
   async file(path, size) {
-    const files = new ScopedFiles({ bucket: this.env.FILES, db: this.env.DB, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+    const files = new ScopedFiles({ bucket: this.env.FILES, db: this.env.DB, companies: this.env.COMPANY_DO, companyId: "c1", tier: "paid", scope: { kind: "company" } });
     await files.put(path, new Uint8Array(size).map((_, i) => (i * 7) % 256));
   }
   async all() {
@@ -134,6 +145,24 @@ try {
   ok(await call("tool", "restoreFromTrash", { id: a.trashed[0].id }));
   assert.deepEqual(Object.fromEntries(Object.entries(await call("all")).filter(([k]) => !k.includes("/trash/"))), before);
   console.log("ok   a command on documents, an image and R2 files, saved and undone, in the object's own transaction");
+
+  // The files' index moved into the object (file-index.ts): the same again,
+  // the object deciding; D1 gets each change after it
+  const movedIndex = await call("fileIndexBackfill", "c1", { pages: 5 });
+  assert.equal(movedIndex.mode, "do", JSON.stringify(movedIndex));
+  const b = ok(await bash("cp brand/film.bin d.bin; rm brand/a.md"));
+  assert.deepEqual([b.created, b.deleted], [["d.bin"], ["brand/a.md"]], JSON.stringify(b));
+  ok(await call("tool", "restoreFromTrash", { id: b.trashed[0].id }));
+  assert.deepEqual(Object.fromEntries(Object.entries(await call("all")).filter(([k]) => !k.includes("/trash/"))), before);
+  const inObject = await call("fileIndex", "c1", { op: "range", from: "c1/", to: "c10", limit: 100 });
+  let inD1: unknown[] = [];
+  for (let i = 0; i < 50; i++) {
+    inD1 = (await db.prepare("SELECT key, size, ver, updated_at FROM file_object WHERE company_id = 'c1' ORDER BY key").all()).results;
+    if (JSON.stringify(inD1) === JSON.stringify(inObject)) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.deepEqual(inD1, inObject);
+  console.log("ok   with the files' index in the object (reached through its own stub): the same, and D1 gets each change after it");
 
   // bash on the same files: not saved
   const now = await call("all");

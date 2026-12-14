@@ -49,6 +49,7 @@
 // failure alerts the owner); the ad balance by the ads' own rule once the
 // company's ads ended (ads-balance.ts refundEnded).
 import { reserveDailyLimit } from "./caps";
+import { fileIndex } from "../capabilities/files/file-index";
 import { b64url, sha256Hex } from "./encode";
 import { alertOwner } from "./owner-alert";
 import { brandOf, type Brand } from "./brand";
@@ -298,6 +299,20 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
 
 // ---------- The export ----------
 
+/** A company's stored files (key, size, updated_at), from its index
+ *  (file-index.ts), page by page. */
+async function exportFiles(env: Env, companyId: string): Promise<{ key: string; size: number; updated_at: string }[]> {
+  const index = fileIndex(env, companyId);
+  const out: { key: string; size: number; updated_at: string }[] = [];
+  for (let after: string | undefined; ; ) {
+    const page = await index.range(`${companyId}/`, `${companyId}0`, EXPORT_FILES_PAGE, after);
+    for (const r of page) out.push({ key: r.key, size: r.size, updated_at: r.updated_at });
+    if (page.length < EXPORT_FILES_PAGE) return out;
+    after = page[page.length - 1].key;
+  }
+}
+const EXPORT_FILES_PAGE = 5000;
+
 /** The file: everything about the account and its own companies (see the top). */
 export async function buildExport(env: Env, userId: string, now = Date.now()): Promise<Record<string, unknown>> {
   const db = env.DB;
@@ -332,7 +347,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       identity: await by("company_identity"),
       members: await rows(db, `SELECT u.email, m.role, m.created_at FROM company_member m LEFT JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ?`, id),
       invites: await rows(db, `SELECT email, role, why, task, created_at, accepted_at, revoked_at FROM company_invite WHERE company_id = ?`, id),
-      files: await rows(db, `SELECT key, size, updated_at FROM file_object WHERE company_id = ? ORDER BY key`, id),
+      files: await exportFiles(env, id),
       usage: await by("company_usage"),
       domains: await by("custom_domain"),
       mailDomains: await by("mail_domain"),

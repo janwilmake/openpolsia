@@ -1372,7 +1372,7 @@ async function tiktokVideo(env: Env, companyId: string, path: string): Promise<V
   const t = parseFilesTarget("/" + path.split("/").map(encodeURIComponent).join("/"));
   if ("error" in t || t.folder) return { error: "payload.video isn't a file's path (listFiles gives them, e.g. videos/launch.mp4)." };
   if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
   try {
     const info = await files.head(t.path);
     if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };
@@ -1702,7 +1702,7 @@ export async function mediaFingerprints(env: Env, companyId: string, paths: stri
     const t = parseFilesTarget("/" + raw.split("/").map(encodeURIComponent).join("/"));
     if ("error" in t || t.folder) return { error: `${raw} isn't a file's path (listFiles).` };
     if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
     const info = await files.head(t.path).catch((e) => (e instanceof FilesError ? null : Promise.reject(e)));
     if (!info) return { error: `There is no file ${raw} (listFiles shows the company's files).` };
     out[raw] = info.etag ? `etag:${info.etag}` : `file:${info.size}:${new Date(info.uploaded).getTime()}`;

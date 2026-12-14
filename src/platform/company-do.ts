@@ -59,6 +59,7 @@ import type { SecretsCardView } from "./pages/account-pages";
 import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
+import { FileIndexObject, type BackfillAnswer, type BackfillOptions, type FileIndexOp } from "../capabilities/files/file-index";
 import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-tools";
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
@@ -130,6 +131,30 @@ export class CompanyDO extends DurableObject<Env> {
    *  tables. */
   async repoIndexBackfill(): Promise<{ repos: number; apps: number }> {
     return this.syncRepoIndex(true);
+  }
+
+  // --- The index of the company's files in R2 (file-index.ts): every read
+  // and write of its rows comes here, from the worker, the other objects
+  // and this one ---
+
+  private _fileIndex?: FileIndexObject;
+  private get fileIndexObject(): FileIndexObject {
+    return (this._fileIndex ??= new FileIndexObject({
+      sql: this.ctx.storage.sql,
+      db: this.env.DB,
+      storedCompanyId: () => this.ctx.storage.get("companyId") as Promise<string | undefined>,
+      destroyed: async () => !!(await this.ctx.storage.get(DESTROYED_KEY)),
+      background: (p) => this.ctx.waitUntil(p)
+    }));
+  }
+
+  async fileIndex(companyId: string, op: FileIndexOp): Promise<unknown> {
+    return this.fileIndexObject.fileIndex(companyId, op);
+  }
+
+  /** The next pages of the backfill (file-index.ts moveFileIndexes). */
+  async fileIndexBackfill(companyId: string, o: BackfillOptions = {}): Promise<BackfillAnswer> {
+    return this.fileIndexObject.fileIndexBackfill(companyId, o);
   }
 
   /** An app's preview address now (it holds the preview's token: never in

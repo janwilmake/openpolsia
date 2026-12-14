@@ -2511,7 +2511,7 @@ export class CompanyApps {
         // The edge (files.ts) refuses to grow the company's files while set
         [BUDGET_STOPPED_METRIC]: st.stop ? 1 : 0,
         [STORAGE_FULL_METRIC]: this.storageFull(now) ? 1 : 0
-      });
+      }, this.o.env.COMPANY_DO);
       // What the wallet paid, to its ledger (once a day; wallet.ts)
       await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
     } catch (e) {
@@ -7332,7 +7332,7 @@ export class CompanyApps {
       }
       if (from === "file") return { error: "From a file only KV namespaces are imported. Put R2 objects in the app's files at r2/<bucket>/<key> (uploadLink to apps/<app>/, then copyFile to production), or import them from Cloudflare." };
       if (!this.o.env.FILES) return { error: "Files aren't available right now." };
-      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d), appGone: () => !this.hasApp(a.name) });
+      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companies: this.o.env.COMPANY_DO, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d), appGone: () => !this.hasApp(a.name) });
       const r = await importR2FromCloudflare({
         token,
         accountId: String(input.accountId),
@@ -8047,7 +8047,7 @@ export class CompanyApps {
           };
         }
         // Billed from the new size at once, and the storage guard sees it (#377)
-        const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d), appGone: () => !this.hasApp(a.name) });
+        const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companies: this.o.env.COMPANY_DO, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d), appGone: () => !this.hasApp(a.name) });
         outcome = await r2Step({
           source,
           state,
@@ -8527,7 +8527,7 @@ export class CompanyApps {
     if (doc) return doc.content;
     if (!this.o.env.FILES) return { error: `No document or file ${JSON.stringify(path).slice(0, 80)}.` };
     try {
-      const f = await new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "company" } }).get(path);
+      const f = await new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companies: this.o.env.COMPANY_DO, companyId, tier: "paid", scope: { kind: "company" } }).get(path);
       if (!f) return { error: `No document or file ${JSON.stringify(path).slice(0, 80)}.` };
       if (f.size > IMPORT_LIMITS.fileBytes) return { error: `The file is over ${IMPORT_LIMITS.fileBytes / 1048576} MB: split it.` };
       return await new Response(f.body).text();

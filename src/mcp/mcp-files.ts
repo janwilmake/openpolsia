@@ -199,7 +199,7 @@ export function mcpFileTools(ctx: ToolContext) {
         const quota = fileQuotaBytes(tier);
         return withDocs({
           ...rest,
-          usedBytes: await usedBytes(ctx.db, ctx.companyId),
+          usedBytes: await usedBytes(ctx.db, ctx.companyId, ctx.env?.COMPANY_DO),
           // Free: a fixed limit. Paid: none, billed per MB-day (usage.ts)
           ...(quota !== null ? { quotaBytes: quota } : { storage: "No fixed limit: files are billed per MB per day they are held, from the usage (appUsage)." })
         });
@@ -414,7 +414,7 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   if (!env.FILES) return fail(503, "Files aren't available right now.");
   const billing = await env.DB.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(owner.user_id).first<{ subscription_status: string }>().catch(() => null);
   try {
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: String(d.c), tier: billing?.subscription_status === "active" ? "paid" : "free", scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: String(d.c), tier: billing?.subscription_status === "active" ? "paid" : "free", scope: t.scope });
     const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
     if (!f) return fail(404, "This file doesn't exist (anymore).");
     const res = download(f, { attachment: true });

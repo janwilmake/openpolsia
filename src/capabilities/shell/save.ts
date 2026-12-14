@@ -20,6 +20,7 @@ import { MCP_DOC_SOURCE, documentSource, type NotSaved } from "../../platform/do
 import { STILL_RUNNING, oneAtATime } from "./queue";
 import { addTrash, inTrash, newTrashId, trashData, trashRow, type RestoreResult, type TrashHandler, type Trashed } from "../../platform/trash";
 import { FilesError, ScopedFiles, fileTrashHandler, moveObject, scopePrefix, trashFileKey, type FileScope } from "../files/files";
+import { fileIndex } from "../files/file-index";
 
 /** What saving needs of the tools' context */
 export type StoreCtx = Pick<ToolContext, "sql" | "db" | "env" | "companyId" | "apps" | "paidSubscriber" | "transact">;
@@ -82,17 +83,13 @@ class Conflict extends Error {
 
 export const fileKey = (companyId: string, f: FilePlace) => scopePrefix(companyId, f.scope) + f.path.normalize("NFC");
 
+/** The company's index of stored files (file-index.ts) */
+const indexOf = (ctx: StoreCtx) => fileIndex({ DB: ctx.db, COMPANY_DO: ctx.env?.COMPANY_DO }, ctx.companyId);
+
 /** The stored files at these keys, with their version. */
-async function fileVersions(db: D1Database, keys: string[]): Promise<Map<string, string>> {
+async function fileVersions(ctx: StoreCtx, keys: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const all = [...new Set(keys)];
-  if (!all.length) return out;
-  const asks = [];
-  for (let i = 0; i < all.length; i += 90) {
-    const part = all.slice(i, i + 90);
-    asks.push(db.prepare(`SELECT key, ver FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part));
-  }
-  for (const r of await db.batch<{ key: string; ver: string }>(asks)) for (const row of r.results || []) out.set(String(row.key), String(row.ver));
+  for (const row of await indexOf(ctx).rows(keys)) out.set(row.key, row.ver);
   return out;
 }
 
@@ -143,11 +140,11 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
   if (files.remove.length + files.move.length + files.put.length) {
     const bucket = ctx.env?.FILES;
     if (!bucket) return { error: "Files aren't available here." };
-    const env = { FILES: bucket, DB: ctx.db };
+    const env = { FILES: bucket, DB: ctx.db, COMPANY_DO: ctx.env?.COMPANY_DO };
     const scoped = (scope: FileScope) =>
-      new ScopedFiles({ bucket, db: ctx.db, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
+      new ScopedFiles({ bucket, db: ctx.db, companies: ctx.env?.COMPANY_DO, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
     const targets = [...files.put.map((p) => p.to), ...files.move.map((m) => m.to)];
-    const now = await fileVersions(ctx.db, [...files.remove, ...targets, ...files.move.map((m) => m.from), ...files.put.flatMap((p) => (p.copy ? [p.copy] : []))].map(key).concat(files.put.flatMap((p) => (p.kept ? [trashFileKey(ctx.companyId, p.kept.id)] : []))));
+    const now = await fileVersions(ctx, [...files.remove, ...targets, ...files.move.map((m) => m.from), ...files.put.flatMap((p) => (p.copy ? [p.copy] : []))].map(key).concat(files.put.flatMap((p) => (p.kept ? [trashFileKey(ctx.companyId, p.kept.id)] : []))));
     if (plan.expect) {
       const conflicts: NotSaved[] = [];
       for (const [k, was] of plan.expect.files) if (now.get(k) !== was.ver) conflicts.push({ path: was.path, reason: now.has(k) ? CHANGED : "another call deleted it while the command ran" });
@@ -178,7 +175,7 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
       back.push(async () => {
         // Deleted or moved by another call, which has it now (its count went
         // with it): what is at `to` still is a copy nobody counts
-        const there = await fileVersions(ctx.db, [to, from]);
+        const there = await fileVersions(ctx, [to, from]);
         if (!there.size) {
           await bucket.delete(to);
           return;
@@ -192,7 +189,7 @@ export async function savePlan(ctx: StoreCtx, plan: Plan, o: { name: string; by:
     /** Written or deleted by another call between the look and the move (a
      *  file keeps its version when it moves) */
     const unseen = async () => {
-      const got = await fileVersions(ctx.db, [...at.values()]);
+      const got = await fileVersions(ctx, [...at.values()]);
       for (const [first, place] of at) {
         const was = now.get(first);
         if (was !== undefined && got.get(place) !== was) throw new Conflict(plan.expect?.files.get(first)?.path ?? first.slice(ctx.companyId.length + 1));
@@ -304,7 +301,7 @@ export function commandTrashHandler(ctx: StoreCtx): TrashHandler {
   const purgeFile = async (f: FilePlace & { id: string }) => {
     if (!ctx.env?.FILES) throw new Error("Files aren't available right now.");
     const row = { id: f.id, data: JSON.stringify({ key: trashFileKey(ctx.companyId, f.id), scope: f.scope, path: f.path }) };
-    await fileTrashHandler({ FILES: ctx.env.FILES, DB: ctx.db }, ctx.companyId, () => true).purge(row as Parameters<TrashHandler["purge"]>[0]);
+    await fileTrashHandler({ FILES: ctx.env.FILES, DB: ctx.db, COMPANY_DO: ctx.env.COMPANY_DO }, ctx.companyId, () => true).purge(row as Parameters<TrashHandler["purge"]>[0]);
   };
   type Row = Parameters<TrashHandler["restore"]>[0];
   return {
@@ -340,7 +337,7 @@ export function commandTrashHandler(ctx: StoreCtx): TrashHandler {
       if (!bucket) return { error: "Files aren't available right now." };
       const key = (f: FilePlace) => fileKey(ctx.companyId, f);
       const trashKey = (id: string) => trashFileKey(ctx.companyId, id);
-      const now = await fileVersions(ctx.db, [...moved.flatMap((m) => [key(m.from), key(m.to)]), ...made.map(key), ...kept.map((k) => trashKey(k.id)), ...moved.flatMap((m) => (m.parked ? [trashKey(m.parked)] : []))]);
+      const now = await fileVersions(ctx, [...moved.flatMap((m) => [key(m.from), key(m.to)]), ...made.map(key), ...kept.map((k) => trashKey(k.id)), ...moved.flatMap((m) => (m.parked ? [trashKey(m.parked)] : []))]);
       const lost = [...kept, ...moved.map((m) => m.from)].filter((f) => !app(f));
       if (lost.length) notes.push(`${shown(lost[0])}${lost.length > 1 ? ` and ${lost.length - 1} more` : ""} can't come back: the app doesn't exist anymore.`);
       // Cut off before its own step: what is there is still the old file
@@ -351,7 +348,7 @@ export function commandTrashHandler(ctx: StoreCtx): TrashHandler {
         if (!now.has(key(f)) || stays.has(key(f)) || asItWas.has(key(f))) continue;
         if (await bucket.head(key(f))) plan.files.remove.push({ scope: f.scope, path: f.path });
         // Cut off before it was stored: only its count is there
-        else await ctx.db.prepare("DELETE FROM file_object WHERE key = ?").bind(key(f)).run();
+        else await indexOf(ctx).forget([key(f)]);
       }
       for (const m of moved) {
         if (!app(m.from)) continue;

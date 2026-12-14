@@ -71,6 +71,7 @@ import { FREEZE_LIMITS } from "./app-host";
 import { EDGE_LIMITS } from "./app-edge";
 import { IMPORT_MARK_TABLE, MOVE_IMPORT_OP, SCRIPT_OP } from "./runtime-api";
 import { cleanupPrefix } from "../files/files";
+import { fileIndex } from "../files/file-index";
 import { holdCompany, releaseCompany } from "../../platform/company-lock";
 import { findCompany, type McpCompany } from "../../mcp/mcp-account";
 import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../domains/domain-manage";
@@ -445,7 +446,7 @@ export async function pruneFilesPage(env: Env, o: { from: string; fromApp: strin
   for (const head of list.objects) if (!(await files.head(fromPrefix + head.key.slice(toPrefix.length)))) gone.push(head.key);
   if (gone.length) {
     await files.delete(gone);
-    await env.DB.prepare(`DELETE FROM file_object WHERE key IN (${gone.map(() => "?").join(", ")})`).bind(...gone).run();
+    await fileIndex(env, o.to).forget(gone);
   }
   return { deleted: gone.length, cursor: list.truncated ? list.cursor : null };
 }

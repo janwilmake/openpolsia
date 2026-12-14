@@ -155,7 +155,7 @@ export async function openMedia(env: Env, companyId: string, rawPath: string, do
   const t = parseFilesTarget(apiPath(path));
   if ("error" in t || t.folder) return { error: `${path} isn't a file's path (listFiles gives them).` };
   if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await tierOf(env.DB, companyId), scope: t.scope });
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: await tierOf(env.DB, companyId), scope: t.scope });
   try {
     const info = await files.head(t.path);
     if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };

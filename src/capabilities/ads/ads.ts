@@ -1321,7 +1321,7 @@ const MAX_IMAGE = 8 * 1024 * 1024;
  *  uploaded .jpg or .png becomes a document: read in the company's DO). */
 export async function loadImage(env: AdsEnv, companyId: string, path: string): Promise<AdImage | { error: string }> {
   const name = String(path).split("/").pop() || "image";
-  const files = env.FILES ? new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: "paid", scope: { kind: "company" } }) : null;
+  const files = env.FILES ? new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: "paid", scope: { kind: "company" } }) : null;
   const got = files ? await files.get(String(path)).catch(() => null) : null;
   if (!got) {
     let doc: { contentType: string; base64: string } | null = null;
@@ -1349,7 +1349,7 @@ export async function loadImage(env: AdsEnv, companyId: string, path: string): P
 const VIDEO_TYPES: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime" };
 const MB = 1024 * 1024;
 const mbText = (n: number) => (n >= 1024 * MB ? `${Math.round((n / (1024 * MB)) * 10) / 10} GB` : `${n >= 10 * MB ? Math.round(n / MB) : (n / MB).toFixed(1)} MB`);
-const companyFiles = (env: AdsEnv, companyId: string) => (env.FILES ? new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: "paid", scope: { kind: "company" } }) : null);
+const companyFiles = (env: AdsEnv, companyId: string) => (env.FILES ? new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: "paid", scope: { kind: "company" } }) : null);
 /** MP4 or MOV, by the file's type or else its name */
 const videoType = (contentType: string, path: string) => {
   const t = contentType.split(";")[0].trim().toLowerCase();
