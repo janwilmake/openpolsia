@@ -824,10 +824,8 @@ export class MoveIn {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
-    if (!v || !Number.isFinite(at)) return { ok: true };
     try {
-      const companyId = await this.p.companyId();
-      await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at);
+      if (v && Number.isFinite(at)) await this.p.host(a, o.env, await this.p.companyId(), o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at);
       return { ok: true };
     } catch (e) {
       return err(`The alarm of ${o.cls} "${o.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);

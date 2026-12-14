@@ -545,7 +545,7 @@ await test("an object with an alarm: the alarm is set in a step of its own once 
     assert.equal(alarmTries, 2, "tried again in a fresh step");
     assert.equal(enables.length, 1);
     assert.equal(enables[0].alarms, undefined, "the switch sets no alarm");
-    assert.deepEqual(waits, { wait: "The app is moving here.", ms: 30_000 });
+    assert.deepEqual(waits, { wait: "The app is turned off.", ms: 30_000 });
     // Each object's alarm step comes after its data and before the switch
     const order = w.steps.filter((s) => /^c2:(inObject|inAlarm|inEnable)$/.test(s));
     const firstAlarm = order.indexOf("c2:inAlarm");

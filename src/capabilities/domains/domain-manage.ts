@@ -22,8 +22,7 @@ import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
-import { promotePrimary } from "./domains";
-import { TWIN_SQL, twinHostname } from "./hostname";
+import { TWIN_SQL, promotePrimary, twinHostname } from "./domains";
 
 const DAY = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();

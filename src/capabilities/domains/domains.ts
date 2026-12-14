@@ -34,7 +34,7 @@ import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
-import { normalizeHostname, targetOf, twinHostname } from "./hostname";
+import { normalizeHostname, targetOf } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 import { beforeMigration } from "./host-routes";
@@ -77,7 +77,7 @@ export interface CustomDomainRow {
   to_twin?: number | null;
   /** Read with the row when serving (host-lookup.ts): its twin, when that
    *  is a live address of the same app environment */
-  twin_live?: string | null;
+  twin?: string | null;
 }
 
 /** SQL ORDER BY of an app environment's hostnames: the main address first
@@ -303,6 +303,16 @@ export async function setPrimary(db: D1Database, row: Pick<CustomDomainRow, "hos
     .run()
     .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
 }
+
+/** x and www.x: the other one of the two (the pair whose page loads go on
+ *  to one of them, company-host.ts). Not in hostname.ts: what every server
+ *  starts doesn't need it (host-lookup.ts writes it in SQL). */
+export function twinHostname(hostname: string): string {
+  return hostname.startsWith("www.") ? hostname.slice(4) : "www." + hostname;
+}
+
+/** The same in SQL, of a column or parameter `h` */
+export const TWIN_SQL = (h: string) => `(CASE WHEN substr(${h}, 1, 4) = 'www.' THEN substr(${h}, 5) ELSE 'www.' || ${h} END)`;
 
 /** An address went: its twin (x <-> www.x) no longer sends page loads on
  *  to it (to_twin; also when it is connected again later) */

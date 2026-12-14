@@ -183,7 +183,7 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
     // from the address that stands in as main (the marked one not live):
     // its twin goes on to it, so the two would send page loads round
     const twin =
-      main && (main === "www." + hostname || hostname === "www." + main) ? main : !domain.is_primary && main !== hostname && domain.to_twin === 1 && domain.twin_live ? domain.twin_live : null;
+      main && (main === "www." + hostname || hostname === "www." + main) ? main : (!domain.is_primary && main !== hostname && domain.to_twin === 1 && domain.twin) || null;
     return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin, twin: true as const } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
   }
   return null;

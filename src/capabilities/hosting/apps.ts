@@ -1738,8 +1738,6 @@ const SIGNUP_CACHE_MS = 60_000;
 /** An object whose class the app's version no longer exports: its alarms
  *  wait this long (a rollback or a fix brings it back), then go. */
 const CLASS_GONE_DAYS = 7;
-/** An object's alarm due while its app is being copied here (a move) comes back this soon */
-export const MOVE_ALARM_RETRY_MS = 30_000;
 /** A kept record (CompanyApps.record) is built again after this at the latest */
 const RECORD_REBUILD_MS = 60_000;
 /** The owner's account secrets (secrets.ts) are read again after this for
@@ -5159,9 +5157,8 @@ export class CompanyApps {
     if (row?.missing_since) this.sql.exec("UPDATE app_object SET missing_since = NULL WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName);
     if (!v) return { gone: "No version." };
     // Being copied here (a move, app-move.ts MoveIn.alarm sets its alarms
-    // before the switch): an alarm due meanwhile runs soon after it, not an hour later
-    if (a.disabled_at && a.disabled_by === "move") return { wait: "The app is moving here.", ms: MOVE_ALARM_RETRY_MS };
-    if (a.disabled_at) return { wait: "The app is turned off." };
+    // before the switch): an alarm due meanwhile runs 30 s on, not an hour later
+    if (a.disabled_at) return { wait: "The app is turned off.", ...(a.disabled_by === "move" ? { ms: 30_000 } : {}) };
     // Moved here, the old copy not put away yet: usually seconds
     const ms = await this.moveIn.waits(name);
     if (ms) return { wait: "The app is still moving here.", ms };

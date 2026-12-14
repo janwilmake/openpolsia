@@ -67,15 +67,6 @@ export function isServable(row: Pick<CustomDomainRow, "verified_at" | "cf_id" | 
   return !!row.verified_at && !!row.cf_id && !!row.status && SERVE_STATUSES.has(row.status);
 }
 
-/** x and www.x: the other one of the two (the pair whose page loads go on
- *  to one of them, company-host.ts) */
-export function twinHostname(hostname: string): string {
-  return hostname.startsWith("www.") ? hostname.slice(4) : "www." + hostname;
-}
-
-/** The same in SQL, of a column or parameter `h` */
-export const TWIN_SQL = (h: string) => `(CASE WHEN substr(${h}, 1, 4) = 'www.' THEN substr(${h}, 5) ELSE 'www.' || ${h} END)`;
-
 /** The app and environment a domain row serves. */
 export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
   return { app: row.app_name, env: row.env === "preview" ? "preview" : "production" };
