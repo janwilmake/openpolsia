@@ -7,7 +7,7 @@
 // app-move.ts so they load behind late(), not in every server's start.
 import { MAIN_CLASS, MAIN_OBJECT, type AppEnv } from "./app-serve";
 import { hostOp } from "./app-host";
-import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./runtime-api";
+import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, oldRuntimeFtsHint } from "./runtime-api";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
 import { TRASH_DAYS, addTrash, inTrash, trashDocuments } from "../../platform/trash";
 import { ensureAnalytics } from "../analytics/analytics";
@@ -358,7 +358,7 @@ export async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRo
   } catch {}
   if (!parsed || parsed.ok !== true) {
     const why = parsed?.error ? String(parsed.error) : `HTTP ${res.status} ${text.slice(0, 200)}`;
-    return err(`${o.cls} "${o.name}" (${o.env}): ${why.replace(/^NO_MOVE: /, "").slice(0, 400)}`);
+    return err(`${o.cls} "${o.name}" (${o.env}): ${oldRuntimeFtsHint(why.replace(/^NO_MOVE: /, "").slice(0, 400))}`);
   }
   return text;
 }

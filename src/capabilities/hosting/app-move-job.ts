@@ -1003,7 +1003,7 @@ class Run {
       if (!String(w.prior?.run ?? "").startsWith(this.r.id + ":")) sql.exec("UPDATE app_move_job_object SET prior = ? WHERE job = ? AND rowid = ? AND prior = ?", JSON.stringify(w.prior ?? null), this.r.id, c.rid, UNKNOWN);
       const first = this.parsed(await out("export"));
       this.parsed(await put({ phase: "begin" }));
-      this.parsed(await put({ phase: "tables", tables: first.schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) }));
+      this.parsed(await put({ phase: "tables", tables: first.schema.tables.map((t: { name: string; sql: string; config?: unknown }) => ({ name: t.name, sql: t.sql, ...(t.config ? { config: t.config } : {}) })) }));
       c.cursor = first.cursor;
       c.others = first.schema.others;
       c.seq = first.schema.seq;

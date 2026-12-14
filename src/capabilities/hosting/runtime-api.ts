@@ -24,6 +24,17 @@ export const IMPORT_MARK_TABLE = "_openpolsia_import";
  *  RPC call, alarm or socket; not a move): an import's fresh never holds
  *  then, also when the platform's record of the object is missing */
 export const SERVED_MARK_TABLE = "_openpolsia_served";
+/** A full-text table's statement (fts5; the name in any quoting): an
+ *  import's schema check (do-import.ts) and, inside the sandbox, a move's
+ *  and a restore point's copy (app-runtime.ts __createOne, __virtuals). */
+export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|`[^`]*`|\[[^\]]*\]|[^\s("'`[]+)\s+USING\s+fts5\s*\(/i;
+/** What an object on a runtime before r36 answers for a full-text table
+ *  (a move or a restore point): it copies them once the app is deployed
+ *  again (a new deploy gets the current runtime). */
+export const FTS_MIN_RUNTIME = "r36";
+export function oldRuntimeFtsHint(error: string): string {
+  return /virtual table \(full-text search\), which a (move can't copy yet|restore point can't hold)/.test(error) ? `${error} Deploy the app again (deployApp): its new version runs on the current runtime, which copies full-text tables (fts5); then try again.` : error;
+}
 /** Response header of an object's answer: what it used since its last
  *  answer, "rowsRead,rowsWritten,wsMessages,wsMs" (usage.ts). Set by the
  *  wrapper only; never reaches a visitor. */

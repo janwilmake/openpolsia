@@ -303,6 +303,7 @@ import {
   MOVE_IMPORT_OP,
   SCRIPT_OP,
   RESTORE_OP,
+  oldRuntimeFtsHint,
   SCHEDULED_OP,
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
@@ -319,7 +320,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { DOMAINS_MIN_RUNTIME } from "./runtime-api";
+import { DOMAINS_MIN_RUNTIME, FTS_MIN_RUNTIME } from "./runtime-api";
 import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
@@ -6638,7 +6639,7 @@ export class CompanyApps {
     const ok = data.ok === true;
     const rawError = ok ? null : String(data.error || "The script failed.");
     const noBackup = !!rawError && rawError.includes("NO_BACKUP:");
-    const error = rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null;
+    const error = rawError ? mask(oldRuntimeFtsHint(rawError.replace(/^(?:Error: )?NO_BACKUP: /, ""))).slice(0, 2000) : null;
     const rowsChanged = ok ? Math.max(0, Number(data.rowsChanged) || 0) : 0;
     const consoleLines = logs.filter((l) => l.level !== "request");
     const output = consoleLines.length ? formatLogLines(consoleLines.map((l) => ({ at: new Date(l.at).toISOString(), level: l.level, status: null, text: l.text }))).slice(0, SCRIPT_LIMITS.outputChars) : null;
@@ -6836,7 +6837,10 @@ export class CompanyApps {
       const msg = String(data.error || "The restore failed.");
       const gone = msg.includes("NO_RESTORE_POINT:");
       await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Restore to before ${run.path} failed: ${msg.slice(0, 300)}` }]);
-      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
+      // A restore point with full-text tables (made on FTS_MIN_RUNTIME or
+      // later) refuses an older runtime's restore (a rollback since): say how
+      const old = !gone && !runtimeAtLeast(this.runtimeOf(v).id, FTS_MIN_RUNTIME) ? ` The live version runs on an older app runtime (${this.runtimeOf(v).id}), which can't put back full-text tables: deploy the app again, then approve this again.` : "";
+      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}${old}`, close: gone };
     }
     const now = new Date().toISOString();
     this.sql.exec("UPDATE app_script_run SET restored_at = ? WHERE id = ?", now, run.id);
