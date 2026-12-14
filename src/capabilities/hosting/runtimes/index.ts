@@ -49,7 +49,7 @@ export const FROZEN: Record<string, RuntimeBuild> = { r34, r35, r36 };
 export const FROZEN_SHA256: Record<string, string> = {
   r34: "b0516b7cab660efbb7e2644c7675b099cfa9985b045269fd3ad6f59c9bc415b4",
   r35: "69c435fd4561de83d748f3c224c3757fe17ee0e53bcca517a29ee3e905a7dc14",
-  r36: "2fcf7513e82b9579e1f9a36be21e043b8832338d5123f1185334b0f9b5093238"
+  r36: "e58e3d19b869b7ac040326bdbdece6fb4188bc4c3c3b4fb3d6ce2fdfec764f85"
 };
 // END FROZEN
 

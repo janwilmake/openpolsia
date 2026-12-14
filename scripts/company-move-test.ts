@@ -419,10 +419,10 @@ export class App extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     const sql = ctx.storage.sql;
-    sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, txt TEXT)");
+    sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, txt TEXT, published INTEGER NOT NULL DEFAULT 1)");
     sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(title, body, tokenize = 'porter')");
     sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id')");
-    sql.exec("CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END");
+    sql.exec("CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes WHEN new.published = 1 BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END");
   }
   async fetch(request) {
     const url = new URL(request.url);
@@ -430,7 +430,9 @@ export class App extends DurableObject {
     try {
       if (url.pathname === "/seed") {
         for (let i = 1; i <= 300; i++) sql.exec("INSERT INTO docs (rowid, title, body) VALUES (?, ?, ?)", i * 3, "title " + i, i % 5 === 0 ? "running foxes" : "plain words " + i);
-        sql.exec("INSERT INTO notes (id, txt) VALUES (4, 'a note about turtles'), (9, 'another note')");
+        sql.exec("INSERT INTO notes (id, txt, published) VALUES (4, 'a note about turtles', 1), (6, 'a secret draft note', 0), (9, 'another note', 1)");
+        // An index setting of the app's own
+        sql.exec("INSERT INTO docs (docs, rank) VALUES ('rank', 'bm25(5.0, 1.0)')");
         return Response.json({ ok: true });
       }
       if (url.pathname === "/rtree") {
@@ -443,7 +445,7 @@ export class App extends DurableObject {
       }
       if (url.pathname === "/search") {
         const hits = (t, q) => sql.exec("SELECT rowid AS r FROM " + t + " WHERE " + t + " MATCH ? ORDER BY rowid", q).toArray().map((x) => x.r);
-        return Response.json({ run: hits("docs", "run"), plain: hits("docs", "plain").length, turtles: hits("notes_fts", "turtles"), note: hits("notes_fts", "note"), zebra: hits("notes_fts", "zebra") });
+        return Response.json({ run: hits("docs", "run"), plain: hits("docs", "plain").length, turtles: hits("notes_fts", "turtles"), note: hits("notes_fts", "note"), draft: hits("notes_fts", "draft"), zebra: hits("notes_fts", "zebra"), rank: sql.exec("SELECT v FROM docs_config WHERE k = 'rank'").toArray().map((x) => x.v) });
       }
     } catch (e) {
       return Response.json({ error: String((e && e.message) || e) }, { status: 500 });
@@ -454,7 +456,7 @@ export class App extends DurableObject {
 export default { fetch: (request, env) => env.APP.get(env.APP.idFromName("main")).fetch(request) };
 `;
 
-await test("an app with full-text search (fts5: its text stored, and over an external content table) moves: the same hits there, new notes indexed by its trigger; an rtree table refuses the move, naming its module", async () => {
+await test("an app with full-text search (fts5: its text stored, and over an external content table indexing published notes only) moves: the same hits there, new notes indexed by its trigger; an rtree table refuses the move, naming its module", async () => {
   const w = world();
   try {
     const c1 = w.companies.c1;
@@ -463,11 +465,11 @@ await test("an app with full-text search (fts5: its text stored, and over an ext
     assert.equal(v.error, undefined, String(v.error));
     assert.deepEqual((await w.req("c1", "search", "/seed")).json, { ok: true });
     const before = (await w.req("c1", "search", "/search")).json;
-    assert.deepEqual([before.run.length, before.plain, before.turtles, before.note], [60, 240, [4], [4, 9]], JSON.stringify(before));
+    assert.deepEqual([before.run.length, before.plain, before.turtles, before.note, before.draft, before.rank], [60, 240, [4], [4, 9], [], ["bm25(5.0, 1.0)"]], JSON.stringify(before));
     const out = await w.move({ name: "search" });
     assert.equal(out.error, false, out.text);
     assert.equal(out.body.moved, true);
-    assert.deepEqual((await w.req("c2", "search", "/search")).json, before, "the same hits after the move");
+    assert.deepEqual((await w.req("c2", "search", "/search")).json, before, "the same hits after the move: the draft (never indexed) still not found, the rank setting along");
     assert.deepEqual((await w.req("c2", "search", "/note?id=20&t=a%20zebra")).json, { ok: true });
     assert.deepEqual((await w.req("c2", "search", "/search")).json.zebra, [20], "the trigger indexes new notes there");
     // Another virtual table: refused before anything moves, naming it

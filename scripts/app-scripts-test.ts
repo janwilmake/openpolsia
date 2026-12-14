@@ -471,6 +471,48 @@ await test("restore with full-text tables (fts5, and over an external content ta
   }
 });
 
+await test("a restore point with full-text tables, the app rolled back to a version on runtime r35 since: the restore fails and changes nothing (r35 would lose the rowids), saying to deploy again; back on r36 it restores", async () => {
+  const c = await setup();
+  try {
+    c.write(
+      "apps/booking/scripts/fts.sql",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, txt TEXT, published INTEGER);\nCREATE VIRTUAL TABLE notes_fts USING fts5(txt, content = 'notes', content_rowid = 'id');\nCREATE TRIGGER notes_ai AFTER INSERT ON notes WHEN new.published = 1 BEGIN INSERT INTO notes_fts (rowid, txt) VALUES (new.id, new.txt); END;\nINSERT INTO notes (id, txt, published) VALUES (3, 'a public note', 1), (8, 'a draft note', 0), (12, 'another public note', 1)"
+    );
+    assert.equal((await c.run("scripts/fts.sql", "preview")).ok, true);
+    assert.equal((await c.run("scripts/fts.sql", "production")).ok, true);
+    const hits = async () => (await c.rows("production", "SELECT rowid AS r FROM notes_fts WHERE notes_fts MATCH 'note' ORDER BY rowid")).map((r: any) => r.r);
+    assert.deepEqual(await hits(), [3, 12], "the draft isn't indexed");
+    c.write("apps/booking/scripts/wipe.sql", "DELETE FROM notes_fts WHERE rowid = 3;\nINSERT INTO notes (id, txt, published) VALUES (20, 'a newer public note', 1)");
+    assert.equal((await c.run("scripts/wipe.sql", "preview")).ok, true);
+    const wipe = await c.run("scripts/wipe.sql", "production");
+    assert.equal(wipe.ok, true, JSON.stringify(wipe));
+    assert.deepEqual(await hits(), [12, 20]);
+    // A rollback since: the live version runs on r35
+    c.sql.exec("UPDATE app_version SET runtime = 'r35'");
+    c.apps.recordsChanged();
+    const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: wipe.run }, {} as any);
+    assert.ok(ask.cardId, JSON.stringify(ask));
+    const failed = await decideCard(sender, ask.cardId, "approve", undefined, undefined, c.apps.cardActions());
+    assert.match(JSON.stringify(failed), /table notes_fts has 1 columns but 2 values were supplied/, "r35's INSERT ... SELECT * meets the rowid column and rolls back");
+    assert.match(JSON.stringify(failed), /Nothing was changed: .*older app runtime \(r35\), which can't put back full-text tables: deploy the app again, then approve this again/);
+    assert.deepEqual(await hits(), [12, 20], "nothing changed");
+    assert.deepEqual((await c.rows("production", "SELECT id FROM notes ORDER BY id")).map((r: any) => r.id), [3, 8, 12, 20]);
+    // Deployed again (on r36): the restore puts the index back as it was, the draft still not in it
+    c.sql.exec("UPDATE app_version SET runtime = 'r36'");
+    c.apps.recordsChanged();
+    let card = ask.cardId;
+    const open = (c.sql.exec("SELECT status FROM card WHERE id = ?", card).toArray()[0] as any)?.status;
+    if (open !== "pending") card = (await c.tools.restoreAppDb.execute({ app: "booking", run: wipe.run }, {} as any)).cardId;
+    const done = await decideCard(sender, card, "approve", undefined, undefined, c.apps.cardActions());
+    assert.ok(!("error" in done), JSON.stringify(done));
+    assert.deepEqual(await hits(), [3, 12]);
+    assert.deepEqual((await c.rows("production", "SELECT id FROM notes ORDER BY id")).map((r: any) => r.id), [3, 8, 12]);
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("a script can't touch restore points: checked after it, in its transaction", async () => {
   const c = await setup();
   try {

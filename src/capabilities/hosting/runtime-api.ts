@@ -31,6 +31,7 @@ export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s
 /** What an object on a runtime before r36 answers for a full-text table
  *  (a move or a restore point): it copies them once the app is deployed
  *  again (a new deploy gets the current runtime). */
+export const FTS_MIN_RUNTIME = "r36";
 export function oldRuntimeFtsHint(error: string): string {
   return /virtual table \(full-text search\), which a (move can't copy yet|restore point can't hold)/.test(error) ? `${error} Deploy the app again (deployApp): its new version runs on the current runtime, which copies full-text tables (fts5); then try again.` : error;
 }

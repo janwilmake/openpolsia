@@ -317,7 +317,7 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
     if (!first.ok) return first;
     const s = first.schema;
     assert.deepEqual(await op(to, { phase: "begin" }), { ok: true, had: false });
-    const t = await op(to, { phase: "tables", tables: s.tables.map((x: any) => ({ name: x.name, sql: x.sql })) });
+    const t = await op(to, { phase: "tables", tables: s.tables.map((x: any) => ({ name: x.name, sql: x.sql, ...(x.config ? { config: x.config } : {}) })) });
     assert.equal(t.ok, true, JSON.stringify(t));
     let cursor = first.cursor;
     let pages = 0;
@@ -366,7 +366,7 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
     assert.equal(b.ok, true, b.error);
     assert.equal(b.out.tables, 3, "notes, docs and notes_fts: no shadow table");
     const listed = JSON.parse((await sql("fts-bk", "SELECT objects FROM _openpolsia_backups WHERE id = 'p1'")).rows[0].objects);
-    assert.deepEqual(listed.filter((o: any) => o.type === "table").map((o: any) => [o.name, !!o.rid]), [["notes", false], ["docs", true], ["notes_fts", true]]);
+    assert.deepEqual(listed.filter((o: any) => o.type === "table").map((o: any) => [o.name, Array.isArray(o.fts), o.cols.length]), [["notes", false, 2], ["docs", true, 0], ["notes_fts", true, 0]], "a full-text table's columns under fts, cols empty (an older runtime's restore fails on it)");
     // What a script might do: drop one full-text table, change the other, add a row
     await sql("fts-bk", "DROP TABLE docs");
     await sql("fts-bk", "DELETE FROM notes_fts WHERE rowid = 3");
@@ -399,15 +399,64 @@ export default withFirmkitMove({ async fetch(request, env) { return env.ROOMS.ge
     assert.match(b.error, /^NO_BACKUP: the virtual table "v" \(fts5vocab\) can't be copied/);
     assert.deepEqual((await sql("vt-no", "SELECT name FROM sqlite_master WHERE name LIKE '_openpolsia_%'")).rows, [], "no restore point left (rolled back)");
     await sql("vt-no", "DROP TABLE v");
-    await sql("vt-no", "CREATE VIRTUAL TABLE c USING fts5(a, content = '')");
-    const c = await exportOp("vt-no", { cursor: null });
-    assert.match(c.error, /^NO_MOVE: the full-text table "c" is contentless \(content = ''\)/);
-    const cb = await call("vt-no", "backup", { id: "p2", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
-    assert.match(cb.error, /^NO_BACKUP: the full-text table "c" is contentless/);
-    await sql("vt-no", "DROP TABLE c");
+    // Contentless in every quoting fts5 takes: '', "", [] and backticks
+    for (const empty of ["''", '""', "[]", "``"]) {
+      await sql("vt-no", `CREATE VIRTUAL TABLE c USING fts5(a, content = ${empty})`);
+      const c = await exportOp("vt-no", { cursor: null });
+      assert.match(c.error, /^NO_MOVE: the full-text table "c" is contentless \(content = ''\)/, empty);
+      const cb = await call("vt-no", "backup", { id: "p2", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+      assert.match(cb.error, /^NO_BACKUP: the full-text table "c" is contentless/, empty);
+      await sql("vt-no", "DROP TABLE c");
+    }
+    // External content over a view, or with columnsize = 0 (which rows it indexes isn't kept)
+    await sql("vt-no", "CREATE VIEW tv AS SELECT rowid AS id, x FROM t");
+    await sql("vt-no", "CREATE VIRTUAL TABLE overview USING fts5(x, content = tv, content_rowid = id)");
+    assert.match((await exportOp("vt-no", { cursor: null })).error, /^NO_MOVE: the full-text table "overview" indexes the view "tv" \(content = \.\.\.\): its rows can't be copied from a view/);
+    assert.match((await call("vt-no", "backup", { id: "p3", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 })).error, /^NO_BACKUP: the full-text table "overview" indexes the view "tv"/);
+    await sql("vt-no", "DROP TABLE overview");
+    await sql("vt-no", "CREATE VIRTUAL TABLE nosize USING fts5(x, content = 't', columnsize = 0)");
+    assert.match((await exportOp("vt-no", { cursor: null })).error, /^NO_MOVE: the full-text table "nosize" indexes the table "t" with columnsize = 0: which of its rows it indexes isn't stored/);
+    await sql("vt-no", "DROP TABLE nosize");
     const ok = await exportOp("vt-no", { cursor: null });
     assert.equal(ok.ok, true, ok.error);
     assert.deepEqual(ok.schema.tables.map((t: any) => t.name), ["t", "f"]);
+  });
+
+  await test("an index of some rows only (external content, the app indexes published rows): a move and a restore point copy exactly the rows it indexes, drafts stay unsearchable; fts5's settings (rank, automerge, secure-delete) go along", async () => {
+    const seed = async (o: string) => {
+      await sql(o, "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT, published INTEGER)");
+      await sql(o, "CREATE VIRTUAL TABLE posts_fts USING fts5(body, content = 'posts', content_rowid = 'id')");
+      await sql(o, "CREATE TRIGGER posts_ai AFTER INSERT ON posts WHEN new.published = 1 BEGIN INSERT INTO posts_fts (rowid, body) VALUES (new.id, new.body); END");
+      await sql(o, "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < 700) INSERT INTO posts (id, body, published) SELECT i, CASE WHEN i % 2 = 0 THEN 'secret draft ' || i ELSE 'public post ' || i END, CASE WHEN i % 2 = 0 THEN 0 ELSE 1 END FROM c");
+      await sql(o, "INSERT INTO posts_fts (posts_fts, rank) VALUES ('rank', 'bm25(10.0)')");
+      await sql(o, "INSERT INTO posts_fts (posts_fts, rank) VALUES ('automerge', 8)");
+      await sql(o, "INSERT INTO posts_fts (posts_fts, rank) VALUES ('secure-delete', 1)");
+    };
+    const state = async (o: string) => ({
+      draft: await hits(o, "draft", "posts_fts"),
+      public: (await hits(o, "public", "posts_fts")).length,
+      config: (await sql(o, "SELECT k, v FROM posts_fts_config WHERE k != 'version' ORDER BY k")).rows,
+      docsize: (await sql(o, "SELECT COUNT(*) AS n FROM posts_fts_docsize")).rows[0].n
+    });
+    await seed("sel-from");
+    const before = await state("sel-from");
+    assert.deepEqual([before.draft, before.public, before.docsize], [[], 350, 350]);
+    assert.deepEqual(before.config, [{ k: "automerge", v: 8 }, { k: "rank", v: "bm25(10.0)" }, { k: "secure-delete", v: 1 }]);
+    const m = await moveObject("sel-from", "sel-to");
+    assert.equal(m.ok, true, JSON.stringify(m));
+    assert.deepEqual(m.schema.tables.find((t: any) => t.name === "posts_fts").config, [["automerge", 8], ["rank", "bm25(10.0)"], ["secure-delete", 1]].sort());
+    assert.deepEqual(await state("sel-to"), before, "the same index after the move: no draft searchable, the same settings");
+    await sql("sel-to", "INSERT INTO posts_fts (posts_fts) VALUES ('integrity-check')");
+    // A restore point and back after a script indexed the drafts too
+    const b = await call("sel-from", "backup", { id: "p1", keep: 2, now: Date.now(), maxAgeMs: 1e9, maxBytes: 8e6 });
+    assert.equal(b.ok, true, b.error);
+    await sql("sel-from", "INSERT INTO posts_fts (posts_fts) VALUES ('rebuild')");
+    await sql("sel-from", "INSERT INTO posts_fts (posts_fts, rank) VALUES ('automerge', 2)");
+    assert.equal((await hits("sel-from", "draft", "posts_fts")).length, 350);
+    const r = await call("sel-from", "restore", { id: "p1" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(await state("sel-from"), before, "the same index after the restore");
+    await sql("sel-from", "INSERT INTO posts_fts (posts_fts) VALUES ('integrity-check')");
   });
 
   // The whole wrapper (app-runtime.ts wrapperSource) around an app class

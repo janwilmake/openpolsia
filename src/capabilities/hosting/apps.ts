@@ -319,7 +319,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { DOMAINS_MIN_RUNTIME } from "./runtime-api";
+import { DOMAINS_MIN_RUNTIME, FTS_MIN_RUNTIME } from "./runtime-api";
 import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
@@ -6683,7 +6683,10 @@ export class CompanyApps {
       const msg = String(data.error || "The restore failed.");
       const gone = msg.includes("NO_RESTORE_POINT:");
       await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Restore to before ${run.path} failed: ${msg.slice(0, 300)}` }]);
-      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
+      // A restore point with full-text tables (made on FTS_MIN_RUNTIME or
+      // later) refuses an older runtime's restore (a rollback since): say how
+      const old = !gone && !runtimeAtLeast(this.runtimeOf(v).id, FTS_MIN_RUNTIME) ? ` The live version runs on an older app runtime (${this.runtimeOf(v).id}), which can't put back full-text tables: deploy the app again, then approve this again.` : "";
+      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}${old}`, close: gone };
     }
     const now = new Date().toISOString();
     this.sql.exec("UPDATE app_script_run SET restored_at = ? WHERE id = ?", now, run.id);

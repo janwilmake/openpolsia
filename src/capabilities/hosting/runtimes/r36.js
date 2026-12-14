@@ -1,5 +1,5 @@
 // Frozen app runtime r36: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 81ada53a), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 860d9b25), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r36 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -287,25 +287,83 @@ function __shadows(sql) {
 const __VTABLE = /^\\s*CREATE\\s+VIRTUAL\\s+TABLE\\s/i;
 /** A full-text table's statement (runtime-api.ts FTS5_TABLE) */
 const __FTS5 = new RegExp(${JSON.stringify(FTS5_TABLE.source)}, "i");
+/** An fts5 table's content option (content = ...), unquoted as fts5 does
+ *  ('', "", \`\` and [] are all empty: contentless); null when not given */
+function __ftsContent(stmt) {
+  const m = /[(,]\\s*content\\s*=\\s*('(?:[^']|'')*'|"(?:[^"]|"")*"|\\x60[^\\x60]*\\x60|\\[[^\\]]*\\]|[^\\s,)]*)/i.exec(String(stmt));
+  if (!m) return null;
+  const v = m[1];
+  const q = v[0];
+  if (q === "'" || q === '"') return v.slice(1, -1).split(q + q).join(q);
+  if (q === "\\x60" || q === "[") return v.slice(1, -1);
+  return v;
+}
+/** fts5's settings kept in <name>_config that a copy sets again (INSERT
+ *  INTO t (t, rank) VALUES (key, value)); "version" is fts5's own */
+const __FTS_CONFIG = new Set(["automerge", "crisismerge", "deletemerge", "pgsz", "rank", "secure-delete", "usermerge"]);
+function __ftsConfig(sql, name) {
+  try {
+    return sql.exec("SELECT k, v FROM " + __q(name + "_config")).toArray().filter((r) => __FTS_CONFIG.has(String(r.k))).map((r) => [String(r.k), r.v]);
+  } catch (e) { return []; }
+}
+/** fts5's settings set again on a table made by a copy (before its rows);
+ *  only the known keys, numbers or short text */
+function __ftsSetConfig(sql, name, config) {
+  let n = 0;
+  for (const kv of Array.isArray(config) ? config : []) {
+    if (!Array.isArray(kv) || !__FTS_CONFIG.has(String(kv[0]))) continue;
+    const v = kv[1];
+    if (!(typeof v === "number" || (typeof v === "string" && v.length <= 1000))) continue;
+    // A whole number as an integer (workerd binds a JS number as a real, which fts5 refuses here)
+    n += Number(sql.exec("INSERT INTO " + __q(name) + " (" + __q(name) + ", rank) VALUES (?, " + (Number.isInteger(v) ? "CAST(? AS INTEGER)" : "?") + ")", String(kv[0]), v).rowsWritten) || 0;
+  }
+  return n;
+}
 /** The virtual tables among objs (a move's or a restore point's copy):
- *  full-text tables (fts5) with their text stored are copied by their rows
- *  (rowid kept) and made again with their own statement, which indexes the
- *  rows again; their shadow tables (fts5's _data, _idx, _content, _docsize,
- *  _config) stay out. Any other module, or a contentless full-text table
- *  (content = '': no text to copy), throws, the error starting with no. */
+ *  full-text tables (fts5) are copied by their rows (rowid kept) and made
+ *  again with their own statement, which indexes the rows again; their
+ *  shadow tables (fts5's _data, _idx, _content, _docsize, _config) stay
+ *  out, their settings (_config) go along. One with its text stored: every
+ *  row. One over an external content table: only the rows it indexes (the
+ *  rowids in its _docsize: an app may index some rows of the content table
+ *  only), read through the content table, which is copied as a table. Any
+ *  other module throws, and so does a full-text table whose rows can't be
+ *  told: contentless (content = ''), over a view or a missing table, or
+ *  external content with columnsize = 0 (no _docsize). The error starts
+ *  with no. ext: table -> its _docsize; config: table -> its settings. */
 function __virtuals(sql, objs, no) {
   const vts = objs.filter((o) => o.type === "table" && __VTABLE.test(String(o.sql)));
   const shadows = vts.length ? __shadows(sql) : new Set();
+  const ext = new Map();
+  const config = new Map();
+  const again = " Drop it before, and fill it again afterwards from where its text comes from.";
   for (const v of vts) {
     const name = JSON.stringify(String(v.name)).slice(0, 80);
     if (!__FTS5.test(String(v.sql))) {
       const m = /\\bUSING\\s+([A-Za-z0-9_]+)/i.exec(String(v.sql));
       throw new Error(no + "the virtual table " + name + " (" + (m ? m[1].toLowerCase() : "unknown module") + ") can't be copied: only full-text tables (fts5) can.");
     }
-    if (/\\bcontent\\s*=\\s*(''|"")/i.test(String(v.sql))) throw new Error(no + "the full-text table " + name + " is contentless (content = ''): its text isn't stored, so it can't be copied. Drop it, and fill it again afterwards from where its text comes from.");
+    if (!__exists(sql, v.name + "_content")) {
+      const c = __ftsContent(v.sql);
+      if (c === null || c === "") throw new Error(no + "the full-text table " + name + " is contentless (content = ''): its text isn't stored, so it can't be copied." + again);
+      const t = sql.exec("SELECT type, name FROM sqlite_master WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view')", c).toArray()[0];
+      if (!t) throw new Error(no + "the full-text table " + name + " indexes the table " + JSON.stringify(c).slice(0, 80) + " (content = ...), which doesn't exist: it can't be copied." + again);
+      if (t.type !== "table") throw new Error(no + "the full-text table " + name + " indexes the view " + JSON.stringify(c).slice(0, 80) + " (content = ...): its rows can't be copied from a view. Point it at a table, or drop it before and fill it again afterwards.");
+      if (!__exists(sql, v.name + "_docsize")) throw new Error(no + "the full-text table " + name + " indexes the table " + JSON.stringify(c).slice(0, 80) + " with columnsize = 0: which of its rows it indexes isn't stored, so it can't be copied." + again);
+      ext.set(v.name, v.name + "_docsize");
+    }
+    const cf = __ftsConfig(sql, v.name);
+    if (cf.length) config.set(v.name, cf);
     for (const x of ["_data", "_idx", "_content", "_docsize", "_config"]) shadows.add(v.name + x);
   }
-  return { names: new Set(vts.map((v) => v.name)), shadows };
+  return { names: new Set(vts.map((v) => v.name)), shadows, ext, config };
+}
+/** A SELECT of a table's rows for a copy: rowid as _openpolsia_rid (when
+ *  rid), then cols; an external content full-text table only the rows its
+ *  _docsize lists (docsize), by them. where: on the rowid ("> ?"). */
+function __rowsSelect(table, cols, rid, docsize, where) {
+  if (docsize) return "SELECT d.id AS _openpolsia_rid" + cols.map((c) => ", f." + __q(c) + " AS " + __q(c)).join("") + " FROM " + __q(docsize) + " AS d CROSS JOIN " + __q(table) + " AS f WHERE f.rowid = d.id" + (where ? " AND d.id " + where : "") + " ORDER BY d.id";
+  return "SELECT " + (rid ? "rowid AS _openpolsia_rid" + (cols.length ? ", " : "") : "") + (cols.map(__q).join(", ") || (rid ? "" : "*")) + " FROM " + __q(table) + (where ? " WHERE rowid " + where : "") + (rid ? " ORDER BY rowid" : "");
 }
 /** objs without the shadow tables, the full-text tables after the other
  *  tables (an external content table is filled before its index) */
@@ -352,7 +410,8 @@ function __backup(sql, b) {
   const old = sql.exec("SELECT id, objects, created_at FROM ${BACKUP_LIST_TABLE} ORDER BY created_at DESC").toArray();
   old.forEach((row, i) => { if (i >= b.keep - 1 || Date.parse(row.created_at) < b.now - b.maxAgeMs) __dropBackup(sql, row); });
   const all = __userObjects(sql);
-  const objs = __withoutShadows(all, __virtuals(sql, all, "NO_BACKUP: "));
+  const vt = __virtuals(sql, all, "NO_BACKUP: ");
+  const objs = __withoutShadows(all, vt);
   let bytes = 0;
   for (const o of objs) {
     if (o.type !== "table") continue;
@@ -367,10 +426,20 @@ function __backup(sql, b) {
   for (const o of objs) {
     if (o.type !== "table") continue;
     o.copy = "${BACKUP_TABLE_PREFIX}" + b.id + "_" + i++;
-    const cols = o.cols.map(__q).join(", ");
-    // A full-text table's rowid too (what its rows are found by)
-    o.rid = __VTABLE.test(String(o.sql));
-    sql.exec("CREATE TABLE " + __q(o.copy) + " AS SELECT " + (o.rid ? "rowid AS _openpolsia_rid, " : "") + (cols || "*") + " FROM " + __q(o.name));
+    if (vt.names.has(o.name)) {
+      // A full-text table: its rowid too (what its rows are found by), an
+      // external content one only the rows it indexes, its settings. Its
+      // columns under fts, cols empty: a runtime before r36 (a rollback)
+      // restores with INSERT ... SELECT *, which the extra rowid column
+      // refuses, so it fails and changes nothing instead of losing rowids
+      o.fts = o.cols;
+      o.cols = [];
+      if (vt.config.has(o.name)) o.config = vt.config.get(o.name);
+      sql.exec("CREATE TABLE " + __q(o.copy) + " AS " + __rowsSelect(o.name, o.fts, true, vt.ext.get(o.name), null));
+    } else {
+      const cols = o.cols.map(__q).join(", ");
+      sql.exec("CREATE TABLE " + __q(o.copy) + " AS SELECT " + (cols || "*") + " FROM " + __q(o.name));
+    }
     o.rows = __count(sql, o.copy);
   }
   let seq = [];
@@ -414,9 +483,16 @@ function __restore(sql, id) {
   for (const o of objs) {
     if (o.type !== "table") continue;
     sql.exec(o.sql);
+    if (Array.isArray(o.fts)) {
+      // A full-text table: its settings, then its rows (rowid kept) indexed again
+      __ftsSetConfig(sql, o.name, o.config);
+      const cols = o.fts.map(__q).join(", ");
+      sql.exec("INSERT INTO " + __q(o.name) + " (rowid" + (cols ? ", " + cols : "") + ") SELECT _openpolsia_rid" + (cols ? ", " + cols : "") + " FROM " + __q(o.copy));
+      rows += __count(sql, o.copy);
+      continue;
+    }
     const cols = (o.cols || []).map(__q).join(", ");
-    if (o.rid) sql.exec("INSERT INTO " + __q(o.name) + " (rowid" + (cols ? ", " + cols : "") + ") SELECT _openpolsia_rid" + (cols ? ", " + cols : "") + " FROM " + __q(o.copy));
-    else sql.exec(cols ? "INSERT INTO " + __q(o.name) + " (" + cols + ") SELECT " + cols + " FROM " + __q(o.copy) : "INSERT INTO " + __q(o.name) + " SELECT * FROM " + __q(o.copy));
+    sql.exec(cols ? "INSERT INTO " + __q(o.name) + " (" + cols + ") SELECT " + cols + " FROM " + __q(o.copy) : "INSERT INTO " + __q(o.name) + " SELECT * FROM " + __q(o.copy));
     rows += __count(sql, o.name);
   }
   for (const o of objs) if (o.type !== "table") sql.exec(o.sql);
@@ -681,12 +757,18 @@ async function __moveOp(ctx, op, request, info) {
         const ordered = __tableOrder(sql, objs.filter((o) => o.type === "table"));
         const tables = ordered.filter((o) => !vt.names.has(o.name)).concat(ordered.filter((o) => vt.names.has(o.name))).map((o) => {
           const cols = __columns(sql, o.name);
-          return { name: o.name, sql: o.sql, cols, rowid: __hasRowid(o), rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
+          const t = { name: o.name, sql: o.sql, cols, rowid: __hasRowid(o), rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
+          // A full-text table's settings (set again by the tables phase) and,
+          // over external content, the _docsize that lists the rows it indexes
+          if (vt.config.has(o.name)) t.config = vt.config.get(o.name);
+          if (vt.ext.has(o.name)) t.ext = vt.ext.get(o.name);
+          return t;
         });
         let seq = [];
         try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
         out.schema = { tables, others: objs.filter((o) => o.type !== "table").map((o) => ({ type: o.type, name: o.name, sql: o.sql })), seq };
-        out.cursor = { t: 0, after: null, kv: null, phase: tables.length ? "rows" : "kv", tables: tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid })) };
+        out.cursor = { t: 0, after: null, kv: null, phase: tables.length ? "rows" : "kv", tables: tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid, ...(t.ext ? { ext: t.ext } : {}) })) };
+        for (const t of tables) delete t.ext;
         return json(out);
       }
       let bytes = 0;
@@ -699,7 +781,7 @@ async function __moveOp(ctx, op, request, info) {
           const cols = t.cols.map(__q).join(", ");
           let list;
           if (t.rowid) {
-            list = sql.exec("SELECT rowid AS _openpolsia_rid" + (cols ? ", " + cols : "") + " FROM " + __q(t.name) + (cur.after === null ? "" : " WHERE rowid > ?") + " ORDER BY rowid LIMIT " + __MOVE_ROWS, ...(cur.after === null ? [] : [cur.after])).toArray();
+            list = sql.exec(__rowsSelect(t.name, t.cols, true, t.ext ? String(t.ext) : null, cur.after === null ? null : "> ?") + " LIMIT " + __MOVE_ROWS, ...(cur.after === null ? [] : [cur.after])).toArray();
           } else {
             list = sql.exec("SELECT " + (cols || "*") + " FROM " + __q(t.name) + " LIMIT " + __MOVE_ROWS + " OFFSET " + Number(cur.after || 0)).toArray();
           }
@@ -779,7 +861,13 @@ async function __moveOp(ctx, op, request, info) {
       if (body.phase === "tables") {
         // Each statement makes exactly its own table and writes nothing (a
         // statement that does more is refused, the whole phase rolled back)
-        ctx.storage.transactionSync(() => { for (const t of body.tables || []) written += __createOne(sql, t.sql, "table", t.name); });
+        // A full-text table's settings (a move's) set again before its rows
+        ctx.storage.transactionSync(() => {
+          for (const t of body.tables || []) {
+            written += __createOne(sql, t.sql, "table", t.name);
+            if (t.config && typeof t.name === "string" && __FTS5.test(String(t.sql))) written += __ftsSetConfig(sql, t.name, t.config);
+          }
+        });
         return json({ ok: true, written });
       }
       if (body.phase === "rows") {
