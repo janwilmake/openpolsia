@@ -515,7 +515,7 @@ await test("inbound: signature checked with the subaccount's token, into the soc
   assert.ok((await windowEndsAt(env.DB, "c1", CONTACT)) >= before + 86_400_000);
   assert.equal(q(db, `SELECT contact FROM whatsapp_window`)[0].contact, CONTACT);
   // The inbox shows the sender as one of the company's accounts
-  const accts = await inboxAccounts(env.DB, "c1");
+  const accts = await inboxAccounts(env, env.DB, "c1");
   assert.deepEqual(accts.map((x) => [x.network, x.account_key, x.handle, x.token_enc]), [["whatsapp", NUMBER.slice(1), NUMBER, ""]]);
   // A photo without text
   await inbound(env, "+31600000000", { Body: "", NumMedia: "1", MediaContentType0: "image/jpeg", MediaUrl0: "https://api.twilio.com/x" });
@@ -559,11 +559,12 @@ await test("answers through the inbox (sendSocialReply): free-form in the window
   const late: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Still there?" });
   assert.match(late.error, /allows an answer to their DM only until/);
   // replySocial meta: checked (WhatsApp's own rule), and no other network takes it
-  assert.equal(metaRefusal("whatsapp", undefined), null);
-  assert.match(metaRefusal("whatsapp", { contentSid: "nope" })!, /contentSid/);
-  assert.match(metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), to: "+1" })!, /contentSid and variables only/);
-  assert.match(metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), variables: { a: "x" } })!, /numbered keys/);
-  assert.match(metaRefusal("x", { contentSid: "HX" + "1".repeat(32) })!, /takes no meta/);
+  const ctx: any = { env, companyId: "c1", account: (await inboxAccounts(env, env.DB, "c1"))[0], msg, mode: "reply", text: "x" };
+  assert.equal(await metaRefusal("whatsapp", undefined, ctx), null);
+  assert.match((await metaRefusal("whatsapp", { contentSid: "nope" }, ctx))!, /contentSid/);
+  assert.match((await metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), to: "+1" }, ctx))!, /contentSid and variables only/);
+  assert.match((await metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), variables: { a: "x" } }, ctx))!, /numbered keys/);
+  assert.match((await metaRefusal("x", { contentSid: "HX" + "1".repeat(32) }, ctx))!, /takes no meta/);
   // With a template the inbox lets it past its window; Twilio is asked whether Meta approved it
   const made: any = await createTemplate(env, "c1", { name: "order_ready", body: "Hi {{1}}, your order is ready.", category: "UTILITY", examples: { "1": "Ada" } });
   const meta = { contentSid: made.contentSid, variables: { "1": "Ada" } };
@@ -852,7 +853,7 @@ await test("2nd review 4: a Twilio error while reading the sender still takes it
   assert.equal(q(db, `SELECT status FROM whatsapp_sender`)[0].status, "CREATING", "not marked failed for a passing error");
 });
 
-await test("2nd review 5: a template goes only when the approved text is the template as it reads", async () => {
+await test("2nd review 5: a template's card text must be the template as it reads, at the draft, the approval and the send", async () => {
   resetTwilio();
   const { env } = await online();
   await inbound(env);
@@ -862,6 +863,13 @@ await test("2nd review 5: a template goes only when the approved text is the tem
   const made: any = await createTemplate(env, "c1", { name: "order_ready", body: "Hi {{1}}, your order is ready.", category: "UTILITY", examples: { "1": "Ada" } });
   tw.contents.get(made.contentSid)!.status = "approved";
   const meta = { contentSid: made.contentSid, variables: { "1": "Ada" } };
+  // At the draft (replySocial runs the same check): refused, with what it reads
+  const account = (await inboxAccounts(env, env.DB, "c1"))[0];
+  const draft = await metaRefusal("whatsapp", meta, { env, companyId: "c1", account, msg, mode: "reply", text: "Hi Ada, 50% off everything today!" } as any);
+  assert.match(draft!, /It reads: "Hi Ada, your order is ready\."/);
+  assert.equal(await metaRefusal("whatsapp", meta, { env, companyId: "c1", account, msg, mode: "reply", text: "Hi Ada, your order is ready." } as any), null);
+  assert.equal(tw.calls.filter((c) => c.url.pathname.endsWith("/Messages.json")).length, 0, "a draft sends nothing");
+  // At the approval, and once more when it sends
   const lie: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada, 50% off everything today!", meta });
   assert.match(lie.error, /It reads: "Hi Ada, your order is ready\."/);
   assert.equal(lie.close, true);
@@ -870,6 +878,11 @@ await test("2nd review 5: a template goes only when the approved text is the tem
   assert.equal(tw.calls.filter((c) => c.url.pathname.endsWith("/Messages.json")).length, 0, "nothing sent");
   const ok: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada,  your order is ready.", meta });
   assert.equal(ok.result, "Sent on WhatsApp.", JSON.stringify(ok));
+  // The send's own recheck (the template edited after the approval)
+  tw.contents.get(made.contentSid)!.body = "Hi {{1}}, it's 50% off!";
+  const r = await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hi Ada, your order is ready.", contentSid: made.contentSid, variables: { "1": "Ada" } });
+  assert.equal(r.ok, false);
+  assert.match((r as any).error, /It reads: "Hi Ada, it's 50% off!"/);
 });
 
 await test("2nd review 6: a message Twilio refuses gives its cap places back", async () => {

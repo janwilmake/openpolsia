@@ -9,15 +9,16 @@
 //   conversation): free-form while the contact's own 24-hour window is open
 //   (phone/whatsapp.ts keeps it from Twilio's webhook); after it only an
 //   approved template, replySocial meta {contentSid, variables}: metaProblem
-//   checks its shape, afterWindow lets the inbox take it past
+//   checks its shape and that the card's text is the template as it will
+//   read (at the draft and the approval), afterWindow lets the inbox take it past
 //   window_ends_at, and sendWhatsApp asks Twilio whether Meta approved it
 //   (and keeps marketing ones to people who wrote before). A refusal is an
 //   InboxError in our words; one that can never go closes the card.
 // No top-level side effects: inbox-all.ts registers it.
 import type { Env } from "../../platform/types";
 import type { AccountRow } from "./social";
-import { InboxError, type InboxProvider } from "./inbox-providers";
-import { cleanVariables, sendWhatsApp, waKey, whatsappSender, type WaEnv, type WhatsAppSenderRow } from "../phone/whatsapp";
+import { InboxError, type InboxMetaContext, type InboxProvider } from "./inbox-providers";
+import { cleanVariables, sendWhatsApp, templateDraftProblem, waKey, whatsappSender, type WaEnv, type WhatsAppSenderRow } from "../phone/whatsapp";
 
 /** The sender as the inbox's account (no social_account row, no token) */
 export function senderAccount(row: WhatsAppSenderRow): AccountRow {
@@ -46,13 +47,17 @@ export function senderAccount(row: WhatsAppSenderRow): AccountRow {
 const TEMPLATE_SID = /^HX[0-9a-f]{32}$/;
 const isTemplate = (meta: Record<string, unknown> | undefined) => !!meta && TEMPLATE_SID.test(String(meta.contentSid ?? ""));
 
-/** replySocial meta for WhatsApp: a template, {contentSid, variables} */
-function metaProblem(meta: Record<string, unknown>): string | null {
+/** replySocial meta for WhatsApp: a template, {contentSid, variables}; at
+ *  the draft and the approval, the card's text must be the template as it
+ *  will read (its body from Twilio): the founder approves what goes.
+ *  sendWhatsApp checks it once more when it sends */
+async function metaProblem(meta: Record<string, unknown>, ctx: InboxMetaContext): Promise<string | null> {
   const extra = Object.keys(meta).filter((k) => k !== "contentSid" && k !== "variables");
   if (extra.length) return `meta takes contentSid and variables only (not ${extra.join(", ")}).`;
   if (!isTemplate(meta)) return "meta.contentSid: an approved template's SID, HX... (phoneStatus templates).";
   const v = cleanVariables(meta.variables);
-  return "error" in v ? `meta.${v.error}` : null;
+  if ("error" in v) return `meta.${v.error}`;
+  return templateDraftProblem(ctx.env as unknown as WaEnv, ctx.companyId, String(meta.contentSid), meta.variables, ctx.text);
 }
 
 /** An answer through the inbox, to the conversation's contact */

@@ -471,6 +471,35 @@ export function cleanVariables(v: unknown): Record<string, string> | { error: st
   return out;
 }
 
+/** The template as it will read (its body from Twilio, the variables filled in) against `said`, the text the founder approves: null when the same */
+async function templateTextProblem(creds: TwilioCreds, sid: string, vars: Record<string, string>, said: string): Promise<{ error: string; final: boolean } | null> {
+  let body = "";
+  try {
+    const c = await twilio(creds, "GET", `${TWILIO_HOSTS.content}/Content/${sid}`);
+    body = String(c?.types?.["twilio/text"]?.body ?? "");
+  } catch (e) {
+    return e instanceof TwilioError && e.status === 404 ? { error: "No such template in the company's account (phoneStatus templates).", final: true } : { error: String((e as Error).message).slice(0, 300), final: false };
+  }
+  if (!body) return { error: "That template has no text to show the founder: use a text template (setupPhone template).", final: true };
+  const missing = [...new Set([...body.matchAll(/\{\{(\d{1,2})\}\}/g)].map((m) => m[1]))].filter((k) => !vars[k]);
+  if (missing.length) return { error: `variables: a value for ${missing.map((k) => `{{${k}}}`).join(", ")}.`, final: true };
+  const reads = body.replace(/\{\{(\d{1,2})\}\}/g, (_, k: string) => vars[k]);
+  const norm = (t: string) => t.replace(/\s+/g, " ").trim();
+  if (norm(reads) !== norm(said)) return { error: `The text isn't the template as it will read, so it can't go. It reads: "${reads.slice(0, 1000)}". Draft the answer again with exactly that text.`, final: true };
+  return null;
+}
+
+/** For the inbox's draft (inbox-whatsapp.ts metaProblem): the template is
+ *  the company's and the card's text is it as it will read; null when fine */
+export async function templateDraftProblem(env: WaEnv, companyId: string, contentSid: string, variables: unknown, text: string): Promise<string | null> {
+  if (!whatsappAvailable(env)) return WA_UNAVAILABLE;
+  const vars = cleanVariables(variables);
+  if ("error" in vars) return vars.error;
+  const a = await activeCreds(env, companyId);
+  if ("error" in a) return a.error;
+  return (await templateTextProblem(a.creds, contentSid, vars, text.trim()))?.error ?? null;
+}
+
 /**
  * One WhatsApp message from the company's sender. Free-form text only in
  * the contact's window (our own record of their last message); a template
@@ -515,22 +544,11 @@ export async function sendWhatsApp(
       if (category === "MARKETING" && !(await everWrote(env.DB, companyId, to))) return { ok: false, error: "A marketing template goes only to someone who wrote to the company's WhatsApp before. Use a utility template about something they asked for, or wait for them to write.", final: true };
     }
     // What the founder approved (the card's text) must be the template as
-    // it will read: its body from Twilio, the variables filled in
+    // it will read (checked when drafted too: inbox-whatsapp.ts metaProblem)
     const said = String(o.text ?? "").trim();
     if (said) {
-      let body = "";
-      try {
-        const c = await twilio(a.creds, "GET", `${TWILIO_HOSTS.content}/Content/${sid}`);
-        body = String(c?.types?.["twilio/text"]?.body ?? "");
-      } catch (e) {
-        return { ok: false, error: e instanceof TwilioError && e.status === 404 ? "No such template in the company's account (phoneStatus templates)." : String((e as Error).message).slice(0, 300) };
-      }
-      if (!body) return { ok: false, error: "That template has no text to show the founder: use a text template (setupPhone template).", final: true };
-      const missing = [...new Set([...body.matchAll(/\{\{(\d{1,2})\}\}/g)].map((m) => m[1]))].filter((k) => !vars[k]);
-      if (missing.length) return { ok: false, error: `variables: a value for ${missing.map((k) => `{{${k}}}`).join(", ")}.`, final: true };
-      const reads = body.replace(/\{\{(\d{1,2})\}\}/g, (_, k: string) => vars[k]);
-      const norm = (t: string) => t.replace(/\s+/g, " ").trim();
-      if (norm(reads) !== norm(said)) return { ok: false, error: `The approved text isn't the template as it will read, so nothing was sent. It reads: "${reads.slice(0, 1000)}". Draft the answer again with exactly that text.`, final: true };
+      const why = await templateTextProblem(a.creds, sid, vars, said);
+      if (why) return { ok: false, error: why.error, final: why.final };
     }
     params.ContentSid = sid;
     if (Object.keys(vars).length) params.ContentVariables = JSON.stringify(vars);
