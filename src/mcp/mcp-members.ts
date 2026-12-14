@@ -154,7 +154,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `The company's team, who did what, and handing the company over.\n` +
     `[list] The people and their roles, open invites, a handover waiting, and the seats left.\n` +
     `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
-    `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. role "owner" (the owner only): the handover in one step.\n` +
+    `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step.\n` +
     `[revoke] Withdraws an open invite or handover.\n` +
     `[remove] Takes someone out (your own email: leave); their social accounts are disconnected.\n` +
     `[role] Member or admin (the owner only).\n` +

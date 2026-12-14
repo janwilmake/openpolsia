@@ -5,7 +5,7 @@
 // founder names a tool that isn't listed. Run: npm run check:tool-search
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { accountTools } from "../src/mcp/mcp-account";
@@ -299,12 +299,26 @@ await test("no text names a tool that isn't listed: the server's texts, skills, 
         ts.forEachChild(n, visit);
       };
       visit(sf);
-    } else if (/^(skills\/|public\/|mcp-apps\/|store\/|scripts\/evals\/.*\.json$|blog\/|README\.md$|plugins?\/)/.test(f) && /\.(md|html|json|txt|js|xml|yml)$/.test(f)) {
+    } else if (/^(skills\/|public\/|(?:src\/mcp\/)?mcp-apps\/|store\/|scripts\/evals\/.*\.json$|blog\/|README\.md$|plugins?\/)/.test(f) && /\.(md|html|json|txt|js|xml|yml)$/.test(f)) {
       const text = readFileSync(join(ROOT, f), "utf8");
       for (const x of unlistedIn(text)) found.push(`${f} ${x}`);
     }
   }
   assert.deepEqual(found, []);
+});
+
+await test("the panels (MCP apps) call only listed tools", () => {
+  const dir = join(ROOT, "src/mcp/mcp-apps");
+  const called = new Set<string>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".html"))) {
+    const html = readFileSync(join(dir, f), "utf8");
+    for (const m of html.matchAll(/callTool\(\s*"(\w+)"|"tools\/call",\s*\{\s*name:\s*"(\w+)"/g)) {
+      const n = m[1] ?? m[2];
+      called.add(n);
+      assert.ok(LISTED.has(n), `${f} calls ${n}, which isn't listed`);
+    }
+  }
+  for (const n of ["companyOverview", "listApprovals", "decideApproval", "deleteCompany"]) assert.ok(called.has(n), `a panel calls ${n}`);
 });
 
 await test("the tools' own texts name listed tools, and actions those tools have", () => {
