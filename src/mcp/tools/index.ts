@@ -29,6 +29,7 @@ import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
 import { teamTools } from "../../capabilities/social/social-team";
+import { socialInboxTools } from "../../capabilities/social/inbox";
 import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
 import { linkSite } from "../../platform/brand";
@@ -125,6 +126,8 @@ export const MCP_TOOL_NAMES = [
   "listPosts",
   "deletePost",
   "reschedulePost",
+  "socialInbox",
+  "replySocial",
   "listSubscribers",
   "draftNewsletter",
   "sendToList",
@@ -216,6 +219,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...teamTools(ctx),
     // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
     ...socialPostTools(ctx),
+    // Comments, mentions and DMs to those accounts; answers only on approval (inbox.ts)
+    ...socialInboxTools(ctx),
     // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)
     ...newsletterTools(ctx),
     // Phone on Twilio: the account, numbers and paperwork, billed to the wallet (phone.ts)

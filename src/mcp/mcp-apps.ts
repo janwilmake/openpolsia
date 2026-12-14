@@ -836,6 +836,22 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       money: !!o.money
     });
     switch (action) {
+      // An answer to a comment, mention or DM (social/inbox.ts replySocial):
+      // what they wrote is from outside, wrapped for the model
+      case "social_reply": {
+        const net = NETWORK_LABEL[String(p.network) as SocialNetwork] || String(p.label || p.network || "");
+        const how = p.mode === "dm" ? "a DM" : p.mode === "private_reply" ? "a private reply" : "a reply";
+        return {
+          ...a("Social reply", "Send", `Sends ${how} on ${net} to ${String(p.to || "them")} from the account it came to, at once.`, { confirm: true }),
+          details: [
+            ["On", net],
+            ["To", wrapUntrusted(`the handle of someone on ${net}`, String(p.to || ""))],
+            ["Their message", wrapUntrusted(`a ${net} message from outside`, String(p.original || ""))],
+            ...(p.originalUrl ? ([["Link", String(p.originalUrl)]] as [string, string][]) : [])
+          ],
+          preview: String(p.text || "")
+        };
+      }
       case STRIPE_LIVE_REQUEST_ACTION:
         return a("Live Stripe", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.`, { money: true });
       case STRIPE_OWNER_ACCOUNT_ACTION:

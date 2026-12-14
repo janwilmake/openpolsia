@@ -11,6 +11,7 @@ export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/paym
 export { socialPublisher } from "./capabilities/social/social";
 export { docImage } from "./capabilities/social/social-meta";
 export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
+export { decideSocialReplyForColleague, forgetInboxAccount, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";

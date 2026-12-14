@@ -230,6 +230,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   listPosts: read("List Posts", true),
   deletePost: destructive("Delete Post", true, true),
   reschedulePost: write("Reschedule Post", true),
+  // The social inbox (social/inbox.ts): reads what the DO stored; an answer is only a card
+  socialInbox: read("Social Inbox"),
+  replySocial: write("Answer a Comment or DM", false),
 
   // The newsletter (newsletter.ts): subscribers' addresses are outside text
   listSubscribers: read("List Subscribers"),

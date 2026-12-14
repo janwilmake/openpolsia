@@ -958,6 +958,16 @@ export class CompanyDO extends DurableObject<Env> {
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
   }
 
+  /** Social messages a poll or webhook read, and an account's going (social/inbox.ts) */
+  async socialInboxIngest(msgs: unknown[]) {
+    await this.ensureInit();
+    return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
+  }
+  async socialInboxForget(key: string) {
+    await this.ensureInit();
+    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key);
+  }
+
   /** The pending post cards for a colleague's accounts (the invite email's
    *  link lists them: social-team.ts waitingForColleague). */
   async socialColleagueCards(_company: McpAppCompany, channels: string[]): Promise<{ id: string; title: string }[]> {
@@ -977,13 +987,13 @@ export class CompanyDO extends DurableObject<Env> {
     who: string,
     seen?: string
   ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
-    const { colleagueDecide, companyRequest } = await late();
+    const { colleagueDecide, companyRequest, decideSocialReplyForColleague } = await late();
     await this.ensureInit();
     const deps = await this.founderCardDeps(companyRequest(company));
     const out = await colleagueDecide(this.ctx.storage.sql, await deps.site(), String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve", String(who).slice(0, 40), {
       publisher: deps.publisher!,
       site: deps.site
-    }, typeof seen === "string" ? seen : "");
+    }, typeof seen === "string" ? seen : "", (i, ch, a) => decideSocialReplyForColleague(this.env, this.ctx.storage.sql, company.id, i, ch, a));
     // Who decided it: the colleague, by name (cards.ts)
     if ("status" in out) markDecidedBy(this.ctx.storage.sql, String(id), String(who).slice(0, 40), "colleague link");
     if ("status" in out && out.status === "scheduled") await this.ensureAlarm();
@@ -1036,7 +1046,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  x-company-* headers (the worker's, after it checked the owner). Only
    *  the founder's decision passes the founder-only card actions. */
   private async founderCardDeps(request: Request): Promise<FounderCardDeps> {
-    const { adsCardActions, docImage, repoCardActions, socialPublisher, stripeCardActions } = await late();
+    const { adsCardActions, docImage, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
     return {
@@ -1060,7 +1070,9 @@ export class CompanyDO extends DurableObject<Env> {
         // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
         ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe }),
         // Ads: the founder's confirmed campaign is approved and launched (ads.ts)
-        ...adsCardActions({ env: this.env, sql, companyId })
+        ...adsCardActions({ env: this.env, sql, companyId }),
+        // An answer to a comment, mention or DM goes out (social/inbox.ts)
+        ...socialReplyCardActions({ env: this.env, sql, companyId })
       })
     };
   }
@@ -1152,6 +1164,7 @@ export class CompanyDO extends DurableObject<Env> {
     const emails = all("SELECT * FROM email ORDER BY created_at").map((e) => pick(e, ["id", "subject", "from_addr", "to_addr", "reply_to", "origin", "needs_reply", "created_at"]));
     const cards = all("SELECT * FROM card ORDER BY created_at").map((c) => pick(c, ["id", "kind", "title", "body", "status", "origin", "created_at", "decided_at", "result", "proposed_by", "decided_by", "decided_via"]));
     const tasks = all("SELECT id, title, description, status, created_at FROM task ORDER BY created_at");
+    const socialMessages = all("SELECT id, network, account_key, kind, author_handle, url, received_at, replied_at, edited_at FROM social_message ORDER BY received_at");
     let apps: unknown = [];
     try {
       apps = this.apps.list(await this.storedSlug());
@@ -1170,7 +1183,7 @@ export class CompanyDO extends DurableObject<Env> {
     } catch {}
     const subscribers = Number(all("SELECT COUNT(*) AS n FROM list_subscriber")[0]?.n) || 0;
     // The whole log, oldest first (company-log.ts)
-    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers, log: logExport(sql) };
+    return { documents, emails, socialMessages, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers, log: logExport(sql) };
   }
 
   /** A note in the chat about an account tool's write over MCP

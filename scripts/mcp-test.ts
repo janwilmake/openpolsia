@@ -655,9 +655,9 @@ const ALL_TOOLS = [
   "deleteFile", "deployApp", "domainStatus", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
   "listApprovals", "listApps", "listCompanies", "listConnections", "listFiles", "listMail", "listRepos", "listSecrets",
   "listSubscribers", "manageRepo", "manageSecret", "manageTeam", "markNoReply", "moveToCompany", "phoneStatus", "promoteApp",
-  "queryAppDb", "readFile", "readSkill", "repoPushLink", "requestApproval", "restoreFromTrash", "runAppCron", "saveProfile",
+  "queryAppDb", "readFile", "readSkill", "replySocial", "repoPushLink", "requestApproval", "restoreFromTrash", "runAppCron", "saveProfile",
   "screenshotPage", "sendIdeas", "sendMail", "sendNewsletter", "setAppEnabled", "setupDomain", "setupEmail", "setupPayments",
-  "setupPhone", "socialMedia", "startIdea", "stripeRead", "stripeStatus", "stripeWrite", "team", "testApp",
+  "setupPhone", "socialInbox", "socialMedia", "startIdea", "stripeRead", "stripeStatus", "stripeWrite", "team", "testApp",
   "testAppWrite", "updateCompany", "uploadFiles", "uploadLink", "uploadSecretLink", "useAppAsFounder", "wallet", "walletSettings",
   "whoami", "writeFile"
 ];
@@ -699,6 +699,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "connectSocial", "inviteSocial", "listSocialAccounts", "disconnectSocial",
       // The posts that went out (social-posts.ts)
       "listPosts", "deletePost", "reschedulePost",
+      // Comments, mentions and DMs; an answer is only a card (social/inbox.ts)
+      "socialInbox", "replySocial",
       // The newsletter (newsletter.ts): only the founder's approval sends to the list
       "listSubscribers", "draftNewsletter", "sendToList",
       // Phone on Twilio (phone-tools.ts): billed to the wallet
@@ -4906,7 +4908,7 @@ await test("retries: 503 twice then 200 is one run (after 1 s and 4 s); 5xx each
 });
 
 await test("the daily cap, per event: at the most runs a day an event waits for the next UTC day; other events still go", async () => {
-  assert.deepEqual(RUNS_PER_DAY, { email: 6, signup: 6, app_error: 6, payment: 10, refund_or_dispute: 10, founder_email: 10 });
+  assert.deepEqual(RUNS_PER_DAY, { email: 6, social: 6, signup: 6, app_error: 6, payment: 10, refund_or_dispute: 10, founder_email: 10 });
   await setTrigger("app_error");
   await setTrigger("payment");
   const day = new Date().toISOString().slice(0, 10);

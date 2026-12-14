@@ -262,7 +262,9 @@ export async function emailColleagues(
   const out = { emailed: [] as string[], notEmailed: [] as string[], unconfirmed: [] as string[], unknown: [] as string[] };
   const env = ctx.env;
   const channels: string[] = Array.isArray((card.payload as any)?.channels) ? (card.payload as any).channels.map(String).filter(isAccountChannel) : [];
-  if (!channels.length || card.kind !== "post") return out;
+  if (!channels.length || (card.kind !== "post" && card.kind !== "social_reply")) return out;
+  // An answer to a comment or DM on their account (social/inbox.ts replySocial)
+  const answer = card.kind === "social_reply";
   const all = await companyAccounts(ctx.db, ctx.companyId);
   // Ids no account has (a typo, or disconnected): the card keeps them as links
   out.unknown = channels.filter((ch) => !all.some((r) => accountChannel(r) === ch));
@@ -298,7 +300,9 @@ export async function emailColleagues(
     const text = [
       `Hi ${p.name},`,
       "",
-      `${ctx.companyName} drafted a post for your ${where}. It goes out only once you or the company owner approve it${when ? ` (at ${when.label})` : ""}.`,
+      answer
+        ? `${ctx.companyName} drafted an answer from your ${where} to ${String(p0.to || "someone")}. It goes out only once you or the company owner approve it.`
+        : `${ctx.companyName} drafted a post for your ${where}. It goes out only once you or the company owner approve it${when ? ` (at ${when.label})` : ""}.`,
       "",
       "---",
       String(p0.text || ""),
@@ -314,7 +318,7 @@ export async function emailColleagues(
     ].join("\n");
     const sent = await sendPlatformEmail(
       env.RESEND_API_KEY,
-      { to: p.email, subject: `${ctx.companyName}: a post for your ${where} to approve`.slice(0, 150), text, brand, textIsData: true },
+      { to: p.email, subject: `${ctx.companyName}: ${answer ? "an answer" : "a post"} for your ${where} to approve`.slice(0, 150), text, brand, textIsData: true },
       `social-approve-${card.id}-${person}-${await postContentHash(p0)}`
     ).catch(() => false);
     (sent ? out.emailed : out.notEmailed).push(p.name);
@@ -347,12 +351,35 @@ export interface ColleaguePost {
 /** A post card as it goes to these channels (a colleague's accounts), or
  *  null: no such post card, or none of these channels is on it. */
 export async function colleaguePost(sql: any, site: SiteRef, id: string, channels: string[]): Promise<ColleaguePost | null> {
-  const row = [...sql.exec("SELECT * FROM card WHERE id = ? AND kind = 'post'", String(id))][0] as any;
+  const row = [...sql.exec("SELECT * FROM card WHERE id = ? AND kind IN ('post', 'social_reply')", String(id))][0] as any;
   if (!row) return null;
   let p: Record<string, any> = {};
   try {
     p = JSON.parse(row.payload || "{}");
   } catch {}
+  // An answer to a comment or DM (social/inbox.ts): its text exactly, and what it answers
+  if (row.kind === "social_reply") {
+    const mine = (Array.isArray(p.channels) ? p.channels.map(String) : []).filter((ch: string) => channels.includes(ch));
+    if (!mine.length) return null;
+    const sent = row.status === "done" || row.status === "approved";
+    return {
+      title: String(row.title),
+      status: String(row.status),
+      text: String(p.text || ""),
+      thread: [],
+      firstComment: null,
+      media: [],
+      settings: [
+        ["Answers", `${String(p.to || "")}: ${String(p.original || "")}`.slice(0, 400)],
+        ...(p.originalUrl ? ([["Link", String(p.originalUrl)]] as [string, string][]) : [])
+      ],
+      when: null,
+      open: row.status === "pending" ? mine : [],
+      posted: sent ? Object.fromEntries(mine.map((ch: string) => [ch, String(row.result || "sent")])) : {},
+      result: row.result ? String(row.result) : null,
+      hash: await postContentHash(p)
+    };
+  }
   const all: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const declined = Object.keys(p._declined || {});
   const mine = all.filter((ch) => channels.includes(ch));
@@ -383,7 +410,7 @@ export async function colleaguePost(sql: any, site: SiteRef, id: string, channel
  *  accounts): their ids and titles, newest first. */
 export function colleagueCards(sql: any, channels: string[]): { id: string; title: string }[] {
   const out: { id: string; title: string }[] = [];
-  for (const r of [...sql.exec("SELECT id, title, payload FROM card WHERE kind = 'post' AND status = 'pending' ORDER BY created_at DESC LIMIT 50")] as any[]) {
+  for (const r of [...sql.exec("SELECT id, title, payload FROM card WHERE kind IN ('post', 'social_reply') AND status = 'pending' ORDER BY created_at DESC LIMIT 50")] as any[]) {
     try {
       const ch: unknown[] = JSON.parse(r.payload || "{}").channels || [];
       if (ch.some((c) => channels.includes(String(c)))) out.push({ id: String(r.id), title: String(r.title) });
@@ -402,8 +429,12 @@ export async function colleagueDecide(
   action: "approve" | "reject",
   who: string,
   post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
-  seen?: string
+  seen?: string,
+  /** An answer to a comment or DM on their account: inbox.ts decideSocialReplyForColleague */
+  answer?: (id: string, channels: string[], action: "approve" | "reject") => Promise<{ status: string; result: string | null } | { error: string }>
 ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
+  const kind = ([...sql.exec("SELECT kind FROM card WHERE id = ?", String(id))][0] as { kind?: string } | undefined)?.kind;
+  if (kind === "social_reply") return answer ? answer(String(id), channels, action) : { error: "This answer can't be decided here." };
   const out = await decidePostForAccounts(sql, slug, String(id), channels, action, who, post, seen);
   if ("error" in out) return { error: out.error, ...(out.changed ? { changed: true as const } : {}) };
   return { status: out.card.status, result: out.card.result };

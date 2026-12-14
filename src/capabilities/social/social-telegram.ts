@@ -141,6 +141,18 @@ export async function deleteTelegram(env: Env, row: AccountRow, refs: string[]):
   return { ok: true };
 }
 
+/** The bot stops sending its updates to us (the social inbox's webhook,
+ *  inbox-telegram.ts): on disconnect, before the token goes. Only when the
+ *  bot's webhook is still ours (hookId's): one set elsewhere stays. */
+export async function telegramDropWebhook(env: Env, row: AccountRow, hookId: string | null | undefined): Promise<void> {
+  if (!hookId || !/^[A-Za-z0-9_-]{32}$/.test(hookId)) return;
+  const token = await open(env.BETTER_AUTH_SECRET, row.company_id, "social:telegram:token", row.token_enc);
+  if (!token || !TELEGRAM_TOKEN.test(token)) return;
+  const info = await json(token, "getWebhookInfo", {});
+  const url = String(info.json?.result?.url || "");
+  if (info.status === 200 && url.endsWith(`/webhooks/telegram/${hookId}`)) await json(token, "deleteWebhook", {});
+}
+
 /** A post's link: the public channel's, else the private one's (members only). */
 function telegramPostUrl(row: Pick<AccountRow, "handle" | "account_id">, id: number): string {
   if (row.handle && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(row.handle)) return `https://t.me/${row.handle}/${id}`;
