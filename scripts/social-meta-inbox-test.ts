@@ -76,7 +76,7 @@ const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0105_session_sign_in.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0142_meta_inbox"]) {
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0141_social_inbox", "0142_meta_inbox"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -102,7 +102,7 @@ const env: any = {
   META_APP_SECRET: "fb-secret",
   META_INBOX: "1",
   META_WEBHOOK_VERIFY_TOKEN: VERIFY,
-  COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ mcpAccountNote: async () => {} }) },
+  COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ mcpAccountNote: async () => {}, socialInboxForget: async () => 0 }) },
   // The core's daily caps and availability
   LINKEDIN_CLIENT_ID: undefined
 };
@@ -307,6 +307,27 @@ await test("mapping: each Page to its company; Instagram by either id; unknown a
   // An echo of the account's own DM
   await hook(dmOf("instagram", IG1, "18100000000000001", "aWdfZAG1-echo", clock, true), "ig-secret");
   assert.equal(take().length, 0);
+});
+
+await test("only accounts the inbox reads: not a colleague's personal account, not one turned off, not while the company's switch is off", async () => {
+  // A colleague's own Instagram account on c2
+  const r: any = await saveAccount(env, "c2", "instagram", { profile: { id: "17841400000000077", handle: "anna.k" }, tokens: { access: "tok-col", scopes: INBOX_IG }, grantId: "g1", owner: { kind: "colleague", label: "Anna", email: null, inviteId: "inv1" } });
+  assert.ok(r.key, JSON.stringify(r));
+  const igEvent = (to: string, id: string) => ({ object: "instagram", entry: [{ id: to, time: 1, changes: [{ field: "comments", value: { id, from: { id: "18100000000000001" }, media: { id: "1" }, text: "x" } }] }] });
+  await hook(igEvent("17841400000000077", "18000000000000301"), "ig-secret");
+  assert.equal(take().length, 0, "a colleague's account isn't read");
+  // The founder turned this account's inbox off
+  main.prepare("INSERT INTO social_inbox (company_id, account_key, network, enabled) VALUES ('c2', ?, 'facebook', 0)").run(fb2.account_key);
+  await hook(fbComment(PAGE2, `${PAGE2}_500000000000302`));
+  assert.equal(take().length, 0, "turned off");
+  main.prepare("DELETE FROM social_inbox WHERE company_id = 'c2'").run();
+  // The company's switch off
+  main.prepare("INSERT INTO social_inbox (company_id, account_key, network, enabled) VALUES ('c2', '*', '', 0)").run();
+  await hook(fbComment(PAGE2, `${PAGE2}_500000000000303`));
+  assert.equal(take().length, 0, "the company's switch is off");
+  main.prepare("DELETE FROM social_inbox WHERE company_id = 'c2'").run();
+  await hook(fbComment(PAGE2, `${PAGE2}_500000000000304`));
+  assert.deepEqual(take().map((x) => x.companyId), ["c2"], "on again");
 });
 
 await test("dedup: a change twice in one delivery is filed once; a delivery sent again stores nothing new", async () => {

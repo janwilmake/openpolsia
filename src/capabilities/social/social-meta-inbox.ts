@@ -15,7 +15,8 @@
 //   The answer is a fast 200: the messages are filed after it (waitUntil).
 // - Each entry goes to the companies that connected that account (a Page by
 //   its id, Instagram by the professional account's or the app-scoped id,
-//   Threads by the user id) and into ingestSocialMessages. The core is
+//   Threads by the user id) and whose inbox reads it (READ_SQL: never a
+//   colleague's personal account), into ingestSocialMessages. The core is
 //   idempotent on (network, external id), and a delivery's own duplicates
 //   are dropped here: Meta retries and may send an event twice.
 //   The account's own comments and DMs (echoes) are skipped.
@@ -30,7 +31,7 @@
 // - On connect (social-connect.ts store), an Instagram account or Page is
 //   subscribed to the app's webhook (subscribed_apps). Accounts connected
 //   before the inbox permissions were asked get a hint to connect again.
-import { MAX_INGEST, ingestSocialMessages, type InboxMessage } from "./inbox";
+import { MAX_INGEST, READ_SQL, ingestSocialMessages, type InboxMessage } from "./inbox";
 import { extId, metaId } from "./inbox-meta";
 import { ID, META_PATH, USERNAME, appKeys, cleanName, fbGraph, idOf, igGraph, metaAccessToken, metaInboxOn, post, proof, type MetaNetwork } from "./social-meta";
 import { readCapped } from "../../platform/net-guard";
@@ -349,16 +350,25 @@ export function metaEvents(payload: any, allowed: Set<MetaNetwork>, now: number)
 
 type Owner = { company_id: string; account_key: string; account_id: string; owner_id: string | null; handle: string | null };
 
-/** The companies' accounts an event came to: a Page by its id only (never
- *  its user's); Instagram by either id; Threads by the user id. */
+/** The companies' accounts an event came to, among those the inbox reads
+ *  (inbox.ts READ_SQL: never a colleague's personal account, not one turned
+ *  off, not while the company's switch is off): a Page by its id only
+ *  (never its user's); Instagram by either id; Threads by the user id.
+ *  Before migration 0141: the founder's own accounts. */
 async function accountsFor(db: D1Database, n: MetaNetwork, to: string): Promise<Owner[]> {
-  const cols = `SELECT company_id, account_key, account_id, owner_id, handle FROM social_account`;
-  const stmt =
-    n === "instagram"
-      ? db.prepare(`${cols} WHERE network = ? AND (account_id = ? OR owner_id = ?) LIMIT 20`).bind(n, to, to)
-      : db.prepare(`${cols} WHERE network = ? AND account_id = ? LIMIT 20`).bind(n, to);
-  const { results } = await stmt.all<Owner>();
-  return results || [];
+  const match = n === "instagram" ? `(a.account_id = ? OR a.owner_id = ?)` : `a.account_id = ?`;
+  const args = n === "instagram" ? [n, to, to] : [n, to];
+  const cols = `SELECT a.company_id, a.account_key, a.account_id, a.owner_id, a.handle FROM social_account a`;
+  try {
+    const { results } = await db
+      .prepare(`${cols} LEFT JOIN social_inbox i ON i.company_id = a.company_id AND i.account_key = a.account_key WHERE a.network = ? AND ${match} AND ${READ_SQL} LIMIT 20`)
+      .bind(...args)
+      .all<Owner>();
+    return results || [];
+  } catch {
+    const { results } = await db.prepare(`${cols} WHERE a.network = ? AND ${match} AND a.owner_kind != 'colleague' LIMIT 20`).bind(...args).all<Owner>();
+    return results || [];
+  }
 }
 
 /** File a verified delivery: per company, its messages (no duplicates, not
