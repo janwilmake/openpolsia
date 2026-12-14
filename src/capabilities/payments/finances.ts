@@ -45,6 +45,8 @@ export interface Recurring {
   note?: string;
   /** in the total (fees that recur; not the top-up into the wallet) */
   counted: boolean;
+  /** A domain's failed renewal the owner can still pay: the Retry button */
+  retry?: boolean;
 }
 
 /** A payment the founder made (or got back: negative), in the currency's smallest unit. */
@@ -177,6 +179,8 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
       counted: paid || (on && !leaving)
     });
     const soon = !!r.expires_at && Date.parse(r.expires_at) > now && Date.parse(r.expires_at) - now < 45 * DAY;
+    // Failed, not paid since, before the end, not leaving: the Retry button (domain-sales.ts failedRenewalOpen)
+    if (broke && !paid && !leaving && !!r.expires_at && Date.parse(r.expires_at) > now) recurring[recurring.length - 1].retry = true;
     if (broke && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal failed, ends ${end}` });
     else if (next && next < today && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal not paid yet, ends ${end}` });
     else if (!paid && !on && soon) alerts.push({ companyId: r.company_id, text: `${r.domain} ends ${end}: auto-renew off` });

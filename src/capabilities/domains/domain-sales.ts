@@ -127,6 +127,9 @@ export const DOMAIN_SALES = {
    *  own state): the founder is told this many days before the end, once
    *  (remindAutoRenewOff) */
   offReminderDays: 60,
+  /** A failed renewal still unpaid: the owner is reminded this many days
+   *  before the end, once each (followFailedRenewals) */
+  remindDays: [14, 3],
   /** An import whose own renewal price at Cloudflare is above this (USD
    *  cents a year, a premium name) isn't imported until the admin confirms
    *  it with renewalCostUsd: no surprise charge of hundreds of dollars */
@@ -2013,7 +2016,9 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
                   ? `Renewing ${row.domain} now costs ${usd(cents)} a year, more than the price you agreed to, and you didn't renew it at the new price, so we didn't charge it.`
                   : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
           `Auto-renew is off now, ${end}`,
-          `To keep it, pay the renewal on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`
+          `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
+          ...(reason === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day until it ends.`] : []),
+          `Or pay on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`
         ],
     `domain-renew-failed-${row.id}-${row.expires_at}`
   );
@@ -2345,6 +2350,77 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
     }
   }
   return { charged, failed };
+}
+
+/** A renewal that failed for this end date and isn't paid since, before
+ *  the end, no transfer out: the owner can still pay it (the Retry button on
+ *  /billing and the domain page: startRenewal, as the renew link). */
+export function failedRenewalOpen(
+  r: Pick<RegRow, "state" | "expires_at" | "renewal_failed_for" | "renewal_paid_for" | "transfer_state"> & { sandbox?: number | null },
+  now = Date.now()
+): boolean {
+  return r.state === "registered" && !r.sandbox && !!r.expires_at && r.renewal_failed_for === r.expires_at && r.renewal_paid_for !== r.expires_at && Date.parse(r.expires_at) > now && r.transfer_state !== "requested";
+}
+
+/**
+ * Daily, after runDomainRenewals: renewals that failed for this end date
+ * and are still unpaid (auto-renew off since, not by the owner's choice).
+ * Failed because the wallet was short: tried again from the owner's wallet
+ * at each daily run (walletRenewal: within their limits, one debit per
+ * end date) until the end, as the owner's click could; paid: auto-renew on
+ * again. Other reasons (the spending limit, a price above the confirmed
+ * one, a card) wait for the owner. Unpaid: the owner is reminded
+ * remindDays before the end, once each (billing_notice), unless it failed
+ * after that day (the failure email said it).
+ */
+export async function followFailedRenewals(env: Env, now = Date.now()): Promise<{ paid: number; reminded: number }> {
+  const failure = (col: string) =>
+    `(SELECT p.${col} FROM domain_payment p WHERE p.registration_id = r.id AND p.kind = 'renewal' AND p.state = 'failed' AND p.for_expiry = r.expires_at ORDER BY p.created_at DESC LIMIT 1)`;
+  const { results } = await env.DB.prepare(
+    `SELECT r.*, c.user_id AS company_owner, ${failure("note")} AS failed_note, ${failure("created_at")} AS failed_at
+       FROM domain_registration r JOIN "company" c ON c.id = r.company_id
+      WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.renewal_failed_for = r.expires_at
+        AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at) AND (r.transfer_state IS NULL OR r.transfer_state != 'requested')
+      ORDER BY r.expires_at LIMIT 100`
+  )
+    .bind(new Date(now).toISOString())
+    .all<RegRow & { company_owner: string; failed_note: string | null; failed_at: string | null }>();
+  let paid = 0;
+  let reminded = 0;
+  for (const row of results || []) {
+    if (row.failed_note === WALLET_SHORT && walletRenews(env, row, row.company_owner)) {
+      const w = await walletRenewal(env, row, { now }).catch((e) => (console.error("domain renewal retry", row.domain, String((e as Error)?.message || e).slice(0, 200)), null));
+      if (w?.ok) {
+        paid++;
+        continue;
+      }
+    }
+    const end = Date.parse(row.expires_at!);
+    const d = [...DOMAIN_SALES.remindDays].sort((a, b) => a - b).find((n) => end - now <= n * DAY);
+    if (d === undefined || (row.failed_at && Date.parse(row.failed_at) > end - d * DAY)) continue;
+    const kind = `domain_renew_remind_${d}`;
+    const period = `${row.id}:${row.expires_at}`;
+    const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
+      .bind(row.company_owner, kind, period, new Date(now).toISOString())
+      .run()
+      .catch(() => null);
+    if (!claimed?.meta?.changes) continue;
+    const sent = await emailFounder(
+      env,
+      { ...row, user_id: row.company_owner },
+      `Reminder: ${row.domain} ends on ${day(row.expires_at)}`,
+      [
+        `The renewal of ${row.domain} (${usd(renewalPriceCents(row, now))} for a year) isn't paid, so it ends on ${day(row.expires_at)}: your website and email on it stop then.`,
+        `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
+        ...(row.failed_note === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day.`] : [])
+      ],
+      `domain-renew-remind-${d}-${row.id}-${row.expires_at}`
+    ).catch(() => false);
+    if (sent) reminded++;
+    // Not sent (the day's email cap, no address): tomorrow's run tries again
+    else await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = ? AND period = ?`).bind(row.company_owner, kind, period).run().catch(() => null);
+  }
+  return { paid, reminded };
 }
 
 /**
@@ -2706,9 +2782,12 @@ export async function domainSalesTick(env: Env, now = Date.now()): Promise<void>
     .bind(old)
     .all<RegRow>();
   for (const r of unrefunded || []) await refundPurchase(env, r, r.error || "not registered", { force: true });
-  // A failed renewal whose auto-renew-off Cloudflare refused: again, until it sticks
+  // A failed renewal whose auto-renew-off Cloudflare refused: again, until
+  // it sticks. Paid since (a retry, the owner's click): it stays on
   const { results: stillOn } = await db
-    .prepare(`SELECT * FROM domain_registration WHERE state = 'registered' AND auto_renew = 1 AND expires_at IS NOT NULL AND renewal_failed_for = expires_at LIMIT 20`)
+    .prepare(
+      `SELECT * FROM domain_registration WHERE state = 'registered' AND auto_renew = 1 AND expires_at IS NOT NULL AND renewal_failed_for = expires_at AND (renewal_paid_for IS NULL OR renewal_paid_for != expires_at) LIMIT 20`
+    )
     .all<RegRow>();
   for (const r of stillOn || []) {
     const off = await setAutoRenew(env, r.sandbox === 1, r.domain, false);
@@ -2948,6 +3027,8 @@ export async function mailRecordsForBought(env: Env, companyId: string, domain: 
 }
 
 // ---------- Emails ----------
+
+const billingUrl = (env: Env) => `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing`;
 
 function pageUrl(env: Env, row: Pick<RegRow, "company_id">, origin?: string): string {
   return `${(origin || env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/dashboard/${encodeURIComponent(row.company_id)}/domains`;

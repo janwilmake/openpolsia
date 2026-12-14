@@ -109,6 +109,7 @@ th{font:400 13px var(--sans);color:var(--muted);text-align:right;padding:0 0 6px
 th:first-child{text-align:left;padding-left:0}
 td small{color:var(--muted);font-size:12.5px}
 td .pill{font-size:11px;padding:1px 8px;margin-left:6px}
+td form.inl{display:inline;margin-left:6px}
 td a{text-decoration:none}
 td a:hover{text-decoration:underline}
 .tight td{padding:6px 0}
@@ -366,7 +367,12 @@ function recurringHTML(f: Finances): string {
   const all = !f.company;
   const t = recurringTotals(f.recurring);
   const rows = f.recurring.map((r) => {
-    const what = `${escapeHtml(r.what)}${r.kind === "monthly" ? " <small>into the wallet</small>" : ""}${STATE_PILL[r.state]}${r.note ? ` <small>${escapeHtml(r.note)}</small>` : ""}`;
+    // A failed domain renewal: the domain page's renew path (startRenewal: the wallet, else Stripe's page)
+    const retry =
+      r.retry && r.companyId
+        ? ` <form method="post" action="/api/company/${encodeURIComponent(r.companyId)}/registrations/${encodeURIComponent(r.what)}/renew" class="inl"><button type="submit" class="sec sm">Retry</button></form>`
+        : "";
+    const what = `${escapeHtml(r.what)}${r.kind === "monthly" ? " <small>into the wallet</small>" : ""}${STATE_PILL[r.state]}${r.note ? ` <small>${escapeHtml(r.note)}</small>` : ""}${retry}`;
     const price = r.usdMicros === null ? "—" : `${um(r.usdMicros)}/${r.per === "month" ? "mo" : "yr"}`;
     return `<tr><td>${what}</td>${all ? `<td>${r.companyId ? escapeHtml(nameOf(f, r.companyId)) : ""}</td>` : ""}<td>${price}</td><td>${r.next ? escapeHtml(r.next) : "—"}</td></tr>`;
   });

@@ -42,6 +42,8 @@ export interface BuyView {
 export interface RegItem {
   view: ReturnType<typeof regView>;
   dns: { records: ShownRecord[] } | { error: string } | null;
+  /** This year's renewal failed and can still be paid (failedRenewalOpen): Retry */
+  retry?: boolean;
 }
 
 export interface SalesPageInput {
@@ -190,6 +192,8 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
       : "";
   // Not registered (failed, refunded): the purchase form again, with the same name and term
   const again = retry ? `<p style="margin-top:8px"><a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a></p>` : "";
+  // A failed renewal: Retry pays it (startRenewal) and turns auto-renew on again, in place of the switch
+  const retryRenewal = item.retry ? `<form method="POST" action="${base}/renew" style="display:inline"><button class="small" type="submit">Retry the renewal</button></form>` : "";
   let dns = "";
   if (item.dns && "error" in item.dns) dns = `<p class="muted">DNS: ${e(item.dns.error)}</p>`;
   else if (item.dns) {
@@ -207,7 +211,7 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
 <label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
 <label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="small" type="submit" style="flex:0 0 auto">Add</button></form>`;
   }
-  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${sw}${transfer}${again}${dns}</div>`;
+  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${retryRenewal || sw}${transfer}${again}${dns}</div>`;
 }
 
 export function domainSalesPageHTML(i: SalesPageInput): string {

@@ -222,6 +222,28 @@ await test("recurring: domains at the renewal's own price (nextRenewalPriceCents
   assert.ok(html.indexOf("<h3>Companies") < html.indexOf("Monthly top-up:") || !html.includes("Monthly top-up:"), "the overview leads");
 });
 
+await test("a failed domain renewal: 'failed' with its end date and a Retry button (the domain page's renew path); none once paid, ended or transferring out", async () => {
+  const { db: db2, d1: d2 } = freshDb();
+  const add = (id: string, domain: string, expires: number, extra = "") => {
+    const exp = iso(expires);
+    db2.prepare(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, expires_at, auto_renew, margin_bps, renewal_failed_for, created_at, updated_at)
+      VALUES (?, ?, 'c1', 'u1', 1, 'registered', 0, 1000, 1000, 1100, '{}', ?, ?, 0, 1000, ?, ?, ?)`).run(id, domain, iso(NOW), exp, exp, iso(NOW), iso(NOW));
+    if (extra) db2.prepare(`UPDATE domain_registration SET ${extra} WHERE id = ?`).run(id);
+  };
+  add("dr_f1", "forgithub.test", NOW + 29 * DAY);
+  add("dr_f2", "paidnow.test", NOW + 29 * DAY, "renewal_paid_for = expires_at, auto_renew = 1");
+  add("dr_f3", "ended.test", NOW - DAY);
+  add("dr_f4", "moving.test", NOW + 29 * DAY, `transfer_state = 'requested', transfer_requested_at = '${iso(NOW - DAY)}'`);
+  const html = await text(await open(envOf(d2), "/billing"));
+  const form = (d: string) => `<form method="post" action="/api/company/c1/registrations/${d}/renew" class="inl"><button type="submit" class="sec sm">Retry</button></form>`;
+  assert.ok(html.includes(form("forgithub.test")), "the Retry button");
+  assert.deepEqual(rowOf(html, /^forgithub\.test/)?.slice(0, 2), [`forgithub.test failed ends ${iso(NOW + 29 * DAY).slice(0, 10)} Retry`, "Acme"]);
+  for (const d of ["paidnow.test", "ended.test", "moving.test"]) assert.ok(!html.includes(form(d)), `no Retry: ${d}`);
+  assert.match(rowOf(html, /^paidnow\.test/)![0], /paid/);
+  // One company's page too
+  assert.ok((await text(await open(envOf(d2), "/billing?company=acme"))).includes(form("forgithub.test")));
+});
+
 await test("payments: the wallet's top-ups, domains by card, the ad balance, the old plan; not a wallet renewal, a bonus, a reservation, a payment before the handover or another founder's", async () => {
   const html = await text(await open(env, "/billing"));
   const pays = html.slice(html.indexOf("<h3>Payments"), html.indexOf("<h3>Wallet use"));
