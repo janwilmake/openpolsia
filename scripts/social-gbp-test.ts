@@ -8,9 +8,11 @@
 //   yet: Google Business Profile API access pending."
 // - The sign-in: straight to Google with PKCE S256, offline access, the one
 //   scope business.manage; an unticked permission stores nothing; the
-//   accounts and their locations listed; several give a single-use picker
-//   (no token in the page, bound to the founder), one is taken at once; the
-//   location stored with its account and Maps link, tokens sealed.
+//   accounts and their locations listed; one is taken at once; several give
+//   no picker page but a single-use choice (bound to the founder, the
+//   company and the link) that the founder's AI lists and picks from
+//   (connectSocial pick); the location stored with its account and Maps
+//   link, tokens sealed.
 // - Reviews (the inbox core's provider contract, #609): poll(since) gives
 //   new and changed reviews oldest first (kind review, the stars, the
 //   author's name; anonymous: none), nothing at or before the cursor, an
@@ -291,46 +293,84 @@ await test("sign-in: straight to Google with PKCE S256, offline access, the one 
   scope = SCOPE;
 });
 
-let choice = "";
-await test("several locations: a single-use picker (no token in the page) bound to the founder; the pick stores the location, its account and Maps link, tokens sealed", async () => {
+/** A working tool as another caller, or for another company */
+async function toolAs(name: string, args: Record<string, unknown>, who: Partial<McpCaller> = {}, company: Record<string, unknown> = {}) {
+  const r: any = await mcpRunTool(mcpContext({ ...deps(), ...company } as any, { ...caller, ...who }), name, args);
+  return JSON.parse(r.content[0].text);
+}
+/** Several locations: the founder signs in, then picks in the chat */
+async function signInSeveral() {
   const { to } = await go();
-  const verifier = q("SELECT verifier FROM social_oauth_state WHERE network = 'gbp'").at(-1).verifier;
+  const r = await callback(to.searchParams.get("state")!);
+  assert.equal(r.status, 200);
+  return r.text();
+}
+const pickInChat = (location?: string) => tool("pickSocialAccount", location ? { location } : {});
+
+await test("several locations: no picker page; a single-use choice bound to the founder and company, picked in the chat (connectSocial pick): listed, then stored with its account and Maps link, tokens sealed", async () => {
+  const verifier = () => q("SELECT verifier FROM social_oauth_state WHERE network = 'gbp'").at(-1).verifier;
+  const { to } = await go();
+  const v = verifier();
   const r = await callback(to.searchParams.get("state")!);
   assert.equal(r.status, 200);
   const html = await r.text();
-  assert.match(html, /Pick the location for Acme/);
-  assert.match(html, /<form method="post" action="\/connect\/gbp\/pick">/);
-  assert.match(html, /Acme Bakery &lt;b&gt;Main&lt;\/b&gt;, Utrecht/);
-  assert.match(html, /Acme Pop-up, Amsterdam \(not verified yet\)/);
-  assert.equal((html.match(/name="page"/g) || []).length, 2, "a location under two accounts is listed once");
-  assert.ok(!html.includes("gbp-access") && !html.includes("gbp-refresh") && !/<script/i.test(html));
+  assert.match(html, /Signed in to Google/);
+  assert.match(html, /manages 2 locations\. Go back to your chat/);
+  assert.ok(!/<form|name="choice"|Acme Bakery|<script/i.test(html), "no picker, no names, no script on the page");
+  assert.ok(!html.includes("gbp-access") && !html.includes("gbp-refresh"));
   const ex = form(sent("https://oauth2.googleapis.com/token").at(-1)!);
-  assert.deepEqual(ex, { code: "the-code", client_id: "gbp-client", client_secret: "gbp-secret", redirect_uri: "https://openpolsia.com/connect/gbp/callback", grant_type: "authorization_code", code_verifier: verifier });
+  assert.deepEqual(ex, { code: "the-code", client_id: "gbp-client", client_secret: "gbp-secret", redirect_uri: "https://openpolsia.com/connect/gbp/callback", grant_type: "authorization_code", code_verifier: v });
   assert.match(sent("https://mybusinessbusinessinformation.googleapis.com/").at(-1)!.url, /readMask=name%2Ctitle%2CstorefrontAddress%2Cmetadata/);
-  choice = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
-  assert.ok(!q("SELECT * FROM social_page_choice WHERE network = 'gbp'")[0].pages_enc.includes("gbp-access"), "sealed meanwhile");
-  const pick = (body: string, cookie = founder, s = "same-origin") =>
-    call(`${ORIGIN}/connect/gbp/pick`, { method: "POST", headers: { cookie, "sec-fetch-site": s, "content-type": "application/x-www-form-urlencoded" }, body });
-  assert.equal((await pick(`choice=${choice}&page=9001`, other)).status, 400, "not another account's choice");
-  assert.equal((await pick(`choice=${choice}&page=9001`, founder, "cross-site")).status, 403);
-  assert.equal((await pick(`choice=${choice}&page=9999`)).status, 400, "a location not listed");
-  assert.equal((await call(`${ORIGIN}/connect/pinterest/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin" }, body: `choice=${choice}&page=9001` })).status, 400, "Pinterest's picker never takes it");
-  const ok = await pick(`choice=${choice}&page=9001`);
-  assert.equal(ok.status, 200);
-  assert.match(await ok.text(), /\(Google Business Profile\) to <b>Acme<\/b>/);
+  const c = q("SELECT * FROM social_page_choice WHERE network = 'gbp'");
+  assert.equal(c.length, 1);
+  assert.equal(c[0].user_id, "u1");
+  assert.equal(c[0].company_id, "c1");
+  assert.ok(!c[0].pages_enc.includes("gbp-access"), "sealed meanwhile");
+  assert.equal(acct(), undefined);
+  // The list, for the founder's AI to show (names as outside text)
+  const l = (await pickInChat()).json;
+  assert.deepEqual(l.locations.map((x: any) => x.id), ["9001", "9002"], "a location under two accounts is listed once");
+  assert.match(l.locations[0].name, /^<<<UNTRUSTED INPUT id=[0-9a-f]+: a location's name on Google[\s\S]*Acme Bakery <b>Main<\/b>, Utrecht/);
+  assert.match(l.locations[1].name, /Acme Pop-up, Amsterdam \(not verified yet\)/);
+  assert.match(l.note, /Never pick for them/);
+  // Bound: not another person's connection, not another company
+  assert.match((await toolAs("pickSocialAccount", { location: "9001" }, { userId: "u2" })).error, /No Google sign-in waits/);
+  assert.match((await toolAs("pickSocialAccount", { location: "9001" }, {}, { companyId: "c2", companySlug: "beta", companyName: "Beta" })).error, /No Google sign-in waits/);
+  assert.match((await pickInChat("9999")).json.error, /isn't one of the locations listed/);
+  // A sign-in again replaces the open choice (one per founder and company)
+  await signInSeveral();
+  assert.equal(q("SELECT * FROM social_page_choice WHERE network = 'gbp'").length, 1);
+  const ok = (await pickInChat("9001")).json;
+  assert.equal(ok.connected, true, JSON.stringify(ok));
+  assert.match(ok.account, /^gbp:[a-f0-9]{10}$/);
   const a = acct();
   assert.equal(a.account_id, "9001");
   assert.equal(a.owner_id, "111");
   assert.equal(a.pds, "https://maps.google.com/maps?cid=123456789");
   assert.equal(a.name, "Acme Bakery <b>Main</b>, Utrecht");
   assert.equal(await open(SECRET, "c1", "social:gbp:refresh", a.refresh_enc), "gbp-refresh-1");
-  assert.equal((await pick(`choice=${choice}&page=9001`)).status, 400, "used once");
+  assert.match((await pickInChat("9001")).json.error, /No Google sign-in waits/, "used once");
+  assert.equal(q("SELECT * FROM social_page_choice WHERE network = 'gbp'").length, 0);
+  assert.equal(q("SELECT used_at FROM social_connect_link WHERE network = 'gbp' AND used_at IS NOT NULL").length >= 1, true, "the link is spent");
+  assert.ok(notes.some((n) => /connected the company's Google Business Profile account/.test(n)), "the company's note");
   const list = (await tool("listSocialAccounts")).json.accounts.find((x: any) => x.network === "gbp");
   assert.equal(list.status, "connected");
   assert.equal(list.profileUrl, "https://maps.google.com/maps?cid=123456789");
   assert.match(list.name, /^<<<UNTRUSTED INPUT id=[0-9a-f]+: the account's name on Google Business Profile/);
   assert.match(list.ask, /no offers, discounts or incentives/);
   tokenFree("gbp", "gbp-access", "gbp-refresh");
+});
+
+await test("the chat's pick: an expired choice or a revoked connection connects nothing", async () => {
+  await signInSeveral();
+  main.exec("UPDATE social_page_choice SET expires_at = 1 WHERE network = 'gbp'");
+  assert.match((await pickInChat("9002")).json.error, /No Google sign-in waits/);
+  await signInSeveral();
+  main.exec("UPDATE mcp_grant SET revoked_at = '2026-12-14T00:00:00Z' WHERE id = 'g1'");
+  const r = (await pickInChat("9002")).json;
+  main.exec("UPDATE mcp_grant SET revoked_at = NULL WHERE id = 'g1'");
+  assert.match(r.error ?? "", /revoked|lost access/, JSON.stringify(r));
+  assert.equal(acct().account_id, "9001");
 });
 
 await test("one location is taken at once; an unverified one's Maps link that isn't Google's is dropped", async () => {
@@ -345,11 +385,8 @@ await test("one location is taken at once; an unverified one's Maps link that is
   assert.equal(acct().pds, null);
   // Back to the bakery for the rest
   locations111 = keep;
-  const again = await go();
-  const html = await (await callback(again.to.searchParams.get("state")!)).text();
-  const c = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
-  const ok = await call(`${ORIGIN}/connect/gbp/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: `choice=${c}&page=9001` });
-  assert.equal(ok.status, 200);
+  await signInSeveral();
+  assert.equal((await pickInChat("9001")).json.connected, true);
   assert.equal(acct().account_id, "9001");
 });
 
@@ -699,11 +736,8 @@ await test("never revoked at Google: one Google user's locations of two accounts
   const saved = await saveAccount(env, "c2", "gbp", { profile: { id: "9100", name: "Acme Two", ownerId: "333" }, tokens: { access: "c2-access", refresh: "c2-refresh" }, grantId: "g1" });
   assert.equal("key" in saved, true);
   // Replace: c1 connects its bakery again in place of the kiosk
-  const again = await go();
-  const html = await (await callback(again.to.searchParams.get("state")!)).text();
-  const c = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
-  const ok = await call(`${ORIGIN}/connect/gbp/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: `choice=${c}&page=9001` });
-  assert.equal(ok.status, 200);
+  await signInSeveral();
+  assert.equal((await pickInChat("9001")).json.connected, true);
   assert.equal(acct().account_id, "9001");
   assert.equal(revokes(), before, "the replace revoked nothing");
   const d = await tool("disconnectSocial", { network: "gbp" });

@@ -34,7 +34,7 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 
 For a local business on Google Search and Maps.
 
-- Connect: `connectSocial gbp`. The founder signs in with the Google account that manages the business and picks the location. No listing yet, or not verified: they make and verify it at business.google.com or in Google's own app first (video verification can't be done for them).
+- Connect: `connectSocial gbp`. The founder signs in with the Google account that manages the business. With several locations they come back here: `connectSocial pick` lists them; show the list, ask which one, then `connectSocial pick` with its id. Never pick for them. No listing yet, or not verified: they make and verify it at business.google.com or in Google's own app first (video verification can't be done for them).
 - Reviews come into the inbox, with the stars. Draft a reply there; it goes out only after the founder approves it. One reply per review: a new one replaces it.
 - Replies: thank, answer what they said, invite them back. Never offer discounts, gifts or anything in return for a review or for changing it, never ask for a better rating, no promotion or sales text, no phone numbers or links unless the reviewer asked. Google removes such replies and can suspend the profile.
 - Updates: a post card with channels ["gbp"]. Text plus an optional photo and the website link. No phone numbers in the text (Google rejects the update), nothing misleading.

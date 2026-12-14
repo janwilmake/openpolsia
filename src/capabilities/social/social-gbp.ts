@@ -15,10 +15,11 @@
 //   the access (myaccount.google.com).
 // - The location: the accounts the Google user manages
 //   (mybusinessaccountmanagement v1), each one's locations
-//   (mybusinessbusinessinformation v1). One location is taken at once,
-//   several give a picker (social-connect.ts, as Pinterest's boards: a
-//   single-use choice bound to the founder and the link, the tokens sealed
-//   meanwhile). account_id is the location's id, owner_id its Business
+//   (mybusinessbusinessinformation v1). One location is taken at once;
+//   with several the founder picks in their own chat (social-connect.ts
+//   pickSocialAccount: a single-use choice bound to the founder, the
+//   company and the link, the tokens sealed meanwhile; a colleague's
+//   invite, with no AI of ours, picks on our page as Pinterest's boards). account_id is the location's id, owner_id its Business
 //   Profile account's (both numeric), pds its Maps link (Google's own).
 // - Nothing is created or verified here: a new listing is made and
 //   verified by the founder at business.google.com or in Google's own app

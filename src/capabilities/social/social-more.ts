@@ -225,7 +225,7 @@ export const MORE_CONNECT_HOW: Record<MoreNetwork, string> = {
   telegram:
     "paste their bot's token and the channel: they make a bot with @BotFather (/newbot), add it to the channel as an admin with Post messages on, then paste the token and the channel's @name on the page",
   discord: "paste the channel's webhook URL: in Discord, the channel's settings → Integrations → Webhooks → New Webhook → Copy Webhook URL",
-  gbp: "sign in with the Google account that manages the business on Google (Business Profile), allow managing it and pick the location. A listing that isn't on Google yet, or isn't verified, is made and verified at business.google.com or in Google's own app first"
+  gbp: "sign in with the Google account that manages the business on Google (Business Profile) and allow managing it. With several locations they come back to this chat: connectSocial pick lists them and connects the one the founder names. A listing that isn't on Google yet, or isn't verified, is made and verified at business.google.com or in Google's own app first"
 };
 /** connectSocial, a network not on yet: what the founder has meanwhile */
 export const MORE_MEANWHILE: Record<MoreNetwork, string> = {
