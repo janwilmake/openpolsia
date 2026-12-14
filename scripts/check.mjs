@@ -33,6 +33,7 @@ const TESTS = {
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
+  "app-entry": ["app-entry-test"], // "entry": "default": with class App, the default export answers at the edge and reaches the same App "main" (same data) through env.OBJECTS.App; the platform's checks first, queries, scripts and crons on App "main", isolation, the cache in front and ctx.cache.purge()
   "check-release": ["check-release-test"], // the check around a deploy (check-release.mjs) against a pretended Cloudflare: 0% of the traffic, which release answered, the old one back after
   "two-files": ["two-files-test"], // The Worker in its two parts as deployed (build-two-files.mjs), in workerd: a company, a website and an app made by an agent; the same data with a second part that throws at its top (only the dashboard and /mcp fail, also for a company that was asleep); then back to one file
   "app-part": ["app-part-test"], // what serving an app loads: apart from the dashboard, billing, ads and npm packages, under a size

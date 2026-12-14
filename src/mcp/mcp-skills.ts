@@ -29,6 +29,7 @@ import startSignupForm from "../../skills/start-my-business/signup-form.md";
 import startAiInApps from "../../skills/start-my-business/ai-in-apps.md";
 import startScreenshotsAndPdfs from "../../skills/start-my-business/screenshots-and-pdfs.md";
 import startGooglePlaces from "../../skills/start-my-business/google-places.md";
+import startSpeed from "../../skills/start-my-business/speed.md";
 import startBrandKit from "../../skills/start-my-business/brand-kit.md";
 import startLandingPage from "../../skills/start-my-business/landing-page.md";
 import startCustomerLogin from "../../skills/start-my-business/customer-login.md";
@@ -93,7 +94,7 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 
 /** Each skill's files: path in the skill -> text (SKILL.md first). */
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
-  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "google-places.md": startGooglePlaces, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse, "brand-kit.md": startBrandKit, "apps.md": startApps, "domains-and-email.md": startDomainsAndEmail, "account-and-team.md": startAccountAndTeam },
+  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "google-places.md": startGooglePlaces, "speed.md": startSpeed, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse, "brand-kit.md": startBrandKit, "apps.md": startApps, "domains-and-email.md": startDomainsAndEmail, "account-and-team.md": startAccountAndTeam },
   "weekly-review": { "SKILL.md": weeklySkill },
   grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp, "pipeline.md": growPipeline, "pipeline-app.md": growPipelineApp, "pipeline-views.md": growPipelineViews, "pipeline-api.md": growPipelineApi, "social.md": growSocial },
   "answer-email": { "SKILL.md": emailSkill },

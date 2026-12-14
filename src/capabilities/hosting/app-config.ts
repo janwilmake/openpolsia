@@ -14,6 +14,11 @@
 //   it with setupDomain needs no redirect worker.
 // - "block" (openpolsia.json only): traffic rules, requests that get a 403
 //   before the app runs (app-traffic.ts).
+// - "entry": "default" (openpolsia.json only): an app with class App and a
+//   default export is answered by the default export, at the edge near the
+//   visitor, as a Worker on Cloudflare is; class App is then a Durable
+//   Object it reaches through env.OBJECTS.App (the same object and data
+//   that answered before). See app-edge.ts run.
 //
 // - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
 //   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per
@@ -89,6 +94,9 @@ export interface AppConfig {
   cache?: { crossVersion?: true };
   /** limits.cpu_ms: CPU time per request, at most APP_CPU_MAX_MS */
   cpuMs?: number;
+  /** "entry": "default": with class App, visitors' requests go to the
+   *  default export (at the edge), not to App "main" (see the top) */
+  entry?: "default";
   /** Deployed with "ai" since its libraries' keys exist (app-ai-api.ts): it
    *  gets them. A version from before doesn't, until it is deployed again:
    *  code that uses OpenAI when it finds a key would change by itself */
@@ -261,6 +269,14 @@ export function parseCache(raw: unknown, file: string): { value?: AppConfig["cac
   if (!isPlainObject(raw) || bad(raw.enabled) || bad(raw.cross_version_cache)) return { error: `"cache" in ${file} is a table like "cache": {"enabled": true} (and "cross_version_cache": true to keep what is cached over a deploy).` };
   if (!raw.enabled) return {};
   return { value: raw.cross_version_cache ? { crossVersion: true } : {} };
+}
+
+/** "entry" of openpolsia.json: "default", or undefined for the platform's
+ *  choice (class App when there is one). */
+export function parseEntry(raw: unknown, file: string): { value?: "default" } | { error: string } {
+  if (raw === "default") return { value: "default" };
+  if (raw === undefined || raw === null) return {};
+  return { error: `"entry" in ${file} is "default": requests go to the default export (export default { fetch }), near the visitor, and class App is reached through env.OBJECTS.App.` };
 }
 
 /** "limits" of a wrangler config or openpolsia.json: its cpu_ms (undefined
@@ -624,6 +640,11 @@ export function appConfigOf(
       const r = parseRedirect(settings.redirect, sf);
       if ("error" in r) return r;
       config.redirect = r.value;
+    }
+    if (settings.entry !== undefined) {
+      const e = parseEntry(settings.entry, sf);
+      if ("error" in e) return e;
+      if (e.value) config.entry = e.value;
     }
     if (settings.block !== undefined) {
       const b = parseBlock(settings.block, sf);

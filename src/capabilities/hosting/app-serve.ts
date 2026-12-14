@@ -572,6 +572,10 @@ export interface RecordVersion extends SandboxCpu {
   kind: "static" | "worker";
   /** Exports class App: requests go to its object "main" (AppHost) */
   database: boolean;
+  /** "entry": "default" (app-config.ts): with class App, requests go to the
+   *  default export at the edge instead, which reaches App "main" through
+   *  env.OBJECTS.App (app-edge.ts run) */
+  entry?: "default";
   /** A worker: its AppHost key and incarnation (HostRef), and the Durable
    *  Object classes it exports (env.OBJECTS); stores: HostSpec */
   host?: { key: string; incarnation: string; classes: string[]; stores?: HostSpec["stores"] };

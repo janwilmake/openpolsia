@@ -1311,9 +1311,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect" and "block" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect" and "block" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "entry" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "entry"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "entry" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -3611,6 +3611,7 @@ export class CompanyApps {
       delete config.r2;
       delete config.crons;
       delete config.cpuMs;
+      delete config.entry;
       if (config.assets) {
         delete config.assets.binding;
         delete config.assets.first;
@@ -3764,6 +3765,14 @@ export class CompanyApps {
         return {
           error: `${entry} must have \`export default { async fetch(request) { ... } }\` (a Hono app: \`export default app\`), or \`export class App extends DurableObject { ... }\` (import { DurableObject } from "cloudflare:workers") for an app with a database.`
         };
+      }
+      // "entry": "default" (app-config.ts): the default export answers, class App is env.OBJECTS.App
+      if (config.entry === "default" && !hasDefaultExport(mainModule)) {
+        return { error: `${prefix}${settingsName} says "entry": "default", but ${entry} has no default export: add \`export default { async fetch(request, env, ctx) { ... } }\` (it reaches class App through env.OBJECTS.App.get("main")), or remove "entry".` };
+      }
+      if (config.entry === "default" && !hasAppClass) {
+        delete config.entry;
+        configNotes.push(`"entry": "default" changes nothing without class App: the default export answers already.`);
       }
       // Crons need a handler (a static check of the code; a run without one
       // also fails with a clear error)
@@ -4616,6 +4625,14 @@ export class CompanyApps {
     return storedConfig(v.config);
   }
 
+  /** A class App whose visitors' requests go to the default export
+   *  ("entry": "default", app-config.ts): its sandbox has that export too,
+   *  and only internal operations (scripts, queries, restores; crons, see
+   *  cronTarget) go to App "main". */
+  private entryDefault(v: VersionRow): boolean {
+    return v.kind === "worker" && !!v.has_app_class && this.configOf(v)?.entry === "default";
+  }
+
   private metaOf(v: VersionRow): { files: string[]; serverModules: string[]; classes: string[]; entry: string } {
     const filesId = v.source_version || v.id;
     let m = this.versionMeta.get(filesId);
@@ -4937,7 +4954,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[tier];
-    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: true, cache: !!config?.cache }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class && !this.entryDefault(v), scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues, caches: true, cache: !!config?.cache }) };
     if (script) modules[script.path] = { js: script.source };
     // The assets binding (env.ASSETS or its own name; app-assets.ts)
     const assets = config?.assets?.binding
@@ -5098,6 +5115,8 @@ export class CompanyApps {
           files: meta.files,
           serverModules: meta.serverModules,
           ...(this.configOf(v)?.assets ? { assets: this.configOf(v)!.assets } : {}),
+          // "entry": "default": the default export answers, at the edge (app-edge.ts run)
+          ...(database && this.configOf(v)?.entry === "default" ? { entry: "default" as const } : {}),
           // cache.enabled: answered by the cache in front (app-front.ts)
           ...(this.configOf(v)?.cache ? { cache: { gen: Number(env === "preview" ? a.cache_gen_preview : a.cache_gen_production) || 0, ...(this.configOf(v)!.cache!.crossVersion ? { crossVersion: true as const } : {}) } } : {}),
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
@@ -6124,7 +6143,7 @@ export class CompanyApps {
         if (!a || !v) throw new Error("This version of the app doesn't exist anymore.");
         // The company's monthly budget is reached: no app code runs
         if (rec.budget) return Promise.resolve(budgetReachedPage(rec.budget));
-        ran = !v.has_app_class && !tracedCpu(this.state.exports);
+        ran = (!v.has_app_class || this.entryDefault(v)) && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       },
       // A sign-up on a site served from files (static-signups.ts)
@@ -6166,6 +6185,7 @@ export class CompanyApps {
 
   /** The app's sandbox answers: a class App (or another of the app's
    *  Durable Objects, `obj`) on its AppHost; a worker without a database
+   *  (or with "entry": "default", for all but internal operations)
    *  loaded here, through its entrypoint (testApp, the AI's curl, webhook
    *  deliveries, crons). `script`: a sandbox of this version plus a JS app
    *  script (runScript), started as the same object; the next normal
@@ -6188,7 +6208,10 @@ export class CompanyApps {
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
-    const target = obj || (v.has_app_class ? { cls: MAIN_CLASS, name: MAIN_OBJECT } : null);
+    // With "entry": "default" a request (not an internal operation) goes to
+    // the default export, as at the edge; it reaches App "main" itself
+    const toDefault = this.entryDefault(v) && !request.headers.has(OP_HEADER);
+    const target = obj || (v.has_app_class && !toDefault ? { cls: MAIN_CLASS, name: MAIN_OBJECT } : null);
     let res: Response;
     if (target) res = await this.runOnHost(a, env, v, request, target, script);
     else {
