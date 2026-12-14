@@ -14,9 +14,12 @@
 //
 // A rule has one or more of: header (its name, any case; present, or with
 // "value" exactly that value), userAgent (exactly), userAgentContains (a
-// piece of it, any case), country (two letters, request.cf.country), path
-// (the start of the path), ip (an address or a CIDR range, IPv4 or IPv6).
-// All of a rule must match; any rule blocks. Checked at deploy (parseBlock),
+// piece of it, any case), country (ISO 3166-1 alpha-2, request.cf.country),
+// path (the start of the path, both normalized: normalPath; "/api" also
+// blocks "/apidocs": for bots, not access control), ip (an address or a
+// CIDR range, IPv4 or IPv6). All of a rule must match; any rule blocks.
+// Every field maps to a Cloudflare rule expression, so the same rules can
+// later run in our zone's WAF before the Worker (TODO.md). Checked at deploy (parseBlock),
 // stored with the version (app-config.ts AppConfig.block) and carried in the
 // record (app-serve.ts RecordVersion.block), so the preview and the live
 // version each have their own, on every address of the app.
@@ -24,19 +27,23 @@
 // Metering: a blocked request is one Workers request with no app CPU, the
 // same as a file or the budget page: requests 1 and EDGE_CPU_MS. It doesn't
 // count toward the daily visit limit, makes no analytics hit and no log
-// line. Its count per rule and day goes to the company DO with the edge's
-// batch (EdgeReport.blocked) and shows in appLogs.
+// line, and 1 in BLOCKED_VISIT_SAMPLE is noted as a visit (app-visits.ts).
+// Its count per rule and day goes to the company DO with the edge's batch
+// (EdgeReport.blocked) and shows in appLogs. testApp serves in the company
+// DO, without the rules. Rules that can't be read never stop the app: the
+// edge logs it and serves the request.
 
 /** At most this many rules per app */
 export const MAX_BLOCK_RULES = 50;
-/** All rules together, as JSON, at most this many bytes */
+/** All rules together, as JSON (UTF-8), at most this many bytes */
 export const MAX_BLOCK_BYTES = 8 * 1024;
 /** The longest text of a rule (a user agent, a value, a path) */
 const MAX_TEXT = 500;
 const FIELDS = ["header", "value", "userAgent", "userAgentContains", "country", "path", "ip"] as const;
 
-/** One rule as stored: header and userAgentContains lowercased, country
- *  uppercased, ip as written (checked). */
+/** One rule as stored: texts trimmed (a header's value comes trimmed),
+ *  header and userAgentContains lowercased, country uppercased, path
+ *  normalized (normalPath), ip in its canonical form. */
 export interface BlockRule {
   header?: string;
   value?: string;
@@ -48,6 +55,29 @@ export interface BlockRule {
 }
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/;
+
+/** ISO 3166-1 alpha-2, and what Cloudflare adds: XK (Kosovo), T1 (Tor), XX (unknown) */
+const COUNTRIES = new Set(
+  (
+    "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ " +
+    "DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT " +
+    "JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG " +
+    "NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH " +
+    "TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW XK T1 XX"
+  ).split(" ")
+);
+
+/** A path as rules compare it: percent-escapes decoded where they decode
+ *  (one that doesn't is kept as it is), runs of / as one; case kept. */
+export function normalPath(p: string): string {
+  return p.replace(/(%[0-9A-Fa-f]{2})+/g, (m) => {
+    try {
+      return decodeURIComponent(m);
+    } catch {
+      return m;
+    }
+  }).replace(/\/{2,}/g, "/");
+}
 
 /** "block" of openpolsia.json, checked. */
 export function parseBlock(raw: unknown, file = "openpolsia.json"): { value: BlockRule[] } | { error: string } {
@@ -69,7 +99,9 @@ export function parseBlock(raw: unknown, file = "openpolsia.json"): { value: Blo
       if (typeof v !== "string" || !v.trim()) return { error: `${which}: "${k}" is a text that isn't empty.` };
       if (v.length > MAX_TEXT) return { error: `${which}: "${k}" is over ${MAX_TEXT} characters.` };
     }
-    const s = x as Record<string, string>;
+    // Trimmed: spaces around a header's value never reach us (Headers trims them)
+    const s: Record<string, string> = {};
+    for (const k of keys) s[k] = ((x as Record<string, string>)[k]).trim();
     if (s.value !== undefined && s.header === undefined) return { error: `${which} has "value" without "header": name the header, like {"header": "x-tt-env", "value": "prod"}.` };
     if (s.header !== undefined) {
       const name = s.header.trim();
@@ -80,23 +112,26 @@ export function parseBlock(raw: unknown, file = "openpolsia.json"): { value: Blo
     if (s.userAgent !== undefined) r.userAgent = s.userAgent;
     if (s.userAgentContains !== undefined) r.userAgentContains = s.userAgentContains.toLowerCase();
     if (s.country !== undefined) {
-      const c = s.country.trim().toUpperCase();
-      if (!/^[A-Z][A-Z0-9]$/.test(c)) return { error: `${which}: "country" is a two-letter code, like "CN".` };
+      const c = s.country.toUpperCase();
+      if (!COUNTRIES.has(c)) return { error: `${which}: "country" ${JSON.stringify(s.country).slice(0, 20)} isn't a country code (ISO 3166-1 alpha-2, like "CN"; the United Kingdom is "GB").` };
       r.country = c;
     }
     if (s.path !== undefined) {
       if (!s.path.startsWith("/")) return { error: `${which}: "path" starts with /, like "/api" (it blocks every path that starts with it).` };
-      r.path = s.path;
+      r.path = normalPath(s.path);
     }
     if (s.ip !== undefined) {
-      const ip = s.ip.trim();
-      if (!parseCidr(ip)) return { error: `${which}: "ip" ${JSON.stringify(s.ip).slice(0, 60)} isn't an IP address or range, like "203.0.113.7", "203.0.113.0/24" or "2001:db8::/32".` };
-      r.ip = ip;
+      const c = parseCidr(s.ip);
+      if (!c) {
+        const mapped = /::ffff:[\d.]+\//i.test(s.ip) ? ' An IPv4 range written as IPv6 counts from 96: "::ffff:203.0.113.0/120" is "203.0.113.0/24" (or write that).' : "";
+        return { error: `${which}: "ip" ${JSON.stringify(s.ip).slice(0, 60)} isn't an IP address or range, like "203.0.113.7", "203.0.113.0/24" or "2001:db8::/32".${mapped}` };
+      }
+      r.ip = formatCidr(c);
     }
     out.push(r);
   }
   // Carried in every record of the app at the edge: small
-  if (JSON.stringify(out).length > MAX_BLOCK_BYTES) return { error: `"block" in ${file} is over ${MAX_BLOCK_BYTES / 1024} KB: use fewer or shorter rules.` };
+  if (new TextEncoder().encode(JSON.stringify(out)).length > MAX_BLOCK_BYTES) return { error: `"block" in ${file} is over ${MAX_BLOCK_BYTES / 1024} KB: use fewer or shorter rules.` };
   return { value: out };
 }
 
@@ -176,6 +211,33 @@ export function parseCidr(s: string): Cidr | null {
   return { v: ip.v, net: (ip.n >> shift) << shift, bits };
 }
 
+/** The canonical text of a range: 203.0.113.0/24, 2001:db8::/32 (RFC 5952),
+ *  one address without its /32 or /128. */
+export function formatCidr(c: Cidr): string {
+  const width = c.v === 4 ? 32 : 128;
+  let text: string;
+  if (c.v === 4) text = [24n, 16n, 8n, 0n].map((sh) => String((c.net >> sh) & 0xffn)).join(".");
+  else {
+    const g = Array.from({ length: 8 }, (_, i) => Number((c.net >> BigInt(112 - 16 * i)) & 0xffffn));
+    // The longest run of two or more zero groups (the first of equal ones) becomes ::
+    let best = -1;
+    let len = 0;
+    for (let i = 0; i < 8; ) {
+      if (g[i] !== 0) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < 8 && g[j] === 0) j++;
+      if (j - i > len && j - i >= 2) (best = i), (len = j - i);
+      i = j;
+    }
+    const hex = g.map((x) => x.toString(16));
+    text = best < 0 ? hex.join(":") : hex.slice(0, best).join(":") + "::" + hex.slice(best + len).join(":");
+  }
+  return c.bits === width ? text : `${text}/${c.bits}`;
+}
+
 function inCidr(c: Cidr, ip: { v: 4 | 6; n: bigint }): boolean {
   if (c.v !== ip.v) return false;
   const shift = BigInt((c.v === 4 ? 32 : 128) - c.bits);
@@ -199,14 +261,16 @@ export interface Visitor {
 
 /** Which rule blocks this request (1 for the first), or 0. */
 export function blockedBy(rules: BlockRule[] | undefined, v: Visitor): number {
-  if (!rules || !rules.length) return 0;
+  if (!Array.isArray(rules) || !rules.length) return 0;
   let list = ready.get(rules);
-  if (!list) ready.set(rules, (list = rules.map((r) => (r.ip ? { ...r, cidr: parseCidr(r.ip) } : r))));
+  if (!list) ready.set(rules, (list = rules.map((r) => (r && typeof r === "object" ? (typeof r.ip === "string" ? { ...r, cidr: parseCidr(r.ip) } : r) : { path: "\u0000never" }))));
   let ua: string | null | undefined;
+  let uaLower: string | undefined;
+  let path: string | undefined;
   let ip: { v: 4 | 6; n: bigint } | null | undefined;
   for (let i = 0; i < list.length; i++) {
     const r = list[i];
-    if (r.path !== undefined && !v.path.startsWith(r.path)) continue;
+    if (r.path !== undefined && !(path ??= normalPath(v.path)).startsWith(r.path)) continue;
     if (r.country !== undefined && v.country.toUpperCase() !== r.country) continue;
     if (r.header !== undefined) {
       const h = v.headers.get(r.header);
@@ -215,7 +279,7 @@ export function blockedBy(rules: BlockRule[] | undefined, v: Visitor): number {
     if (r.userAgent !== undefined || r.userAgentContains !== undefined) {
       if (ua === undefined) ua = v.headers.get("user-agent");
       if (r.userAgent !== undefined && ua !== r.userAgent) continue;
-      if (r.userAgentContains !== undefined && !(ua ?? "").toLowerCase().includes(r.userAgentContains)) continue;
+      if (r.userAgentContains !== undefined && !(uaLower ??= (ua ?? "").toLowerCase()).includes(r.userAgentContains)) continue;
     }
     if (r.ip !== undefined) {
       if (ip === undefined) ip = parseIp(v.ip || "");
@@ -226,13 +290,21 @@ export function blockedBy(rules: BlockRule[] | undefined, v: Visitor): number {
   return 0;
 }
 
+const blockedAnswers = new WeakSet<Response>();
+
 /** What a blocked visitor gets: a 403 and one line. */
 export function blockedResponse(rule: number): Response {
-  return new Response(`Blocked by this site's traffic rules (rule ${rule}).\n`, {
+  const res = new Response(`Blocked by this site's traffic rules (rule ${rule}).\n`, {
     status: 403,
     headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }
   });
+  blockedAnswers.add(res);
+  return res;
 }
+/** Whether this answer is blockedResponse's (app-edge.ts notes 1 in
+ *  BLOCKED_VISIT_SAMPLE of them as a visit, app-visits.ts). */
+export const wasBlocked = (res: Response) => blockedAnswers.has(res);
+export const BLOCKED_VISIT_SAMPLE = 100;
 
 /** Counted per day in the company DO's daily counts (mail.ts addDailyCount):
  *  the kind of one rule of one app environment. */

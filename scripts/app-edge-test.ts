@@ -19,7 +19,9 @@ import { saveSecret } from "../src/platform/secrets";
 import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/capabilities/analytics/analytics";
 import { fakeCompany, fakeLoader, edgeControlOf, deleteForGood, rpcArgument } from "./app-fakes";
 import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/platform/usage";
-import { MAX_BLOCK_RULES, blockedBy, parseBlock, parseCidr, parseIp } from "../src/capabilities/hosting/app-traffic";
+import { MAX_BLOCK_RULES, blockedBy, formatCidr, normalPath, parseBlock, parseCidr, parseIp } from "../src/capabilities/hosting/app-traffic";
+import { storedConfig } from "../src/capabilities/hosting/app-config";
+import { EDGE_HEADERS, forwardedRequest, signForward, signedText } from "../src/capabilities/domains/edge-forward";
 
 let passed = 0;
 let failed = 0;
@@ -1615,7 +1617,9 @@ await test('traffic rules: "block" checked at deploy (a list, known fields, no e
   assert.match(err([{ path: "/a" }, {}]), /Rule 2 .* is empty: it would block every request/);
   assert.match(err([{ value: "prod" }]), /"value" without "header"/);
   assert.match(err(Array.from({ length: MAX_BLOCK_RULES + 1 }, () => ({ path: "/x" }))), /51 rules; at most 50/);
-  assert.match(err([{ country: "China" }]), /two-letter code/);
+  assert.match(err([{ country: "China" }]), /isn't a country code \(ISO 3166-1 alpha-2/);
+  assert.match(err([{ country: "UK" }]), /the United Kingdom is "GB"/, "UK isn't ISO's code");
+  assert.match(err([{ country: "ZZ" }]), /isn't a country code/);
   assert.match(err([{ path: "api" }]), /starts with \//);
   assert.match(err([{ ip: "1.2.3.256" }]), /isn't an IP address or range/);
   assert.match(err([{ ip: "10.0.0.0/33" }]), /isn't an IP address or range/);
@@ -1627,8 +1631,26 @@ await test('traffic rules: "block" checked at deploy (a list, known fields, no e
   assert.match(err(Array.from({ length: 40 }, (_, i) => ({ userAgent: "x".repeat(400) + i }))), /is over 8 KB/);
   assert.deepEqual(parseBlock([]), { value: [] });
   assert.deepEqual(parseBlock([{ header: "X-TT-Env", value: "prod", country: "cn", userAgentContains: "ByteSpider" }, { ip: " 2001:DB8::/32 " }]), {
-    value: [{ header: "x-tt-env", value: "prod", country: "CN", userAgentContains: "bytespider" }, { ip: "2001:DB8::/32" }]
+    value: [{ header: "x-tt-env", value: "prod", country: "CN", userAgentContains: "bytespider" }, { ip: "2001:db8::/32" }]
   });
+  // Trimmed (Headers trims a value, so " prod " could never match), canonical, normalized
+  assert.deepEqual(parseBlock([{ header: " x-tt-env ", value: " prod ", userAgent: " Go-http-client/2.0 ", country: "t1" }, { path: "//api//%76%31" }]), {
+    value: [{ header: "x-tt-env", value: "prod", userAgent: "Go-http-client/2.0", country: "T1" }, { path: "/api/v1" }]
+  });
+  const ips = (list: string[]) => (parseBlock(list.map((ip) => ({ ip }))) as { value: { ip: string }[] }).value.map((r) => r.ip);
+  assert.deepEqual(ips(["203.0.113.7/32", "203.0.113.9/24", "2001:0DB8:0:0::/32", "::ffff:203.0.113.0/120", "1:0:0:2:0:0:0:3", "0:0:0:0:0:0:0:1", "2001:db8:0:1:1:1:1:1"]), [
+    "203.0.113.7",
+    "203.0.113.0/24",
+    "2001:db8::/32",
+    "203.0.113.0/24",
+    "1:0:0:2::3",
+    "::1",
+    "2001:db8:0:1:1:1:1:1"
+  ]);
+  assert.match(err([{ ip: "::ffff:203.0.113.0/24" }]), /counts from 96: "::ffff:203\.0\.113\.0\/120" is "203\.0\.113\.0\/24"/);
+  // The size in bytes (UTF-8), not characters
+  assert.match(err(Array.from({ length: 9 }, (_, i) => ({ userAgent: "é".repeat(480) + i }))), /is over 8 KB/);
+  assert.ok("value" in parseBlock(Array.from({ length: 9 }, (_, i) => ({ userAgent: "e".repeat(480) + i }))));
 });
 
 await test("traffic rules: matching (header present or exact, user agent exact or any-case piece, country, path prefix, IPv4/IPv6 and CIDR); all of a rule, any rule, the first that matches", () => {
@@ -1663,6 +1685,19 @@ await test("traffic rules: matching (header present or exact, user agent exact o
   assert.equal(v({}, { ip: "not an ip" }), 0);
   assert.equal(v({ "user-agent": "Go-http-client/2.0", "x-tt-env": "prod" }, { path: "/admin" }), 1, "the first rule that matches");
   assert.equal(blockedBy(undefined, { headers: new Headers(), path: "/", country: "", ip: "" }), 0);
+  // Paths as rules see them: escapes decoded, runs of / as one, case kept;
+  // a prefix, so "/admin" also blocks "/administrator" (for bots, not access control)
+  assert.equal(v({}, { path: "//admin" }), 4);
+  assert.equal(v({}, { path: "/%61dmin/x" }), 4);
+  assert.equal(v({}, { path: "/administrator" }), 4);
+  assert.equal(v({}, { path: "/Admin" }), 0, "case kept");
+  assert.equal(normalPath("/a%zz/%E2%82%AC/%E2"), "/a%zz/€/%E2", "an escape that doesn't decode stays");
+  // A stored list that isn't one never stops the app
+  const none = { headers: new Headers({ "user-agent": "x" }), path: "/", country: "", ip: "" };
+  assert.equal(blockedBy("x" as any, none), 0);
+  assert.equal(blockedBy([null, 7, { userAgent: "x" }] as any, none), 3, "the readable rules keep their place");
+  assert.equal(storedConfig('{"block": "x", "redirect": "https://a.example"}')!.block, undefined);
+  assert.equal(formatCidr(parseCidr("2001:db8::1:0:0:1")!), "2001:db8::1:0:0:1", "the first of two equal runs");
   assert.deepEqual(parseIp("::1"), { v: 6, n: 1n });
   assert.deepEqual(parseIp("1:2:3:4:5:6:7:8"), { v: 6, n: 0x00010002000300040005000600070008n });
   assert.equal(parseIp("1:2:3:4:5:6:7"), null);
@@ -1745,6 +1780,71 @@ await test("traffic rules at the edge: a blocked request gets a 403 before the a
     assert.match(String((await t.c.apps.deploy({ name: "api" }, SLUG)).error), /Rule 1 of "block" in openpolsia\.json has unknown keys \(useragent\)/);
     t.c.write("apps/api/openpolsia.json", '{"block": [{}]}');
     assert.match(String((await t.c.apps.deploy({ name: "api" }, SLUG)).error), /is empty/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("traffic rules before every kind of app work: an app with a database (no AppHost woken), the cache in front (not asked); promote puts the preview's rules live; the country through the catch-all's edge worker; stored rules that can't be read never stop the app", async () => {
+  const t = setup();
+  try {
+    const bot = { headers: { "user-agent": "Go-http-client/2.0", "x-tt-env": "prod" } };
+    const block = JSON.stringify({ block: [{ userAgent: "Go-http-client/2.0", header: "x-tt-env", value: "prod" }, { country: "CN" }] });
+    // A class App: its AppHost isn't even started
+    await t.deploy("notes", {
+      "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { return new Response("notes " + new URL(request.url).pathname) } }',
+      "openpolsia.json": block
+    });
+    assert.equal((await t.visit("notes", "/list", { init: bot })).status, 403);
+    assert.ok(!t.c.hosts.hosts.has("c1:notes:production:App:main"), "no AppHost woken");
+    assert.equal(t.c.facets.running.has("notes:production"), false);
+    assert.equal(await (await t.visit("notes", "/list")).text(), "notes /list");
+    assert.ok(t.c.hosts.hosts.has("c1:notes:production:App:main"), "an ordinary visitor reaches it");
+
+    // The cache in front (cache.enabled): never asked for a blocked request
+    let front = 0;
+    t.ctx.exports.AppFront = () => ({ fetch: async () => (front++, new Response("from the front")) });
+    await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": JSON.stringify({ cache: { enabled: true }, ...JSON.parse(block) }) });
+    assert.equal((await t.visit("api", "/", { init: bot })).status, 403);
+    assert.equal(front, 0, "the cache in front wasn't asked");
+    assert.equal(await (await t.visit("api", "/")).text(), "from the front");
+    assert.equal(front, 1);
+    delete t.ctx.exports.AppFront;
+
+    // Promote: the preview's rules go live with it
+    t.c.write("apps/api/openpolsia.json", JSON.stringify({ block: [{ userAgentContains: "curl" }] }));
+    assert.equal((await t.c.apps.deploy({ name: "api" }, SLUG)).error, undefined);
+    const curl = { headers: { "user-agent": "curl/8.0" } };
+    assert.equal((await t.afterChange("api", "/", { init: curl })).status, 200, "live: not yet");
+    t.c.apps.promote("api", SLUG);
+    assert.equal((await t.afterChange("api", "/", { init: curl })).status, 403, "live after promote");
+    assert.equal((await t.visit("api", "/", { init: bot })).status, 200, "the old live rules are gone");
+
+    // Through the catch-all's edge worker request.cf is the edge's (NL): the signed country counts (CN)
+    const secret = "edge-secret";
+    const ts = String(Math.floor(Date.now() / 1000));
+    const fwdHost = "notes.example.com";
+    const sig = await signForward(secret, signedText({ ts, method: "GET", host: fwdHost, proto: "https:", ip: "198.51.100.1", country: "CN" }));
+    const raw = new Request("https://fallback.openpolsia.com/list", {
+      headers: { [EDGE_HEADERS.host]: fwdHost, [EDGE_HEADERS.proto]: "https:", [EDGE_HEADERS.ip]: "198.51.100.1", [EDGE_HEADERS.country]: "CN", [EDGE_HEADERS.ts]: ts, [EDGE_HEADERS.sig]: sig }
+    });
+    const fwd = (await forwardedRequest(raw, { EDGE_FORWARD_SECRET: secret, BETTER_AUTH_URL: "https://openpolsia.com" } as any)) as { request: Request };
+    assert.ok(fwd.request, "a good signature");
+    Object.defineProperty(fwd.request, "cf", { value: { country: "NL" } });
+    assert.equal((await t.edge.serve(fwd.request, t.env, t.ctx, t.target("notes", "production", { via: "custom-domain" }))).status, 403, "rule 2 by the visitor's country");
+    assert.equal((await t.visit("notes", "/list", { country: "NL" })).status, 200);
+
+    // A stored rule list that can't be read (a bad header name in it): served, logged
+    await t.settle();
+    t.c.sql.exec("UPDATE app_version SET config = ? WHERE app = 'notes'", JSON.stringify({ block: [{ header: "bad name" }] }));
+    (t.c.apps as any).recordsChanged();
+    assert.equal(await (await t.afterChange("notes", "/list")).text(), "notes /list", "not matched, never an error");
+    assert.deepEqual([...(t.edge as any).records.values()].find((r: any) => r.rec.app === "notes").rec.version.block, [{ header: "bad name" }], "the edge has the bad rule");
+    t.c.sql.exec("UPDATE app_version SET config = ? WHERE app = 'notes'", JSON.stringify({ block: "no list" }));
+    (t.c.apps as any).recordsChanged();
+    assert.equal(await (await t.afterChange("notes", "/list")).text(), "notes /list");
+    await t.settle();
+    await t.c.hosts.settle();
   } finally {
     t.cleanup();
   }

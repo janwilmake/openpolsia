@@ -652,7 +652,10 @@ export function storedConfig(text: string | null | undefined): AppConfig | null 
   if (!text) return null;
   try {
     const c = JSON.parse(text);
-    return isPlainObject(c) ? (c as AppConfig) : null;
+    if (!isPlainObject(c)) return null;
+    // Traffic rules that aren't a list are none (they never stop the app)
+    if (c.block !== undefined && !Array.isArray(c.block)) delete c.block;
+    return c as AppConfig;
   } catch {
     return null;
   }

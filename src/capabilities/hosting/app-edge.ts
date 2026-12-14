@@ -146,7 +146,7 @@ import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
 import { handleStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
-import { blockedBy, blockedResponse } from "./app-traffic";
+import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
  *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
@@ -738,7 +738,8 @@ export class AppEdge {
     const timing = new Timing(() => this.now(), began);
     timing.step("host");
     const res = await this.answer(request, env, ctx, target, timing);
-    noteVisit(env, target, timing, request, res, fresh);
+    // A blocked request: 1 in BLOCKED_VISIT_SAMPLE (a bot can send millions)
+    if (!wasBlocked(res) || Math.random() < 1 / BLOCKED_VISIT_SAMPLE) noteVisit(env, target, timing, request, res, fresh);
     return res;
   }
 
@@ -763,7 +764,13 @@ export class AppEdge {
     // visitor's country came signed (edge-forward.ts)
     const country = String(forwardedCountry(request) ?? ((request as any).cf?.country || ""));
     // The app's traffic rules (app-traffic.ts): before anything of the app runs
-    const rule = blockedBy(rec.version?.block, { headers: request.headers, path: url.pathname, country, ip: request.headers.get("cf-connecting-ip") || "" });
+    // (rules that can't be read never stop the app: not matched)
+    let rule = 0;
+    try {
+      rule = blockedBy(rec.version?.block, { headers: request.headers, path: url.pathname, country, ip: request.headers.get("cf-connecting-ip") || "" });
+    } catch (e) {
+      console.error("app edge: traffic rules not read", target.companyId, target.app, String(e).slice(0, 200));
+    }
     if (rule) {
       const sent = this.noteBlocked(env, target, rule);
       if (sent) ctx.waitUntil(sent.catch((e) => console.error("app edge: block not counted", String(e).slice(0, 200))));

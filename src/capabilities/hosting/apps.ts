@@ -2945,7 +2945,7 @@ export class CompanyApps {
     const blocked = this.blockedCounts(a.name, env);
     if (rules || blocked.length) {
       out.blocked = blocked;
-      out.blockedNote = `Requests the traffic rules ("block" in its ${APP_SETTINGS_FILE}, ${rules} now) answered with a 403 before the app ran, per day (UTC) and rule (1 = the first), the last ${BLOCKED_DAYS} days. They aren't in the lines below.`;
+      out.blockedNote = `Requests the traffic rules ("block" in its ${APP_SETTINGS_FILE}, ${rules} now) answered with a 403 before the app ran, per day (UTC) and rule number: its place in "block" when it blocked (1 = the first; after an edit a number may be another rule), the last ${BLOCKED_DAYS} days. They aren't in the lines below; testApp doesn't apply the rules.`;
     }
     if (!rows.length) {
       out.note = !v
