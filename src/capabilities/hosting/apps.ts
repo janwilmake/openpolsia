@@ -5553,6 +5553,21 @@ export class CompanyApps {
     return out;
   }
 
+  /** The apps whose live or preview files link to Stripe-hosted payment
+   *  pages (payment links, Checkout): they sell through the company's
+   *  Stripe account without asking for "stripe" (a payments move says so). */
+  paymentLinkApps(): string[] {
+    try {
+      return ([...this.sql.exec(
+        `SELECT DISTINCT a.name AS name FROM app a JOIN app_version v ON v.id IN (a.production_version, a.preview_version)
+         JOIN app_file f ON f.version_id = COALESCE(v.source_version, v.id)
+         WHERE instr(f.content, 'buy.stripe.com/') > 0 OR instr(f.content, 'checkout.stripe.com/') > 0 ORDER BY a.name`
+      )] as { name: string }[]).map((r) => r.name);
+    } catch {
+      return [];
+    }
+  }
+
   /** The company's phone key (phone-keys.ts), kept a minute; phoneChanged
    *  drops it. */
   private phoneKeyCache: { key: PhoneKey | null; at: number } | null = null;

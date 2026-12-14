@@ -16,11 +16,15 @@
 // app; another name there (as), also inside one company. The domain kind:
 // scripts/domain-sales-test.ts; the repo kind: scripts/repo-import-test.ts.
 // Payments along (withPayments, stripe-move.ts), Stripe faked: the dry run
-// says what moves; test and live accounts re-linked at the switch, a live
-// event for the account then lands in the target and its app; the source's
-// keys stop; the history goes along; undone with the switch; refused for an
-// app staying behind, a target with its own account, another owner, an open
-// dispute or payout, a client's account, other fees, no account.
+// says what moves (open disputes and payment links staying are said);
+// test and live accounts re-linked at the switch, the target's app keys
+// made right then; a live event for the account then lands in the target
+// and its app, also one stored just before; the source's keys stop; the
+// history goes along (not the founder's own account's); undone with the
+// switch and the events of meanwhile; refused for an app staying behind, a
+// target with its own account, another owner, a builder's share, a
+// client's account, other fees, no account, a handover or a new account
+// during the move.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +40,7 @@ import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
 import { REPO_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
-import { handleConnectWebhook, newApiKey, registerKey, resolveKey, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
+import { fanOutEvent, handleConnectWebhook, newApiKey, registerKey, resolveKey, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { seal } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -82,7 +86,19 @@ function fakeD1(db: DatabaseSync) {
     run: async () => exec(sql, args),
     runNow: () => exec(sql, args)
   });
-  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => list.map((s) => s.runNow()), exec: async (q: string) => db.exec(q) } as unknown as D1Database;
+  // A batch is one transaction, as in D1
+  const batch = async (list: any[]) => {
+    db.exec("BEGIN");
+    try {
+      const out = list.map((s) => s.runNow());
+      db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
+  return { prepare: (sql: string) => stmt(sql), batch, exec: async (q: string) => db.exec(q) } as unknown as D1Database;
 }
 
 function memoryR2() {
@@ -996,8 +1012,8 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
 
 // ---------- Payments along (withPayments, stripe-move.ts) ----------
 
-/** Stripe, faked: what a payments move asks (open disputes, payouts on the way) */
-const stripeFake = { disputes: new Map<string, any[]>(), payouts: new Map<string, any[]>(), calls: [] as string[], down: false };
+/** Stripe, faked: what a payments move asks (open disputes) and writes (the account's tag) */
+const stripeFake = { disputes: new Map<string, any[]>(), calls: [] as string[], down: false };
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = new URL(typeof input === "string" ? input : input.url);
@@ -1006,14 +1022,14 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const account = h.get("stripe-account") || "";
   const auth = h.get("authorization");
   const mode = auth === "Bearer sk_live_platform" ? "live" : auth === "Bearer sk_test_platform" ? "test" : null;
-  stripeFake.calls.push(`${mode} ${init?.method || "GET"} ${url.pathname}${url.search} ${account}`);
+  const method = init?.method || "GET";
+  stripeFake.calls.push([mode, method, url.pathname + url.search, account, init?.body ? decodeURIComponent(String(init.body)) : ""].filter(Boolean).join(" "));
   if (!mode) return Response.json({ error: { message: "Invalid API Key provided" } }, { status: 401 });
   if (stripeFake.down) return Response.json({ error: { message: "Stripe is down (test)" } }, { status: 500 });
-  if (init?.method === "GET" && url.pathname === "/v1/disputes") return Response.json({ object: "list", data: stripeFake.disputes.get(account) || [], has_more: false });
-  if (init?.method === "GET" && url.pathname === "/v1/payouts") {
-    return Response.json({ object: "list", data: (stripeFake.payouts.get(account) || []).filter((p) => p.status === url.searchParams.get("status")), has_more: false });
-  }
-  return Response.json({ error: { message: `not faked: ${url.pathname}` } }, { status: 404 });
+  if (method === "GET" && url.pathname === "/v1/disputes") return Response.json({ object: "list", data: stripeFake.disputes.get(account) || [], has_more: false });
+  const acct = url.pathname.match(/^\/v1\/accounts\/(acct_\w+)$/);
+  if (method === "POST" && acct) return Response.json({ id: acct[1], object: "account", metadata: Object.fromEntries(new URLSearchParams(String(init.body))) });
+  return Response.json({ error: { message: `not faked: ${method} ${url.pathname}` } }, { status: 404 });
 }) as typeof fetch;
 
 const SHOP_JS = `import { DurableObject } from "cloudflare:workers";
@@ -1034,11 +1050,13 @@ export default { fetch: (request, env) => env.APP.get(env.APP.idFromName("main")
 `;
 const SHOP_STRIPE = { webhook: "/stripe/webhook", events: ["checkout.session.completed"] };
 const WHSEC = "whsec_connect_test_0123456789";
+const LATER = () => new Date(Date.now() + 60_000).toISOString();
 
 /** acme with its own test and live Stripe accounts and the shop app that
- *  takes payments (otherShop: a second one); its AI's keys for both modes;
- *  a past charge and event of the live account. */
-async function shopWorld(o: { otherShop?: boolean } = {}) {
+ *  takes payments (otherShop: a second one; linkSite: a static site with a
+ *  payment link); its AI's keys for both modes; a past charge and event of
+ *  the live account. beta can make keys (OpenPolsia's test key is set). */
+async function shopWorld(o: { otherShop?: boolean; linkSite?: boolean } = {}) {
   const w = world();
   const now = new Date().toISOString();
   w.db
@@ -1052,6 +1070,11 @@ async function shopWorld(o: { otherShop?: boolean } = {}) {
     const d = await w.companies.c1.apps.deploy({ name, goLive: true }, "acme");
     assert.equal(d.error, undefined, String(d.error));
   }
+  if (o.linkSite) {
+    w.companies.c1.write("apps/site/index.html", '<a href="https://buy.stripe.com/test_abc">Buy</a>');
+    assert.equal((await w.companies.c1.apps.deploy({ name: "site", goLive: true }, "acme")).error, undefined);
+  }
+  w.companies.c2.workerEnv.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
   const keys = { live: newApiKey("live"), test: newApiKey("test") };
   for (const [mode, holder] of [["live", "ai_live"], ["test", "ai"]] as const) {
     await registerKey(w.d1, { id: `k_${holder}`, key: keys[mode], companyId: "c1", mode, holder });
@@ -1062,14 +1085,17 @@ async function shopWorld(o: { otherShop?: boolean } = {}) {
     .prepare("INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES ('evt_old', 'c1', 'live', 'charge.succeeded', ?, 1, ?)")
     .run(JSON.stringify({ id: "evt_old", account: "acct_live1", type: "charge.succeeded" }), now);
   stripeFake.disputes.clear();
-  stripeFake.payouts.clear();
   stripeFake.calls.length = 0;
   stripeFake.down = false;
   return { w, keys };
 }
 const accountsOf = (w: ReturnType<typeof world>) => w.q("SELECT company_id, mode, account_id FROM stripe_account ORDER BY account_id");
+const eventRow = (w: ReturnType<typeof world>, id: string, company: string, received: string, fannedOut = 1) =>
+  w.db
+    .prepare("INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES (?, ?, 'live', 'checkout.session.completed', ?, ?, ?)")
+    .run(id, company, JSON.stringify({ id, account: "acct_live1", type: "checkout.session.completed", livemode: true }), fannedOut, received);
 
-await test("withPayments: the dry run says what moves; the move re-links acme's test and live accounts to beta; a live event lands in beta's app; acme's keys stop; the history goes along; both record it", async () => {
+await test("withPayments: the dry run says what moves; the move re-links acme's test and live accounts to beta; beta's shop has its keys at the switch; a live event lands there; acme's keys stop; the history goes along; both record it", async () => {
   const { w, keys } = await shopWorld();
   try {
     const { c1, c2 } = w.companies;
@@ -1077,7 +1103,7 @@ await test("withPayments: the dry run says what moves; the move re-links acme's 
     const plain = await w.move({ name: "shop", dryRun: true });
     assert.equal(plain.error, false, plain.text);
     assert.match(plain.body.after.join("\n"), /acme's own live Stripe account stays there: withPayments: true takes it along instead\./);
-    // The dry run: exactly what moves; Stripe asked for disputes and payouts; nothing changes
+    // The dry run: exactly what moves; Stripe asked for open disputes (live only); nothing changes
     const dry = await w.move({ name: "shop", withPayments: true, dryRun: true });
     assert.equal(dry.error, false, dry.text);
     assert.deepEqual(dry.body.payments, { test: "acct_test1", live: "acct_live1" });
@@ -1085,14 +1111,23 @@ await test("withPayments: the dry run says what moves; the move re-links acme's 
       dry.body.moves.join("\n"),
       /its payments: acme's Stripe accounts \(test acct_test1, live acct_live1\) as they are: products, prices, customers, subscriptions and payouts stay in them \(nothing is copied, charged or refunded\); its events and revenue go along, and Stripe's events for them reach beta from the switch/
     );
-    assert.match(dry.body.after.join("\n"), /beta takes these payments from the switch on; acme can't use those accounts any more \(its keys for them stop\), and shop's live payment rules go along\./);
-    assert.ok(!dry.body.after.join("\n").includes("Payments run on beta's Stripe account"));
-    for (const a of ["acct_test1", "acct_live1"]) for (const p of ["/v1/disputes?limit=100", "/v1/payouts?status=pending&limit=10", "/v1/payouts?status=in_transit&limit=10"]) assert.ok(stripeFake.calls.some((c) => c.endsWith(`GET ${p} ${a}`)), `${a} ${p}: ${stripeFake.calls.join("; ")}`);
-    assert.ok(!stripeFake.calls.some((c) => / (POST|DELETE) /.test(c)), "nothing written at Stripe");
+    const after = dry.body.after.join("\n");
+    assert.match(after, /beta takes these payments from the switch on; acme can't use those accounts any more \(its keys for them stop\), and shop's live payment rules go along\./);
+    assert.match(after, /At Stripe the account keeps its business name and website, and payment links their after-payment addresses: change them if they name acme/);
+    assert.ok(!after.includes("Payments run on beta's Stripe account"));
+    assert.ok(!after.includes("doesn't ask for"), "shop asks for stripe");
+    assert.deepEqual(stripeFake.calls, ["live GET /v1/disputes?limit=100 acct_live1"], "only the live account's disputes; no payouts; nothing written");
     assert.deepEqual(accountsOf(w).map((r) => r.company_id), ["c1", "c1"]);
     assert.equal(w.q("SELECT COUNT(*) AS n FROM company_audit")[0].n, 0);
-    // A live payment rule of the app (it goes along with the live account)
-    w.db.prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'POST /v1/refunds', ?)").run(new Date().toISOString());
+    // What goes along, and what doesn't
+    const now = new Date().toISOString();
+    w.db.prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'POST /v1/refunds', ?)").run(now);
+    w.db.prepare("INSERT INTO stripe_account_attempt (company_id, mode, at) VALUES ('c1', 'live', ?), ('c1', 'test', ?)").run(now, now);
+    w.db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, created_at, updated_at) VALUES ('ch_shared', 'c1', 'live', 'eur', 900, ?1, ?1)").run(now);
+    w.db.prepare("INSERT INTO stripe_shared_charge (charge_id, company_id, account_id, ref, created_at) VALUES ('ch_shared', 'c1', 'acct_owner', 'ref1', ?)").run(now);
+    w.db.prepare("INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at) VALUES ('c1', 'live', '2026-11', 'done', ?)").run(now);
+    // An event that comes during the move and no app got (sent again after), an old one (not)
+    eventRow(w, "evt_during", "c1", LATER());
     // The move
     stripeFake.calls.length = 0;
     const out = await w.move({ name: "shop", withPayments: true });
@@ -1100,24 +1135,45 @@ await test("withPayments: the dry run says what moves; the move re-links acme's 
     assert.equal(out.body.moved, true);
     assert.deepEqual(out.body.payments, { test: "acct_test1", live: "acct_live1" });
     assert.equal(out.body.warnings, undefined, JSON.stringify(out.body.warnings));
-    assert.ok(!stripeFake.calls.some((c) => / (POST|DELETE) /.test(c)), "nothing charged, refunded or copied at Stripe");
+    assert.deepEqual(
+      stripeFake.calls.filter((c) => / POST /.test(c)),
+      ["test POST /v1/accounts/acct_test1 metadata[openpolsia_company]=c2", "live POST /v1/accounts/acct_live1 metadata[openpolsia_company]=c2"],
+      "only Stripe's tag of each account changes: nothing charged, refunded or copied"
+    );
     assert.deepEqual(accountsOf(w), [
       { company_id: "c2", mode: "live", account_id: "acct_live1" },
       { company_id: "c2", mode: "test", account_id: "acct_test1" }
     ]);
     assert.deepEqual(w.q("SELECT company_id, app FROM stripe_app_rule"), [{ company_id: "c2", app: "shop" }]);
-    // acme can't act on it any more: its keys are revoked and forgotten, and no new one reaches it
-    for (const k of [keys.live, keys.test]) assert.equal(await resolveKey(w.d1, k), null);
-    assert.equal([...c1.sql.exec("SELECT holder FROM stripe_local_key")].length, 0);
-    assert.equal(await c1.apps.stripe.aiLiveKey(true), null, "no live account in acme: no live key");
-    // The history: the old charge and event are beta's now
-    assert.deepEqual(w.q("SELECT company_id FROM stripe_charge WHERE charge_id = 'ch_old'"), [{ company_id: "c2" }]);
-    assert.deepEqual(w.q("SELECT company_id FROM stripe_event WHERE id = 'evt_old'"), [{ company_id: "c2" }]);
-    // beta's shop gets its live key on the same account
-    c2.workerEnv.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
-    assert.deepEqual(await c2.apps.stripe.ensureApp("shop", "production", SHOP_STRIPE), {});
+    // beta's shop got its keys and signing secret right after the switch, before the old copy went
+    const stepAt = (x: string) => w.steps.indexOf(x);
+    assert.ok(stepAt("c2:stripeMoved") > -1 && stepAt("c2:stripeMoved") < stepAt("c1:outFinish"), w.steps.join(" "));
+    const local = [...c2.sql.exec("SELECT holder, mode, whsec_enc IS NOT NULL AS whsec FROM stripe_local_key ORDER BY holder")].map((r: any) => ({ ...r }));
+    assert.deepEqual(local, [
+      { holder: "app:shop:preview", mode: "test", whsec: 1 },
+      { holder: "app:shop:production", mode: "live", whsec: 1 }
+    ]);
     const k = await resolveKey(w.d1, (await c2.apps.stripe.keyOf("app:shop:production"))!);
     assert.deepEqual([k?.companyId, k?.mode, k?.accountId], ["c2", "live", "acct_live1"]);
+    // acme can't act on it any more: its keys are revoked and forgotten, and no new one reaches it
+    for (const key of [keys.live, keys.test]) assert.equal(await resolveKey(w.d1, key), null);
+    assert.equal([...c1.sql.exec("SELECT holder FROM stripe_local_key")].length, 0);
+    assert.equal(await c1.apps.stripe.aiLiveKey(true), null, "no live account in acme: no live key");
+    // acme may set up an account of its own later
+    assert.equal(w.q("SELECT COUNT(*) AS n FROM stripe_account_attempt WHERE company_id = 'c1'")[0].n, 0);
+    // The history: beta's now, but not what was sold on the founder's own account; fee months checked again for beta
+    assert.deepEqual(w.q("SELECT charge_id, company_id FROM stripe_charge ORDER BY charge_id"), [
+      { charge_id: "ch_old", company_id: "c2" },
+      { charge_id: "ch_shared", company_id: "c1" }
+    ]);
+    assert.deepEqual(w.q("SELECT company_id, month, state FROM stripe_fee_month ORDER BY company_id"), [
+      { company_id: "c1", month: "2026-11", state: "done" },
+      { company_id: "c2", month: "2026-11", state: "due" }
+    ]);
+    assert.deepEqual(w.q("SELECT id, company_id, fanned_out FROM stripe_event ORDER BY id"), [
+      { id: "evt_during", company_id: "c2", fanned_out: 0 },
+      { id: "evt_old", company_id: "c2", fanned_out: 1 }
+    ]);
     // A live event for the account: routed to beta, delivered to its shop
     w.db.prepare("INSERT INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, created_at) VALUES ('live', 'we_1', ?, ?)").run(await seal("test-auth-secret", "platform", "stripe:connect-webhook:live", WHSEC), new Date().toISOString());
     const payload = JSON.stringify({ id: "evt_new", object: "event", type: "checkout.session.completed", livemode: true, account: "acct_live1", created: Math.floor(Date.now() / 1000), data: { object: { id: "cs_1", object: "checkout.session" } } });
@@ -1132,7 +1188,11 @@ await test("withPayments: the dry run says what moves; the move re-links acme's 
     await Promise.allSettled(waits);
     assert.deepEqual(w.q("SELECT company_id FROM stripe_event WHERE id = 'evt_new'"), [{ company_id: "c2" }]);
     assert.deepEqual(w.q("SELECT company_id, app, env, status FROM stripe_delivery WHERE event_id = 'evt_new'"), [{ company_id: "c2", app: "shop", env: "production", status: "delivered" }]);
-    assert.deepEqual((await w.req("c2", "shop", "/seen")).json, { seen: ["evt_new"] });
+    // One stored under acme just before the switch and sent out after: to beta, where the account is
+    eventRow(w, "evt_edge", "c1", new Date().toISOString(), 0);
+    await fanOutEvent(w.env, "evt_edge");
+    assert.deepEqual(w.q("SELECT company_id, app, status FROM stripe_delivery WHERE event_id = 'evt_edge'"), [{ company_id: "c2", app: "shop", status: "delivered" }]);
+    assert.deepEqual((await w.req("c2", "shop", "/seen")).json, { seen: ["evt_new", "evt_edge"] });
     // Both companies record it, with the accounts
     const audit = w.q("SELECT company_id, detail FROM company_audit ORDER BY company_id");
     assert.deepEqual(
@@ -1148,11 +1208,16 @@ await test("withPayments: the dry run says what moves; the move re-links acme's 
   }
 });
 
-await test("withPayments, the switch undone (the old copy can't be put away): the accounts, acme's keys and the app's rules are acme's again, exactly", async () => {
+await test("withPayments, the switch undone (the old copy can't be put away): the accounts, acme's keys, the app's rules and the events that came meanwhile are acme's again, exactly", async () => {
   const { w, keys } = await shopWorld();
   try {
     w.db.prepare("INSERT INTO stripe_key (id, key_hash, company_id, mode, holder, created_at, revoked_at) VALUES ('k_old', 'h_old', 'c1', 'live', 'app:gone:production', ?1, ?1)").run("2026-01-01T00:00:00.000Z");
     w.db.prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'POST /v1/refunds', ?)").run(new Date().toISOString());
+    // An event that came after the switch (routed to beta) and its delivery to beta's copy
+    eventRow(w, "evt_meanwhile", "c2", LATER());
+    w.db
+      .prepare("INSERT INTO stripe_delivery (id, event_id, company_id, app, env, type, status, created_at, updated_at) VALUES ('d1', 'evt_meanwhile', 'c2', 'shop', 'production', 'checkout.session.completed', 'pending', ?1, ?1)")
+      .run(new Date().toISOString());
     w.failing.set("outFinish", 1);
     const out = await w.move({ name: "shop", withPayments: true });
     assert.ok(out.error);
@@ -1163,7 +1228,10 @@ await test("withPayments, the switch undone (the old copy can't be put away): th
     assert.deepEqual(w.q("SELECT revoked_at FROM stripe_key WHERE id = 'k_old'"), [{ revoked_at: "2026-01-01T00:00:00.000Z" }], "a key revoked before stays revoked");
     assert.deepEqual(w.q("SELECT company_id, app FROM stripe_app_rule"), [{ company_id: "c1", app: "shop" }]);
     assert.deepEqual(w.q("SELECT company_id FROM stripe_charge"), [{ company_id: "c1" }]);
+    assert.deepEqual(w.q("SELECT company_id FROM stripe_event WHERE id = 'evt_meanwhile'"), [{ company_id: "c1" }]);
+    assert.deepEqual(w.q("SELECT company_id, app FROM stripe_delivery WHERE id = 'd1'"), [{ company_id: "c1", app: "shop" }]);
     assert.equal([...w.companies.c1.sql.exec("SELECT holder FROM stripe_local_key")].length, 2);
+    assert.ok(!stripeFake.calls.some((c) => / POST /.test(c)), "Stripe's tag unchanged");
     assert.match(w.q("SELECT detail FROM company_audit WHERE company_id = 'c1'")[0].detail, /with payments \(test acct_test1, live acct_live1\) \(failed\)$/);
   } finally {
     w.cleanup();
@@ -1196,7 +1264,43 @@ await test("withPayments: a target with its own test account takes only the live
   }
 });
 
-await test("withPayments refused, nothing changed: an app staying behind uses it, the target has its own live account or sells through the founder's, another owner, an open dispute, a payout on its way, Stripe not answering, a client's account, other fees, no account", async () => {
+await test("withPayments: an open dispute or a payout on its way doesn't stop it (said in the dry run; the test account isn't asked); Stripe not answering is said too; a static site with a payment link staying behind is said", async () => {
+  const { w } = await shopWorld({ linkSite: true });
+  try {
+    stripeFake.disputes.set("acct_live1", [{ id: "dp_1", status: "needs_response", amount: 499, currency: "eur" }]);
+    stripeFake.disputes.set("acct_test1", [{ id: "dp_2", status: "needs_response", amount: 100, currency: "eur" }]);
+    const dry = await w.move({ name: "shop", withPayments: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    const after = dry.body.after.join("\n");
+    assert.match(after, /acme's live Stripe account has an open dispute \(€4\.99\): it goes along, and answering it is beta's from the switch/);
+    assert.ok(!after.includes("€1.00"), "the test account isn't asked");
+    assert.match(after, /site in acme links to payment pages on this account and stays: the links keep selling, but the payments are beta's from the switch \(move it too\)\./);
+    assert.ok(!stripeFake.calls.some((c) => /payouts|acct_test1/.test(c)), stripeFake.calls.join("; "));
+    stripeFake.down = true;
+    const down = await w.move({ name: "shop", withPayments: true, dryRun: true });
+    assert.equal(down.error, false, down.text);
+    assert.match(down.body.after.join("\n"), /Stripe couldn't be asked for open disputes \(.*Stripe is down \(test\).*\): any go along with the account\./);
+    stripeFake.down = false;
+    const out = await w.move({ name: "shop", withPayments: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual(accountsOf(w).map((r) => r.company_id), ["c2", "c2"]);
+    // The site itself (no "stripe", but a payment link) may take payments along too: nothing to warn about there
+    const { w: w2 } = await shopWorld({ linkSite: true });
+    try {
+      w2.db.prepare("DELETE FROM stripe_account WHERE company_id = 'c1' AND mode = 'test'").run();
+      assert.equal((await w2.move({ name: "shop", as: "store" })).error, false);
+      const site = await w2.move({ name: "site", withPayments: true, dryRun: true });
+      assert.equal(site.error, false, site.text);
+      assert.ok(!site.body.after.join("\n").includes("doesn't ask for"), site.text);
+    } finally {
+      w2.cleanup();
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("withPayments refused, nothing changed: an app staying behind uses it, the target has its own live account or sells through the founder's, another owner, a builder's share, a client's account, other fees, no account", async () => {
   const { w } = await shopWorld({ otherShop: true });
   try {
     const refused = async (a: Record<string, unknown>, re: RegExp, userId = "u1") => {
@@ -1219,15 +1323,17 @@ await test("withPayments refused, nothing changed: an app staying behind uses it
     w.db.prepare("DELETE FROM stripe_shared_company").run();
     await refused({ to: "other" }, /./);
     await refused({}, /./, "u2");
-    stripeFake.disputes.set("acct_live1", [{ id: "dp_1", status: "needs_response", amount: 499, currency: "eur" }]);
-    await refused({ dryRun: true }, /^acme's live Stripe account has an open dispute \(€4\.99\)\. Nothing moved/);
-    stripeFake.disputes.set("acct_live1", [{ id: "dp_1", status: "lost", amount: 499, currency: "eur" }]);
-    stripeFake.payouts.set("acct_test1", [{ id: "po_1", status: "in_transit", amount: 1200, currency: "eur" }]);
-    await refused({}, /^acme's test Stripe account has a payout on the way to the bank \(€12\.00\)\. Nothing moved/);
-    stripeFake.payouts.clear();
-    stripeFake.down = true;
-    await refused({}, /couldn't be checked for open disputes and payouts \(.*Stripe is down \(test\)\)\. Nothing moved: try again in a minute\./);
-    stripeFake.down = false;
+    // A builder's share runs on either company: refused, unless both have the same builder; an ended one doesn't count
+    w.db.prepare("INSERT INTO company_builder (company_id, builder_user_id, first_owner_id, handed_over_at) VALUES ('c1', 'u2', 'u1', ?)").run(now);
+    await refused({}, /^acme was built by someone else and handed over: they get a share of the fee on its payments until \d{4}-\d\d-\d\d, and moving the payments would change what they get\./);
+    w.db.prepare("UPDATE company_builder SET company_id = 'c2' WHERE company_id = 'c1'").run();
+    await refused({}, /^beta was built by someone else and handed over/);
+    w.db.prepare("INSERT INTO company_builder (company_id, builder_user_id, first_owner_id, handed_over_at) VALUES ('c1', 'u2', 'u1', ?)").run(now);
+    assert.equal((await w.move({ name: "shop", withPayments: true, dryRun: true })).error, false, "the same builder on both");
+    w.db.prepare("DELETE FROM company_builder WHERE company_id = 'c1'").run();
+    w.db.prepare("UPDATE company_builder SET handed_over_at = '2024-01-01T00:00:00.000Z'").run();
+    assert.equal((await w.move({ name: "shop", withPayments: true, dryRun: true })).error, false, "a share that ended");
+    w.db.prepare("DELETE FROM company_builder").run();
     w.db.prepare("UPDATE company SET fee_bps = 500 WHERE id = 'c1'").run();
     await refused({}, /^acme and beta have different fees on payments \(5% and 10%\)/);
     w.db.prepare("UPDATE company SET fee_bps = NULL WHERE id = 'c1'").run();
@@ -1247,6 +1353,41 @@ await test("withPayments refused, nothing changed: an app staying behind uses it
     const ok = await w.move({ name: "shop", withPayments: true });
     assert.equal(ok.error, false, ok.text);
     assert.deepEqual(accountsOf(w), [{ company_id: "c2", mode: "live", account_id: "acct_live1" }]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("withPayments at the switch: a handover meanwhile, or an account the target got meanwhile, stops it with nothing changed", async () => {
+  const { w, keys } = await shopWorld();
+  try {
+    // The target gets a live account of its own while the app is copied
+    w.stubs.set("outFreeze", async (id) => {
+      w.stubs.delete("outFreeze");
+      w.db.prepare("INSERT INTO stripe_account (company_id, mode, account_id, created_at, updated_at) VALUES ('c2', 'live', 'acct_live9', ?1, ?1)").run(new Date().toISOString());
+      const c = w.companies[id];
+      return (await runMoveStep({ apps: c.apps, env: c.workerEnv, companyId: id, repoCtx: async () => ({}) as any }, "outFreeze", { name: "shop", incarnation: lastPlan.incarnation, fingerprint: lastPlan.fingerprint })).out;
+    });
+    let lastPlan: any = null;
+    w.stubs.set("outPlan", async (id, a) => (lastPlan = (await runMoveStep({ apps: w.companies[id].apps, env: w.companies[id].workerEnv, companyId: id, repoCtx: async () => ({}) as any }, "outPlan", a)).out));
+    const out = await w.move({ name: "shop", withPayments: true });
+    assert.ok(out.error);
+    assert.match(out.body.error, /^Not moved: beta got a Stripe account of its own during the move, and two can't be merged/);
+    assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_account WHERE account_id IN ('acct_test1', 'acct_live1')"), [{ company_id: "c1" }]);
+    assert.equal((await resolveKey(w.d1, keys.live))?.accountId, "acct_live1");
+    w.db.prepare("DELETE FROM stripe_account WHERE account_id = 'acct_live9'").run();
+    // beta is handed over to someone else while the app is copied
+    w.stubs.set("outFreeze", async (id) => {
+      w.stubs.delete("outFreeze");
+      w.db.prepare("UPDATE company SET user_id = 'u2' WHERE id = 'c2'").run();
+      const c = w.companies[id];
+      return (await runMoveStep({ apps: c.apps, env: c.workerEnv, companyId: id, repoCtx: async () => ({}) as any }, "outFreeze", { name: "shop", incarnation: lastPlan.incarnation, fingerprint: lastPlan.fingerprint })).out;
+    });
+    const handed = await w.move({ name: "shop", withPayments: true });
+    assert.ok(handed.error);
+    assert.match(handed.body.error, /^Not moved: acme's Stripe account, or whose the companies are, changed during the move/);
+    assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_account WHERE account_id IN ('acct_test1', 'acct_live1')"), [{ company_id: "c1" }]);
+    assert.equal((await resolveKey(w.d1, keys.live))?.accountId, "acct_live1", "acme's keys work again");
   } finally {
     w.cleanup();
   }

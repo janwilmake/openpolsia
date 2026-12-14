@@ -2296,10 +2296,21 @@ export const FIRST_TRY_GRACE_MS = 5 * 60_000;
  *  test events go to previews, live ones to production). Each row is due
  *  FIRST_TRY_GRACE_MS from now, so the cron sends it if the first try below
  *  never finishes. Run again for an event left half done (cron): rows that
- *  exist aren't made twice. */
+ *  exist aren't made twice. The apps of the company that has the event's
+ *  account now: an account that moved with an app (stripe-move.ts) after
+ *  the event was stored sends it to where the app is. */
 export async function createDeliveries(env: Env, eventId: string, now = Date.now()): Promise<EventRow | null> {
   const ev = await env.DB.prepare("SELECT id, company_id, mode, type, payload FROM stripe_event WHERE id = ?").bind(eventId).first<EventRow>();
   if (!ev) return null;
+  let account: unknown = null;
+  try {
+    account = JSON.parse(ev.payload)?.account;
+  } catch {}
+  const holder =
+    typeof account === "string"
+      ? await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(account, ev.mode).first<{ company_id: string }>()
+      : null;
+  if (holder?.company_id) ev.company_id = holder.company_id;
   const res = await companyStub(env, ev.company_id).fetch(
     new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
   );

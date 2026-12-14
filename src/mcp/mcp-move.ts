@@ -34,7 +34,7 @@ import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
 import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
-import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
+import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
 import { getAccount } from "../capabilities/payments/stripe-connect";
 
 const KINDS = ["domain", "app", "repo", "phone"] as const;
@@ -399,8 +399,20 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   let pay: PaymentsMovePlan | null = null;
   if (c.withPayments) {
     const users = await src("stripeApps");
-    if (isErr(users)) return { ok: false, answer: fail(/^Unknown move step/.test(users.error) ? "The platform is being updated: try again in a few minutes." : users.error), what };
-    const p = await planPaymentsMove(c.env, { from: c.from, to: c.to, app: name, as: there, staying: (users as string[]).filter((n) => n !== name) });
+    if (isErr(users) || !Array.isArray(users?.apps)) {
+      return { ok: false, answer: fail(isErr(users) && !/^Unknown move step/.test(users.error) ? users.error : "The platform is being updated: try again in a few minutes."), what };
+    }
+    const { apps, links } = users as { apps: string[]; links: string[] };
+    const p = await planPaymentsMove(c.env, {
+      from: c.from,
+      to: c.to,
+      owner: c.state.grant.user_id,
+      app: name,
+      as: there,
+      staying: apps.filter((n) => n !== name),
+      linksStaying: links.filter((n) => n !== name && !apps.includes(n)),
+      uses: plan.payments || links.includes(name)
+    });
     if (isErr(p)) return { ok: false, answer: fail(p.error), what };
     pay = p;
   }
@@ -449,7 +461,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
           `Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); what its apps may ask of live Stripe is allowed again there (decideApproval).${ownStripe ? ` ${c.from.slug}'s own live Stripe account stays there: withPayments: true takes it along instead.` : ""}`
         ]
       : []),
-    ...(payText ? [payText.after] : []),
+    ...(payText?.after ?? []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
   ];
   if (c.dryRun) {
@@ -585,6 +597,12 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       if (!p.ok) return abort(p.error);
       alsoSwitched = true;
     }
+    // Its payments came: the app's keys and signing secret there now, before Stripe's next event
+    if (pay) {
+      const ready = await dst("stripeMoved", { modes: pay.accounts.map((x) => x.mode), name: there }).catch((e: unknown) => ({ error: String(e) }));
+      const missing = isErr(ready) ? [ready.error] : ((ready?.errors ?? []) as string[]);
+      if (missing.length) warnings.push(`Its payment keys in ${c.to.slug} aren't made yet (${missing.join("; ").slice(0, 200)}): its next request makes them.`);
+    }
     if (domains) {
       const d = await applyDomainMove(c.env, domains, c.from, c.to);
       if (!d.ok) {
@@ -629,13 +647,19 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   // old company's keys of those modes forgotten (revoked at the switch)
   if (pay) {
     const modes = pay.accounts.map((x) => x.mode);
-    await movePaymentsHistory(c.env, pay).catch((e: unknown) => {
+    await movePaymentsHistory(c.env, pay, incarnation).catch((e: unknown) => {
       console.error("move: payments history not moved", String(e).slice(0, 200));
       warnings.push(`Its payments run in ${c.to.slug}, but their past events and revenue are still listed under ${c.from.slug}: write to support.`);
     });
-    const gone = await src("stripeMoved", { modes, gone: true }).catch((e: unknown) => ({ error: String(e) }));
-    if (isErr(gone)) console.error("move: old keys not forgotten", gone.error.slice(0, 200));
-    await dst("stripeMoved", { modes }).catch(() => {});
+    // The old company's keys (revoked already): forgotten there, tried twice
+    let gone: unknown = null;
+    for (let i = 0; i < 2 && !(gone && !isErr(gone)); i++) gone = await src("stripeMoved", { modes, gone: true }).catch((e: unknown) => ({ error: String(e) }));
+    if (!gone || isErr(gone)) {
+      console.error("move: old keys not forgotten", String((gone as { error?: string } | null)?.error).slice(0, 200));
+      warnings.push(`${c.from.slug} still keeps its old payment keys (they no longer work): its own new Stripe setup may fail until support clears them.`);
+    }
+    const untagged = await retagAccounts(c.env, pay);
+    if (untagged.length) warnings.push(`Stripe still tags ${untagged.join(", ")} with ${c.from.slug} (it works as it is; a new Stripe setup in ${c.from.slug} may find it again: write to support then).`);
   }
   // A new name in one company: what the platform keeps under it goes along
   if (same) {
