@@ -14,7 +14,12 @@
 //     1.E outbound email, 1.H infrastructure and scheduled operations,
 //     3 subscriptions, 4.C-D the 3% fee, 31-day settlement, Stripe Connect
 //     Express, 5.B license of inputs), polsia.com/llms.txt (agents on
-//     Claude Agent SDK, daily cycles; Gmail and Instagram connections).
+//     Claude Agent SDK, daily cycles; Gmail and Instagram connections; Fal.ai
+//     media generation). Terms 1.D: AI-made video and image ad creatives.
+//   This page replaced /vs/polsia (GUIDE_REDIRECTS in guides.ts); of its
+//   rows, only ours that are still true and missing here came along
+//   (outreach from your own mailbox: research/polsia-comparison.md; no
+//   generated media).
 //     polsia.com/pricing doesn't exist; the pages above list no plan price.
 //   Lovable: lovable.dev/pricing (plans in EUR as shown in the Netherlands:
 //     Free €0, Pro €25 and Business €50 a month, yearly "2 months free";
@@ -100,10 +105,12 @@ export const ALTERNATIVES: Alternative[] = [
       ["What it is", "An autonomous AI system that plans, codes and markets your company", "A connector that lets your own AI start and run a company with you"],
       ["How you build", "Polsia's own agents (on Claude's Agent SDK) work in daily cycles; ads and outreach run on a schedule you allow once", OURS.build],
       ["Website", "A yourcompany.polsia.app landing page; it can set up GitHub, Neon, Render and Expo under Polsia's accounts, unless you connect your own", OURS.hosting],
-      ["Email", "Sends outreach emails for you, with follow-ups; connects your Gmail", OURS.email],
+      ["Email", "Connects your Gmail", OURS.email],
+      ["Outreach", "Emails the people you name for you, with automatic follow-ups", "Your AI finds prospects and writes each email; it goes from your own mailbox (your Google or Microsoft connection), not our servers"],
       ["Payments", "Payment and subscription links on Stripe; paid out through Stripe Connect Express after a 31-day settlement period", OURS.payments],
       ["Ads", "Meta ads from its shared ad account; 20% fee on ad spend", OURS.ads],
       ["Social posts", "Posts for you (X, Instagram)", OURS.social],
+      ["Images and video", "Made with AI, ad creatives included", "Your own, from the chat or a link, posted with the post; none generated"],
       ["Your input", "Licensed to Polsia, also to train its AI models", "Yours; your AI provider's terms apply to your chats"],
       ["Code", "You own the code and data in the resources it creates", OURS.code],
       ["Price", "Free to start, no card. 3% of customer payments plus Stripe's fees; 20% of ad spend; paid subscriptions renew automatically. No plan prices on its public pages", OUR_PRICE],

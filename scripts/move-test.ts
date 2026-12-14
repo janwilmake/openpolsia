@@ -806,8 +806,8 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     assert.ok(!/VAT/.test(terms.split("<h3>10. Subscription</h3>")[1].split("<h3>11")[0]), "no VAT paragraph");
     for (const [path, re] of [
       ["/payments", /By monthly revenue: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above; Stripe's fees included/],
-      ["/vs/polsia", /Free companies; usage above \$\d+ a month at cost \+ 10%/],
-      ["/vs/polsia", /By monthly revenue: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above\. Stripe's fees included/],
+      ["/alternatives/polsia", /Companies free\. Usage above \$\d+ a month at cost \+ 10%/],
+      ["/alternatives/polsia", /On sales: 20% of the first €100 a month, 10% up to €1,000, 7\.5% up to €10,000, 5% above; Stripe's fees included/],
       ["/claude", /Companies are free\. Usage above \$\d+ a month is paid from your wallet at cost \+ 10%/]
     ] as [string, RegExp][]) {
       assert.ok(GUIDE_PAGES[path], `${path} is a page`);
@@ -831,6 +831,15 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
   assert.ok(pill(pricing)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(pricing)!.includes('id="gh-stars"'));
   assert.ok(pricing.includes('fetch("/api/github-stars")') && mcpHtml.includes('<a href="https://github.com/janwilmake/openpolsia">Source</a>'));
+});
+
+await test("/vs/polsia: gone, a 301 to /alternatives/polsia (the query kept)", async () => {
+  for (const [path, to] of [["/vs/polsia", "/alternatives/polsia"], ["/vs/polsia?ref=x", "/alternatives/polsia?ref=x"]]) {
+    const res = await call(path);
+    assert.equal(res.status, 301, path);
+    assert.equal(res.headers.get("location"), ORIGIN + to);
+  }
+  assert.equal((await call("/alternatives/polsia")).status, 200);
 });
 
 await test("/about: gone, a 301 to the landing page", async () => {

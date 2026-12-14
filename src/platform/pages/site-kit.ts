@@ -660,7 +660,6 @@ ${o.body}
         { path: "/pricing", name: "Pricing" },
         { path: "/docs", name: "Docs" },
         { path: "/blog", name: "Blog" },
-        { path: "/vs/polsia", name: "vs Polsia" },
         { path: "/vs/diy", name: "vs DIY" },
         { path: "/alternatives", name: "Alternatives" },
         { path: "/capabilities", name: "Compared" },

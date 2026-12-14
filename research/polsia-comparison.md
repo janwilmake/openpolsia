@@ -1,6 +1,6 @@
 # Polsia comparison
 
-6 December 2026. What Polsia ships, what we have, and what Jan decided. Polsia's side is from [polsia.com/changelog](https://polsia.com/changelog) (read 6 Dec 2026) and the widget list of Polsia's dashboard (seen 6 Dec 2026, signed in). Our side is from the code and [TODO.md](../TODO.md) on the same day; social networks from `NETWORK_STATUS` in `src/platform/pages/capabilities.ts`. The public page is [/vs/polsia](https://openpolsia.com/vs/polsia) (`vsPolsia` in `src/platform/pages/guides.ts`).
+6 December 2026. What Polsia ships, what we have, and what Jan decided. Polsia's side is from [polsia.com/changelog](https://polsia.com/changelog) (read 6 Dec 2026) and the widget list of Polsia's dashboard (seen 6 Dec 2026, signed in). Our side is from the code and [TODO.md](../TODO.md) on the same day; social networks from `NETWORK_STATUS` in `src/platform/pages/capabilities.ts`. The public page is /alternatives/polsia (`src/platform/pages/alternatives.ts`, facts read again 14 Dec 2026); /vs/polsia redirects there.
 
 ## Polsia's changelog
 
