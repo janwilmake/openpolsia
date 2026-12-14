@@ -231,6 +231,9 @@ export const TOOL_ROLES: Record<string, Need> = {
   listRoutineTriggers: "member",
   listSocialAccounts: "member",
   listPosts: "member",
+  // The social inbox (social/inbox.ts): reading, and an answer that is only a card
+  socialInbox: "member",
+  replySocial: "member",
   listSubscribers: "member",
   listMail: "member",
   readMail: "member",

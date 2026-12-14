@@ -41,22 +41,52 @@
 // - account is the social_account row (social.ts AccountRow): tokens are
 //   opened by the provider (accessToken, or the sealed app password / bot
 //   token), never returned, logged or stored elsewhere.
+// - A network whose accounts aren't social_account rows (WhatsApp's
+//   sender, Unipile's accounts) has a network name of its own, a label
+//   (how it reads: "WhatsApp", "LinkedIn (Unipile)"), and accounts(env,
+//   companyId): the company's accounts in the AccountRow shape (no tokens
+//   needed; last_error "reconnect" when it must be connected again; label
+//   and handle, when set, name the account). Whether it is available is the
+//   provider's to check (in accounts() and when sending). The inbox's cron
+//   polls only social_account rows: such a network reads by its own webhook
+//   or cron and calls ingestSocialMessages.
+// - meta: what the agent puts on an answer (replySocial meta, a JSON object
+//   of at most 1,200 characters; WhatsApp: a template {contentSid, variables}). metaProblem(meta)
+//   checks it when drafted and again when approved (without metaProblem,
+//   meta is refused); it is stored on the card and given to reply and dm as
+//   opts.meta. afterWindow(meta): true when an answer with this meta may go
+//   after the DM's window_ends_at (an approved template); canDm and the
+//   provider's send still apply.
 import type { Env } from "../../platform/types";
 import type { AccountRow } from "./social";
 import type { InboxMessage, SocialMessage } from "./inbox";
 
+/** What a send gets besides the text */
+export interface InboxSendOpts {
+  /** The answer's meta (replySocial meta), checked by metaProblem */
+  meta?: Record<string, unknown>;
+}
+
 export interface InboxProvider {
   network: string;
+  /** How the network reads when social.ts's NETWORK_LABEL doesn't have it */
+  label?: string;
+  /** The company's accounts of this network that aren't social_account rows (see the top) */
+  accounts?(env: Env, companyId: string): Promise<AccountRow[]>;
   poll?(env: Env, account: AccountRow, since: string | null): Promise<InboxMessage[]>;
-  reply(env: Env, account: AccountRow, msg: SocialMessage, text: string): Promise<{ url?: string }>;
-  dm?(env: Env, account: AccountRow, msg: SocialMessage, text: string): Promise<{ url?: string }>;
-  privateReply?(env: Env, account: AccountRow, msg: SocialMessage, text: string): Promise<{ url?: string }>;
+  reply(env: Env, account: AccountRow, msg: SocialMessage, text: string, opts?: InboxSendOpts): Promise<{ url?: string }>;
+  dm?(env: Env, account: AccountRow, msg: SocialMessage, text: string, opts?: InboxSendOpts): Promise<{ url?: string }>;
+  privateReply?(env: Env, account: AccountRow, msg: SocialMessage, text: string, opts?: InboxSendOpts): Promise<{ url?: string }>;
   /** dm (and answering a DM message): null = allowed, else why not; the inbox's dmRefusal applies too */
   canDm?(msg: SocialMessage): string | null;
   /** private_reply: null = allowed, else why not (neither canDm nor dmRefusal apply) */
   canPrivateReply?(msg: SocialMessage): string | null;
   /** null = allowed, else why not (X: only posts that mention or quote the account) */
   canReply?(msg: SocialMessage): string | null;
+  /** replySocial meta: null = fine, else why not. Without it, meta is refused */
+  metaProblem?(meta: Record<string, unknown>): string | null;
+  /** An answer with this meta may go after the DM's window_ends_at */
+  afterWindow?(meta: Record<string, unknown>): boolean;
   /** How often the cron polls this network at most (default 15 minutes) */
   pollEveryMs?: number;
 }

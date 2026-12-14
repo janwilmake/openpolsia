@@ -693,6 +693,44 @@ await test("a provider's InboxError is the card's result: close: true closes the
   }
 });
 
+await test("a provider's own accounts (accounts, label), meta (metaProblem, stored on the card, opts.meta when sent) and afterWindow (a DM after its window); unknown networks read by their label", async () => {
+  const sentWith: any[] = [];
+  registerInboxProvider({
+    network: "fakewa",
+    label: "FakeChat",
+    accounts: async (_env, companyId) => (companyId === "c1" ? [{ company_id: "c1", network: "fakewa", account_key: "wa1", account_id: "+31600000000", handle: "+31 6 0000 0000", owner_kind: "founder" } as any] : []),
+    reply: async (_env, account, msg, text, opts) => {
+      sentWith.push({ account: account.account_key, msg: msg.external_id, text, meta: opts?.meta });
+      return { url: "https://example.com/m/1" };
+    },
+    dm: async () => ({}),
+    metaProblem: (meta) => (typeof meta.template === "string" ? null : "meta: give template."),
+    afterWindow: (meta) => typeof meta.template === "string"
+  });
+  await ingestSocialMessages(env, "c1", [base({ network: "fakewa", accountKey: "wa1", kind: "dm", externalId: "wa-1", authorId: "+3161111", windowEndsAt: new Date(Date.now() - 60_000).toISOString() })]);
+  const m = msgByExt("wa-1");
+  const list = await tool("socialInbox", { action: "list", network: "fakewa" });
+  assert.equal(list.json.messages[0].account, "FakeChat (+31 6 0000 0000)");
+  assert.match(list.json.messages[0].text, /a FakeChat dm from outside/);
+  // Past the window: plain text refused; a template may go
+  assert.match((await tool("replySocial", { messageId: m.id, text: "hi" })).text, /allows an answer to their DM only until/);
+  assert.match((await tool("replySocial", { messageId: m.id, text: "hi", meta: { nope: 1 } })).text, /give template/);
+  assert.match((await tool("replySocial", { messageId: msgByExt(`at://${THEM}/app.bsky.feed.post/3aaa`).id, text: "hi", meta: { template: "x" } })).text, /Bluesky takes no meta/);
+  const c = await tool("replySocial", { messageId: m.id, text: "Your order shipped.", meta: { template: "HX123" } });
+  assert.equal(c.isError, false, c.text);
+  const pl = JSON.parse(card(c.json.card).payload);
+  assert.deepEqual(pl.meta, { template: "HX123" });
+  const v = cardView(formatCard(card(c.json.card), site));
+  assert.match(v.approve.does, /on FakeChat/);
+  assert.deepEqual(v.details[0], ["On", "FakeChat"]);
+  assert.equal((await approve(c.json.card)).status, 200);
+  assert.deepEqual(sentWith, [{ account: "wa1", msg: "wa-1", text: "Your order shipped.", meta: { template: "HX123" } }]);
+  assert.match(card(c.json.card).result, /Sent on FakeChat: https:\/\/example\.com\/m\/1/);
+  delete INBOX_PROVIDERS.fakewa;
+  // Gone from the provider's accounts: can't be answered
+  assert.match((await tool("replySocial", { messageId: m.id, text: "hi", meta: { template: "x" } })).text, /isn't connected any more|isn't available yet/);
+});
+
 await test("a colleague's account: their approval sends on their account only; another's channels can't", async () => {
   await saveAccount(env, "c1", "mastodon", {
     profile: { id: "310", handle: "anna@mastodon.social" },

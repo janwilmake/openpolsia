@@ -286,7 +286,7 @@ export async function ingestSocialMessages(env: Env, companyId: string, msgs: In
     return 0;
   }
   if (!added.length) return 0;
-  const nets = [...new Set(added.map((a) => NETWORK_LABEL[a.network as SocialNetwork] || a.network))].join(", ");
+  const nets = [...new Set(added.map((a) => netLabel(a.network)))].join(", ");
   const kinds = [...new Set(added.map((a) => a.kind))].join(", ");
   const edited = added.filter((a) => a.edited).length;
   const fresh = added.length - edited;
@@ -454,12 +454,61 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
   return added;
 }
 
+// ---------- Accounts and names ----------
+
+/** How a network reads: social.ts's NETWORK_LABEL, else its provider's label, else its name */
+export function netLabel(network: string): string {
+  loadInboxProviders();
+  return NETWORK_LABEL[network as SocialNetwork] || INBOX_PROVIDERS[network]?.label || network;
+}
+
+/** The accounts providers give that aren't social_account rows (WhatsApp, Unipile) */
+async function providerAccounts(env: Env | undefined, companyId: string): Promise<AccountRow[]> {
+  loadInboxProviders();
+  if (!env) return [];
+  const out: AccountRow[] = [];
+  for (const p of Object.values(INBOX_PROVIDERS)) {
+    if (!p?.accounts) continue;
+    const rows = await p.accounts(env, companyId).catch(() => [] as AccountRow[]);
+    out.push(...rows.filter((r) => r && r.network === p.network && typeof r.account_key === "string"));
+  }
+  return out;
+}
+
+/** The company's accounts the inbox answers from: its social_account rows and the providers' own */
+export async function inboxAccounts(env: Env | undefined, db: D1Database, companyId: string): Promise<AccountRow[]> {
+  return [...(await companyAccounts(db, companyId)), ...(await providerAccounts(env, companyId))];
+}
+
+/** The account a message came to (of its network), or null: gone */
+export async function messageAccount(env: Env | undefined, db: D1Database, companyId: string, m: Pick<SocialMessage, "network" | "account_key">): Promise<AccountRow | null> {
+  loadInboxProviders();
+  const own = INBOX_PROVIDERS[m.network]?.accounts ? (await providerAccounts(env, companyId)).find((a) => a.network === m.network && a.account_key === m.account_key) : null;
+  if (own) return own;
+  const a = await accountByKey(db, companyId, m.account_key).catch(() => null);
+  return a && a.network === m.network ? a : null;
+}
+
+/** replySocial meta checked (null: fine, or none): a small object its provider's metaProblem takes */
+export function metaRefusal(network: string, meta: unknown): string | null {
+  if (meta === undefined || meta === null) return null;
+  if (typeof meta !== "object" || Array.isArray(meta)) return "meta: an object.";
+  // The card's payload stays under its 4,000 characters (cards.ts) with the text and what it answers
+  if (JSON.stringify(meta).length > 1200) return "meta: at most 1,200 characters (as JSON).";
+  loadInboxProviders();
+  const p = INBOX_PROVIDERS[network];
+  if (!p?.metaProblem) return `${netLabel(network)} takes no meta: leave it out.`;
+  return p.metaProblem(meta as Record<string, unknown>);
+}
+
+const metaOfPayload = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+
 // ---------- Rules for answering ----------
 
 /** Why a DM to this message's author isn't allowed (null: it is): they
  *  must have messaged this account first (a DM of theirs here), and the
  *  network's window after their last one must still be open. */
-export function dmRefusal(sql: any, msg: Pick<SocialMessage, "network" | "account_key" | "author_id">, now = Date.now()): string | null {
+export function dmRefusal(sql: any, msg: Pick<SocialMessage, "network" | "account_key" | "author_id">, now = Date.now(), afterWindow = false): string | null {
   ensureInboxTable(sql);
   const last = [...sql.exec(
     "SELECT received_at, window_ends_at FROM social_message WHERE network = ? AND account_key = ? AND author_id = ? AND kind = 'dm' ORDER BY received_at DESC LIMIT 1",
@@ -468,17 +517,18 @@ export function dmRefusal(sql: any, msg: Pick<SocialMessage, "network" | "accoun
     msg.author_id
   )][0] as { received_at: string; window_ends_at: string | null } | undefined;
   if (!last) return "They haven't sent this account a DM: a DM goes only to someone who wrote to it first. Answer in public instead (mode reply).";
-  if (last.window_ends_at && Date.parse(last.window_ends_at) <= now) {
+  if (last.window_ends_at && Date.parse(last.window_ends_at) <= now && !afterWindow) {
     return `The network allows an answer to their DM only until ${last.window_ends_at.slice(0, 16).replace("T", " ")} UTC, and that passed: answer in the network's own app if it still lets you.`;
   }
   return null;
 }
 
-/** Why this answer can't be sent (null: it can), for the mode. */
-export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now = Date.now()): string | null {
+/** Why this answer can't be sent (null: it can), for the mode; meta: the
+ *  answer's (afterWindow may let a DM go after its window). */
+export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now = Date.now(), meta?: Record<string, unknown>): string | null {
   loadInboxProviders();
   const p = INBOX_PROVIDERS[msg.network];
-  const label = NETWORK_LABEL[msg.network as SocialNetwork] || msg.network;
+  const label = netLabel(msg.network);
   if (!p) return `Answering on ${label} isn't available yet: answer in ${label} itself.`;
   // A private reply answers a public comment: its own gate only (no DM rules)
   if (mode === "private_reply") {
@@ -489,7 +539,7 @@ export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now
     if (mode === "dm" && !p.dm) return `DMs on ${label} aren't available here: answer in public (mode reply).`;
     const own = p.canDm?.(msg);
     if (own) return own;
-    return dmRefusal(sql, msg, now);
+    return dmRefusal(sql, msg, now, !!meta && !!p.afterWindow?.(meta));
   }
   return p.canReply?.(msg) ?? null;
 }
@@ -523,13 +573,15 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   if (!msg) return { error: "The message this answers isn't in the inbox any more.", close: true };
   const mode = (REPLY_MODES as readonly string[]).includes(String(payload.mode)) ? (payload.mode as ReplyMode) : "reply";
   const text = String(payload.text || "");
-  const label = NETWORK_LABEL[msg.network as SocialNetwork] || msg.network;
-  const account = await accountByKey(env.DB, companyId, msg.account_key).catch(() => null);
-  if (!account || account.network !== msg.network) return { error: `The ${label} account it came to isn't connected any more: nothing was sent.`, close: true };
+  const label = netLabel(msg.network);
+  const account = await messageAccount(env, env.DB, companyId, msg);
+  if (!account) return { error: `The ${label} account it came to isn't connected any more: nothing was sent.`, close: true };
   if (account.last_error === "reconnect") return { error: `The ${label} connection stopped working: the founder connects it again (connectSocial), then approves again.` };
-  if (!isSocialNetwork(account.network) || !socialAvailable(env, account.network)) return { error: `${label} isn't available right now. Approve again later.` };
   const p = INBOX_PROVIDERS[msg.network];
-  const why = answerRefusal(sql, msg, mode) || replyTextProblem(msg.network, text);
+  // A provider's own accounts (accounts()): it checks its availability itself
+  if (!p?.accounts && (!isSocialNetwork(account.network) || !socialAvailable(env, account.network))) return { error: `${label} isn't available right now. Approve again later.` };
+  const meta = metaOfPayload(payload.meta);
+  const why = metaRefusal(msg.network, meta) || answerRefusal(sql, msg, mode, Date.now(), meta) || replyTextProblem(msg.network, text);
   if (why || !p) return { error: why || `Answering on ${label} isn't available yet.`, close: true };
   const day = capDay();
   const key = `social_reply:${companyId}:${account.network}:${account.account_key}`;
@@ -546,7 +598,7 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   }
   let sent: { url?: string };
   try {
-    sent = await send.call(p, env, account, msg, text);
+    sent = await send.call(p, env, account, msg, text, meta ? { meta } : undefined);
   } catch (e) {
     await releaseDailyAmount(env.DB, key, 1, day);
     if (e instanceof InboxError) return { error: e.message.slice(0, 500), ...(e.close ? { close: true } : {}) };
@@ -623,14 +675,16 @@ function accountsMap(rows: AccountRow[]): Map<string, AccountRow & { label: stri
   for (const r of rows) {
     const isDefault = r.owner_kind === "founder" && !first.has(r.network);
     if (isDefault) first.add(r.network);
-    out.set(r.account_key, { ...r, label: accountLabel(r, isDefault) });
+    // A provider's own account (WhatsApp, Unipile): its label, else the network's with its handle
+    const own = isSocialNetwork(r.network) ? accountLabel(r, isDefault) : r.label || `${netLabel(r.network)}${r.handle ? ` (${r.handle})` : ""}`;
+    out.set(r.account_key, { ...r, label: own });
   }
   return out;
 }
 
 /** One message for the agent: its text and author in untrusted markers */
 function shown(m: SocialMessage, accounts: Map<string, { label: string }>, sql: any, full = false) {
-  const label = NETWORK_LABEL[m.network as SocialNetwork] || m.network;
+  const label = netLabel(m.network);
   const who = [m.author_name, shownHandle(m.author_handle)].filter(Boolean).join(" ") || m.author_id;
   const pending = m.reply_card_id
     ? ([...sql.exec("SELECT id FROM card WHERE id = ? AND status IN ('pending', 'sending')", m.reply_card_id)][0] as { id: string } | undefined)
@@ -671,7 +725,7 @@ export function socialInboxTools(ctx: ToolContext) {
       }),
       execute: async ({ action, id, network, kind, unreplied, since, limit }) => {
         ensureInboxTable(sql);
-        const accounts = accountsMap(await companyAccounts(db, ctx.companyId));
+        const accounts = accountsMap(await inboxAccounts(ctx.env, db, ctx.companyId));
         if (action === "read") {
           const m = id ? msgById(sql, id) : undefined;
           if (!m) return { error: "No message with this id (socialInbox list)." };
@@ -725,18 +779,19 @@ export function socialInboxTools(ctx: ToolContext) {
       inputSchema: z.object({
         messageId: z.string().describe("The message (socialInbox list)"),
         text: z.string().describe("The exact answer, in the founder's voice"),
-        mode: z.enum(REPLY_MODES).default("reply").describe("reply, dm or private_reply")
+        mode: z.enum(REPLY_MODES).default("reply").describe("reply, dm or private_reply"),
+        meta: z.record(z.string(), z.unknown()).optional().describe("Only where the network asks for it (its socialInbox read says): e.g. a WhatsApp template")
       }),
-      execute: async ({ messageId, text, mode }) => {
+      execute: async ({ messageId, text, mode, meta }) => {
         ensureInboxTable(sql);
         const m = msgById(sql, messageId);
         if (!m) return { error: "No message with this id (socialInbox list)." };
-        const label = NETWORK_LABEL[m.network as SocialNetwork] || m.network;
-        const account = await accountByKey(db, ctx.companyId, m.account_key).catch(() => null);
-        if (!account || account.network !== m.network) return { error: `The ${label} account this came to isn't connected any more: answer in ${label} itself.` };
-        const why = answerRefusal(sql, m, mode) || replyTextProblem(m.network, text);
+        const label = netLabel(m.network);
+        const account = await messageAccount(ctx.env, db, ctx.companyId, m);
+        if (!account) return { error: `The ${label} account this came to isn't connected any more: answer in ${label} itself.` };
+        const why = metaRefusal(m.network, meta) || answerRefusal(sql, m, mode, Date.now(), meta) || replyTextProblem(m.network, text);
         if (why) return { error: why };
-        const accounts = accountsMap(await companyAccounts(db, ctx.companyId));
+        const accounts = accountsMap(await inboxAccounts(ctx.env, db, ctx.companyId));
         const acc = accounts.get(account.account_key);
         const to = shownHandle(m.author_handle) || "them";
         const how = mode === "dm" || m.kind === "dm" ? "DM" : mode === "private_reply" ? "Private reply" : "Reply";
@@ -757,8 +812,10 @@ export function socialInboxTools(ctx: ToolContext) {
               text,
               channels: [accountChannel(account)],
               network: m.network,
+              label,
               to,
               original: m.body.slice(0, 300),
+              ...(meta ? { meta } : {}),
               ...(m.url ? { originalUrl: m.url } : {})
             }
           },
