@@ -97,9 +97,14 @@ export interface CompanyHosts extends Omit<HostFacts, "domain"> {
 }
 
 export async function companyHosts(db: D1Database, companyId: string): Promise<CompanyHosts> {
-  const [company, trial, own, domains] = await db.batch<any>(
-    [companySql("?1"), trialSql("?1"), ACTIVE_DOMAINS_SQL("?1"), `SELECT * FROM custom_domain WHERE company_id = ?1 AND added_by IS NULL`].map((sql) => db.prepare(sql).bind(companyId))
-  );
+  const read = (before0146: boolean) =>
+    db.batch<any>(
+      [companySql("?1"), trialSql("?1"), before0146 ? ACTIVE_DOMAINS_SQL("?1", "") : ACTIVE_DOMAINS_SQL("?1"), `SELECT * FROM custom_domain WHERE company_id = ?1${before0146 ? "" : " AND added_by IS NULL"}`].map((sql) =>
+        db.prepare(sql).bind(companyId)
+      )
+    );
+  // (a database without migration 0146: every row is the founder's)
+  const [company, trial, own, domains] = await read(false).catch((e) => (noColumn(e) ? read(true) : Promise.reject(e)));
   return { company: company.results[0] ?? null, trial: trialOf(trial.results[0]), own: ownDomainsOf(own.results as DomainLike[]), domains: domains.results };
 }
 

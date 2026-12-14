@@ -37,7 +37,8 @@ import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
 import { handleAppAuthStart } from "../src/capabilities/hosting/app-auth-broker";
 import { usersDomainRequest } from "../src/capabilities/hosting/app-serve";
 import { activeOwnDomains as activeOwn0145, ACTIVE_DOMAINS_SQL } from "../src/capabilities/hosting/app-address";
-import { hostFacts } from "../src/capabilities/hosting/host-lookup";
+import { companyHosts, hostFacts } from "../src/capabilities/hosting/host-lookup";
+import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
 
 let passed = 0;
@@ -701,6 +702,77 @@ await test("batches: a deleted company's or a whole app's users' hostnames are s
   assert.equal((await checkAppUserDomains(env)).released, 5);
 });
 
+/** An app with "auth" whose own routes use the helper's sign-in calls */
+const SIGNS_IN = `import { handleAuth, getUser, signIn, signInLink, sendSignInLink } from "./__openpolsia.js";
+export default {
+  async fetch(request, env) {
+    const a = await handleAuth(request, env, { name: "docs" });
+    if (a) return a;
+    const p = new URL(request.url).pathname;
+    if (p === "/set") return new Response("set", { headers: [["set-cookie", "__Host-op_session=made-here; Path=/; Secure; HttpOnly"], ["set-cookie", "theme=dark; Path=/"], ["set-cookie", "__Host-op_auth_state=x; Path=/"]] });
+    if (p === "/send") return Response.json(await sendSignInLink(request, env, "ada@acme-co.com", "/"));
+    if (p === "/link") { try { return Response.json({ link: await signInLink(request, env, "ada@acme-co.com", "/") }); } catch (e) { return Response.json({ error: String(e.message) }); } }
+    if (p === "/signin") return signIn(request, env, { id: "1", email: "ada@acme-co.com" }, "/");
+    return Response.json({ user: await getUser(request, env), flag: request.headers.get("x-openpolsia-users-domain") });
+  }
+};`;
+
+await test("on an app user's domain no sign-in cookie is set (Set-Cookie of the helper's cookies dropped, others kept), and the helper (runtime r35) refuses signIn, signInLink and sendSignInLink there; on the founder's domain as before", async () => {
+  const { d1 } = freshDb();
+  const c1 = fakeCompany({ companyId: "c1" });
+  try {
+    c1.write("apps/signer/index.js", SIGNS_IN);
+    c1.write("apps/signer/openpolsia.json", '{"domains": true, "auth": true, "email": true}');
+    assert.equal((await c1.apps.deploy({ name: "signer", goLive: true }, "acme")).error, undefined);
+    const env = envOf(d1, { c1 });
+    assert.equal((await gatewayOf(env, "c1", "signer")("POST", "", { hostname: "cookie.tenant.com" })).status, 200);
+    assert.equal((await connectDomain(env, "c1", "docs.acme-cookie.com", { app: "signer", env: "production" })).ok, true);
+    const get = (host: string, path: string) => worker.fetch(new Request(`https://${host}${path}`), env, ctx);
+    const theirs = await get("cookie.tenant.com", "/set");
+    assert.deepEqual(theirs.headers.getSetCookie(), ["theme=dark; Path=/"], "only the app's own other cookie");
+    const ours = await get("docs.acme-cookie.com", "/set");
+    assert.equal(ours.headers.getSetCookie().length, 3, "the founder's domain: as the app sent them");
+    // The helper: nothing made on the user's domain
+    assert.equal(((await (await get("cookie.tenant.com", "/x")).json()) as any).flag, "1", "the edge says so");
+    assert.equal(((await (await get("docs.acme-cookie.com", "/x")).json()) as any).flag, null);
+    assert.match(((await (await get("cookie.tenant.com", "/send")).json()) as any).error, /Sign-in happens on the app's own address/);
+    assert.match(((await (await get("cookie.tenant.com", "/link")).json()) as any).error, /Sign-in happens on the app's own address/);
+    const signin = await get("cookie.tenant.com", "/signin");
+    assert.equal(signin.status, 403);
+    assert.deepEqual(signin.headers.getSetCookie(), []);
+    const link = ((await (await get("docs.acme-cookie.com", "/link")).json()) as any).link;
+    assert.match(link, /^https:\/\/docs\.acme-cookie\.com\/auth\/email\?t=/, "on the founder's domain: a link as before");
+    const mine = await get("docs.acme-cookie.com", "/signin");
+    assert.equal(mine.status, 303);
+    assert.ok(mine.headers.getSetCookie().some((l) => l.startsWith("__Host-op_session=")));
+  } finally {
+    c1.cleanup();
+  }
+});
+
+await test('"domains": true needs runtime r35: a server on an older one refuses the deploy; a live version pinned to an older one adds no domain (deploy again)', async () => {
+  const old = fakeCompany({ companyId: "c1", runtimes: { ...RUNTIMES, current: "r34" } });
+  try {
+    old.write("apps/docs/index.js", APP("docs"));
+    old.write("apps/docs/openpolsia.json", '{"domains": true}');
+    assert.match(String((await old.apps.deploy({ name: "docs", goLive: true }, "acme")).error), /needs app runtime r35 or later/);
+  } finally {
+    old.cleanup();
+  }
+  const { d1 } = freshDb();
+  const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
+  try {
+    c1.sql.exec("UPDATE app_version SET runtime = 'r34'");
+    c1.apps.recordsChanged();
+    assert.equal(c1.apps.domainsSwitch("docs"), "old");
+    const r = await gatewayOf(envOf(d1, { c1 }), "c1", "docs")("POST", "", { hostname: "pinned.tenant.com" });
+    assert.equal(r.status, 403);
+    assert.match(r.json.errors[0].message, /older than r35: deploy it again/);
+  } finally {
+    c1.cleanup();
+  }
+});
+
 await test("Cloudflare made it but D1 couldn't keep it: deleted at Cloudflare again, the day given back; before migration 0146 the own domains still resolve", async () => {
   const { db, d1 } = freshDb();
   const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
@@ -729,6 +801,7 @@ await test("Cloudflare made it but D1 couldn't keep it: deleted at Cloudflare ag
   const f = await hostFacts(od, "hostname", "www.acme-old.com");
   assert.equal(f.domain?.hostname, "www.acme-old.com");
   assert.deepEqual(f.own, { site: { production: "www.acme-old.com" } });
+  assert.deepEqual((await companyHosts(od, "c1")).domains.map((d) => d.hostname), ["www.acme-old.com"], "the region's list too");
   assert.ok(ACTIVE_DOMAINS_SQL("?").includes("added_by"));
   void db;
 });

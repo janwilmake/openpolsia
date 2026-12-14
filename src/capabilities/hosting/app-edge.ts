@@ -102,6 +102,8 @@ import {
   adjustHeaders,
   visitorRequest,
   usersDomainRequest,
+  withoutAuthCookies,
+  USERS_DOMAIN_HEADER,
   visitGate,
   serveRecord,
   sandboxBindings,
@@ -738,7 +740,9 @@ export class AppEdge {
   async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget, began = this.now(), fresh?: boolean): Promise<Response> {
     const timing = new Timing(() => this.now(), began);
     timing.step("host");
-    const res = await this.answer(request, env, ctx, target, timing);
+    const answered = await this.answer(request, env, ctx, target, timing);
+    // One of the app's users' own domains: no sign-in cookie is set there either
+    const res = target.usersDomain ? withoutAuthCookies(answered) : answered;
     // A blocked request: 1 in BLOCKED_VISIT_SAMPLE (a bot can send millions)
     if (!wasBlocked(res) || Math.random() < 1 / BLOCKED_VISIT_SAMPLE) noteVisit(env, target, timing, request, res, fresh);
     return res;
@@ -799,6 +803,8 @@ export class AppEdge {
     const cached = this.frontOf(rec, request, ctx, target);
     if (gate.counted && !rec.budget && !cached && !(await this.rateOk(env, target.companyId))) return tooManyAtOnce();
     const appRequest = visitorRequest(request, request.url);
+    // The helper makes no session or sign-in link there (since r35; app-serve.ts)
+    if (target.usersDomain) appRequest.headers.set(USERS_DOMAIN_HEADER, "1");
     let out: ServeOutcome;
     let crashed = false;
     // Whether the cache in front was asked (an image of the app isn't)

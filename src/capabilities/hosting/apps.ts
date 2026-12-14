@@ -318,7 +318,8 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { RUNTIMES, runtimeFor, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
+import { DOMAINS_MIN_RUNTIME } from "./runtime-api";
+import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -1376,6 +1377,9 @@ export function parseAppSettings(
 
 /** The env name of app email's placeholder key (app-mail.ts). */
 export const MAIL_ENV_NAME = "RESEND_KEY";
+
+/** Runtime `id` is `min` or newer (runtimes/index.ts runtimeOrder) */
+const runtimeAtLeast = (id: string, min: string) => id === min || runtimeOrder([id, min])[0] === min;
 
 /** deployApp's note for an app with "domains" (app-user-domains.ts). */
 const DOMAINS_DEPLOY_NOTE = {
@@ -2784,12 +2788,14 @@ export class CompanyApps {
    *  (app-user-domains.ts)? on: its live version asks for "domains"; off: it
    *  doesn't (its hostnames keep working, none is added); gone: no such app,
    *  turned off, not live, or moving to another company. */
-  domainsSwitch(name: string): "on" | "off" | "gone" {
+  domainsSwitch(name: string): "on" | "off" | "gone" | "old" {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.disabled_at || this.moveOut.isMoving(name)) return "gone";
     const v = this.version(a.production_version);
     if (!v) return "gone";
-    return this.domainsOf(v) ? "on" : "off";
+    if (!this.domainsOf(v)) return "off";
+    // Its helper must make no sign-in on its users' domains (since DOMAINS_MIN_RUNTIME)
+    return runtimeAtLeast(this.runtimeOf(v).id, DOMAINS_MIN_RUNTIME) ? "on" : "old";
   }
 
   /** A version's "meet" settings (worker apps only; meet.ts). Null: none. */
@@ -3539,6 +3545,10 @@ export class CompanyApps {
       appDomains = parsed.domains === true;
       if (appDomains && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for "domains", but only worker apps (index.js) call Cloudflare's API: a static app's files are public. Make it a worker app, or remove "domains".` };
+      }
+      // Its users' domains need a helper that makes no sign-in there (runtime-api.ts DOMAINS_MIN_RUNTIME)
+      if (appDomains && !runtimeAtLeast(this.runtimes.current, DOMAINS_MIN_RUNTIME)) {
+        return { error: `${prefix}${settingsName} asks for "domains", which needs app runtime ${DOMAINS_MIN_RUNTIME} or later (this server deploys ${this.runtimes.current}). Remove "domains" for now, or deploy again once the platform is updated.` };
       }
       appPhone = parsed.phone || null;
       if (appPhone && kind !== "worker") {

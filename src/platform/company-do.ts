@@ -436,8 +436,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** May this app add a hostname for one of its users now
-   *  (app-user-domains.ts): "on", "off" or "gone". */
-  async appDomainsSwitch(app: string): Promise<"on" | "off" | "gone"> {
+   *  (app-user-domains.ts): "on", "off", "gone" or "old" (its runtime). */
+  async appDomainsSwitch(app: string): Promise<"on" | "off" | "gone" | "old"> {
     if (this.inTrash() || !this.hasApps()) return "gone";
     await this.ensureInit();
     return this.apps.domainsSwitch(String(app));

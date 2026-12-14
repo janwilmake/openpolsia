@@ -61,6 +61,7 @@ import { noStoreJson as json, type Env } from "../../platform/types";
 import { chargeWallet } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
 import { APP_DOMAINS_ZONE } from "../hosting/app-domains-key";
+import { DOMAINS_MIN_RUNTIME } from "../hosting/runtime-api";
 import { findZone, guessZone } from "./domain-dns";
 import { CNAME_TARGET, PROVIDERS, detectProvider, targetValue } from "./domain-guide";
 import {
@@ -318,7 +319,7 @@ async function needsTxt(env: Env, hostname: string, companyId: string): Promise<
 
 // ---------- The API ----------
 
-type Switch = "on" | "off" | "gone";
+type Switch = "on" | "off" | "gone" | "old";
 
 /** The app's switch, in its company's object (CompanyDO.appDomainsSwitch) */
 async function switchOf(env: Env, c: AppDomainsCaller): Promise<Switch> {
@@ -400,6 +401,7 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
   if (!cfConfigured(env)) return refuse(503, 10503, "Custom domains are not configured on this server.");
   const sw = await switchOf(env, c);
   if (sw === "gone") return forbidden(`The app ${c.app} isn't live here (turned off, moving, or not deployed live).`);
+  if (sw === "old") return forbidden(`The live version of ${c.app} runs on an app runtime older than ${DOMAINS_MIN_RUNTIME}: deploy it again (and promote it), then it adds its users' domains.`);
   if (sw === "off") return forbidden(`Add "domains": true to the openpolsia.json of ${c.app} and deploy it live: then it adds its users' domains. Those it added keep working.`);
   const text = await request.text();
   if (text.length > APP_USER_DOMAINS.maxBody) return refuse(400, 1400, "The request body is too large.");

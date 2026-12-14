@@ -166,6 +166,22 @@ export const APP_AUTH_COOKIES = ["__Host-op_session", "__Host-op_auth_state"];
 /** The helper's sign-in routes (app-runtime.ts AUTH_PREFIX) */
 export const APP_AUTH_PREFIX = "/auth";
 
+export { USERS_DOMAIN_HEADER } from "./runtime-api";
+
+/** An answer on an app's users' own domain without the helper's sign-in
+ *  cookies (Set-Cookie of APP_AUTH_COOKIES): a session made there could be
+ *  collected by whoever runs that domain's DNS and used on the app's own
+ *  address. Other cookies stay; nothing changes when there is none. */
+export function withoutAuthCookies(res: Response): Response {
+  const all = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+  const named = (line: string) => APP_AUTH_COOKIES.includes(line.slice(0, Math.max(0, line.indexOf("="))).trim());
+  if (!all.some(named)) return res;
+  const headers = new Headers(res.headers);
+  headers.delete("set-cookie");
+  for (const line of all) if (!named(line)) headers.append("set-cookie", line);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers, ...((res as any).webSocket ? { webSocket: (res as any).webSocket } : {}) } as ResponseInit);
+}
+
 /** A visit on an app's users' own domain (AppTarget.usersDomain): the
  *  helper's sign-in routes refused (a Response), else the request without
  *  the sign-in cookies, so getUser sees nobody. Whoever runs that domain's

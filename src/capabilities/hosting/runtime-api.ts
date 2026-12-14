@@ -40,6 +40,13 @@ export const ROWS_PER_SECOND = 50_000;
 export const ROWS_REPORT_AT = 50_000;
 /** Internal operation header (request from the DO to the app). */
 export const OP_HEADER = "x-openpolsia-op";
+/** On a visit to one of an app's users' own domains (app-user-domains.ts):
+ *  "1", set by the edge after visitorRequest removed any a visitor sent.
+ *  The helper (since r35) makes no session or sign-in link then. */
+export const USERS_DOMAIN_HEADER = "x-openpolsia-users-domain";
+/** The first runtime whose helper honours USERS_DOMAIN_HEADER: "domains":
+ *  true needs it (apps.ts) */
+export const DOMAINS_MIN_RUNTIME = "r35";
 /** Response header with the app's console lines since its last response
  *  (JSON, URI-encoded; see app-logs.ts). Set by the wrapper only. */
 export const LOG_HEADER = "x-openpolsia-log";
