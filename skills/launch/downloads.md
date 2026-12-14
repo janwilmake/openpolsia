@@ -261,7 +261,7 @@ function page(status, body, refresh) {
 
 ## Email
 
-The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json as well: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. In the preview the email goes to the founder only; `appLogs emails` env preview shows it.
+The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json as well: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. The preview emails the buyer too (an example.com address is logged, not sent); `appLogs emails` env preview shows it.
 
 ## After a sale
 

@@ -13,7 +13,7 @@
 // founder's own) and asks the company DO for a pending subscriber.
 // OpenPolsia sends the confirmation itself, a fixed email from the company
 // address through app email (app-mail.ts: its limits, suppression, pause
-// and breaker; a preview copy to the founder in preview), so no app can
+// and breaker; in a preview too, with the preview's cap), so no app can
 // skip the double opt-in. A confirmation that can't go now (a limit) is
 // tried again from the alarm. Each address gets at most 3 confirmations a
 // day across all companies, and none in the week after it unsubscribed. The

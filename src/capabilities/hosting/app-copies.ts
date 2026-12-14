@@ -61,7 +61,7 @@ export const COPY_LIMITS = {
 
 /** Raise it when sandboxCode (apps.ts) builds other env strings from the
  *  same version and secrets: older copies are then never read again. */
-const CODE_FORMAT = "1";
+const CODE_FORMAT = "2"; // 2: env.APP_ENV
 
 export function nearOn(env: Pick<Env, "APP_NEAR">, companyId: string): boolean {
   const near = (env.APP_NEAR || "").trim();

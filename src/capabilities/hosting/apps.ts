@@ -84,7 +84,12 @@
 // env.RESEND_KEY, a placeholder; its fetch to api.resend.com/emails is
 // answered in-process by AppGateway and sent by the company DO from the
 // company's address, within the limits there. Preview email goes to the
-// founder only; appEmailLog shows what went out.
+// real recipient too, with a small daily cap of its own; appEmailLog shows
+// what went out.
+//
+// Every app's env.APP_ENV is "preview" or "production" (sandboxCode), so
+// its code can tell a preview from the live app. A var or secret of that
+// name of the app's own wins.
 //
 // Phone (src/capabilities/phone/): openpolsia.json "phone": true (or
 // {"voice": "/path", "sms": "/path"}) gives a worker app the company's
@@ -170,7 +175,7 @@ import { appPhoneSecret, phoneHookSignature } from "../phone/twilio";
 import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, keepAccountMasks, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
-import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
+import { APP_MAIL_KEY, APP_MAIL_LIMITS, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
 import { appFilesSize, FilesError, filesCleanupPending, ScopedFiles } from "../files/files";
 import {
@@ -493,7 +498,7 @@ export const FREE_PLAN_NOTE =
   "Free plan: static files (HTML, CSS, JS) only. The free trial adds code on the server (index.js), a database, AI in the app (env.AI: Claude, GPT, Gemini and open models, no API key), payments and the founder's own domain. If the app needs one of these, offer the founder the trial (whoami gives the link) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
 /** deployApp and listApps while an app has no live version */
 export const NOT_LIVE_NOTE =
-  "Nothing is live yet: the preview address is secret and for the founder only. To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
+  "Nothing is live yet: the preview address is secret and for the founder only (its emails do reach real recipients). To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
 
 /** testApp reads this much of a page for its SEO check (app-seo.ts) */
 const SEO_READ_BYTES = 64 * 1024;
@@ -541,7 +546,7 @@ interface GatewayProps {
   companyId: string;
   app: string;
   tier: Tier;
-  /** The sandbox's environment (app email: preview goes to the founder) */
+  /** The sandbox's environment (app email: the preview's own cap) */
   env?: AppEnv;
 }
 
@@ -999,7 +1004,9 @@ export function ensureAppTables(sql: any) {
     ["app_cron_run", "slot", "INTEGER"],
     ["app_cron_run", "reported", "INTEGER"],
     // The app's name where it came from (app-move.ts); NULL: the same
-    ["app_move_in", "from_app", "TEXT"]
+    ["app_move_in", "from_app", "TEXT"],
+    // Which environment sent it (app-mail.ts); rows from before are live
+    ["app_mail_rcpt", "env", "TEXT NOT NULL DEFAULT 'production'"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -1345,6 +1352,8 @@ export function parseAppSettings(
 
 /** The env name of app email's placeholder key (app-mail.ts). */
 export const MAIL_ENV_NAME = "RESEND_KEY";
+/** env.APP_ENV: "preview" or "production", in every app (sandboxCode) */
+export const APP_ENV_NAME = "APP_ENV";
 
 /** deployApp's note for an app with "auth" (app-auth.ts). */
 function authDeployNote(brand: string): Record<string, unknown> {
@@ -1360,7 +1369,7 @@ function authDeployNote(brand: string): Record<string, unknown> {
     signOutEveryone: 'setAppEnabled with signOutUsers "production" or "preview"',
     providers: `Google's and Microsoft's screens name ${brand}, the sign-in service. Only the email address, name and picture are asked for.`,
     recipe: "skill start-my-business, customer-login.md",
-    check: "testAppWrite POST /auth/email with email=<the founder's address>; appLogs emails shows the link (preview email goes to the founder). useAppAsFounder shows what getUser gives the founder."
+    check: "testAppWrite POST /auth/email with email=<the founder's address>; appLogs emails shows the link (its body is kept in the preview). useAppAsFounder shows what getUser gives the founder."
   };
 }
 
@@ -1941,7 +1950,7 @@ export class CompanyApps {
     return {
       ...(from ? { from } : {}),
       ...(fromDomains.length ? { fromDomains } : {}),
-      preview: "to the founder's own address only (subject [Preview → recipient])",
+      preview: `sent to the recipient too, at most ${APP_MAIL_LIMITS.previewDaily} a day; to an example.com address logged, not sent. env.APP_ENV is "preview" there`,
       production: "sent to the recipient",
       how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); any other address goes out from the company\'s default address (from).',
       check: "appLogs emails shows what was sent (preview: with the body)."
@@ -3746,7 +3755,7 @@ export class CompanyApps {
         ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
       previewUrl: this.address(name, slug, "preview", this.app(name)?.preview_token),
-      previewNote: "The preview address is secret: give it only to the founder.",
+      previewNote: "The preview address is secret: give it only to the founder. Its emails reach real recipients (example.com addresses: logged, not sent).",
       version: { id, created_at: now, files: files.length, bytes, runtime: this.runtimes.current }
     };
     // Free: say what the trial adds before the agent builds around it (an
@@ -4744,9 +4753,11 @@ export class CompanyApps {
     // AI in the libraries' own formats: the placeholder only AppGateway
     // takes (app-ai-api.ts), unless the app names its own
     const aiEnv = uses.ai && config?.aiKeys ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
+    // Which environment this is, for the app's code; its own var or secret
+    // of that name wins (env is in the sandbox id)
     return {
       ...code,
-      env: { ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      env: { [APP_ENV_NAME]: env, ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
       ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
     };
   }
@@ -8698,7 +8709,7 @@ export class CompanyApps {
             // exception; masked when kept); the request line is left out
             // (it is this result)
             ...testLogs(a.name, logs),
-            // The emails it sent meanwhile (app-mail.ts: copies to the founder)
+            // The emails it sent meanwhile (app-mail.ts)
             ...testEmails(a.name, this.mail.since(a.name, "preview", started))
           };
         })(),

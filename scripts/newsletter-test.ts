@@ -323,23 +323,25 @@ await test("confirm link: a button page (scanners only GET), signed, expires aft
   }
 });
 
-await test("preview: the confirmation goes to the founder only; preview subscribers are never on the list", async () => {
+await test("preview: the confirmation goes to the address in the form (an example address: logged, not sent); preview subscribers are never on the list", async () => {
   const t = await withSite();
   try {
     t.c.write("apps/site/index.html", "<h1>Acme v2</h1>");
     assert.ok(!(await t.c.apps.deploy({ name: "site" }, "acme")).error);
     await signup(t, { email: "tester@example.com", newsletter: "yes" }, { env: "preview" });
+    assert.equal(sent.single.length, 0, "an example address: logged, not sent");
+    await signup(t, { email: "tester@acme-fans.com", newsletter: "yes" }, { env: "preview" });
     assert.equal(sent.single.length, 1);
-    assert.deepEqual(sent.single[0].to, ["founder@acme.example"]);
-    assert.match(sent.single[0].subject, /^\[Preview → tester@example\.com\] Confirm your subscription/);
+    assert.deepEqual(sent.single[0].to, ["tester@acme-fans.com"]);
+    assert.match(sent.single[0].subject, /^Confirm your subscription/);
     const link = linkIn(sent.single[0].text);
     assert.equal(new URL(link).searchParams.get("e"), "t");
     assert.equal((await page(t.c.workerEnv, link, "POST")).status, 200);
-    assert.equal(t.rows("preview")[0].status, "confirmed");
+    assert.equal(t.rows("preview").find((x: any) => x.address === "tester@acme-fans.com").status, "confirmed");
     assert.equal(t.rows().length, 0, "nothing on the live list");
     const o = await t.tool("listSubscribers");
     assert.equal(o.list.confirmed, 0);
-    assert.equal(o.previewTests, 1);
+    assert.equal(o.previewTests, 2);
   } finally {
     t.c.cleanup();
   }

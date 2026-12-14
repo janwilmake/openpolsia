@@ -13,7 +13,7 @@ Rules:
 ## Build and test
 
 1. Ask the founder in one message: who may open the list (their address from `whoami`; a colleague's too), whether Stripe payments should add people (yes when the company sells), and whether they want the Monday email. Write the four files to apps/customers/ and fill in config.js; its `brand` is the "Brand" document's (write that document first when there is none: grow's Recipes).
-2. `deployApp` "customers". `testApp` "/" gives a 303 to /auth/login (signed out). `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<an admin address>`: `appLogs emails` env preview shows the sign-in email. `runAppCron` app "customers", name "stripe", env preview: test-mode payments come in (`queryAppDb` env preview `SELECT email, source, stage FROM person`).
+2. `deployApp` "customers". `testApp` "/" gives a 303 to /auth/login (signed out). `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<an admin address>`: `appLogs emails` env preview shows the sign-in email. `runAppCron` app "customers", name "stripe", env preview (its emails really go out: test with example.com or the founder's address): test-mode payments come in (`queryAppDb` env preview `SELECT email, source, stage FROM person`).
 3. Show the founder the preview (they sign in with the link). With their yes: `promoteApp` "customers", and give them the live address to bookmark.
 
 ## Import people from other apps
