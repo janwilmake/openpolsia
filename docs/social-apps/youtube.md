@@ -1,0 +1,69 @@
+# YouTube: Google's app verification and YouTube's audit
+
+YouTube works today (`YOUTUBE_CLIENT_ID` on prod), with two limits:
+
+1. **Google's OAuth verification** is missing for the sensitive scopes: founders see "Google hasn't verified this app" and at most 100 accounts can connect. Fixed by part A.
+2. **YouTube's API audit** is missing: every upload from an unaudited project is locked private, whatever the founder chose (the answer says so). Fixed by part B.
+
+Code: `src/capabilities/social/social-youtube.ts`, settings in `post-settings.ts`. Scopes: `https://www.googleapis.com/auth/youtube.upload` and `https://www.googleapis.com/auth/youtube.readonly`; offline access, PKCE. Callback `https://<host>/connect/youtube/callback`.
+
+## Jan only
+
+1. **Search Console**: firmkit.ai verified (TODO.md) by an owner of the Google Cloud project, so it can be an authorized domain.
+2. **Record the demo video** and upload it to YouTube as unlisted.
+3. **Submit** in the Verification Center, then the YouTube audit form.
+
+## A. Google OAuth verification (40 min)
+
+Google Cloud console → the project with the YouTube client → **Google Auth Platform**.
+
+**Branding**
+
+| Field | Value |
+|---|---|
+| App name | Firmkit |
+| User support email | Jan's |
+| App logo | `public/logo-512.png` (120×120 is enough; a logo also needs verification) |
+| Application home page | `https://firmkit.ai` |
+| Privacy policy | `https://firmkit.ai/privacy` (with the paragraph from the README: Limited Use, YouTube's terms) |
+| Terms of service | `https://firmkit.ai/terms` |
+| Authorized domains | `firmkit.ai`, `firmkit.cc`, `openpolsia.com` |
+| Developer contact | Jan's |
+
+**Clients → the YouTube client → Authorized redirect URIs**: `https://firmkit.ai/connect/youtube/callback`, `https://firmkit.cc/connect/youtube/callback`, `https://openpolsia.com/connect/youtube/callback`.
+
+**Data access → the scopes, with these justifications**
+
+- `.../auth/youtube.upload`: *"Firmkit lets a small business publish videos from its AI assistant. The owner connects their own YouTube channel; when they approve a video post in Firmkit (title, description, who can see it: public, unlisted or private, chosen by the owner), Firmkit uploads that one video file from the business's own files to their channel. We never upload without the owner's approval, and we don't edit or delete their videos."*
+- `.../auth/youtube.readonly`: *"Used once when the owner connects, to read the channel's id and name (channels.list mine=true), so Firmkit shows which channel is connected and links to the uploaded video. Nothing else is read."*
+- Why not a narrower scope: `youtube.upload` can't read the channel's id; `youtube.readonly` is the narrowest that can.
+
+If Google Business Profile access is granted by then, add `https://www.googleapis.com/auth/business.manage` in the same submission ([google-business.md](google-business.md)).
+
+**Demo video** (2 minutes, unlisted on YouTube, English): Google asks to see the consent screen with the app's name, the client ID in the address bar, and each scope in use.
+
+| # | Do | Say (caption) |
+|---|---|---|
+| 1 | firmkit.ai home page, then claude.ai with Firmkit | "Firmkit: a small business runs its social accounts from its AI assistant." |
+| 2 | "Connect our YouTube channel". Open the link: Google's consent screen. Zoom on the address bar (`client_id=...`) and on the two scopes. Continue | "OAuth consent: youtube.upload and youtube.readonly." |
+| 3 | Firmkit's "Connected" page with the channel's name | "youtube.readonly: only the channel's id and name." |
+| 4 | "Post videos/launch.mp4 on YouTube, title 'Our new bakery', unlisted" → the approval card: title, video, "Unlisted" → Approve | "The owner chooses who can see it; only their Approve uploads." |
+| 5 | Open the link on YouTube: the video | "youtube.upload: the one video they approved." |
+| 6 | "Disconnect YouTube"; myaccount.google.com/permissions shows how to remove access | "Disconnecting deletes the tokens and revokes Google's grant (unless another company here keeps that channel)." |
+
+**Verification Center → Prepare for verification → Submit.** Google may write with questions; answers come from this page.
+
+## B. YouTube API audit (20 min, after or next to A)
+
+Form: "YouTube API Services – Audit and Quota Extension" (support.google.com/youtube/contact/yt_api_form). Answers:
+
+- **Organization:** Wilmake B.V.; website `https://firmkit.ai`; the project number (IAM & Admin → Settings).
+- **Use:** uploads only (`videos.insert`, resumable) and the owner's own channel (`channels.list mine=true`). No search, no analytics, no data of other channels.
+- **How users see it:** the founder's AI; each upload is a card the channel owner approves; links to the video on YouTube.
+- **Quota:** the default is enough for now: uploads count in the project's video upload bucket (100 a day by default), shared by every company here, held under it by our cap `youtube_upload`. Ask for more only when founders use it.
+- **Compliance:** privacy page names YouTube's Terms of Service and Google's Privacy Policy and the way to revoke access (README paragraph); tokens deleted on disconnect and revoked; no YouTube data stored beyond the channel id and name and our videos' ids.
+- **Demo:** the same unlisted video as part A.
+
+## After approval
+
+Nothing to switch (same client). Claude: one public upload from Firmkit's channel, check it isn't locked private; founder skill and /social; /works-with's YouTube line.

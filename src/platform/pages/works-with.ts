@@ -19,7 +19,9 @@ export function worksWithPage(footer: FooterLinks): string {
           return `<div><a href="${esc(x.docs)}" target="_blank" rel="noopener">${esc(x.name)}</a> ${tags}${x.url ? ` <code>${esc(x.url.replace(/^https:\/\//, ""))}</code>` : ` <small>${esc(x.note)}</small>`}</div>`;
         })
         .join("");
-      return `<tr><td>${esc(g.label)}</td><td>${tools}</td></tr>`;
+      // Where it stands here, per network (social-networks)
+      const here = g.networks ? `<div><small>Here: ${g.networks.map((n) => `${esc(n.name)}: ${esc(n.status)}`).join(" · ")}</small></div>` : "";
+      return `<tr><td>${esc(g.label)}${here}</td><td>${tools}</td></tr>`;
     })
     .join("");
   const faq: [string, string][] = [

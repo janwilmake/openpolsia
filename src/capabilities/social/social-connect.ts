@@ -152,6 +152,7 @@ import {
   createConnectLink,
   exchangeCode,
   fetchProfile,
+  forgetInbox,
   isConnectToken,
   isSocialNetwork,
   linkedInKeys,
@@ -165,6 +166,7 @@ import {
   socialLinkOrigin,
   tiktokWithoutPosting,
   type AccountOwner,
+  type AccountRow,
   type LinkedInChoice,
   type LinkedInPage,
   type OAuthNetwork,
@@ -994,7 +996,7 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
     const at = new Date(d.at).toISOString().slice(0, 16).replace("T", " ");
     return plain(
       "Deleted",
-      `Confirmation code ${code}: on ${at} UTC we deleted the ${names} connections of that account (their tokens, ids and names) and any Page choice in progress. Posts already published, and the companies' records of them, aren't part of this.`,
+      `Confirmation code ${code}: on ${at} UTC we deleted the ${names} connections of that account (their tokens, ids and names), the comments and messages they received in our inbox, and any Page choice in progress. Posts already published, and the companies' records of them, aren't part of this.`,
       200
     );
   }
@@ -1010,6 +1012,9 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
   console.log("meta user removed", what, gone.networks.join(","), gone.companies.length);
   for (const c of gone.companies) {
     const label = META_LABEL[c.network];
+    // Its inbox too: the social_inbox row and the messages in the company's
+    // DO (a Meta account: only its key and network are read)
+    ctx.waitUntil(forgetInbox(env, c.company_id, [c as unknown as AccountRow]).catch(() => {}));
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
     ctx.waitUntil(
       stub

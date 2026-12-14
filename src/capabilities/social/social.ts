@@ -2130,7 +2130,7 @@ async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean
 /** The social inbox of these accounts (going): a Telegram bot's webhook
  *  when ours, the social_inbox rows, their messages in the company's DO
  *  (keep: the company itself is going). Best effort. */
-async function forgetInbox(env: Env, companyId: string, rows: AccountRow[], keepMessages = false): Promise<void> {
+export async function forgetInbox(env: Env, companyId: string, rows: AccountRow[], keepMessages = false): Promise<void> {
   for (const r of rows) {
     const st = await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ? RETURNING hook_id`)
       .bind(companyId, r.account_key)
