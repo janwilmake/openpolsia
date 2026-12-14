@@ -89,6 +89,7 @@ import {
   META_POSTS_PER_DAY,
   forgetMetaInbox,
   isMetaNetwork,
+  metaInboxHint,
   metaAvailable,
   metaPostProblem,
   metaProfileOf,
@@ -100,7 +101,6 @@ import {
   type MetaNetwork
 } from "./social-meta";
 import { mastodonPostProblem, mastodonProfileOf, mastodonReply, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
-import { metaInboxHint } from "./social-meta-inbox";
 import {
   MORE_ASK,
   MORE_CONNECT_HOW,

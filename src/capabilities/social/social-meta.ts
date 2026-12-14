@@ -391,20 +391,38 @@ export async function revokeMeta(env: Env, n: MetaNetwork, ownerId: string | nul
   await call(`${fbGraph(env)}/${ownerId}/permissions?${new URLSearchParams({ access_token: app, appsecret_proof: await proof(k.secret, app) })}`, { method: "DELETE" });
 }
 
-// ---------- The inbox's records (migration 0142; social-meta-inbox.ts) ----------
+// ---------- The inbox's permissions (social-meta-inbox.ts, inbox-meta.ts) ----------
 
-/** The DM windows and private-reply claims of an account (or a whole
- *  company): gone with it. Tolerates the tables missing. */
-export async function forgetMetaInbox(db: D1Database, w: { companyId: string; network?: string; accountId?: string }): Promise<void> {
-  for (const table of ["meta_dm_window", "meta_private_reply"]) {
-    const sql = w.network && w.accountId ? `DELETE FROM ${table} WHERE company_id = ? AND network = ? AND account_id = ?` : `DELETE FROM ${table} WHERE company_id = ?`;
-    const stmt = w.network && w.accountId ? db.prepare(sql).bind(w.companyId, w.network, w.accountId) : db.prepare(sql).bind(w.companyId);
-    await stmt.run().catch(() => {});
-  }
+export const hasMetaScope = (row: Pick<AccountRow, "scopes">, s: string) => String(row.scopes || "").split(/[\s,]+/).includes(s);
+
+/** Inbox permissions the account wasn't given (it was connected before
+ *  they were asked): [] when all are there, or Meta didn't say (a Page
+ *  whose grant wasn't listed: Meta answers for itself). */
+export function metaInboxMissing(row: Pick<AccountRow, "network" | "scopes">): string[] {
+  if (!isMetaNetwork(row.network) || !row.scopes) return [];
+  return META_INBOX_SCOPES[row.network].split(",").filter((s) => !hasMetaScope(row, s));
 }
-/** The daily cron: windows past their 24 hours, claims past Meta's 7 days (8). */
+/** listSocialAccounts' line about the inbox, or null (off, or all there). */
+export function metaInboxHint(env: Partial<Env> | undefined, row: Pick<AccountRow, "network" | "scopes">): string | null {
+  if (!metaInboxOn(env) || !isMetaNetwork(row.network)) return null;
+  const missing = metaInboxMissing(row);
+  if (!missing.length) return null;
+  return `The inbox (comments, mentions${row.network === "threads" ? "" : ", DMs"}) needs ${META_LABEL[row.network]}'s newer permissions (${missing.join(", ")}): the founder connects the account again (connectSocial) and allows them.`;
+}
+
+// ---------- The inbox's records (migration 0142; inbox-meta.ts) ----------
+
+/** The private-reply claims of an account (or a whole company): gone with
+ *  it. Tolerates the table missing. */
+export async function forgetMetaInbox(db: D1Database, w: { companyId: string; network?: string; accountId?: string }): Promise<void> {
+  const stmt =
+    w.network && w.accountId
+      ? db.prepare(`DELETE FROM meta_private_reply WHERE company_id = ? AND network = ? AND account_id = ?`).bind(w.companyId, w.network, w.accountId)
+      : db.prepare(`DELETE FROM meta_private_reply WHERE company_id = ?`).bind(w.companyId);
+  await stmt.run().catch(() => {});
+}
+/** The daily cron: claims past Meta's 7 days (8). */
 export async function pruneMetaInbox(db: D1Database, now: number): Promise<void> {
-  await db.prepare(`DELETE FROM meta_dm_window WHERE last_at < ?`).bind(now - 86400_000).run().catch(() => {});
   await db.prepare(`DELETE FROM meta_private_reply WHERE sent_at < ?`).bind(now - 8 * 86400_000).run().catch(() => {});
 }
 
