@@ -95,6 +95,17 @@ function onLine(b: RoutinesButton, brand: Brand, ran: string, now: number): stri
   return `<div class="ideas-on">Daily ideas: ${shown}${opener(runsIn, b, fill(stringsOf(b.lang).ideas.changeMessage, { brand: brand.name }), "chg", "change or stop")}</div>`;
 }
 
+/** A small menu that hands one message to an AI (the dashboard's delete):
+ *  Open in Claude (filled in, not sent), Open in Grok (copied, then
+ *  grok.com: no link of theirs is sure to fill it in), Copy prompt */
+export function promptMenu(o: { message: string; label: string; summary: string; cls: string }): string {
+  const m = escapeHtml(o.message);
+  return `<details class="rt ${o.cls}"><summary title="${escapeHtml(o.label)}" aria-label="${escapeHtml(o.label)}">${o.summary}</summary><div class="menu">` +
+    `<a class="it" href="${escapeHtml(LINKS.claude!.href(o.message))}" target="_blank" rel="noopener">Open in Claude</a>` +
+    `<a class="it" href="https://grok.com/" target="_blank" rel="noopener" data-copy="${m}" data-ai="Grok">Open in Grok</a>` +
+    `<button type="button" class="it" data-copy="${m}" data-ai="your AI">Copy prompt</button></div></details>`;
+}
+
 /** A link that fills the message in, or a button that copies it */
 function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string, label: string): string {
   const link = c.ref ? LINKS[c.ref] : undefined;
@@ -142,6 +153,7 @@ div.ideas-on{display:flex;align-items:center;gap:6px}
 .rt .menu{position:absolute;left:0;top:calc(100% + 6px);z-index:6;display:grid;width:max-content;min-width:100%;max-width:min(340px,calc(100vw - 36px));padding:5px;background:var(--card);border:1px solid var(--rule);border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
 .rt .it{display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 12px;border:0;border-radius:8px;font:600 14px var(--sans);color:var(--ink);text-align:left;text-decoration:none;white-space:nowrap}
 .rt .it:hover{background:var(--leaf)}
+.rt button.it{background:none;cursor:pointer}
 .rt .it span,.rt .it small{overflow:hidden;text-overflow:ellipsis}
 .rt .it small{flex:none;max-width:60%;font-weight:400;font-size:12.5px;color:var(--muted)}
 :is(.cta,.it,.chg,.rt summary):focus-visible{outline:2px solid var(--forest);outline-offset:2px}

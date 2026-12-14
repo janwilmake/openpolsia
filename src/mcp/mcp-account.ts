@@ -34,9 +34,9 @@
 // invoices, an old subscription still running), the usage wallet (wallet,
 // topUpLink, setWalletCap, autoRecharge: wallet-tools.ts), listConnections and revokeConnection
 // (the user's grants), and deleteCompany: two calls, the founder's yes in
-// the chat between them (delete-company.ts). The dashboard's bin has a page
-// for it: /dashboard/<id>/delete (handleDeletePage), the owner only. Both
-// put the company in the trash for 7 days (platform/company-trash.ts):
+// the chat between them (delete-company.ts; the dashboard's bin hands the
+// founder's AI that message). It puts the company in the trash for 7 days
+// (platform/company-trash.ts):
 // listCompanies shows it there, restoreFromTrash brings it back.
 //
 // /billing (handleBillingPage): the founder's stable billing address, the
@@ -67,7 +67,7 @@ import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, wall
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
 import { MONTHLY } from "../platform/pricing";
 import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
-import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, deletedPageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
+import { CONSENT_HEADERS, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl } from "./mcp-chatgpt";
 import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
@@ -88,10 +88,9 @@ import { CONFIRM_TOOL, INVITES_TOOL } from "../platform/confirm-switch";
 import { runConfirmTool, runInvitesTool } from "./confirm-in-chat";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
-import { choiceView, readKeeps } from "./delete-keeps";
-import { DELETE_META, DELETE_URI, deleteCompanyCall, deleteForOwner } from "./delete-company";
+import { DELETE_META, DELETE_URI, deleteCompanyCall } from "./delete-company";
 import { beingDeleted } from "../platform/company-lock";
-import { COMPANY_TRASH_PREFIX, notBack, restoreCompany, trashedCompanies } from "../platform/company-trash";
+import { COMPANY_TRASH_PREFIX, restoreCompany, trashedCompanies } from "../platform/company-trash";
 import { TRASH_DAYS } from "../platform/trash";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
@@ -99,8 +98,6 @@ import type { Company, Env } from "../platform/types";
 import { planState } from "../platform/paywall";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
-/** A company's own delete page, the bin on the dashboard (account-pages.ts) */
-export const DELETE_PAGE = /^\/dashboard\/([^/]+)\/delete$/;
 /** New sessions per grant and day (more: answered without a session) */
 const SESSIONS_PER_DAY = 500;
 /** ui_: its client said at initialize that it shows MCP apps (nothing is
@@ -792,58 +789,9 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   return null;
 }
 
-// ---------- The dashboard's delete page ----------
+// ---------- Pages ----------
 
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
-
-/** A click's form: a name of any length, the choice and the list shown */
-const DELETE_BODY_MAX = 100_000;
-
-/** The company's name as the founder types it: case and outer spaces don't count. */
-const sameName = (typed: string, name: string) => typed.trim().toLowerCase() === name.trim().toLowerCase();
-
-/** /dashboard/<company id>/delete: the owner deletes it in the browser, and
- *  puts it back there for 7 days. A fixed address, so an email can link to
- *  it. Same-origin POSTs only (worker.ts). A GET changes nothing; a POST
- *  deletes when the name is typed right and the founder chose what happens
- *  to its bought domains and numbers (delete-company.ts deleteForOwner).
- *  Anyone but the owner gets what an unknown company gets. */
-export async function handleDeletePage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the page in your browser.", 405);
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) return signInRedirect(request, url.pathname);
-  const userId = session.user.id;
-  const companyId = DELETE_PAGE.exec(url.pathname)?.[1] ?? "";
-  const post = request.method === "POST";
-  const body = post ? await request.text().catch(() => "") : "";
-  const f = new URLSearchParams(body.length <= DELETE_BODY_MAX ? body : "");
-  const to = (path: string) => new Response(null, { status: 303, headers: { Location: path, "Cache-Control": "no-store" } });
-  const gone = () => pageOf("Not found", "This company was deleted already, or it isn't yours.", 404);
-  // Its owner is read after the body arrived: a handover meanwhile counts
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first<Company>();
-  if (!company) {
-    const t = (await trashedCompanies(env.DB, userId)).find((x) => x.id === COMPANY_TRASH_PREFIX + companyId);
-    if (!t) return gone();
-    if (!post || f.get("undo") !== "1") return new Response(deletedPageHTML(t.name, t.restoreUntil.slice(0, 10), url.pathname, t.notBack), { headers: CONSENT_HEADERS });
-    const back = await restoreCompany(env, companyId, userId, "page");
-    if ("error" in back) return pageOf("Not now", back.error, 409);
-    return pageOf(`${back.company.name} is back`, restoredText(back));
-  }
-  const form = async (status = 200, v: { wrongName?: boolean; error?: string; did?: string } = {}) =>
-    new Response(
-      deleteConfirmPageHTML(company.name, url.pathname, { wrongName: v.wrongName, choice: choiceView(await readKeeps(env, companyId, userId), { f, error: v.error, did: v.did }), notBack: await notBack(env.DB, companyId) }),
-      { status, headers: CONSENT_HEADERS }
-    );
-  if (!post) return form();
-  if (!sameName(f.get("confirm") ?? "", company.name)) return form(400, { wrongName: true });
-  const out = await deleteForOwner(env, (p) => ctx.waitUntil(p), { companyId, userId, origin: url.origin, by: "the delete page", via: "page", f });
-  if ("gone" in out) return gone();
-  if ("busy" in out) {
-    return out.busy === "delete" ? pageOf("Deleting", `${company.name} is being deleted already.`, 409) : pageOf("Not now", `Something is moving in or out of ${company.name}. Nothing was deleted. Try again in a few minutes.`, 409);
-  }
-  // Deleted: this address now has the undo
-  return "error" in out ? form(409, out) : to(url.pathname);
-}
 
 /** What the founder still has to do after a restore. */
 const restoredText = (r: { company: { slug: string }; slugWas?: string; again: string[] }) =>

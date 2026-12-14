@@ -15,8 +15,8 @@
 // owner, roles, wallet, Stripe onboarding, the DO, the emails); in the
 // client's name (migration 0073: live payments and domains go along only to
 // the client's verified email, the maker's card is cleared, both emailed);
-// both brands; a deleted company's team; the dashboard's bin and its delete
-// page (/dashboard/<id>/delete: the owner only, the name typed). Step 2 (migration 0085): the
+// both brands; a deleted company's team; the dashboard's bin (the owner
+// only: a menu that asks their AI). Step 2 (migration 0085): the
 // company's activity (each change through MCP, also refused ones, never
 // reads; uploads, links, pages) and who sees it (the members tool's
 // "activity"); who proposed and who decided a card. Step 3: who approves
@@ -37,7 +37,6 @@ import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { INVITE_PATH, MEMBERS_SEATS_TEXT, MEMBERS_TOOL, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
 import { accountTools } from "../src/mcp/mcp-account";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
-import { linkNext } from "../src/platform/sign-in";
 import { DEFAULT_BRAND } from "../src/platform/brand";
 import { inviteMail } from "../src/platform/invite-why";
 import { MEMBERS_MAX, MEMBERS_MAX_PAID, TOOL_ROLES, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
@@ -1919,7 +1918,7 @@ await test("connecting an AI: no question about a first company for who is in a 
   set(`DELETE FROM company_invite WHERE email = 'nia@example.org'`);
 });
 
-await test("the dashboard's bin: only in the rows of companies they own; its page deletes for the owner, with the name typed", async () => {
+await test("the dashboard's bin: only in the rows of companies they own, a menu that asks their AI to delete it; the old page's address goes to the dashboard", async () => {
   // What the dashboard reads (move-test.ts has its checks)
   for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0096_company_repo", "0110_domain_hostnames", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT`); // 0107 (its other column is here already)
@@ -1932,94 +1931,31 @@ await test("the dashboard's bin: only in the rows of companies they own; its pag
   };
   for (const id of ["u60", "u61", "u62", "u63"]) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, id + "@example.com", nowIso, nowIso);
   add("c60", 'Bin & "Co"');
-  const [owner, admin, member, stranger] = await Promise.all(["u60", "u61", "u62", "u63"].map(sessionCookie));
+  const [owner, admin, member] = await Promise.all(["u60", "u61", "u62"].map(sessionCookie));
   const there = (id = "c60") => q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, id)[0].n === 1;
-  const page = ORIGIN + "/dashboard/c60/delete";
-  const FORM = { "content-type": "application/x-www-form-urlencoded" };
-  const click = (cookie: string, name = 'Bin & "Co"', at = page, site = "same-origin") =>
-    call(at, { method: "POST", headers: { ...(cookie ? { cookie } : {}), ...FORM, "sec-fetch-site": site }, body: new URLSearchParams({ confirm: name }).toString() });
 
-  // The icon
+  // The bin: a menu that hands the founder's AI the message (deleteCompany asks them first)
   const rows = async (cookie: string) => (await call(ORIGIN + "/dashboard", { headers: { cookie } })).text();
-  assert.match(await rows(owner), /<a class="bin" href="\/dashboard\/c60\/delete" title="Delete Bin &amp; &quot;Co&quot;" aria-label="Delete Bin &amp; &quot;Co&quot;">/);
+  const mine = await rows(owner);
+  const bin = /<details class="rt bin">[\s\S]*?<\/details>/.exec(mine)?.[0] ?? "";
+  assert.match(bin, /^<details class="rt bin"><summary title="Delete Bin &amp; &quot;Co&quot;" aria-label="Delete Bin &amp; &quot;Co&quot;"><svg/);
+  const message = 'Delete my company Bin & "Co" (c60).';
+  const claude = /href="(https:\/\/claude\.ai\/new\?q=[^"]*)"/.exec(bin)?.[1].replaceAll("&amp;", "&");
+  assert.equal(new URL(claude!).searchParams.get("q"), message);
+  assert.match(bin, /href="https:\/\/grok\.com\/" target="_blank" rel="noopener" data-copy="Delete my company Bin &amp; &quot;Co&quot; \(c60\)\." data-ai="Grok">Open in Grok<\/a>/);
+  assert.match(bin, /<button type="button" class="it" data-copy="Delete my company Bin &amp; &quot;Co&quot; \(c60\)\." data-ai="your AI">Copy prompt<\/button>/);
+  assert.ok(mine.includes('id="copied"'), "where Copied is said");
   for (const c of [admin, member]) {
     const html = await rows(c);
     assert.match(html, /Bin &amp; &quot;Co&quot;/);
-    assert.doesNotMatch(html, /class="bin"|\/delete"/);
+    assert.doesNotMatch(html, /class="rt bin"|Delete my company|\/delete"/);
   }
-
-  // A GET shows the form and changes nothing
-  const got = await call(page, { headers: { cookie: owner } });
-  assert.equal(got.status, 200);
-  assert.equal(got.headers.get("x-frame-options"), "DENY");
-  const html = await got.text();
-  assert.match(html, /<form method="post" action="\/dashboard\/c60\/delete">/);
-  assert.match(html, /You can undo this for 7 days/);
-  assert.doesNotMatch(html, /Your agent/);
-  assert.equal((await call(page + "?confirm=" + encodeURIComponent('Bin & "Co"'), { headers: { cookie: owner } })).status, 200);
-  assert.equal((await call(page, { method: "DELETE", headers: { cookie: owner, "sec-fetch-site": "same-origin" } })).status, 405);
-  assert.ok(there(), "a GET deletes nothing");
-
-  // Signed out: sign in, then back here
-  for (const out of [await call(page), await click("")]) {
-    assert.equal(out.status, 302);
-    const to = new URL(out.headers.get("location")!);
-    assert.equal(to.pathname + "?" + to.searchParams.get("next"), "/sign-in?/dashboard/c60/delete");
+  // The old page's address (in emails sent before): the dashboard, nothing deleted
+  for (const init of [{ headers: { cookie: owner } }, { method: "POST", headers: { cookie: owner, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body: "confirm=" + encodeURIComponent('Bin & "Co"') }]) {
+    const r = await call(ORIGIN + "/dashboard/c60/delete", init);
+    assert.deepEqual([r.status, r.headers.get("location")], [302, ORIGIN + "/dashboard"]);
   }
-  assert.equal(linkNext("/dashboard/c60/delete", ORIGIN), "/dashboard/c60/delete", "also by an emailed sign-in link");
-
-  // Anyone else: what a company that doesn't exist answers, also with the right name
-  const none = ORIGIN + "/dashboard/nope/delete";
-  const [noPage, noClick] = [await (await call(none, { headers: { cookie: owner } })).text(), await (await click(owner, "x", none)).text()];
-  for (const c of [admin, member, stranger]) {
-    const [a, b] = [await call(page, { headers: { cookie: c } }), await click(c)];
-    assert.deepEqual([a.status, b.status], [404, 404]);
-    assert.deepEqual([await a.text(), await b.text()], [noPage, noClick]);
-  }
-  // Another site, or another origin of ours
-  assert.equal((await click(owner, undefined, page, "cross-site")).status, 403);
-  assert.equal((await click(owner, undefined, page, "same-site")).status, 403);
-  assert.equal((await call(page, { method: "POST", headers: { cookie: owner, ...FORM, origin: "https://evil.example" }, body: "confirm=x" })).status, 403);
-  // The wrong name
-  for (const name of ["", "Bin", "x".repeat(3000)]) {
-    const r = await click(owner, name);
-    assert.equal(r.status, 400);
-    assert.match(await r.text(), /isn't the company's name\. Nothing was deleted/);
-  }
-  assert.ok(there(), "still there");
-
-  // Handed over while the click was on its way: no longer theirs
-  add("c61", "Moving");
-  const late = new ReadableStream({
-    pull(c) {
-      main.prepare(`UPDATE "company" SET user_id = 'u63' WHERE id = 'c61'`).run();
-      c.enqueue(new TextEncoder().encode("confirm=Moving"));
-      c.close();
-    }
-  }, { highWaterMark: 0 });
-  assert.equal((await call(ORIGIN + "/dashboard/c61/delete", { method: "POST", headers: { cookie: owner, ...FORM, "sec-fetch-site": "same-origin" }, body: late, duplex: "half" } as RequestInit)).status, 404);
-  assert.ok(there("c61"), "the new owner keeps it");
-
-  // The owner, the name right (case and outer spaces don't count): gone, and back
-  const finals = walletFinals.length;
-  const done = await click(owner, ' bin & "CO" ');
-  assert.equal(done.status, 303);
-  assert.equal(done.headers.get("location"), "/dashboard/c60/delete", "where the undo is");
-  assert.ok(!there(), "deleted");
-  assert.deepEqual(walletFinals.slice(finals), ["c60"], "as deleteCompany does (company-trash.ts)");
-  for (const c of [owner, admin, member]) assert.doesNotMatch(await rows(c), /Bin &amp;/, "in nobody's list");
-  // The undo: the owner's only, from our own page
-  const undo = (cookie: string, site = "same-origin") => call(page, { method: "POST", headers: { cookie, ...FORM, "sec-fetch-site": site }, body: "undo=1" });
-  assert.match(await (await call(page, { headers: { cookie: owner } })).text(), /You can undo this until/);
-  assert.equal((await undo(owner, "cross-site")).status, 403);
-  for (const c of [admin, member, stranger]) assert.deepEqual([(await call(page, { headers: { cookie: c } })).status, (await undo(c)).status], [404, 404]);
-  assert.match(await (await undo(owner)).text(), /is back/);
   assert.ok(there());
-  assert.match(await rows(member), /Bin &amp;/, "in the team's lists again");
-  assert.equal((await click(owner)).status, 303);
-  assert.match(await (await call(ORIGIN + "/dashboard?deleted=1", { headers: { cookie: owner } })).text(), /<p class="notice">Company deleted\.<\/p>/);
-  assert.equal((await click(owner)).status, 200, "a second click: the same page");
-  assert.ok(!there());
 });
 
 await test("a deleted company's team, invites and transfer go", async () => {

@@ -83,7 +83,7 @@ import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
-import { handleBillingPage, handleDeletePage, handleTokenLink, DELETE_PAGE, TOKEN_LINK_PATH } from "./mcp/mcp-account";
+import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
 import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
@@ -148,8 +148,7 @@ export type { Env } from "./platform/types";
  * browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
  * must be this origin. Exempt: the Stripe webhook (server to server). Better
  * Auth's cross-site step, the Google OAuth callback, is a GET.
- * Also the MCP consent form (/oauth/consent, mcp-oauth.ts) and the
- * buttons of a company's delete page (/dashboard/<id>/delete, mcp-account.ts);
+ * Also the MCP consent form (/oauth/consent, mcp-oauth.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
  * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
@@ -171,7 +170,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || DELETE_PAGE.test(p) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -601,8 +600,9 @@ const worker = {
     // deletion's confirm link (both emailed), the dashboard's two buttons (account-routes.ts)
     const accountRes = await handleAccountRoutes(request, env, ctx, url, auth);
     if (accountRes) return accountRes;
-    // ... and a company's delete page, the dashboard's bin: /dashboard/<id>/delete (mcp-account.ts)
-    if (DELETE_PAGE.test(url.pathname)) return handleDeletePage(request, env, ctx, url, auth);
+    // ... a company's old delete page (in emails sent before 14 Dec 2026): the
+    // dashboard, whose bin asks the founder's AI to delete it
+    if (/^\/dashboard\/[^/]+\/delete$/.test(url.pathname)) return Response.redirect(url.origin + "/dashboard", 302);
     if (url.pathname.startsWith(TOKEN_LINK_PATH)) return handleTokenLink(request, env, url, auth);
     // ... and an agent trial's claim link (the signed-in founder keeps the
     // company: mcp-trial.ts)

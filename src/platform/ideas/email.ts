@@ -74,7 +74,8 @@ export function statusLine(i: Pick<EmailIdea, "lastActive" | "numbers">, lang: L
 /** A company nobody visits or works on: its email offers to delete it */
 const left = (i: Pick<EmailIdea, "lastActive" | "numbers">, now: number): boolean => i.numbers.quiet && !!i.lastActive && now - Date.parse(i.lastActive) >= 7 * 86400_000;
 
-export const deleteUrl = (brand: Brand, companyId: string): string => `https://${brand.siteDomain}/dashboard/${encodeURIComponent(companyId)}/delete`;
+/** Where it is deleted: the dashboard, whose bin asks the founder's AI */
+export const deleteUrl = (brand: Brand): string => `https://${brand.siteDomain}/dashboard`;
 
 /** On the button itself: some mail apps drop the style sheet */
 const BUTTON = "display:inline-block;padding:12px 20px;border-radius:999px;background:#1f5135;color:#ffffff;font-weight:600;text-decoration:none";
@@ -100,7 +101,7 @@ export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; st
     const [name, status, title, pitch, button] = [i.company.name, i.status, i.title, i.pitch, i.button].map(unlinked);
     const ours = statusLine(i, o.lang, o.now);
     const remove = left(i, o.now) ? fill(s.remove, { company: name }) : "";
-    const del = deleteUrl(o.brand, i.company.id);
+    const del = deleteUrl(o.brand);
     text.push(name, ...(ours ? [ours] : []), ...(status ? [status] : []), "", title, pitch, "", `${button}: ${i.url}`, "", ...(remove ? [`${remove}: ${del}`, ""] : []), "---", "");
     html +=
       `<div class="i"><div class="c">${e(name)}</div><div class="m">${[ours, status].filter(Boolean).map(e).join("<br>")}</div>` +

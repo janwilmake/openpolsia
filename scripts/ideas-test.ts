@@ -335,7 +335,7 @@ await test("sendIdeas: one email to the founder's own address, from and to ideas
   const links = hrefs(m.html);
   assert.equal(links.length, 4, "a button for each, delete for the one nobody visits or works on, and stop");
   assert.equal(links.filter((l) => /^https:\/\/openpolsia\.com\/i\/[A-Za-z0-9_-]{24}$/.test(l)).length, 2);
-  assert.ok(links.includes("https://openpolsia.com/dashboard/a2/delete") && links.includes(stop));
+  assert.ok(links.includes("https://openpolsia.com/dashboard") && links.includes(stop));
   for (const l of links) assert.ok(plain.includes(l), `the text part has ${l}`);
   assert.ok(!m.html.includes(q(`SELECT prompt FROM idea LIMIT 1`)[0].prompt.slice(0, 40)), "the brief isn't in the email");
   assert.equal(q(`SELECT COUNT(*) AS n FROM idea WHERE user_id = 'ann' AND app = 'claude'`)[0].n, 2);
@@ -1432,7 +1432,7 @@ await test("the figures above an idea: no 'was' for a company that was never mea
     const numbers = (await numbersOf(DB, [id], at)).get(id)!;
     const c = q(`SELECT c.created_at, (SELECT MAX(at) FROM company_audit WHERE company_id = c.id) AS changed FROM "company" c WHERE id = ?`, id)[0];
     const m = ideasEmail({ brand: BRANDS.openpolsia, lang: "en", now: at, stopUrl: "https://openpolsia.com/ideas/stop/x", ideas: [{ company: { id, name: "Old" }, lastActive: String(c.changed ?? c.created_at), numbers, status: "", title: "t", pitch: "p", button: "b", url: "https://openpolsia.com/i/x" }] });
-    const there = [m.text, m.html].map((s) => s.includes(`/dashboard/${id}/delete`) && s.includes("Delete Old"));
+    const there = [m.text, m.html].map((s) => s.includes("https://openpolsia.com/dashboard") && s.includes("Delete Old"));
     assert.equal(there[0], there[1]);
     assert.doesNotMatch(m.html, /class="d"><\/div>/);
     return there[0];
