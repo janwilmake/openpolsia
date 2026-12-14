@@ -11,7 +11,7 @@
 // any other method is served; setupDomain adds www.x next to x and x next
 // to www.x; a bare domain sent on to www (domain_alias) stays as it was; the
 // move tool keeps x and www.x as they were, also into an app with a main
-// address of its own (to_twin, migration 0138). A
+// address of its own (to_twin, migration 0139). A
 // domain bought here: x is the address and www.x is sent on to it, unless
 // www was asked for or connected before.
 // Nothing live: Cloudflare's API is faked (any other request fails the

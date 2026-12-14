@@ -391,7 +391,7 @@ export async function planDomainMove(
 }
 
 /** Which of these addresses send page loads on to their twin by a move's
- *  choice (to_twin; none before migration 0138) */
+ *  choice (to_twin; none before migration 0139) */
 async function toTwinOf(db: D1Database, companyId: string, hostnames: string[]): Promise<string[]> {
   if (!hostnames.length) return [];
   try {

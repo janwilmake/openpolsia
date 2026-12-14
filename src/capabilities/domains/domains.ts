@@ -73,7 +73,7 @@ export interface CustomDomainRow {
   /** 1: the app environment's main address (at most one; none marked: the oldest) */
   is_primary?: number | null;
   /** 1: page loads go on to its twin (x <-> www.x) of the same app
-   *  environment, also when that one isn't main (kept by a move: migration 0138) */
+   *  environment, also when that one isn't main (kept by a move: migration 0139) */
   to_twin?: number | null;
   /** Read with the row when serving (host-lookup.ts): its twin, when that
    *  is a live address of the same app environment */
