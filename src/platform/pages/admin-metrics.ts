@@ -22,6 +22,7 @@ import { retentionReport, type RetentionReport } from "../retention";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
 import { gapReport, type GapReport, type GapRow } from "../business-fit";
 import { skillUseReport, type SkillUseRow } from "../../mcp/mcp-skill-use";
+import { WARN_SHARE, gscPoolReport, type PoolReport } from "../../capabilities/analytics/gsc";
 
 // The owner's page, per week: the three ways in, the two brands, money,
 // active founders and the daily routine; the rest folded under it.
@@ -72,6 +73,13 @@ export function feeOverRateWarningsHTML(rows: FeeOverRate[]): string {
     .map((r) => `<li>${esc(r.mode)} · company ${esc(r.company_id)} · ${Number(r.payments) || 0} payment${Number(r.payments) === 1 ? "" : "s"} · ${esc(moneyText(Number(r.over) || 0, r.currency || ""))} above the rate · last ${esc(String(r.last || "").slice(0, 16).replace("T", " "))} UTC</li>`)
     .join("");
   return `<div class="warn"><p><strong>Stripe took more than the fee</strong> (${esc(percentText(FEE_BPS))} of each payment, at least €0.30, or the company's own rate; the last 30 days): set Stripe's Platform pricing rule (or the account's rule) right. The monthly check gives the difference back after the month:</p><ul>${items}</ul></div>`;
+}
+
+/** Google Search Console's pool (gsc.ts): an account above 80%, or domains waiting for room */
+export function gscPoolWarningHTML(r: PoolReport | null): string {
+  if (!r?.warn) return "";
+  const items = r.accounts.map((a) => `<li>${esc(a.email)}: ${a.used} / ${a.limit}${a.used > a.limit * WARN_SHARE ? " (over 80%)" : ""}</li>`).join("");
+  return `<div class="warn"><p><strong>Search Console accounts filling up</strong>${r.waiting ? `: ${r.waiting} domain${r.waiting === 1 ? "" : "s"} wait for room` : ""}. Add a service-account key to GSC_SERVICE_ACCOUNTS (the JSON array; new domains go to the account with the most room):</p><ul>${items}</ul></div>`;
 }
 
 /** Months whose fee check (the refund above the brackets) failed: tried
@@ -594,7 +602,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     read("gap report", gapReport(db, { days: PERIOD })),
     read("skill use report", skillUseReport(db, PERIOD))
   ]);
-  const [wallets, mcp, agentTrials, reconcile, mail, webhooks, feeProblems, rebateProblems, overRate, topCompanies] = await Promise.all([
+  const [wallets, mcp, agentTrials, reconcile, mail, webhooks, feeProblems, rebateProblems, overRate, gscPool, topCompanies] = await Promise.all([
     read("wallet overview", walletOverview(db)),
     read("mcp metrics", mcpMetrics(db, PERIOD)),
     read("trial metrics", trialMetrics(db, PERIOD)),
@@ -604,6 +612,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     read("fee returns", feeReturnProblems(db)),
     read("fee rebates", feeRebateProblems(db)),
     read("fee over rate", feeOverRate(db, flatFrom, Date.now() - 30 * 86400_000)),
+    read("search console pool", gscPoolReport(env)),
     read(
       "most expensive companies",
       db
@@ -646,6 +655,7 @@ ${webhookWarningsHTML(webhooks ?? [])}
 ${feeReturnWarningsHTML(feeProblems ?? [])}
 ${feeRebateWarningsHTML(rebateProblems ?? [])}
 ${feeOverRateWarningsHTML(overRate ?? [])}
+${gscPoolWarningHTML(gscPool)}
 <h1>Metrics</h1>
 ${funnelSection(start, startBefore)}
 ${waysSection(ways, waysBefore)}
