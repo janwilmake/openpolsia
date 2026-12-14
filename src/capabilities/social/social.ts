@@ -89,7 +89,9 @@ import {
   META_LABEL,
   META_NETWORKS,
   META_POSTS_PER_DAY,
+  forgetMetaInbox,
   isMetaNetwork,
+  metaInboxHint,
   metaAvailable,
   metaPostProblem,
   metaProfileOf,
@@ -837,6 +839,7 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
+  await forgetMetaInbox(env.DB, { companyId });
 }
 
 /** The daily cron: links a day after they expired, and sign-ins that expired. */
@@ -1938,6 +1941,7 @@ export function socialTools(ctx: ToolContext) {
                 : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
+              ...(status === "connected" && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
               postsToday: await used(accountPostsKey(ctx.companyId, row)),
               postsPerDay: POSTS_PER_DAY[network]
             });
@@ -2018,6 +2022,8 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     .first<SealedRow>()
     .catch(() => null);
   if (!gone) return false;
+  // The inbox's private-reply claims of a Meta account go with it (migration 0142)
+  if (isMetaNetwork(row.network)) await forgetMetaInbox(db, { companyId, network: row.network, accountId: row.account_id });
   if (env) {
     // Before the token is revoked: the social inbox (social/inbox.ts): its
     // state (migration 0141), a Telegram bot's webhook when it is ours, and

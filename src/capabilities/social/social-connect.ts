@@ -128,11 +128,13 @@ import {
   handleMetaMedia,
   isMetaNetwork,
   metaAuthorizeUrl,
+  metaInboxOn,
   metaSignIn,
   metaUserGone,
   readDeletionCode,
   type MetaPage
 } from "./social-meta";
+import { META_WEBHOOK_PATH, handleMetaWebhook, metaSubscribe } from "./social-meta-inbox";
 import {
   BLUESKY_APP_PASSWORD,
   LINKEDIN,
@@ -143,6 +145,7 @@ import {
   SOCIAL_SCOPES,
   TIKTOK,
   X_API,
+  accountByKey,
   blueskyHandle,
   blueskyLogin,
   connectLinkHash,
@@ -631,6 +634,14 @@ async function storeAccount(
     if (!theirs) await revokeUnstored(env, network, tokens, pds);
     return page(409, saved.error);
   }
+  // The social inbox (META_INBOX): an Instagram account or Page subscribed to the webhook
+  if (metaInboxOn(env) && (network === "instagram" || network === "facebook")) {
+    ctx.waitUntil(
+      accountByKey(env.DB, link.company_id, saved.key)
+        .then((row) => (row ? metaSubscribe(env, row) : false))
+        .catch((e) => console.error("meta subscribe failed", String((e as Error)?.name || "error").slice(0, 60)))
+    );
+  }
   const who = profile.handle ? `@${profile.handle}` : profile.name || "";
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
   ctx.waitUntil(
@@ -988,6 +999,8 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
     );
   }
   const what = url.pathname.slice(META_PATH.length);
+  // The social inbox's webhook (social-meta-inbox.ts): Meta's signature is its proof
+  if (url.pathname === META_WEBHOOK_PATH) return handleMetaWebhook(request, env, ctx, url);
   if (what !== "deauthorize" && what !== "data-deletion") return plain("Not found", "Nothing here.", 404);
   if (request.method !== "POST") return plain("Not allowed", "Use POST.", 405);
   const body = await readCapped(request, 16 * 1024, 10_000);
