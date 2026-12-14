@@ -1624,6 +1624,7 @@ await test('traffic rules: "block" checked at deploy (a list, known fields, no e
   assert.match(err([{ userAgent: "" }]), /a text that isn't empty/);
   assert.match(err([{ country: 86 }]), /a text that isn't empty/);
   assert.match(err(["Go-http-client/2.0"]), /isn't an object/);
+  assert.match(err(Array.from({ length: 40 }, (_, i) => ({ userAgent: "x".repeat(400) + i }))), /is over 8 KB/);
   assert.deepEqual(parseBlock([]), { value: [] });
   assert.deepEqual(parseBlock([{ header: "X-TT-Env", value: "prod", country: "cn", userAgentContains: "ByteSpider" }, { ip: " 2001:DB8::/32 " }]), {
     value: [{ header: "x-tt-env", value: "prod", country: "CN", userAgentContains: "bytespider" }, { ip: "2001:DB8::/32" }]

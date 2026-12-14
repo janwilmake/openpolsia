@@ -29,6 +29,8 @@
 
 /** At most this many rules per app */
 export const MAX_BLOCK_RULES = 50;
+/** All rules together, as JSON, at most this many bytes */
+export const MAX_BLOCK_BYTES = 8 * 1024;
 /** The longest text of a rule (a user agent, a value, a path) */
 const MAX_TEXT = 500;
 const FIELDS = ["header", "value", "userAgent", "userAgentContains", "country", "path", "ip"] as const;
@@ -93,6 +95,8 @@ export function parseBlock(raw: unknown, file = "openpolsia.json"): { value: Blo
     }
     out.push(r);
   }
+  // Carried in every record of the app at the edge: small
+  if (JSON.stringify(out).length > MAX_BLOCK_BYTES) return { error: `"block" in ${file} is over ${MAX_BLOCK_BYTES / 1024} KB: use fewer or shorter rules.` };
   return { value: out };
 }
 
