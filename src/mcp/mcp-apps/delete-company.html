@@ -61,6 +61,8 @@
   // 2.0 over postMessage with the host (window.parent)
   var nextId = 1, waiting = {};
   function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL): no hint for the founder's AI in them
+  var VIEW = { "com.openpolsia/view": true };
   function request(method, params) {
     return new Promise(function (resolve, reject) {
       var id = nextId++;
@@ -106,7 +108,7 @@
   function parse(r) { try { return JSON.parse(r.content[0].text) || {}; } catch (e) { return {}; } }
   // A tool's answer as {d, r}; its error as {message}
   function callTool(name, args) {
-    return request("tools/call", { name: name, arguments: args }).then(function (r) {
+    return request("tools/call", { name: name, arguments: args, _meta: VIEW }).then(function (r) {
       var d = parse(r);
       if (!r || r.isError) throw { message: String(d.error || r && r.content && r.content[0] && r.content[0].text || "That didn't work.") };
       return { d: d, r: r };

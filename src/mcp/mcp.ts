@@ -90,7 +90,7 @@ import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
-import { introStep } from "../platform/founder-intro";
+import { introStep, isRunCall, markRun } from "../platform/founder-intro";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -912,9 +912,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // Who the founder is (founder-intro.ts): their AI asks once something
       // of their own is live, from a chat's first answer, whoami, the
       // company's overview and log, or a page going live; never in a
-      // scheduled run. One question at a time: not beside that offer, nor
-      // with the ideas' or the intro's own tools
-      if (ownAI && !offered && companyId && !files && !NO_INTRO_HINT.includes(name)) {
+      // scheduled run (a call that says it is one marks its connection for
+      // an hour). One question at a time: not beside that offer, nor with
+      // the ideas' or the intro's own tools, nor in an MCP app view's own
+      // call (VIEW_CALL in its _meta: the views' html)
+      const run = isRunCall(name, args, askedArgs);
+      if (run) ctx.waitUntil(markRun(env.DB, grant.id));
+      const fromView = msg.params?._meta?.[VIEW_CALL] === true;
+      if (ownAI && !run && !fromView && !offered && companyId && !files && !NO_INTRO_HINT.includes(name)) {
         const always = wentLive || name === "whoami" || name === "overview" || (name === "companyLog" && (args.action ?? "list") === "list");
         try {
           const step = await introStep(env.DB, grant.user_id, { companyId, live: wentLive, grantId: grant.id, always });
@@ -979,6 +984,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       return reply(rpcError(id, -32601, `Method not found: ${String(msg.method).slice(0, 64)}`), modern ? 404 : 200);
   }
 }
+
+/** In a tools/call's params._meta: an MCP app view's own call (overview,
+ *  approvals, delete-company .html), never the founder's AI */
+export const VIEW_CALL = "com.openpolsia/view";
 
 /** Answers that never carry the founderIntro hint: the daily ideas' own
  *  tools (a scheduled run reads dailyIdeas) and the intro's */

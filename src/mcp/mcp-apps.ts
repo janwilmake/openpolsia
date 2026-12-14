@@ -105,8 +105,8 @@ export function showsApps(capabilities: any): boolean {
 }
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-10.html";
-export const OVERVIEW_URI = "ui://openpolsia/overview-7.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-11.html";
+export const OVERVIEW_URI = "ui://openpolsia/overview-8.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
@@ -124,7 +124,10 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/upload.html": UPLOAD_URI,
   "ui://openpolsia/approvals-9.html": APPROVALS_URI,
   "ui://openpolsia/overview-6.html": OVERVIEW_URI,
-  "ui://openpolsia/upload-2.html": UPLOAD_URI
+  "ui://openpolsia/upload-2.html": UPLOAD_URI,
+  "ui://openpolsia/approvals-10.html": APPROVALS_URI,
+  "ui://openpolsia/overview-7.html": OVERVIEW_URI,
+  "ui://openpolsia/delete-company-1.html": DELETE_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------

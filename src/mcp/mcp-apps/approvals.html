@@ -96,6 +96,8 @@
   // 2.0 over postMessage with the host (window.parent)
   var nextId = 1, waiting = {};
   function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL): no hint for the founder's AI in them
+  var VIEW = { "com.openpolsia/view": true };
   function request(method, params) {
     return new Promise(function (resolve, reject) {
       var id = nextId++;
@@ -152,7 +154,7 @@
   function callTool(name, args) {
     var a = Object.assign({}, args || {});
     if (companyRef && a.company == null) a.company = companyRef;
-    return request("tools/call", { name: name, arguments: a }).then(function (r) {
+    return request("tools/call", { name: name, arguments: a, _meta: VIEW }).then(function (r) {
       var text = r && r.content && r.content[0] && r.content[0].text || "";
       if (r && r.isError) {
         var msg = text;

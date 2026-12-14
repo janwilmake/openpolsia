@@ -25,7 +25,7 @@ type WaitUntil = (p: Promise<unknown>) => void;
 // The panel in the chat (mcp-apps/delete-company.html, served by mcp-apps.ts)
 // for both calls' answers: its Delete is the second call with the same code,
 // its Undo restoreFromTrash. A new URI per change hosts must see
-export const DELETE_URI = "ui://openpolsia/delete-company-1.html";
+export const DELETE_URI = "ui://openpolsia/delete-company-2.html";
 /** The first answer's _meta key with codeUntil (ms), for the panel */
 export const DELETE_META = "com.openpolsia/delete";
 

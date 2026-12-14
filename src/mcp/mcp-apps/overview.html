@@ -50,6 +50,8 @@
   // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26)
   var nextId = 1, waiting = {};
   function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL): no hint for the founder's AI in them
+  var VIEW = { "com.openpolsia/view": true };
   function request(method, params) {
     return new Promise(function (resolve, reject) {
       var id = nextId++;
@@ -112,7 +114,7 @@
     return true;
   }
   function load() {
-    request("tools/call", { name: "companyOverview", arguments: companyRef ? { company: companyRef } : {} }).then(got).catch(function () {});
+    request("tools/call", { name: "companyOverview", arguments: companyRef ? { company: companyRef } : {}, _meta: VIEW }).then(got).catch(function () {});
   }
 
   function el(tag, cls, text) {
