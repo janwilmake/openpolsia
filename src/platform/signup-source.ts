@@ -5,8 +5,8 @@
 //   openpolsia.com, firmkit.ai) sets one cookie, SOURCE_COOKIE (30 days,
 //   HttpOnly, SameSite=Lax, host-only): the referring site's host, the
 //   search term if the referrer URL carries one (100 characters), the
-//   landing path, utm_source/medium/campaign and the host. Later views never
-//   change it.
+//   landing path, utm_source/medium/campaign, ?ref= and the host. Later
+//   views never change it.
 // - An MCP client that starts OAuth (/oauth/authorize, mcp-oauth.ts) without
 //   the visitor having seen a page sets it too, with the client's name and
 //   the host it returns to; a cookie from an earlier page view only gets the
@@ -35,6 +35,8 @@ export interface FirstTouch {
   us?: string;
   um?: string;
   uc?: string;
+  /** the landing address's ?ref= (a link we hand out: firmkit.ai/?ref=bio) */
+  rf?: string;
   /** MCP client name and the host it returns to (OAuth) */
   c?: string;
   ch?: string;
@@ -42,7 +44,7 @@ export interface FirstTouch {
   t?: string;
 }
 
-const LIMITS: Record<keyof FirstTouch, number> = { r: 100, q: 100, p: 200, h: 100, us: 100, um: 100, uc: 100, c: 80, ch: 100, t: 30 };
+const LIMITS: Record<keyof FirstTouch, number> = { r: 100, q: 100, p: 200, h: 100, us: 100, um: 100, uc: 100, rf: 60, c: 80, ch: 100, t: 30 };
 
 /** One line of plain text, cut to `max`; "" when there is nothing. */
 function clean(v: unknown, max: number): string {
@@ -120,22 +122,65 @@ export function referrerParts(referrer: string | null, ownHost: string): { r?: s
   return q ? { r: host, q } : { r: host };
 }
 
-// Few and fixed: one counter per day and source (start_count.detail)
+// Few and fixed: one counter per day and source (start_count.detail). The
+// networks and engines people post or search on each by name; the rest in
+// a group. Apps' own link hosts too (l.instagram.com, lm.facebook.com).
+// The first match wins: the AI chats first (gemini.google.com isn't Google).
 const SOURCES: [source: string, host: RegExp][] = [
+  ["ChatGPT", /(^|\.)(chatgpt\.com|openai\.com)$/],
+  ["Perplexity", /(^|\.)perplexity\.ai$/],
+  ["AI chat", /(^|\.)(claude\.ai|grok\.com|copilot\.microsoft\.com|gemini\.google\.com)$/],
   ["Google", /(^|\.)google\.[a-z.]+$/],
-  ["Other search", /(^|\.)(bing|duckduckgo|ecosia|qwant|startpage|yandex|kagi|baidu)\.[a-z]+$|(^|\.)search\.(yahoo|brave)\.com$/],
+  ["Bing", /(^|\.)bing\.com$/],
+  ["DuckDuckGo", /(^|\.)duckduckgo\.com$/],
+  ["Other search", /(^|\.)(ecosia|qwant|startpage|yandex|kagi|baidu)\.[a-z]+$|(^|\.)search\.(yahoo|brave)\.com$/],
   ["GitHub", /(^|\.)(github\.com|github\.io|githubusercontent\.com)$/],
   ["X", /^(t\.co|x\.com|twitter\.com|mobile\.(x|twitter)\.com)$/],
   ["LinkedIn", /(^|\.)(linkedin\.com|lnkd\.in)$/],
   ["Reddit", /(^|\.)(reddit\.com|redd\.it)$/],
   ["Hacker News", /^news\.ycombinator\.com$/],
-  ["Other social", /(^|\.)(facebook|instagram|threads|tiktok|youtube|producthunt|bsky)\.(com|net|app)$|^youtu\.be$/],
-  ["AI chat", /(^|\.)(claude\.ai|chatgpt\.com|openai\.com|perplexity\.ai|grok\.com|copilot\.microsoft\.com)$/],
+  ["TikTok", /(^|\.)tiktok\.com$/],
+  ["Instagram", /(^|\.)instagram\.com$/],
+  ["Facebook", /(^|\.)(facebook\.com|fb\.com|fb\.me|messenger\.com)$/],
+  ["Threads", /(^|\.)threads\.(net|com)$/],
+  ["Bluesky", /(^|\.)bsky\.(app|social)$/],
+  ["YouTube", /(^|\.)youtube\.com$|^youtu\.be$/],
+  ["Product Hunt", /(^|\.)producthunt\.com$/],
   ["Our other sites", /(^|\.)(openpolsia|firmkit)\.[a-z]+$/]
 ];
-const UTM: Record<string, string> = { twitter: "X", x: "X", linkedin: "LinkedIn", github: "GitHub", reddit: "Reddit", google: "Google", hackernews: "Hacker News", hn: "Hacker News" };
+/** utm_source values, lowercase, as people write them */
+const UTM: Record<string, string> = {
+  twitter: "X",
+  x: "X",
+  linkedin: "LinkedIn",
+  github: "GitHub",
+  reddit: "Reddit",
+  google: "Google",
+  hackernews: "Hacker News",
+  hn: "Hacker News",
+  bing: "Bing",
+  microsoft: "Bing",
+  duckduckgo: "DuckDuckGo",
+  ddg: "DuckDuckGo",
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  ig: "Instagram",
+  facebook: "Facebook",
+  fb: "Facebook",
+  meta: "Facebook",
+  threads: "Threads",
+  bluesky: "Bluesky",
+  bsky: "Bluesky",
+  youtube: "YouTube",
+  yt: "YouTube",
+  producthunt: "Product Hunt",
+  ph: "Product Hunt",
+  chatgpt: "ChatGPT",
+  "chatgpt.com": "ChatGPT",
+  openai: "ChatGPT",
+  perplexity: "Perplexity"
+};
 export const NO_SOURCE = "Typed in or not sent";
-
 /** The source of a referring host ("" or null: none), else of utm_source. */
 export function sourceName(host: string | null | undefined, utm?: string | null): string {
   const h = (host ?? "").toLowerCase().replace(/^www\./, "");
@@ -157,6 +202,7 @@ export function firstTouchOf(request: Request, url: URL): FirstTouch {
     us: url.searchParams.get("utm_source"),
     um: url.searchParams.get("utm_medium"),
     uc: url.searchParams.get("utm_campaign"),
+    rf: url.searchParams.get("ref"),
     t: new Date().toISOString()
   });
 }
@@ -194,6 +240,8 @@ export async function recordSignupSource(db: D1Database, userId: string, cookieH
       )
       .bind(userId, new Date().toISOString(), t.t ?? null, t.r ?? null, t.q ?? null, t.p ?? null, t.h ?? null, t.us ?? null, t.um ?? null, t.uc ?? null, t.c ?? null, t.ch ?? null)
       .run();
+    // (apart: without migration 0137 the row above is still stored)
+    if (t.rf) await db.prepare(`UPDATE signup_source SET ref = ? WHERE user_id = ? AND ref IS NULL`).bind(t.rf, userId).run().catch(() => null);
   } catch (e) {
     console.error("recordSignupSource failed", String(e).slice(0, 200));
   }
@@ -282,4 +330,61 @@ export async function signupSources(db: D1Database, days = 30, now = Date.now())
     polsiaRelated: bySource.get("polsia-related") ?? 0,
     unknown: bySource.get("unknown") ?? 0
   };
+}
+
+// ---------- Campaigns and ?ref= links (/admin/metrics) ----------
+
+export interface CampaignRow {
+  /** the utm_campaign or ?ref= value; NONE without one */
+  name: string;
+  signups: number;
+  /** of those sign-ups, with an AI connected by now */
+  connected: number;
+  signupsBefore: number;
+  connectedBefore: number;
+}
+export interface CampaignReport {
+  days: number;
+  byCampaign: CampaignRow[];
+  byRef: CampaignRow[];
+}
+export const NONE = "(none)";
+
+/** New accounts (no eval users, not leaveOut: the owner's addresses,
+ *  lowercase) of the last `days` days next to the `days` before, by
+ *  utm_campaign and by ?ref=: the landing address's, else the one of their
+ *  first AI connection (the MCP address's ?ref=, mcp_grant.ref). Counts
+ *  only. */
+export async function campaignReport(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<CampaignReport> {
+  const end = (Math.floor(now / 86400_000) + 1) * 86400_000;
+  const mid = new Date(end - days * 86400_000).toISOString();
+  const from = new Date(end - 2 * days * 86400_000).toISOString();
+  const notUs = leaveOut.length ? `AND LOWER(u.email) NOT IN (${leaveOut.map((_, i) => `?${i + 3}`).join(", ")})` : "";
+  const { results } = await db
+    .prepare(
+      `SELECT u.createdAt >= ?2 AS now, s.utm_campaign AS campaign,
+              COALESCE(s.ref, (SELECT g.ref FROM mcp_grant g WHERE g.user_id = u.id ORDER BY g.created_at LIMIT 1)) AS ref,
+              EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id) AS connected
+         FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id
+        WHERE u.createdAt >= ?1 AND u.createdAt < ?${leaveOut.length + 3} AND ${notEvalUser("u.id")} ${notUs}`
+    )
+    .bind(from, mid, ...leaveOut, new Date(end).toISOString())
+    .all<{ now: number; campaign: string | null; ref: string | null; connected: number }>();
+  const group = (key: "campaign" | "ref") => {
+    const rows = new Map<string, CampaignRow>();
+    for (const r of results ?? []) {
+      const name = clean(r[key], 100) || NONE;
+      const row = rows.get(name) ?? rows.set(name, { name, signups: 0, connected: 0, signupsBefore: 0, connectedBefore: 0 }).get(name)!;
+      if (r.now) {
+        row.signups++;
+        if (r.connected) row.connected++;
+      } else {
+        row.signupsBefore++;
+        if (r.connected) row.connectedBefore++;
+      }
+    }
+    // (none) last: the named ones are what this table is for
+    return [...rows.values()].sort((a, b) => Number(a.name === NONE) - Number(b.name === NONE) || b.signups - a.signups || b.signupsBefore - a.signupsBefore || a.name.localeCompare(b.name));
+  };
+  return { days, byCampaign: group("campaign"), byRef: group("ref") };
 }
