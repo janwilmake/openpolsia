@@ -364,6 +364,12 @@ export const SURFACE: readonly Listed[] = [
   { name: "socialInbox", title: "Social Inbox", intro: "", ...one("socialInbox") },
   { name: "replySocial", title: "Answer a Comment or DM", intro: "", ...one("replySocial") },
   {
+    name: "connectUnipile",
+    title: "Connect Own Login (Unipile)",
+    intro: "",
+    ...one("connectUnipile")
+  },
+  {
     name: "changePost",
     title: "Reschedule or Delete a Post",
     intro: "Post something later or earlier than planned, or delete a published post (a tweet, a LinkedIn or Facebook post).",

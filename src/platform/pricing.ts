@@ -146,8 +146,9 @@ export const LIFECYCLE = {
   monthLimitUsd: 100
 } as const;
 
-/** Ledger kinds that are spend (usage, phone). */
-export const SPEND_KINDS_SQL = `('spend', 'phone', 'domain')`;
+/** Ledger kinds that are spend (usage, phone, domains, social accounts
+ *  through Unipile: unipile.ts). */
+export const SPEND_KINDS_SQL = `('spend', 'phone', 'domain', 'social')`;
 /** SQL: what user ?u spent from the wallet in [?from, ?to) (micro-dollars, positive). */
 export const WALLET_SPEND_SQL = (u: string, from: string, to: string) =>
   `(SELECT COALESCE(-SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${u} AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ${from} AND created_at < ${to})`;

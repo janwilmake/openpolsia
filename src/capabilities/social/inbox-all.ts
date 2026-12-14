@@ -10,10 +10,12 @@ import { blueskyInbox } from "./inbox-bluesky";
 import { mastodonInbox } from "./inbox-mastodon";
 import { telegramInbox } from "./inbox-telegram";
 import { xInbox } from "./inbox-x";
+// The founder's own accounts through Unipile (unipile.ts): unipile_linkedin, unipile_instagram, ...
+import { unipileInboxProviders } from "./inbox-unipile";
 
 let loaded = false;
 export function loadInboxProviders(): void {
   if (loaded) return;
   loaded = true;
-  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox]) registerInboxProvider(p);
+  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox, ...unipileInboxProviders()]) registerInboxProvider(p);
 }

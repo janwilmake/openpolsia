@@ -301,6 +301,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   deleteRoutineTrigger: "admin",
   testRoutineTrigger: "admin",
   connectSocial: "admin",
+  connectUnipile: "admin",
   inviteSocial: "admin",
   disconnectSocial: "admin",
   deletePost: "admin",

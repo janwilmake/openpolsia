@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect through Unipile</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --rust-bg: rgba(154, 59, 29, 0.08);
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card.ask { border-color: var(--rust); }
+  .tag { display: inline-block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--forest); background: var(--leaf); border-radius: 999px; padding: 2px 9px; }
+  .tag.bad { color: var(--rust); background: var(--rust-bg); }
+  /* A name is someone's text: its letters never turn the line around */
+  h2, bdi { unicode-bidi: isolate; overflow-wrap: anywhere; }
+  h2 { font: 400 22px/1.25 var(--serif); margin: 10px 0 6px; }
+  .rows { margin: 8px 0; font-size: 13px; }
+  .row { display: flex; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .k { color: var(--muted); width: 74px; flex: none; }
+  .v { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+  .fine { color: var(--muted); font-size: 12.5px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button, select { font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; min-height: 44px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); max-width: 100%; }
+  button { cursor: pointer; overflow-wrap: anywhere; min-width: 0; }
+  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); flex: 1; }
+  button.go.bad { background: var(--rust); border-color: var(--rust); }
+  button.keep { flex: none; }
+  button:disabled { opacity: .5; cursor: default; }
+  .pick { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+  .pick button { min-height: 40px; padding: 7px 12px; font-size: 13px; }
+  .pick button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  select { display: block; width: 100%; margin: 6px 0 2px; }
+  .err { color: var(--rust); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .warn { border: 1px solid var(--rust); background: var(--rust-bg); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+  label.tick { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 4px; cursor: pointer; }
+  label.tick input { width: 20px; height: 20px; margin: 1px 0 0; flex: none; accent-color: var(--rust); }
+</style>
+</head>
+<body>
+<div id="main"><div class="fine">Loading…</div></div>
+<div class="sr" id="live" aria-live="polite"></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL): the acceptance is stored as the panel's
+  var VIEW = { "com.openpolsia/view": true };
+  var META = "com.openpolsia/unipile";
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    if (!c) return;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+    var s = c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
+  function sendSize() {
+    if (!initDone || sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  function parse(r) { try { return JSON.parse(r.content[0].text) || {}; } catch (e) { return {}; } }
+  function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
+  function tell(text) { request("ui/update-model-context", { content: [{ type: "text", text: "In the Unipile panel: " + text }] }).catch(function () {}); }
+
+  // ---------- State ----------
+  // mode: wait, ask (the warning; code until codeUntil), busy, open (Unipile's link), said (a line)
+  var mode = "wait", d = null, code = "", codeUntil = 0, ticked = false, url = "", error = "";
+
+  function gotResult(r) {
+    if (mode !== "wait") return;
+    var s = r && r.structuredContent, meta = r && r._meta && r._meta[META];
+    if (!r || r.isError || !s || !s.warning || !meta || !meta.code) { mode = "said"; error = String(parse(r || {}).error || "Ask for it again in the chat."); return render(); }
+    d = s; code = String(meta.code); codeUntil = Number(meta.codeUntil) || 0; mode = "ask";
+    render();
+  }
+  function go() {
+    if (!ticked || mode !== "ask") return;
+    if (codeUntil && codeUntil <= Date.now()) { mode = "said"; error = "This expired. Ask again in the chat."; return render(); }
+    mode = "busy"; error = ""; render();
+    var args = { network: d.network, code: code, accept: true };
+    if (d.company) args.company = d.company;
+    request("tools/call", { name: "connectUnipile", arguments: args, _meta: VIEW }).then(function (r) {
+      var meta = r && r._meta && r._meta[META];
+      if (!r || r.isError || !meta || !meta.url) { mode = "said"; error = String(parse(r || {}).error || "That didn't work."); return render(); }
+      url = String(meta.url); mode = "open"; render();
+      tell("the founder accepted the risk for " + d.label + " and opened Unipile's sign-in.");
+      openLink(url);
+    }, function () { mode = "said"; error = "No answer came. Ask again in the chat."; render(); });
+  }
+
+  // ---------- View ----------
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function render() {
+    var main = document.getElementById("main"); main.textContent = "";
+    var card = el("div", "card ask");
+    if (mode === "wait") { main.appendChild(el("div", "fine", "Loading…")); return sendSize(); }
+    if (mode === "said") { card.appendChild(el("div", "err", error)); main.appendChild(card); return sendSize(); }
+    card.appendChild(el("span", "tag bad", "Unofficial"));
+    card.appendChild(el("h2", "", "Connect " + d.label + " through Unipile"));
+    if (mode === "open") {
+      card.appendChild(el("p", "fine", "Sign in on Unipile's page. Come back to the chat when it says you're done."));
+      var b = el("div", "btns"), o = el("button", "go", "Open Unipile's sign-in");
+      o.onclick = function () { openLink(url); };
+      b.appendChild(o); card.appendChild(b);
+      main.appendChild(card); return sendSize();
+    }
+    card.appendChild(el("div", "warn", d.warning));
+    var rows = el("div", "rows");
+    [["Does", d.does], ["Price", d.price]].forEach(function (x) { var r = el("div", "row"); r.appendChild(el("span", "k", x[0])); r.appendChild(el("span", "v", x[1])); rows.appendChild(r); });
+    card.appendChild(rows);
+    var lab = el("label", "tick"), box = document.createElement("input");
+    box.type = "checkbox"; box.checked = ticked; box.disabled = mode === "busy";
+    box.onchange = function () { ticked = box.checked; render(); };
+    lab.appendChild(box); lab.appendChild(el("span", "", "I accept this risk."));
+    card.appendChild(lab);
+    var btns = el("div", "btns"), cont = el("button", "go bad");
+    if (mode === "busy") { cont.appendChild(el("span", "spin")); cont.appendChild(document.createTextNode("Opening…")); } else cont.textContent = d.reconnects ? "Reconnect at Unipile" : "Continue at Unipile";
+    cont.disabled = !ticked || mode === "busy";
+    cont.onclick = go;
+    btns.appendChild(cont); card.appendChild(btns);
+    if (error) card.appendChild(el("div", "err", error));
+    main.appendChild(card);
+    sendSize();
+  }
+
+  // ---------- Start ----------
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    sendSize();
+  }
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-unipile", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    initialized();
+    setTimeout(function () { if (mode === "wait") { mode = "said"; error = "Ask for it again in the chat."; render(); } }, 8000);
+  }).catch(function () { initialized(); mode = "said"; error = "This view needs a host with MCP Apps."; render(); });
+})();
+</script>
+</body>
+</html>

@@ -13,6 +13,17 @@ The details behind "Posting" in SKILL.md. Nothing is ever posted without an appr
 - Connecting again replaces the founder's account on that network; `add` connects another one next to it (it gets its own account id).
 - `connectSocial disconnect`: account (its id) or network (the founder's own account there). Its tokens are deleted and revoked at the network where it allows that; the other accounts stay. Post cards for it then give the founder links again.
 
+## Through Unipile (unofficial)
+
+Where the official connection is missing or still in review, the founder can connect their own LinkedIn, Instagram, WhatsApp or Telegram account through Unipile: `connectUnipile`. It signs in with their own login, which the networks don't allow officially: LinkedIn and Meta may limit or block the account. Prefer the official connection wherever it works; offer this only when the founder asks for what it does, and say the risk first.
+
+- A panel shows the founder the risk and the price; they tick it there and sign in on Unipile's own page (their password never passes through us). Never accept for them. Without a panel, show the warning word for word and wait for their own yes in the chat.
+- The account's 1:1 chats (not group chats) come into the social inbox, visible to the team and agents; so do comments on its own LinkedIn and Instagram posts. You answer them there; each answer waits for the founder's approval.
+- A LinkedIn account also posts, but only when a post card names its account id (e.g. linkedin:3fa9c2d1e0), text only; the bare linkedin stays the official account.
+- It costs a monthly fee per account from the usage wallet (`socialMedia accounts` shows it) until `connectSocial disconnect` with its account id, which also removes it at Unipile. A login that stops and isn't connected again within 7 days is disconnected.
+- Small daily limits per account. Never cold outreach, bulk messages or connection invites: only answers to people who wrote or commented first.
+- Messenger and X: not available through Unipile now.
+
 ## What a post takes per network
 
 - X 280 characters (a link counts 23), up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), no video.

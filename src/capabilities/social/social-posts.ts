@@ -32,6 +32,7 @@ import { sourceCounts } from "../analytics/analytics";
 import { knownTimeZone, validTimeZone } from "./post-schedule";
 import type { Env } from "../../platform/types";
 import { siteOf, type ToolContext } from "../../mcp/tools/context";
+import { unipileByChannel } from "./unipile";
 import {
   BLUESKY,
   LINKEDIN,
@@ -523,6 +524,10 @@ export function socialPostTools(ctx: ToolContext) {
           }
           // The account it was posted from (an account's channel), or the founder's own
           const acct = await channelAccount(ctx.db, ctx.companyId, ch).catch(() => null);
+          if (!acct && isAccountChannel(ch) && (await unipileByChannel(ctx.db, ctx.companyId, ch).catch(() => null))) {
+            results[ch] = `posted through Unipile, which can't delete it: the founder deletes it on ${NETWORK_LABEL[n]} (${posted[ch]}).`;
+            continue;
+          }
           if (!acct || !socialAvailable(ctx.env, n)) {
             results[ch] = `No ${NETWORK_LABEL[n]} account is connected${isAccountChannel(ch) ? ` as ${ch}` : ""}: delete it there (${posted[ch]}).`;
             continue;
