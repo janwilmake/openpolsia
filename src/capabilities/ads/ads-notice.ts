@@ -88,7 +88,7 @@ export function siteKeyOf(db: D1Database, host: string, cache: SiteKeyCache = ne
       // Only a domain that is proven and served (a pending row of another company can't claim it), the exact name first
       const own = await db
         .prepare(
-          `SELECT company_id, app_name FROM custom_domain WHERE hostname IN (?1, ?2) AND verified_at IS NOT NULL AND status IN (${LIVE_STATUSES.map((_, i) => `?${i + 3}`).join(", ")}) AND COALESCE(env, 'production') != 'preview'
+          `SELECT company_id, app_name FROM custom_domain WHERE hostname IN (?1, ?2) AND verified_at IS NOT NULL AND status IN (${LIVE_STATUSES.map((_, i) => `?${i + 3}`).join(", ")}) AND COALESCE(env, 'production') != 'preview' AND added_by IS NULL
             ORDER BY hostname = ?1 DESC, created_at DESC LIMIT 1`
         )
         .bind(h, `www.${h}`, ...LIVE_STATUSES)

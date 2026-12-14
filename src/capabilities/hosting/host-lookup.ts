@@ -38,7 +38,10 @@ const trialSql = (id: string) => `SELECT expires_at FROM agent_trial WHERE compa
  *  page loads, company-host.ts; live: its status active or
  *  active_redeploying, as app-address.ts LIVE_STATUSES, and its certificate
  *  active). Short: every server starts with it. */
-const DOMAIN_SQL = `SELECT d.*,(SELECT t.hostname FROM custom_domain t WHERE t.company_id=d.company_id AND t.app_name IS d.app_name AND t.env=d.env AND(t.hostname='www.'||d.hostname OR d.hostname='www.'||t.hostname)AND t.status LIKE'active%'AND t.ssl_status='active')twin FROM custom_domain d WHERE d.hostname=?1`;
+const DOMAIN_SQL = `SELECT d.*,(SELECT t.hostname FROM custom_domain t WHERE t.company_id=d.company_id AND t.app_name IS d.app_name AND t.env=d.env AND(t.hostname='www.'||d.hostname OR d.hostname='www.'||t.hostname)AND t.status LIKE'active%'AND t.ssl_status='active'AND t.added_by IS NULL)twin FROM custom_domain d WHERE d.hostname=?1`;
+/** The same before migration 0146 (no added_by yet: every row the founder's) */
+const DOMAIN_SQL_0145 = DOMAIN_SQL.replace("AND t.added_by IS NULL", "");
+const noColumn = (e: unknown) => /no such column/i.test(String(e));
 
 const trialOf = (row: { expires_at: string } | null | undefined): Trial => (!row ? "none" : Date.parse(row.expires_at) > Date.now() ? "open" : "expired");
 
@@ -61,7 +64,17 @@ export async function hostFacts(db: D1Database, by: keyof typeof COMPANY, value:
 }
 
 async function oneByOne(db: D1Database, by: keyof typeof COMPANY, value: string): Promise<HostFacts> {
-  const domain = by === "hostname" ? await db.prepare(DOMAIN_SQL).bind(value).first<CustomDomainRow>() : null;
+  const domain =
+    by === "hostname"
+      ? await db
+          .prepare(DOMAIN_SQL)
+          .bind(value)
+          .first<CustomDomainRow>()
+          .catch((e) => {
+            if (!noColumn(e)) throw e;
+            return db.prepare(DOMAIN_SQL_0145).bind(value).first<CustomDomainRow>();
+          })
+      : null;
   const company = by === "hostname" && !domain ? null : await db.prepare(companySql(COMPANY[by])).bind(value).first<NonNullable<HostFacts["company"]>>();
   if (!company) return { company, trial: "none", own: {}, domain };
   const trial = await db
@@ -76,15 +89,22 @@ async function oneByOne(db: D1Database, by: keyof typeof COMPANY, value: string)
 }
 
 /** All addresses of one company, as a region's object keeps them for a few
- *  seconds (app-region.ts). */
+ *  seconds (app-region.ts). Not the hostnames an app added for its own
+ *  users (added_by, app-user-domains.ts): there can be thousands, so each
+ *  of those is asked of D1 (hostFacts), as before this list existed. */
 export interface CompanyHosts extends Omit<HostFacts, "domain"> {
   domains: CustomDomainRow[];
 }
 
 export async function companyHosts(db: D1Database, companyId: string): Promise<CompanyHosts> {
-  const [company, trial, own, domains] = await db.batch<any>(
-    [companySql("?1"), trialSql("?1"), ACTIVE_DOMAINS_SQL("?1"), `SELECT * FROM custom_domain WHERE company_id = ?1`].map((sql) => db.prepare(sql).bind(companyId))
-  );
+  const read = (before0146: boolean) =>
+    db.batch<any>(
+      [companySql("?1"), trialSql("?1"), before0146 ? ACTIVE_DOMAINS_SQL("?1", "") : ACTIVE_DOMAINS_SQL("?1"), `SELECT * FROM custom_domain WHERE company_id = ?1${before0146 ? "" : " AND added_by IS NULL"}`].map((sql) =>
+        db.prepare(sql).bind(companyId)
+      )
+    );
+  // (a database without migration 0146: every row is the founder's)
+  const [company, trial, own, domains] = await read(false).catch((e) => (noColumn(e) ? read(true) : Promise.reject(e)));
   return { company: company.results[0] ?? null, trial: trialOf(trial.results[0]), own: ownDomainsOf(own.results as DomainLike[]), domains: domains.results };
 }
 

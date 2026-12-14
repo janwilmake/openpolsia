@@ -265,6 +265,8 @@ const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 
 /** Without the members table (members.ts withMembers): the owner */
 const OWNER_ONLY = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', 1)) FROM "user" u WHERE u.id = c.user_id) AS people`;
 
+/** The founder's own addresses, not those an app added for its users (app-user-domains.ts) */
+const FOUNDERS = "d.added_by IS NULL";
 const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, (SELECT a.hostname FROM domain_alias a WHERE a.primary_hostname = d.hostname) AS alias, 0 AS parked, NULL AS ends, NULL AS renews, COALESCE(d.is_primary, 0) AS main`;
 
 /** The held domains without an app, in the same read (UNION ALL): bought
@@ -310,10 +312,10 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
     withMembers(
       () =>
         db
-          .prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE ${accessSql("?1")} UNION ALL ${PARKED(accessSql("?1"))}`)
+          .prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE ${accessSql("?1")} AND ${FOUNDERS} UNION ALL ${PARKED(accessSql("?1"))}`)
           .bind(userId)
           .all<DomainRow>(),
-      () => db.prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?1 UNION ALL ${PARKED("c.user_id = ?1")}`).bind(userId).all<DomainRow>()
+      () => db.prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?1 AND ${FOUNDERS} UNION ALL ${PARKED("c.user_id = ?1")}`).bind(userId).all<DomainRow>()
     ).catch((e) => {
       console.error("overview domains not read", String(e).slice(0, 200));
       return { results: [] as DomainRow[] };
@@ -372,7 +374,7 @@ export async function companyOverview(db: D1Database, userId: string, companyId:
   );
   if (!c) return null;
   const { results } = await db
-    .prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d WHERE d.company_id = ?1 UNION ALL ${PARKED("c.id = ?1")}`)
+    .prepare(`SELECT ${DOMAIN_COLUMNS} FROM custom_domain d WHERE d.company_id = ?1 AND ${FOUNDERS} UNION ALL ${PARKED("c.id = ?1")}`)
     .bind(c.id)
     .all<DomainRow>()
     .catch(() => ({ results: [] as DomainRow[] }));

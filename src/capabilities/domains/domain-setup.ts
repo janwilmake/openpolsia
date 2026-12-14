@@ -164,7 +164,7 @@ export function cleanAppName(input: unknown): string | null {
 export async function getAppDomain(db: D1Database, companyId: string, app: string, env: DomainEnv = "production"): Promise<DomainRow | null> {
   return db
     .prepare(
-      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER} LIMIT 1`
+      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND added_by IS NULL ORDER BY ${PRIMARY_ORDER} LIMIT 1`
     )
     .bind(companyId, app, env)
     .first<DomainRow>();
@@ -184,7 +184,7 @@ export async function getAlias(db: D1Database, primaryHostname: string): Promise
 export async function bareIsMain(db: D1Database, companyId: string, domain: string): Promise<boolean> {
   const r = await db
     .prepare(
-      `SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM custom_domain WHERE hostname = 'www.' || ?1 AND company_id = ?2)
+      `SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM custom_domain WHERE hostname = 'www.' || ?1 AND company_id = ?2 AND added_by IS NULL)
          AND (EXISTS (SELECT 1 FROM domain_registration WHERE domain = ?1 AND state = 'registered' AND sandbox = 0 AND imported_at IS NULL
              AND (company_id = ?2 OR EXISTS (SELECT 1 FROM custom_domain WHERE hostname = ?1 AND company_id = ?2 AND verified_at IS NOT NULL)))
            OR EXISTS (SELECT 1 FROM domain_alias WHERE hostname = 'www.' || ?1 AND primary_hostname = ?1 AND company_id = ?2))`
@@ -886,7 +886,8 @@ async function bareNote(db: D1Database, row: DomainRow, bare: string): Promise<s
 /** Every domain of a company as stored (no Cloudflare or DNS calls), for
  *  the first render of the domain page. */
 export async function storedDomainStatuses(db: D1Database, companyId: string): Promise<DomainStatus[]> {
-  const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<DomainRow>();
+  // (not the ones an app added for its users: app-user-domains.ts)
+  const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY created_at`).bind(companyId).all<DomainRow>();
   const out: DomainStatus[] = [];
   for (const row of results || []) {
     const s = statusOf(row, await getAlias(db, row.hostname), storedDiagnosis(row), await extrasFor(db, row), await wwwOffer(db, row));
@@ -1113,7 +1114,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
   const bought = await boughtHere(db, companyId, row);
   // Its other addresses (each serves the app too; checkDomain shows the main one)
   const { results: more } = await db
-    .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? ORDER BY created_at`)
+    .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND added_by IS NULL ORDER BY created_at`)
     .bind(companyId, appName, domainEnv, row.hostname)
     .all<DomainRow>();
   const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainStatus steps " + m.hostname})`) : undefined;
@@ -1480,7 +1481,7 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   // one per company for this pass (emailLive). Not those still waiting for
   // their domain to be a day old, nor a www waiting for its bare domain.
   const { results: justLive } = await env.DB.prepare(
-    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND NOT ${FRESHLY_BOUGHT_SQL}
+    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND d.added_by IS NULL AND NOT ${FRESHLY_BOUGHT_SQL}
      AND NOT (d.hostname LIKE 'www.%' AND d.active_at > ?3 AND EXISTS (SELECT 1 FROM custom_domain b WHERE b.hostname = substr(d.hostname, 5)
        AND b.company_id = d.company_id AND b.live_emailed_at IS NULL AND NOT (b.status = 'active' AND b.ssl_status = 'active')))
      ORDER BY active_at LIMIT 100`
@@ -1492,11 +1493,12 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
   if (!cfConfigured(env)) return emailTheLive();
 
-  // Never live yet (every company's: an own domain needs no plan)
+  // Never live yet (every company's: an own domain needs no plan; an app's
+  // users' own are checked by app-user-domains.ts, without emails)
   const { results } = await env.DB.prepare(
     `SELECT d.* FROM custom_domain d
      JOIN "company" c ON c.id = d.company_id
-     WHERE d.active_at IS NULL
+     WHERE d.active_at IS NULL AND d.added_by IS NULL
      ORDER BY COALESCE(d.dns_checked_at, '') ASC LIMIT 20`
   ).all<DomainRow>();
   for (const row of results) {
@@ -1584,7 +1586,7 @@ const LAPSE_EMAIL_AFTER_MS = 60 * 60_000;
 export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<number> {
   if (!cfConfigured(env)) return 0;
   const { results } = await env.DB.prepare(
-    `SELECT * FROM custom_domain WHERE active_at IS NOT NULL AND cf_id IS NOT NULL AND verified_at IS NOT NULL AND COALESCE(updated_at, '') < ?
+    `SELECT * FROM custom_domain WHERE active_at IS NOT NULL AND cf_id IS NOT NULL AND verified_at IS NOT NULL AND added_by IS NULL AND COALESCE(updated_at, '') < ?
      ORDER BY COALESCE(updated_at, '') ASC LIMIT ?`
   )
     .bind(new Date(now - LIVE_RECHECK_MS).toISOString(), LIVE_RECHECK_BATCH)

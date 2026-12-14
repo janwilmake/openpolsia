@@ -499,7 +499,7 @@ export async function assignSubdomain(
   const w = mine.filter((x) => hostname.endsWith("." + x.zone)).sort((a, b) => b.zone.length - a.zone.length)[0];
   if (!w) {
     const z = await findZone(hostname);
-    const own = await env.DB.prepare(`SELECT 1 FROM custom_domain WHERE company_id = ? AND (zone = ? OR hostname = ? OR hostname LIKE ?) LIMIT 1`)
+    const own = await env.DB.prepare(`SELECT 1 FROM custom_domain WHERE company_id = ? AND (zone = ? OR hostname = ? OR hostname LIKE ?) AND added_by IS NULL LIMIT 1`)
       .bind(companyId, z.zone, z.zone, "%." + z.zone)
       .first();
     return {

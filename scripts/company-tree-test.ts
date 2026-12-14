@@ -90,7 +90,7 @@ main.exec(`
 for (const m of [
   "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding",
   "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0105_session_sign_in",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard",
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains",
   "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0072_members", "0085_company_audit", "0108_company_parent",
   "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0028_stripe_revenue", "0035_stripe_fee_refunded", "0073_client_name", "0080_phone", "0081_ads", "0083_ads_balance", "0089_ads_risk", "0090_ads_landing_notice", "0099_domain_payment_payer", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company"

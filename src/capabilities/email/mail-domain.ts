@@ -338,7 +338,7 @@ type CreateFail = Fail & {
 async function websiteOnDomain(db: D1Database, companyId: string, domain: string): Promise<boolean> {
   const r = await db
     .prepare(
-      `SELECT 1 AS ok FROM custom_domain WHERE company_id = ?1 AND active_at IS NOT NULL
+      `SELECT 1 AS ok FROM custom_domain WHERE company_id = ?1 AND active_at IS NOT NULL AND added_by IS NULL
          AND (hostname = ?2 OR substr(hostname, -length(?2) - 1) = '.' || ?2)
        UNION ALL SELECT 1 FROM domain_alias WHERE company_id = ?1 AND active_at IS NOT NULL AND hostname = ?2
        LIMIT 1`

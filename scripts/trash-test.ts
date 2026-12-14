@@ -362,8 +362,8 @@ await test("apps: restoreFromTrash brings it back as it was: the same data, its 
 });
 
 await test("apps: deleteApp still deletes an app with a live custom domain or live payments, and says so", async () => {
-  const db = d1(`CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, status TEXT, ssl_status TEXT);
-    INSERT INTO custom_domain VALUES ('shop.example.com', 'c1', 'shop', 'production', 'active', 'active'), ('www.other.com', 'c2', 'shop', 'production', 'active', 'active');
+  const db = d1(`CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, status TEXT, ssl_status TEXT, added_by TEXT);
+    INSERT INTO custom_domain VALUES ('shop.example.com', 'c1', 'shop', 'production', 'active', 'active', NULL), ('www.other.com', 'c2', 'shop', 'production', 'active', 'active', NULL);
     CREATE TABLE stripe_account (company_id TEXT, mode TEXT, account_id TEXT, charges_enabled INTEGER);
     INSERT INTO stripe_account VALUES ('c1', 'live', 'acct_1', 1);`);
   const { c } = await appCompany("c1", db);
@@ -536,8 +536,8 @@ await test("apps: the old database copies of an app in the trash are kept", asyn
 });
 
 await test("apps: a restore names its custom domain only when it is still connected", async () => {
-  const db = d1(`CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, status TEXT, ssl_status TEXT);
-    INSERT INTO custom_domain VALUES ('shop.example.com', 'c1', 'shop', 'production', 'active', 'active');`);
+  const db = d1(`CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, status TEXT, ssl_status TEXT, added_by TEXT);
+    INSERT INTO custom_domain VALUES ('shop.example.com', 'c1', 'shop', 'production', 'active', 'active', NULL);`);
   const { c, trash } = await appCompany("c1", db);
   try {
     const out = await c.apps.deleteApp("shop", "acme");
