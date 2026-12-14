@@ -581,48 +581,34 @@ async function leadsHere(env: Env, alias: AliasRow): Promise<boolean> {
   return !!(await reachesUsNow(env, alias));
 }
 
-/** Tries and pause of checkNow: about 6 seconds at most */
-const CHECK_NOW_TRIES = 4;
-const CHECK_NOW_EVERY_MS = 1500;
-
 /** We just made these addresses' records to us (a domain bought here, a
  *  preview's address): their hostnames were made before (so a record never
  *  leads to nothing of ours), but Cloudflare checked them then, without the
  *  record, and would only look again at its next retry. Until it does,
- *  visitors get Cloudflare's error 1014. So it is asked to check now, again
- *  every CHECK_NOW_EVERY_MS while it says "pending". */
+ *  visitors get Cloudflare's error 1014. So it is asked to check now: one
+ *  PATCH each, no waiting here, at most every 20 s per name (mayNudge); the
+ *  domain page and the 15-minute cron follow it from there. */
 export async function checkNow(env: Env, names: string[]): Promise<void> {
-  const left: { table: "custom_domain" | "domain_alias"; hostname: string; cfId: string; txt: boolean; move: string | null }[] = [];
   for (const hostname of names) {
     for (const table of ["custom_domain", "domain_alias"] as const) {
       const r = await env.DB.prepare(`SELECT hostname, cf_id, ssl_status, verification, move FROM ${table} WHERE hostname = ?`)
         .bind(hostname)
         .first<{ hostname: string; cf_id: string | null; ssl_status: string | null; verification: string | null; move: string | null }>();
-      if (!r?.cf_id) continue;
-      let method: string | null = null;
+      if (!r?.cf_id || !mayNudge(r.hostname)) continue;
+      let txt = false;
       try {
-        method = JSON.parse(r.verification || "{}")?.ssl_method || null;
+        txt = JSON.parse(r.verification || "{}")?.ssl_method === "txt";
       } catch {}
-      left.push({ table, hostname: r.hostname, cfId: r.cf_id, txt: method === "txt" && r.ssl_status === "active", move: r.move });
-    }
-  }
-  for (let i = 0; i < CHECK_NOW_TRIES && left.length; i++) {
-    if (i) await new Promise((r) => setTimeout(r, CHECK_NOW_EVERY_MS));
-    for (const m of [...left]) {
-      const r = await patchCustomHostname(env, m.cfId, m.txt ? "txt" : "http");
+      // A certificate validated over TXT stays so (a move's, or one already made)
+      const p = await patchCustomHostname(env, r.cf_id, r.move === MOVE_WAITING || txt ? "txt" : "http");
       // Cloudflare didn't answer, or with no status: nothing to go by
-      if (!r.ok || !r.result.status) {
-        left.splice(left.indexOf(m), 1);
-        continue;
-      }
-      if (m.table === "custom_domain") {
-        const row = await getRow(env.DB, m.hostname);
-        if (row) await saveFromCloudflare(env, row, r.result);
-      } else await saveAlias(env.DB, m.hostname, r.result, m.move);
-      if (r.result.status !== "pending") left.splice(left.indexOf(m), 1);
+      if (!p.ok || !p.result.status) continue;
+      if (table === "custom_domain") {
+        const row = await getRow(env.DB, r.hostname);
+        if (row) await saveFromCloudflare(env, row, p.result);
+      } else await saveAlias(env.DB, r.hostname, p.result, r.move);
     }
   }
-  if (left.length) console.log("records made: hostname not active yet after asking", left.length);
 }
 
 async function saveAlias(db: D1Database, hostname: string, h: Parameters<typeof verificationOf>[0], move?: string | null) {

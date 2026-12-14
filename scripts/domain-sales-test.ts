@@ -4025,17 +4025,42 @@ await test("two jobs at once: one works on a domain; a record that is there alre
 await test("the purchase's email and checkDomain name www only when it works", async () => {
   const { db, d1, env } = withOthers();
   cf.refused.add("www.mybakery.com");
-  const row = await registered(db, env, "mybakery.com", 300);
-  assert.ok(row.connected_at);
-  // No custom hostname for www: no CNAME to us for it either (Cloudflare's
-  // error 1014 for every visitor), only the domain itself's
+  const first = await registered(db, env, "mybakery.com", 300);
+  // No custom hostname for www (Cloudflare refused it twice): no CNAME to
+  // us for it either (Cloudflare's error 1014 for every visitor), only the
+  // domain itself's; not connected, so the tick tries again
+  assert.equal(first.connected_at, null);
   assert.deepEqual(cnames(), ["mybakery.com"]);
-  assert.match(yours()[0], /on your website now: that takes minutes/);
-  assert.doesNotMatch(yours()[0], /www/);
+  assert.equal(cf.calls.filter((c) => c.method === "POST" && c.path.endsWith("/custom_hostnames") && c.body?.hostname === "www.mybakery.com").length, 2, "tried once more at once");
+  assert.match(yours()[0], /isn't on your website yet: Cloudflare didn't set up www\.mybakery\.com yet\. We try again every 15 minutes/);
+  // Cloudflare works again: the tick makes www's hostname, then its record
+  cf.refused.clear();
+  await domainSalesTick(env, Date.now() + 16 * MIN);
+  const row = reg(db, "mybakery.com")!;
+  assert.ok(row.connected_at, String(row.connect_error));
+  assert.deepEqual([held(db), cnames()], [BUYERS, ["mybakery.com", "www.mybakery.com"]]);
   db.exec(`DELETE FROM domain_alias`);
   const r: any = await checkDomainForAi(d1, "c1", "site", "production", env);
   assert.equal(r.boughtHere, true);
   assert.doesNotMatch(JSON.stringify(r), /We set up www/);
+  // Cloudflare keeps refusing www: each tick tries again, and still no record for it
+  const c = withOthers();
+  cf.refused.add("www.mybakery.com");
+  await registered(c.db, c.env, "mybakery.com", 300);
+  for (const m of [16, 32, 48]) await domainSalesTick(c.env, Date.now() + m * MIN);
+  assert.ok(cf.calls.filter((c) => c.method === "POST" && c.body?.hostname === "www.mybakery.com").length >= 6, "asked again at each tick");
+  assert.equal(reg(c.db, "mybakery.com")!.connected_at, null);
+  assert.deepEqual(cnames(), ["mybakery.com"]);
+  assert.equal(alerts().length, 1, "the owner hears it once a day");
+  // The address itself refused: no record at all, then the tick connects both
+  const d = withOthers();
+  cf.refused.add("mybakery.com");
+  assert.equal((await registered(d.db, d.env, "mybakery.com", 300)).connected_at, null);
+  assert.deepEqual(cnames(), []);
+  cf.refused.clear();
+  await domainSalesTick(d.env, Date.now() + 16 * MIN);
+  assert.ok(reg(d.db, "mybakery.com")!.connected_at);
+  assert.deepEqual([held(d.db), cnames()], [BUYERS, ["mybakery.com", "www.mybakery.com"]]);
   // One that is another company's: no record for it
   const b = withOthers();
   cf.onHostname = async () => void b.db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, zone, created_at, updated_at, verified_at) VALUES ('www.mybakery.com', 'c2', 'site', 'production', 't', 'mybakery.com', '2099-01-01', '2099-01-01', '2099-01-02')`);
