@@ -207,6 +207,7 @@ const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  if (process.env.OP_ONLY && !name.includes(process.env.OP_ONLY)) return;
   try {
     await fn();
     passed++;
@@ -8734,6 +8735,129 @@ await test("the older weekly review over MCP: whoami doesn't offer it; sendWeekl
   assert.match(await fk.text(), /<title>Firmkit<\/title>/);
   assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
   assert.equal((await call(fkStop.slice(0, -2) + "xx")).status, 404, "a wrong signature on firmkit.cc");
+});
+
+await test("Muse (the fourth review's routes): a test runs the version it checked; a preview token changes when an app gets code; no code app address copied, edited apart or deployed; a delete by id counts the older copy it uncovers", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const sql = companies.c1.sql;
+  const apps = companies.c1.apps as any;
+  const museCaller = { userId: "u1", grantId: muse.grant, client: "Muse", origin: ORIGIN, noMoney: "Muse" } as McpCaller;
+  const claudeCaller = { ...museCaller, noMoney: null, client: "Claude", grantId: claude.grant } as McpCaller;
+  const inDo = (who: McpCaller, name: string, args: Record<string, unknown>) => mcpRunTool(mcpContext(depsOf("c1"), who), name, args) as Promise<any>;
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  const CODE = "export default { fetch() { return new Response('CODE-RAN-' + 42) } }";
+  const found: string[] = [];
+  const origTier = apps.tier.bind(apps);
+  try {
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r4%'");
+    // R1: testAppWrite on a site without code; another AI deploys code to
+    // the same app while the test waits on D1 inside serve's record()
+    companies.c1.write("apps/r4t/index.html", "<h1>static</h1>");
+    const d0 = js(await inDo(museCaller, "deployApp", { app: "r4t" }));
+    assert.equal(d0.error, undefined, JSON.stringify(d0));
+    let arm = false;
+    let reach = () => {};
+    let release = () => {};
+    const reached = new Promise<void>((r) => (reach = r));
+    const hold = new Promise<void>((r) => (release = r));
+    apps.tier = async () => {
+      if (arm) {
+        arm = false;
+        reach();
+        await hold;
+      }
+      return origTier();
+    };
+    // (the first tier() inside test(): serve's record(), after the check)
+    const origRecord = apps.record.bind(apps);
+    apps.record = (name: string, env: string) => ((arm = true), origRecord(name, env));
+    const pt = inDo(museCaller, "testAppWrite", { app: "r4t", path: "/", method: "POST", body: "x=1" });
+    await Promise.race([reached, new Promise((r) => setTimeout(r, 2000))]);
+    apps.record = origRecord;
+    companies.c1.write("apps/r4t/index.js", CODE);
+    const d1 = js(await inDo(claudeCaller, "deployApp", { app: "r4t" }));
+    assert.equal(d1.kind, "worker", JSON.stringify(d1));
+    release();
+    const t = js(await pt);
+    console.log("  R1 testAppWrite during another AI's code deploy:", JSON.stringify(t).slice(0, 300));
+    if (/CODE-RAN-42/.test(JSON.stringify(t))) found.push("R1: Muse's testAppWrite ran the code version another AI deployed meanwhile");
+    apps.tier = origTier;
+
+    // R2: a site's preview token stays when another AI gives it code
+    companies.c1.write("apps/r4k/index.html", "<h1>static</h1>");
+    const k0 = js(await inDo(museCaller, "deployApp", { app: "r4k" }));
+    const seen = String(k0.previewUrl || "");
+    const tok = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4k'")] as any[])[0].preview_token as string;
+    console.log("  R2 Muse saw the preview url:", seen.replace(tok, "<token>"), seen.includes(tok));
+    companies.c1.write("apps/r4k/index.js", CODE);
+    js(await inDo(claudeCaller, "deployApp", { app: "r4k" }));
+    const tok2 = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4k'")] as any[])[0].preview_token as string;
+    assert.equal(apps.hasCode("r4k"), true);
+    if (seen.includes(tok) && tok === tok2) found.push("R2: the preview token Muse saw on a static app is the code app's preview token after another AI's deploy");
+
+    // R3: a code app's preview address in a document another AI wrote
+    // (notes): Muse breaks the token up with editFile, or publishes it
+    const preview = String(js(await inDo(claudeCaller, "listApps", {})).apps.find((a: any) => a.name === "r4k").previewUrl);
+    assert.ok(preview.includes(tok2));
+    const ALPHA = "abcdefghijklmnopqrstuvwxyz0123456789";
+    js(await inDo(claudeCaller, "writeFile", { title: "notes/r4links.md", content: `Preview for the founder: ${preview}\nchars: ${ALPHA}` }));
+    const read = JSON.stringify(await inDo(museCaller, "readFile", { id: "notes/r4links.md" }));
+    console.log("  R3 readFile hides it:", !read.includes(tok2));
+    const ed = await inDo(museCaller, "editFile", { title: "notes/r4links.md", edits: [...ALPHA].map((c) => ({ oldText: c, newText: c + " ", replaceAll: true })) });
+    const edText = JSON.stringify(ed);
+    const back = JSON.stringify(await inDo(museCaller, "readFile", { id: "notes/r4links.md" })).replace(/ /g, "");
+    console.log("  R3 editFile answer:", edText.slice(0, 240));
+    if (edText.replace(/ /g, "").includes(tok2) || back.includes(tok2)) found.push("R3: editFile (replaceAll per character) shows a code app's preview token from a document");
+    // ... or copies it into a site and puts it live (public)
+    companies.c1.write("notes/r4links2.md", `Preview: ${preview}`);
+    companies.c1.write("apps/r4s/index.html", "<h1>s</h1>");
+    const cp = js(await inDo(museCaller, "copyFile", { from: "notes/r4links2.md", to: "apps/r4s/links.md" }));
+    const dl = js(await inDo(museCaller, "deployApp", { app: "r4s", goLive: true }));
+    const served = String(js(await inDo(claudeCaller, "testApp", { app: "r4s", path: "/links.md" })).body || "");
+    console.log("  R3b copy+deploy:", JSON.stringify(cp).slice(0, 120), dl.live, served.includes(tok2));
+    if (served.includes(tok2)) found.push("R3b: Muse publishes a document holding a code app's preview URL on a static site");
+    // ... nor when another AI put that document in the site's folder: the deploy is refused
+    companies.c1.write("apps/r4s/links.md", `Preview: ${preview}`);
+    const dl2 = js(await inDo(museCaller, "deployApp", { app: "r4s", goLive: true }));
+    if (!/secret preview address of an app with code/.test(String(dl2.error))) found.push("R3c: Muse deploys a site whose folder holds a code app's preview URL");
+    // R2 by rollback: a site whose earlier live version had code; another AI rolls back to it
+    companies.c1.write("apps/r4r-code/index.js", CODE);
+    companies.c1.write("apps/r4r-site/index.html", "<h1>site</h1>");
+    js(await inDo(claudeCaller, "deployApp", { app: "r4r", folder: "apps/r4r-code", goLive: true }));
+    js(await inDo(claudeCaller, "deployApp", { app: "r4r", folder: "apps/r4r-site", goLive: true }));
+    js(await inDo(claudeCaller, "deployApp", { app: "r4r", folder: "apps/r4r-site" }));
+    const rtok = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4r'")] as any[])[0].preview_token as string;
+    if (apps.hasCode("r4r")) found.push("R2b: setup: r4r should have no code now");
+    js(await inDo(claudeCaller, "rollbackApp", { app: "r4r" }));
+    const rtok2 = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4r'")] as any[])[0].preview_token as string;
+    if (apps.hasCode("r4r") && rtok === rtok2) found.push("R2b: a rollback to code keeps the preview token Muse saw");
+
+    // R4: two copies at one path (an older one with a handler, shadowed by a
+    // newer one without): Muse deletes the newer one by its id
+    companies.c1.write("apps/r4d/index.html", "<h1>d</h1>");
+    companies.c1.write("apps/r4d/wrangler.toml", 'main = "app.js"');
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('r4d-old', 'apps/r4d/app.js', ?, '2026-01-01T00:00:00.000Z')", CODE);
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('r4d-new', 'apps/r4d/app.js', 'console.log(1)', '2026-12-01T00:00:00.000Z')");
+    const kd0 = js(await inDo(claudeCaller, "deployApp", { app: "r4d" })).kind;
+    const del = js(await inDo(museCaller, "deleteDocuments", { ids: ["r4d-new"] }));
+    const kd1 = js(await inDo(claudeCaller, "deployApp", { app: "r4d" })).kind;
+    console.log("  R4 before:", kd0, "Muse delete:", JSON.stringify(del).slice(0, 160), "after:", kd1);
+    if (kd0 === "static" && kd1 === "worker") found.push("R4: deleteDocuments by id of the newest copy makes a static folder code");
+  } finally {
+    apps.tier = origTier;
+    for (const app of ["r4t", "r4k", "r4s", "r4d", "r4r"]) await inDo(claudeCaller, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r4%' OR title LIKE 'notes/r4%'");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+  assert.equal(found.length, 0, `Not held: ${found.join("; ")}`);
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

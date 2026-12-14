@@ -15,6 +15,8 @@ import { museFilesRefusal } from "./mcp-no-money";
 import { MCP_UPLOAD_BYTES_PER_DAY, reserveDailyAmount } from "../platform/caps";
 import { FILE_FREE_BYTES } from "../capabilities/files/files";
 
+/** What these checks read of the company's apps */
+type MuseApps = Pick<CompanyApps, "hasCode" | "codeTokens">;
 type Sql = { exec: (query: string, ...binds: unknown[]) => Iterable<unknown> };
 
 /** A path as the platform stores it: no leading or trailing "/", no "."
@@ -32,14 +34,16 @@ const inside = (path: string, folder: string) => !!folder && (path === folder ||
 
 /** A folder's documents as a deploy reads them (apps.ts): the newest at a
  *  path counts; the text only of what findEntry reads */
-function folderAsDeployed(sql: Sql, folder: string): Map<string, string> {
+function folderAsDeployed(sql: Sql, folder: string, without: ReadonlySet<string> = new Set()): Map<string, string> {
   const pre = folder + "/";
   const have = new Map<string, string>();
   for (const d of sql.exec(
-    "SELECT title, CASE WHEN lower(title) GLOB '*.[a-z]*s*' OR lower(title) GLOB '*.toml' THEN content ELSE '' END AS content FROM document WHERE substr(title, 1, ?) = ? ORDER BY created_at DESC, rowid DESC",
+    "SELECT id, title, CASE WHEN lower(title) GLOB '*.[a-z]*s*' OR lower(title) GLOB '*.toml' THEN content ELSE '' END AS content FROM document WHERE substr(title, 1, ?) = ? ORDER BY created_at DESC, rowid DESC",
     pre.length,
     pre
-  ) as Iterable<{ title: string; content: string }>) {
+  ) as Iterable<{ id: string; title: string; content: string }>) {
+    // (documents deleted or moved by id: an older copy at their path counts then)
+    if (without.has(String(d.id))) continue;
     const p = String(d.title).slice(pre.length);
     if (!have.has(p)) have.set(p, String(d.content));
   }
@@ -52,7 +56,7 @@ const ENTRY_NAMES = new Set(["index.js", "index.ts", "wrangler.toml", "wrangler.
  *  their files (apps/<app>/, with preview/ and production/) and the folder
  *  they deploy from; and every folder whose documents have a server entry
  *  (findEntry, as a deploy would find it), deployed or not */
-export function codeFolders(sql: Sql, apps: Pick<CompanyApps, "hasCode">): string[] {
+export function codeFolders(sql: Sql, apps: MuseApps): string[] {
   const rows = [...sql.exec("SELECT name, folder FROM app")] as { name: string; folder: string | null }[];
   const out = new Set(rows.filter((r) => apps.hasCode(String(r.name))).flatMap((r) => [`apps/${r.name}`, normPath(r.folder || `apps/${r.name}`)]));
   const candidates = new Set<string>();
@@ -67,14 +71,14 @@ export function codeFolders(sql: Sql, apps: Pick<CompanyApps, "hasCode">): strin
 
 const IN_CODE_APP = "this is a file of an app with code.";
 /** A file or folder read: not in an app with code */
-export function museReadRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, path: unknown): string | null {
+export function museReadRefusal(sql: Sql, apps: MuseApps, path: unknown): string | null {
   const p = normPath(path);
   return codeFolders(sql, apps).some((f) => inside(p, f)) ? museFilesRefusal(IN_CODE_APP) : null;
 }
 
 /** A folder written as a whole (deleted, uploaded into): not in an app with
  *  code, nor (around) one that holds an app with code */
-export function museFolderRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, folder: unknown, around = true): string | null {
+export function museFolderRefusal(sql: Sql, apps: MuseApps, folder: unknown, around = true): string | null {
   const p = normPath(folder);
   return codeFolders(sql, apps).some((f) => inside(p, f) || (around && (!p || inside(f, p)))) ? museFilesRefusal(IN_CODE_APP) : null;
 }
@@ -89,9 +93,11 @@ const SETTINGS_NAME = /^(openpolsia\.json|firmkit\.json|wrangler\.[a-z]+|package
  *  file) or deleted (null), by path: none in an app with code, no code or
  *  its settings, and no folder that has code, or would have after this
  *  (an app can be deployed from any folder: every folder above counts) */
-export function museWriteRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, changes: { path: unknown; content: string | null }[]): string | null {
+export function museWriteRefusal(sql: Sql, apps: MuseApps, changes: MuseChange[]): string | null {
   const code = codeFolders(sql, apps);
-  const all = changes.map((c) => ({ path: normPath(c.path), content: c.content }));
+  const all = changes.map((c) => ({ path: normPath(c.path), content: c.content, id: c.id }));
+  // Documents deleted (or moved away) by id: the newest other copy at their path counts after
+  const without = new Set(all.filter((c) => c.content === null && c.id).map((c) => String(c.id)));
   for (const c of all) {
     if (code.some((f) => inside(c.path, f))) return museFilesRefusal(IN_CODE_APP);
     const name = c.path.split("/").at(-1)!.toLowerCase();
@@ -106,11 +112,12 @@ export function museWriteRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, c
   }
   for (const folder of folders) {
     const pre = folder + "/";
-    const have = folderAsDeployed(sql, folder);
-    const before = findEntry(have);
+    const before = findEntry(folderAsDeployed(sql, folder));
+    const have = folderAsDeployed(sql, folder, without);
     for (const c of all) {
       if (!c.path.startsWith(pre)) continue;
       const rel = c.path.slice(pre.length);
+      if (c.content === null && c.id) continue;
       if (c.content === null) have.delete(rel);
       else {
         if (isScriptContent(rel, c.content)) return museFilesRefusal(`${c.path} would be a script for an app's database.`);
@@ -121,6 +128,15 @@ export function museWriteRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, c
     if (findEntry(have)) return museFilesRefusal(`${folder}/ would have code after this.`);
   }
   return null;
+}
+
+/** A change museWriteRefusal checks: a document or file written (content;
+ *  "" when unknown), or deleted (null): by path (every copy there), or by
+ *  id (that copy only) */
+export interface MuseChange {
+  path: unknown;
+  content: string | null;
+  id?: string;
 }
 
 /** Documents by id or path: their paths */
@@ -136,7 +152,7 @@ export function documentPaths(sql: Sql, refs: unknown[]): string[] {
 
 /** What a Muse call of a files tool may not do, or null (mcp-tools.ts;
  *  writeFile and editFile: documents.ts, with their final text) */
-export function museFilesCall(sql: Sql, apps: Pick<CompanyApps, "hasCode">, tool: string, a: Record<string, any>): string | null {
+export function museFilesCall(sql: Sql, apps: MuseApps, tool: string, a: Record<string, any>): string | null {
   switch (tool) {
     case "readFile":
       return museReadRefusal(sql, apps, documentPaths(sql, [a.id ?? a.title])[0] ?? "");
@@ -150,19 +166,25 @@ export function museFilesCall(sql: Sql, apps: Pick<CompanyApps, "hasCode">, tool
     case "copyFile": {
       const from = normPath(a.from);
       const doc = [...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", from)][0] as { content?: string } | undefined;
-      return museReadRefusal(sql, apps, from) ?? museWriteRefusal(sql, apps, [{ path: a.to, content: doc ? String(doc.content ?? "") : "" }]);
+      return museReadRefusal(sql, apps, from) ?? museTokenRefusal(apps, [doc ? String(doc.content ?? "") : ""]) ?? museWriteRefusal(sql, apps, [{ path: a.to, content: doc ? String(doc.content ?? "") : "" }]);
     }
     case "deleteFile":
       return museWriteRefusal(sql, apps, [{ path: a.path, content: null }]);
     case "deleteDocuments": {
-      const paths = [...documentPaths(sql, [...(a.ids ?? []), ...(a.paths ?? [])])];
+      // By id: that copy only; by path or folder: every copy there
+      const changes: MuseChange[] = [];
+      for (const id of (a.ids ?? []) as unknown[]) {
+        const d = [...sql.exec("SELECT title FROM document WHERE id = ? LIMIT 1", id)][0] as { title?: string } | undefined;
+        if (d?.title) changes.push({ path: String(d.title), content: null, id: String(id) });
+      }
+      for (const path of (a.paths ?? []) as unknown[]) changes.push({ path, content: null });
       if (a.folder !== undefined && a.folder !== null && String(a.folder).trim() !== "") {
         const bad = museFolderRefusal(sql, apps, a.folder);
         if (bad) return bad;
         const pre = normPath(a.folder) + "/";
-        for (const d of sql.exec("SELECT title FROM document WHERE substr(title, 1, ?) = ?", pre.length, pre) as Iterable<{ title: string }>) paths.push(String(d.title));
+        for (const d of sql.exec("SELECT title FROM document WHERE substr(title, 1, ?) = ?", pre.length, pre) as Iterable<{ title: string }>) changes.push({ path: String(d.title), content: null });
       }
-      return paths.length ? museWriteRefusal(sql, apps, paths.map((path) => ({ path, content: null }))) : null;
+      return changes.length ? museWriteRefusal(sql, apps, changes) : null;
     }
     case "uploadFiles":
     case "saveFile":
@@ -173,7 +195,7 @@ export function museFilesCall(sql: Sql, apps: Pick<CompanyApps, "hasCode">, tool
 
 /** A trash entry Muse may restore: a file or documents (no app, repo or
  *  shell command), none of them in an app with code or code */
-export function museTrashRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, row: { id: string; kind: string; data?: string | null }): string | null {
+export function museTrashRefusal(sql: Sql, apps: MuseApps, row: { id: string; kind: string; data?: string | null }): string | null {
   let data: Record<string, any> = {};
   try {
     data = JSON.parse(row.data || "{}") || {};
@@ -185,9 +207,15 @@ export function museTrashRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, r
   }
   if (row.kind === "document") {
     const docs = [...sql.exec("SELECT title, content FROM trash_document WHERE trash_id = ?", row.id)] as { title: string; content: string }[];
-    // An undo removes what the change added
-    const added = documentPaths(sql, Array.isArray(data.added) ? data.added : []);
-    return museWriteRefusal(sql, apps, [...docs.map((d) => ({ path: d.title, content: String(d.content ?? "") })), ...added.map((path) => ({ path, content: null }))]);
+    // An undo removes what the change added (those copies, by id)
+    const added: MuseChange[] = [];
+    for (const id of Array.isArray(data.added) ? data.added : []) {
+      const d = [...sql.exec("SELECT title FROM document WHERE id = ? LIMIT 1", id)][0] as { title?: string } | undefined;
+      if (d?.title) added.push({ path: String(d.title), content: null, id: String(id) });
+    }
+    const tokens = museTokenRefusal(apps, docs.map((d) => String(d.content ?? "")));
+    if (tokens) return tokens;
+    return museWriteRefusal(sql, apps, [...docs.map((d) => ({ path: d.title, content: String(d.content ?? "") })), ...added]);
   }
   return null;
 }
@@ -210,8 +238,18 @@ export async function museWriteBytes(db: D1Database, sql: Sql, companyId: string
 /** The last check of a change of Muse's, right before it is made (no await
  *  in between): the folder as it is now, whatever ran meanwhile. null for
  *  any other connection */
-export function museFinalRefusal(ctx: { sql: Sql; apps?: Pick<CompanyApps, "hasCode">; mcp?: { noMoney?: string | null } }, changes: { path: unknown; content: string | null }[]): string | null {
-  return ctx.mcp?.noMoney === "Muse" && ctx.apps ? museWriteRefusal(ctx.sql, ctx.apps, changes) : null;
+export function museFinalRefusal(ctx: { sql: Sql; apps?: MuseApps; mcp?: { noMoney?: string | null } }, changes: MuseChange[], texts: string[] = []): string | null {
+  if (ctx.mcp?.noMoney !== "Muse" || !ctx.apps) return null;
+  return museTokenRefusal(ctx.apps, [...texts, ...changes.map((c) => c.content ?? "")]) ?? museWriteRefusal(ctx.sql, ctx.apps, changes);
+}
+
+/** A text that holds the preview token of an app with code (its secret
+ *  address, CompanyApps.codeTokens): Muse doesn't edit, copy, move or
+ *  publish it (the answers hide it; an edit could take it apart first) */
+export function museTokenRefusal(apps: MuseApps, texts: string[]): string | null {
+  const tokens = apps.codeTokens().map((t) => t.toLowerCase());
+  if (!tokens.length) return null;
+  return texts.some((t) => tokens.some((k) => t.toLowerCase().includes(k))) ? museFilesRefusal("this document holds the secret preview address of an app with code.") : null;
 }
 
 /** The tools that change files: one at a time per company for Muse, each
@@ -220,7 +258,7 @@ export const MUSE_CHANGES: readonly string[] = ["writeFile", "editFile", "copyFi
 const museQueues = new Map<string, Promise<unknown>>();
 /** How long one waits for the one before it */
 const MUSE_QUEUE_MS = 30_000;
-export const MUSE_STILL_RUNNING = "Another change of files is still running for this company. Nothing was done: try again in a moment.";
+export const MUSE_STILL_RUNNING = "Nothing was done: another change of this company's files from Muse is still running (an upload can take a while). Try again in a minute.";
 /** Run `work` after the company's other changes of Muse's; null when that
  *  takes too long. Not from within `work`. */
 export async function museOneAtATime<T>(companyId: string, work: () => Promise<T>): Promise<T | null> {

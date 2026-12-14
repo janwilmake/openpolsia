@@ -3360,6 +3360,13 @@ export class CompanyApps {
     scripts.sort();
     const maxBytes = (await this.tier()) === "paid" ? MAX_APP_BYTES_PAID : name === MAIN_APP ? MAX_FREE_SITE_BYTES : MAX_APP_BYTES;
     if (badPaths.length) return { error: `Invalid file paths: ${badPaths.slice(0, 5).join(", ")}. Use paths like ${prefix}index.html.` };
+    // noCode (Muse): nothing published that holds an app with code's secret preview address
+    if (input.noCode) {
+      const tokens = this.codeTokens().map((t) => t.toLowerCase());
+      if ([...byPath.values()].some((c) => tokens.some((t) => String(c).toLowerCase().includes(t)))) {
+        return { error: `${input.noCode} (${prefix} holds the secret preview address of an app with code.)` };
+      }
+    }
     if (!byPath.size) return { error: `No files in ${prefix}. Write the app's files there first (writeFile with titles like ${prefix}index.html).` };
     if (byPath.size > MAX_APP_FILES) return { error: `${byPath.size} files in ${prefix}; an app can have at most ${MAX_APP_FILES}.` };
 
@@ -3631,6 +3638,7 @@ export class CompanyApps {
     const rowNow = this.app(name);
     // (and code deployed meanwhile by another connection)
     if (input.noCode && this.hasCode(name)) return { error: input.noCode };
+    const hadCode = this.hasCode(name);
     if (existing && (!rowNow || rowNow.created_at !== existing.created_at)) {
       return { error: `${name} was deleted while this deploy ran, so nothing was deployed. Restore it with restoreFromTrash, or deploy under another name.` };
     }
@@ -3677,6 +3685,7 @@ export class CompanyApps {
         this.freeFacetKey(name)
       );
     }
+    this.newTokenIfCode(name, hadCode);
     this.prune(name);
     this.changed();
     this.near.changed({ app: name, env: "preview" });
@@ -3900,7 +3909,9 @@ export class CompanyApps {
     if (!prev) return { error: "There is no earlier live version to go back to." };
     // (as promote: what goes and what comes back, both without code)
     if (noCode && (cur.kind !== "static" || prev.kind !== "static" || this.hasCode(name))) return { error: noCode };
+    const hadCode = this.hasCode(name);
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", prev.id, name);
+    this.newTokenIfCode(name, hadCode);
     this.invalidateSignups(name);
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
@@ -3927,6 +3938,24 @@ export class CompanyApps {
   /** The folder an app deploys from, or null (no such app) */
   folderOf(name: string): string | null {
     return this.app(name)?.folder ?? null;
+  }
+
+  /** A preview address someone saw while the app had no code doesn't open
+   *  it once it has: a new preview token when this change gave it code
+   *  (hadCode: hasCode before the change) */
+  private newTokenIfCode(name: string, hadCode: boolean): void {
+    if (hadCode || !this.hasCode(name)) return;
+    this.sql.exec("UPDATE app SET preview_token = ? WHERE name = ?", newPreviewToken(), name);
+    this.changed();
+  }
+
+  /** The preview tokens of the apps with code (Muse: muse-files.ts) */
+  codeTokens(): string[] {
+    const out: string[] = [];
+    for (const r of this.sql.exec("SELECT name, preview_token FROM app WHERE preview_token IS NOT NULL") as Iterable<{ name: string; preview_token: string }>) {
+      if (this.hasCode(String(r.name))) out.push(String(r.preview_token));
+    }
+    return out;
   }
 
   /** What gives away where the apps with code are: their preview tokens
@@ -6038,7 +6067,7 @@ export class CompanyApps {
     return [...this.sql.exec(`SELECT cls, name, bytes FROM app_object WHERE app = ? AND env = ? AND NOT (cls = '${MAIN_CLASS}' AND name = '${MAIN_OBJECT}') ORDER BY cls, name LIMIT 100`, app, env)] as any[];
   }
 
-  async queryDb(input: { name: string; env?: AppEnv; sql: string; className?: string; objectName?: string }): Promise<Record<string, unknown>> {
+  async queryDb(input: { name: string; env?: AppEnv; sql: string; className?: string; objectName?: string; /** Only a site's sign-ups, never an app's code: the refusal (Muse's) */ noCode?: string }): Promise<Record<string, unknown>> {
     const env: AppEnv = input.env === "preview" ? "preview" : "production";
     const bad = readOnlyQueryError(input.sql);
     if (bad) return { error: bad };
@@ -6054,12 +6083,15 @@ export class CompanyApps {
             : `${a.name} has no preview. deployApp {"app": "${a.name}"} first${a.production_version ? `, or read the live database with env "production"` : ""}.`
       };
     }
+    if (input.noCode && (v.kind !== "static" || this.hasCode(a.name) || input.className || input.objectName)) return { error: input.noCode };
     // A site served from files: the sign-ups OpenPolsia saved for it
     // (static-signups.ts), whatever the SQL; no database of its own
     const free = (await this.tier()) !== "paid";
-    if (!input.className && !input.objectName && (!v.has_app_class || free)) {
+    // (noCode: checked again after that wait; only the sign-ups, never code)
+    if (input.noCode && this.hasCode(a.name)) return { error: input.noCode };
+    if (input.noCode || (!input.className && !input.objectName && (!v.has_app_class || free))) {
       const s = readStaticSignups(this.sql, a.name, env);
-      if (!v.has_app_class || s.total) {
+      if (input.noCode || !v.has_app_class || s.total) {
         const cap = STATIC_SIGNUP_LIMITS.total[free ? "free" : "paid"];
         return {
           app: a.name,
@@ -8638,6 +8670,14 @@ export class CompanyApps {
     if (!a) return { error: `No app named "${input.name}". Deploy it first with deployApp.` };
     if (noCode && this.hasCode(a.name)) return { error: noCode };
     if (!a.preview_version) return { error: "This app has no preview. Deploy it first with deployApp." };
+    // noCode: the record served is built first and checked (it waits on D1;
+    // another deploy may land meanwhile), then that version is served
+    let pinned: AppRecord | undefined;
+    if (noCode) {
+      pinned = await this.record(a.name, "preview");
+      const pv = pinned.version ? this.version(pinned.version.id) : undefined;
+      if (!pv || pv.kind !== "static" || this.hasCode(a.name)) return { error: noCode };
+    }
     const path = input.path || "/";
     if (!path.startsWith("/")) return { error: 'path must start with "/", e.g. "/" or "/api/items?limit=5".' };
     const method = (input.method || "GET").toUpperCase();
@@ -8667,7 +8707,7 @@ export class CompanyApps {
       const out = await Promise.race([
         (async () => {
           const logs: CapturedLog[] = [];
-          const { response, error } = await this.serve(a.name, "preview", req, { logs });
+          const { response, error } = await this.serve(a.name, "preview", req, { logs }, pinned);
           const type = response.headers.get("content-type") || "";
           const textual = !type || /^(text\/|application\/(json|javascript|xml|manifest)|image\/svg)/i.test(type);
           // The masker as it is after the app answered; read past the cut

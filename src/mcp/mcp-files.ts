@@ -343,7 +343,7 @@ export function mcpFileTools(ctx: ToolContext) {
       if (!ctx.env?.FILES) return noFiles;
       if (!ctx.apps?.hasApp(dst.scope.app)) return { error: `No app named "${dst.scope.app}".` };
       let trashed: { id: string; line: string }[] | undefined;
-      const lateTarget = museFinalRefusal(ctx, [{ path: to, content: "" }]);
+      const lateTarget = museFinalRefusal(ctx, [{ path: to, content: "" }], [String(doc.content)]);
       if (lateTarget) return { error: lateTarget };
       const old = await filesApi(ctx, "HEAD", apiPath(to));
       if (old.ok) {
@@ -353,7 +353,7 @@ export function mcpFileTools(ctx: ToolContext) {
         trashed = o.trashed;
       }
       const type = isBase64Title(doc.title) ? imageContentType(doc.title) : "text/plain; charset=utf-8";
-      const lateFile = museFinalRefusal(ctx, [{ path: to, content: "" }]);
+      const lateFile = museFinalRefusal(ctx, [{ path: to, content: "" }], [String(doc.content)]);
       if (lateFile) return { error: lateFile };
       const res = await filesApi(ctx, "PUT", apiPath(to), { "content-type": type }, bytes);
       const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };

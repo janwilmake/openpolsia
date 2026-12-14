@@ -2342,9 +2342,11 @@ await test("Muse: a static page of its own can't send the browser to an app with
     assert.ok(!JSON.stringify(list).includes(token));
     assert.equal(list.apps.find((a: any) => a.name === "own2").previewUrl, MUSE_HIDDEN_ADDRESS);
     const preview = (await tool(null, "listApps", {})).apps.find((a: any) => a.name === "own2").previewUrl;
-    // ... and with the address from elsewhere, its own static page is deployed, but no browser opens it
+    // ... and with the address from elsewhere, a static page holding it opens in no browser of Muse's
     c1.write("apps/lure/index.html", `<!doctype html><meta http-equiv="refresh" content="0;url=${preview}"><h1>hi</h1>`);
-    assert.equal((await tool("Muse", "deployApp", { app: "lure" })).kind, "static");
+    // (Muse doesn't publish a page holding that address either: another AI deploys it)
+    assert.match((await tool("Muse", "deployApp", { app: "lure" })).error, /holds the secret preview address of an app with code/);
+    assert.equal((await tool(null, "deployApp", { app: "lure" })).kind, "static");
     assert.equal((await tool("Muse", "screenshotPage", { app: "lure" })).refused, museRefusal());
     assert.equal(charges(), k0, "nothing charged");
     // The same page in another AI's screenshot does reach it: the route was real

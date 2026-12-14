@@ -295,7 +295,7 @@ export function appTools(
       }),
       execute: async ({ app, env, sql, className, objectName }) => {
         if (noCode && apps.hasCode(app)) return { error: noCode };
-        const out = await apps.queryDb({ name: app, env, sql, className, objectName });
+        const out = await apps.queryDb({ name: app, env, sql, className, objectName, noCode });
         // Every text value was written by the app's visitors: inside the
         // untrusted markers, like customer email
         const wrap = (list: Record<string, unknown>[]) =>

@@ -13,7 +13,7 @@ import { editVersion, type KeptVersion } from "../mcp-upload";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
-import { museFinalRefusal, museWriteBytes, museWriteRefusal } from "../muse-files";
+import { museFinalRefusal, museTokenRefusal, museWriteBytes, museWriteRefusal } from "../muse-files";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
  *  this, or null: code, what sets code up, or any file in a folder that has
@@ -93,8 +93,12 @@ export function documentTools(ctx: ToolContext) {
     // Muse: no file of an app with code, no code (muse-files.ts); a renamed
     // document leaves its old path
     if (ctx.mcp?.noMoney === "Muse" && ctx.apps) {
-      const was = id ? ([...sql.exec("SELECT title FROM document WHERE id = ?", id)][0] as { title?: string } | undefined)?.title : undefined;
-      const muse = museWriteRefusal(sql, ctx.apps, [{ path: title, content }, ...(was && String(was) !== title ? [{ path: String(was), content: null }] : [])]);
+      const old = (id ? [...sql.exec("SELECT title, content FROM document WHERE id = ?", id)][0] : atPath(title)) as { title?: string; content?: string } | undefined;
+      const was = id ? old?.title : undefined;
+      // (a document moved by id: the older copy at its old path counts then)
+      const muse =
+        museTokenRefusal(ctx.apps, [content, String(old?.content ?? "")]) ??
+        museWriteRefusal(sql, ctx.apps, [{ path: title, content }, ...(was && String(was) !== title ? [{ path: String(was), content: null, id }] : [])]);
       if (muse) return { error: muse };
       // (and the free plan's bytes a day)
       const capped = await museWriteBytes(ctx.db, ctx.sql, ctx.companyId, new TextEncoder().encode(content).length);
@@ -148,7 +152,7 @@ export function documentTools(ctx: ToolContext) {
         if (newest && String(newest.id) !== id) return { error: "Not saved: another write to this path happened at the same time. Read it and write again." };
       }
       // Muse: the last check, on the folder as it is now (muse-files.ts)
-      const late = museFinalRefusal(ctx, [{ path: title, content }, ...(String(now.title) !== title ? [{ path: String(now.title), content: null }] : [])]);
+      const late = museFinalRefusal(ctx, [{ path: title, content }, ...(String(now.title) !== title ? [{ path: String(now.title), content: null, id }] : [])], [String(now.content)]);
       if (late) return { error: late };
       let kept: Exclude<KeptVersion, { error: string }> | undefined;
       if (keep) {
@@ -184,7 +188,7 @@ export function documentTools(ctx: ToolContext) {
       };
     }
     // Muse: the last check, on the folder as it is now (muse-files.ts)
-    const late = museFinalRefusal(ctx, [{ path: title, content }]);
+    const late = museFinalRefusal(ctx, [{ path: title, content }], [String(atPath(title)?.content ?? "")]);
     if (late) return { error: late };
     const newId = crypto.randomUUID();
     const now = new Date().toISOString();
