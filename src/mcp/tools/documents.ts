@@ -13,7 +13,7 @@ import { editVersion, type KeptVersion } from "../mcp-upload";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
-import { museWriteBytes, museWriteRefusal } from "../muse-files";
+import { museFinalRefusal, museWriteBytes, museWriteRefusal } from "../muse-files";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
  *  this, or null: code, what sets code up, or any file in a folder that has
@@ -97,7 +97,7 @@ export function documentTools(ctx: ToolContext) {
       const muse = museWriteRefusal(sql, ctx.apps, [{ path: title, content }, ...(was && String(was) !== title ? [{ path: String(was), content: null }] : [])]);
       if (muse) return { error: muse };
       // (and the free plan's bytes a day)
-      const capped = await museWriteBytes(ctx.db, ctx.companyId, new TextEncoder().encode(content).length);
+      const capped = await museWriteBytes(ctx.db, ctx.sql, ctx.companyId, new TextEncoder().encode(content).length);
       if (capped) return { error: capped };
     }
     if (new TextEncoder().encode(content).length > MAX_SAVED_DOC_BYTES) return { error: `Not saved: larger than ${MAX_SAVED_DOC_BYTES / 1e6} MB, the most a document holds.` };
@@ -147,6 +147,9 @@ export function documentTools(ctx: ToolContext) {
         const newest = atPath(title);
         if (newest && String(newest.id) !== id) return { error: "Not saved: another write to this path happened at the same time. Read it and write again." };
       }
+      // Muse: the last check, on the folder as it is now (muse-files.ts)
+      const late = museFinalRefusal(ctx, [{ path: title, content }, ...(String(now.title) !== title ? [{ path: String(now.title), content: null }] : [])]);
+      if (late) return { error: late };
       let kept: Exclude<KeptVersion, { error: string }> | undefined;
       if (keep) {
         const k = keep.now(now);
@@ -180,6 +183,9 @@ export function documentTools(ctx: ToolContext) {
           : {})
       };
     }
+    // Muse: the last check, on the folder as it is now (muse-files.ts)
+    const late = museFinalRefusal(ctx, [{ path: title, content }]);
+    if (late) return { error: late };
     const newId = crypto.randomUUID();
     const now = new Date().toISOString();
     sql.exec(

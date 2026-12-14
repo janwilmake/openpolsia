@@ -13,6 +13,7 @@ import { isPrivateFile } from "../capabilities/hosting/runtime-api";
 import type { CompanyApps } from "../capabilities/hosting/apps";
 import { museFilesRefusal } from "./mcp-no-money";
 import { MCP_UPLOAD_BYTES_PER_DAY, reserveDailyAmount } from "../platform/caps";
+import { FILE_FREE_BYTES } from "../capabilities/files/files";
 
 type Sql = { exec: (query: string, ...binds: unknown[]) => Iterable<unknown> };
 
@@ -81,6 +82,8 @@ export function museFolderRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, 
 /** Names that are code, or settings that set code up: index.js, any
  *  TypeScript or JSX, SQL, wrangler, package.json, openpolsia.json ... */
 const CODE_NAME = /^index\.m?js$|\.(cjs|[mc]?ts|[jt]sx|sql)$/;
+/** An app's settings: deleted ones change what it is too */
+const SETTINGS_NAME = /^(openpolsia\.json|firmkit\.json|wrangler\.[a-z]+|package(-lock)?\.json|tsconfig\.json)$/;
 
 /** Documents and files written (content; "" when unknown, e.g. a binary
  *  file) or deleted (null), by path: none in an app with code, no code or
@@ -93,6 +96,8 @@ export function museWriteRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, c
     if (code.some((f) => inside(c.path, f))) return museFilesRefusal(IN_CODE_APP);
     const name = c.path.split("/").at(-1)!.toLowerCase();
     if (c.content !== null && (isPrivateFile(name) || CODE_NAME.test(name))) return museFilesRefusal(`${c.path} is code, or settings for code. A browser script can have another name, e.g. main.js.`);
+    // (an app's settings aren't deleted either: they set up what it is)
+    if (c.content === null && c.path.startsWith("apps/") && SETTINGS_NAME.test(name)) return museFilesRefusal(`${c.path} is an app's settings.`);
   }
   const folders = new Set<string>();
   for (const c of all) {
@@ -187,11 +192,50 @@ export function museTrashRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, r
   return null;
 }
 
-/** Muse's document bytes today, on the free plan's daily limit for uploads
- *  (the same count: mcp-upload.ts), whatever the company pays: a refusal,
- *  or null when they fit */
-export async function museWriteBytes(db: D1Database, companyId: string, bytes: number): Promise<string | null> {
+/** All of the company's documents, in bytes */
+export const documentsBytes = (sql: Sql): number =>
+  Number(([...sql.exec("SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) AS n FROM document")][0] as { n?: number } | undefined)?.n) || 0;
+
+/** Muse's document bytes: the company's documents stay within the free
+ *  plan's storage (FILE_FREE_BYTES), and today's within its daily limit for
+ *  uploads (the same count: mcp-upload.ts), whatever the company pays: a
+ *  refusal, or null when they fit */
+export async function museWriteBytes(db: D1Database, sql: Sql, companyId: string, bytes: number): Promise<string | null> {
   if (!(bytes > 0)) return null;
+  if (documentsBytes(sql) + bytes > FILE_FREE_BYTES) return museFilesRefusal(`the company's documents would pass ${FILE_FREE_BYTES / 1024 / 1024} MB, the free plan's storage.`);
   if (await reserveDailyAmount(db, `mcp_upload:${companyId}`, bytes, MCP_UPLOAD_BYTES_PER_DAY)) return null;
   return museFilesRefusal(`this would pass ${MCP_UPLOAD_BYTES_PER_DAY / 1024 / 1024} MB written today (UTC), the free plan's daily limit.`);
+}
+
+/** The last check of a change of Muse's, right before it is made (no await
+ *  in between): the folder as it is now, whatever ran meanwhile. null for
+ *  any other connection */
+export function museFinalRefusal(ctx: { sql: Sql; apps?: Pick<CompanyApps, "hasCode">; mcp?: { noMoney?: string | null } }, changes: { path: unknown; content: string | null }[]): string | null {
+  return ctx.mcp?.noMoney === "Muse" && ctx.apps ? museWriteRefusal(ctx.sql, ctx.apps, changes) : null;
+}
+
+/** The tools that change files: one at a time per company for Muse, each
+ *  checked and made in turn (mcp-tools.ts; uploads: mcp-upload.ts) */
+export const MUSE_CHANGES: readonly string[] = ["writeFile", "editFile", "copyFile", "deleteFile", "deleteDocuments", "restoreFromTrash"];
+const museQueues = new Map<string, Promise<unknown>>();
+/** How long one waits for the one before it */
+const MUSE_QUEUE_MS = 30_000;
+export const MUSE_STILL_RUNNING = "Another change of files is still running for this company. Nothing was done: try again in a moment.";
+/** Run `work` after the company's other changes of Muse's; null when that
+ *  takes too long. Not from within `work`. */
+export async function museOneAtATime<T>(companyId: string, work: () => Promise<T>): Promise<T | null> {
+  const before = museQueues.get(companyId) ?? Promise.resolve();
+  let open!: () => void;
+  const mine = new Promise<void>((r) => (open = r));
+  const tail = before.then(() => mine);
+  museQueues.set(companyId, tail);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const first = await Promise.race([before.then(() => true), new Promise<false>((r) => (timer = setTimeout(() => r(false), MUSE_QUEUE_MS)))]);
+    return first ? await work() : null;
+  } finally {
+    clearTimeout(timer);
+    open();
+    if (museQueues.get(companyId) === tail) museQueues.delete(companyId);
+  }
 }

@@ -85,7 +85,7 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
 import { pricingUrl, type NoMoneyApp } from "./mcp-chatgpt";
-import { MUSE_INSTRUCTIONS, hiddenSkill, museAnswer, noMoneyApp, noMoneyRefusal, noMoneyTools } from "./mcp-no-money";
+import { MUSE_INSTRUCTIONS, answerWithoutAddresses, hiddenSkill, museAnswer, noMoneyApp, noMoneyRefusal, noMoneyTools } from "./mcp-no-money";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
@@ -899,6 +899,18 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // line made where the client isn't known goes (paid-limits.ts)
       if (noMoney) answer = withoutPayLines(answer);
       if (noMoney === "Muse") answer = museAnswer(name, answer, issuer);
+      // Muse: no address or preview token of an app with code, in any
+      // answer (the worker's own tools too); unknown: nothing of it shown
+      const shownFor = worked ?? state.company;
+      if (noMoney === "Muse" && shownFor && !("unknownTool" in answer)) {
+        try {
+          const { addresses } = await (stubOf(shownFor.id) as unknown as McpAppStub).mcpAppData({ id: shownFor.id, slug: shownFor.slug, name: shownFor.name }, "codeAddresses", issuer);
+          answer = answerWithoutAddresses(answer, addresses);
+        } catch (e) {
+          console.error("muse: code addresses not read", String((e as Error)?.message || e).slice(0, 160));
+          answer = { content: [{ type: "text", text: JSON.stringify({ error: "Something went wrong on our side. Try again in a minute." }) }], isError: true };
+        }
+      }
       // Every company tool's answer names its company: an agent whose chat
       // meant another one sees it
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);

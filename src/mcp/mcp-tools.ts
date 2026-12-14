@@ -26,8 +26,8 @@ import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 import type { NoMoneyApp } from "./mcp-chatgpt";
-import { MUSE_APP_TOOLS, MUSE_HIDDEN_ADDRESS, museCanonicalArgs, museCodeRefusal, noMoneyRefusal } from "./mcp-no-money";
-import { museFilesCall, museFolderRefusal } from "./muse-files";
+import { MUSE_APP_TOOLS, museCanonicalArgs, museCodeRefusal, noMoneyRefusal, withoutAddresses } from "./mcp-no-money";
+import { MUSE_CHANGES, MUSE_STILL_RUNNING, museFilesCall, museFolderRefusal, museOneAtATime } from "./muse-files";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -388,17 +388,6 @@ const text = (v: unknown, isError: boolean): McpCallAnswer => {
 /** Tools that change what an app's visitors get (app-region.ts). */
 const TOLD_TOOLS = new Set(["deployApp", "promoteApp", "rollbackApp", "setAppEnabled", "deleteApp", "deleteSecret", "moveSecret", "updateCompany"]);
 
-/** A tool's answer without the strings that hold one of these (the
- *  addresses and preview tokens of apps with code, for Muse) */
-function withoutAddresses<T>(out: T, addresses: string[]): T {
-  if (!addresses.length) return out;
-  // Also as a link's parameter (shareLinks' post links), in either case
-  const marks = [...new Set(addresses.flatMap((m) => [m, encodeURIComponent(m), encodeURIComponent(encodeURIComponent(m))].map((x) => x.toLowerCase())))];
-  const walk = (v: unknown): unknown =>
-    typeof v === "string" ? (marks.some((m) => v.toLowerCase().includes(m)) ? MUSE_HIDDEN_ADDRESS : v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" && !(v instanceof Uint8Array) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
-  return walk(out) as T;
-}
-
 export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown): Promise<McpCallAnswer> {
   const tools = companyTools(ctx);
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return { unknownTool: true };
@@ -441,7 +430,10 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     if (files) return text({ error: files }, true);
   }
   try {
-    let out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+    // Muse's changes of files: one at a time per company, each checked in
+    // its turn and again right before it is made (muse-files.ts)
+    const run = () => t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+    let out = muse && MUSE_CHANGES.includes(name) ? ((await museOneAtATime(ctx.companyId, run)) ?? { error: MUSE_STILL_RUNNING }) : await run();
     // Muse: no address of an app with code in the answer
     if (muse) out = withoutAddresses(out, muse.codeAddresses(ctx.companySlug));
     // The tools' own way to fail: { error: "..." }

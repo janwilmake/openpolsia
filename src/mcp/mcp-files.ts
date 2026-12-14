@@ -44,7 +44,7 @@ import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
 import type { ToolContext } from "./tools/context";
-import { museWriteBytes } from "./muse-files";
+import { museFinalRefusal, museReadRefusal, museWriteBytes } from "./muse-files";
 import type { Env } from "../platform/types";
 
 export const FILE_LINK_PATH = "/mcp/file/";
@@ -255,10 +255,12 @@ export function mcpFileTools(ctx: ToolContext) {
         if (there.status === 404) return { error: `No file ${f}.` };
         if (!there.ok) return { error: await apiError(there, "Couldn't find the file.") };
         // Muse: the free plan's bytes a day (muse-files.ts)
-        const capped = ctx.mcp?.noMoney === "Muse" ? await museWriteBytes(ctx.db, ctx.companyId, Number(there.headers.get("content-length")) || 1) : null;
+        const capped = ctx.mcp?.noMoney === "Muse" ? await museWriteBytes(ctx.db, ctx.sql, ctx.companyId, Number(there.headers.get("content-length")) || 1) : null;
         if (capped) return { error: capped };
         // A file at the target: to the trash first (deleteFile's way)
         let trashed: { id: string; line: string }[] | undefined;
+        const lateTarget = museFinalRefusal(ctx, [{ path: t, content: "" }]);
+        if (lateTarget) return { error: lateTarget };
         const old = await filesApi(ctx, "HEAD", apiPath(t));
         if (old.ok) {
           const del = await filesApi(ctx, "DELETE", apiPath(t));
@@ -266,6 +268,8 @@ export function mcpFileTools(ctx: ToolContext) {
           if (!del.ok) return { error: `${t} is there already and couldn't go to the trash: ${String(out.error || "try again")}` };
           trashed = out.trashed;
         } else if (old.status !== 404) return { error: await apiError(old, "Couldn't check the target.") };
+        const lateCopy = museFinalRefusal(ctx, [{ path: t, content: "" }]) ?? (ctx.mcp?.noMoney === "Muse" && ctx.apps ? museReadRefusal(ctx.sql, ctx.apps, f) : null);
+        if (lateCopy) return { error: lateCopy };
         const res = await filesApi(ctx, "PUT", apiPath(t), { "x-copy-from": apiPath(f).slice(1) });
         const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };
         if (!res.ok || !out.saved) {
@@ -291,7 +295,11 @@ export function mcpFileTools(ctx: ToolContext) {
         // A file at the path goes first; the document there stays (deleteFile again)
         if (ctx.env?.FILES && !("error" in target) && !target.folder) {
           // (not between the steps of a bash command: queue.ts)
-          const res = await oneAtATime(ctx.companyId, () => filesApi(ctx, "DELETE", apiPath(p)));
+          // (Muse: the last check, right before: muse-files.ts)
+          const res = await oneAtATime(ctx.companyId, async () => {
+            const late = museFinalRefusal(ctx, [{ path: p, content: null }]);
+            return late ? Response.json({ error: late }, { status: 403 }) : filesApi(ctx, "DELETE", apiPath(p));
+          });
           if (!res) return { error: STILL_RUNNING };
           const out = (await res.json()) as Record<string, unknown>;
           if (res.ok) return docs.length ? { ...out, documentNote: `A document has the same path and stays: deleteFile ${JSON.stringify(p)} again deletes it.` } : out;
@@ -303,6 +311,8 @@ export function mcpFileTools(ctx: ToolContext) {
           return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteDocuments takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
         }
         // The document(s) at the path, into the trash as deleteDocuments does
+        const late = museFinalRefusal(ctx, [{ path: p, content: null }]);
+        if (late) return { error: late };
         const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai");
         if ("error" in out) return out;
         ctx.onDataChange?.("document");
@@ -325,7 +335,7 @@ export function mcpFileTools(ctx: ToolContext) {
     if (from === to) return { error: "from and to are the same document." };
     const bytes = documentBytes(doc);
     // Muse: the free plan's bytes a day (muse-files.ts)
-    const capped = ctx.mcp?.noMoney === "Muse" ? await museWriteBytes(ctx.db, ctx.companyId, bytes.byteLength) : null;
+    const capped = ctx.mcp?.noMoney === "Muse" ? await museWriteBytes(ctx.db, ctx.sql, ctx.companyId, bytes.byteLength) : null;
     if (capped) return { error: capped };
     // Into an app's files
     const dst = parseFilesTarget(apiPath(to));
@@ -333,6 +343,8 @@ export function mcpFileTools(ctx: ToolContext) {
       if (!ctx.env?.FILES) return noFiles;
       if (!ctx.apps?.hasApp(dst.scope.app)) return { error: `No app named "${dst.scope.app}".` };
       let trashed: { id: string; line: string }[] | undefined;
+      const lateTarget = museFinalRefusal(ctx, [{ path: to, content: "" }]);
+      if (lateTarget) return { error: lateTarget };
       const old = await filesApi(ctx, "HEAD", apiPath(to));
       if (old.ok) {
         const del = await filesApi(ctx, "DELETE", apiPath(to));
@@ -341,6 +353,8 @@ export function mcpFileTools(ctx: ToolContext) {
         trashed = o.trashed;
       }
       const type = isBase64Title(doc.title) ? imageContentType(doc.title) : "text/plain; charset=utf-8";
+      const lateFile = museFinalRefusal(ctx, [{ path: to, content: "" }]);
+      if (lateFile) return { error: lateFile };
       const res = await filesApi(ctx, "PUT", apiPath(to), { "content-type": type }, bytes);
       const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };
       if (!res.ok || !out.saved) return { error: String(out.error || "Not copied.") };
@@ -369,9 +383,13 @@ export function mcpFileTools(ctx: ToolContext) {
         trashed = k.trashed;
         if (k.trashed) ctx.onDataChange?.("trash");
       }
+      const late = museFinalRefusal(ctx, [{ path: to, content: String(doc.content) }]);
+      if (late) return { error: late };
       ctx.sql.exec("UPDATE document SET content = ? WHERE id = ?", doc.content, at.id);
       id = at.id;
     } else {
+      const late = museFinalRefusal(ctx, [{ path: to, content: String(doc.content) }]);
+      if (late) return { error: late };
       id = crypto.randomUUID();
       ctx.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", id, to, doc.content, new Date().toISOString());
     }

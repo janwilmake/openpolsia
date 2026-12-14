@@ -63,7 +63,7 @@ import type { ToolContext } from "./tools/context";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 import { museRefusal, noMoneyApp } from "./mcp-no-money";
-import { museFolderRefusal, museWriteRefusal } from "./muse-files";
+import { MUSE_STILL_RUNNING, museFolderRefusal, museOneAtATime, museWriteRefusal } from "./muse-files";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */
@@ -226,6 +226,8 @@ export interface UploadRequest {
    *  the hour keep the first) and the company log gets one running note per drop
    *  zone (chat_message id noteId) instead of one per file */
   dropZone?: { noteId: string };
+  /** Muse's upload, in its turn of the company's queue (muse-files.ts) */
+  museTurn?: boolean;
   /** uploadLink's link (the hash of its token): taken (takeLink) once what
    *  was sent is known to be an upload that can be saved */
   linkHash?: string;
@@ -470,6 +472,13 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // Muse: the free plan's limits, no file of an app with code and no code
   // (mcp-no-money.ts, muse-files.ts)
   const muse = caller.noMoney === "Muse" && d.apps ? d.apps : null;
+  // One change of Muse's at a time per company, each checked in its turn
+  if (muse && !u.museTurn) {
+    const out = await museOneAtATime(d.companyId, () => receiveUpload(d, caller, { ...u, museTurn: true }, body));
+    if (out) return out;
+    if (!Array.isArray(body)) body.cancel().catch(() => {});
+    return { status: 429, body: { error: MUSE_STILL_RUNNING } };
+  }
   if (muse) d = { ...d, paid: false };
   const sql = d.sql;
   const folder = cleanFolder(u.folder);
@@ -722,6 +731,11 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     writes.splice(writes.indexOf(w), 1);
     versions = versions.filter((v) => v !== w.old);
   }
+  // Muse: the last check, on the folders as they are now (no await to the writes)
+  const late = muse
+    ? museWriteRefusal(sql, muse, [...writes.map((w) => ({ path: w.p.title, content: w.p.kind === "text" ? w.p.content : "" })), ...leaving.map((r) => ({ path: r.title, content: null }))])
+    : null;
+  if (late) return { status: 403, takenAt, body: { error: `Nothing was saved: ${late}`, notSaved } };
   toTrashCount = leaving.length + versions.length;
   if (toTrashCount) {
     const out = trashReplaced(
@@ -768,6 +782,12 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     }
     await oneAtATime(`${d.companyId}/${p.title}`, async () => {
       let inTrash: string | null = null;
+      // Muse: the last check of this file (muse-files.ts)
+      const lateFile = muse ? museWriteRefusal(sql, muse, [{ path: p.title, content: "" }]) : null;
+      if (lateFile) {
+        notSaved.push({ path: p.rel, reason: lateFile });
+        return;
+      }
       try {
         const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
         if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");

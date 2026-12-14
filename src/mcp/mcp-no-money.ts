@@ -165,6 +165,45 @@ export const museFilesRefusal = (why: string) => `Not available in Muse: ${why} 
 /** In place of an address of an app with code, in an answer */
 export const MUSE_HIDDEN_ADDRESS = "(an app with code: its address isn't shown in Muse)";
 
+/** The marks of these addresses: as they are, and as a link's parameter
+ *  (once or twice percent-encoded, shareLinks' post links), any case */
+const addressMarks = (addresses: string[]) =>
+  [...new Set(addresses.filter(Boolean).flatMap((m) => [m, encodeURIComponent(m), encodeURIComponent(encodeURIComponent(m))]))]
+    .sort((a, b) => b.length - a.length)
+    .map((m) => new RegExp(`\\S*${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\S*`, "gi"));
+/** Any value without the addresses (the preview tokens and addresses of
+ *  apps with code, for Muse: CompanyApps.codeAddresses): each word that has
+ *  one becomes MUSE_HIDDEN_ADDRESS */
+export function withoutAddresses<T>(out: T, addresses: string[]): T {
+  const marks = addressMarks(addresses);
+  if (!marks.length) return out;
+  const clean = (v: string) => marks.reduce((t, m) => t.replace(m, MUSE_HIDDEN_ADDRESS), v);
+  const walk = (v: unknown): unknown =>
+    typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" && !(v instanceof Uint8Array) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  return walk(out) as T;
+}
+/** A tool's answer for Muse without those addresses: its texts (a JSON one
+ *  value by value) and everything else in it. mcp.ts: every answer */
+export function answerWithoutAddresses(answer: McpCallAnswer, addresses: string[]): McpCallAnswer {
+  if ("unknownTool" in answer || !addresses.length) return answer;
+  const content = answer.content.map((c) => {
+    if (c.type !== "text") return c;
+    try {
+      const v = JSON.parse(c.text);
+      if (v && typeof v === "object") {
+        const w = withoutAddresses(v, addresses);
+        return JSON.stringify(w) === JSON.stringify(v) ? c : { ...c, text: JSON.stringify(w, null, 1) };
+      }
+    } catch {
+      // plain text
+    }
+    return { ...c, text: withoutAddresses(c.text, addresses) };
+  });
+  // (and the rest: structuredContent, _meta for an MCP app's view)
+  const { content: _content, ...rest } = answer;
+  return { ...withoutAddresses(rest, addresses), content } as McpCallAnswer;
+}
+
 /** The cards Muse shows (never decides): reply drafts */
 export const museCard = (c: { kind?: unknown }): boolean => c.kind === "email_reply";
 

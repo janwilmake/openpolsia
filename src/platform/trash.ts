@@ -44,6 +44,8 @@ export interface TrashOnly {
   kinds: readonly TrashKind[];
   refusal: string;
   check?: (row: { id: string; kind: string; data?: string | null }) => string | null;
+  /** deleteDocuments' documents: refused, or null (checked right before) */
+  checkDeletes?: (a: { paths?: string[]; ids?: string[]; folder?: string }) => string | null;
 }
 
 export const TRASH_SQL = `

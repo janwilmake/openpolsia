@@ -421,6 +421,7 @@ export interface McpAppStub {
   mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string): Promise<FounderCardAnswer>;
   mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
+  mcpAppData(company: McpAppCompany, what: "codeAddresses", origin?: string): Promise<{ addresses: string[] }>;
   mcpAccountNote(what: string, actor?: string): Promise<void>;
   mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }>;
 }
@@ -468,8 +469,10 @@ export interface AppLine {
 /** What the DO answers for the apps (company-do.ts mcpAppData): the open
  *  cards, or its part of the overview. The caller loads the own domains
  *  first (addresses) and writes the counted visits (analytics). */
-export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview"): Promise<{ cards: Card[] } | DoOverview> {
+export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview" | "codeAddresses"): Promise<{ cards: Card[] } | DoOverview | { addresses: string[] }> {
   if (what === "cards") return { cards: listCards(o.sql, o.site).filter(isOpen) };
+  // What Muse's answers leave out (mcp.ts, mcp-no-money.ts withoutAddresses)
+  if (what === "codeAddresses") return { addresses: o.apps.codeAddresses(o.slug) };
   const list = o.apps.list(o.slug).filter((a) => !(/^tool-/.test(a.name) && !a.production));
   if (!list.some((a) => a.main)) list.unshift({ name: "site", main: true } as any);
   const apps = await Promise.all(

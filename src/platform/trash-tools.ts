@@ -22,6 +22,9 @@ export function trashTools(
         folder: z.string().optional().describe("Delete every document in this folder, e.g. apps/old-app")
       }),
       execute: async ({ paths, ids, folder }) => {
+        // (Muse: the last check, right before: muse-files.ts)
+        const late = only?.checkDeletes?.({ paths, ids, folder });
+        if (late) return { error: late };
         const out = trashDocuments(sql, { ids, folder, paths }, "ai");
         if ("error" in out) return out;
         docChanged?.(...out.deleted);
