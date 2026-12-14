@@ -17,6 +17,8 @@
 // says what would move and what would stay. Each move is recorded in both
 // companies' activity (team activity) and noted in their chats. Secret
 // values never leave the company DOs (the source seals them for the target).
+// An app's withPayments: the source's own Stripe account switches with the
+// app, as it is (stripe-move.ts).
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
@@ -32,6 +34,8 @@ import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
 import type { PhoneAppSettings } from "../capabilities/phone/phone-settings";
+import { movePaymentsHistory, paymentsMoveText, paymentsSwitch, planPaymentsMove, retagAccounts, type PaymentsMovePlan } from "../capabilities/payments/stripe-move";
+import { getAccount } from "../capabilities/payments/stripe-connect";
 
 const KINDS = ["domain", "app", "repo", "phone"] as const;
 type Kind = (typeof KINDS)[number];
@@ -41,7 +45,9 @@ export const MOVE_TOOL: McpToolDef = {
   description:
     "Move one thing to another company the founder owns, with its data: a domain (or one address on it), an app, a repo or the phone. One at a time; the answer says what stays behind and the next call. " +
     'It is copied and checked, then the source\'s copy goes to its trash (7 days). dryRun: true first shows what would move and stay; then move on the founder\'s word. ' +
-    'domain: the target\'s app must serve there already; not while the company\'s email or "*" runs on it. app: one with own domains needs withDomains: true; its users sign in again there. phone: not to a company that has a phone already. ' +
+    'domain: the target\'s app must serve there already; not while the company\'s email or "*" runs on it. app: one with own domains needs withDomains: true; its users sign in again there. ' +
+    "withPayments (app): the source's own Stripe account goes along as it is (no app staying there may use it; the target must have none: two can't merge). " +
+    'phone: not to a company that has a phone already. ' +
     "What moves with each kind: readSkill start-my-business account-and-team.md.",
   inputSchema: {
     type: "object",
@@ -53,6 +59,7 @@ export const MOVE_TOOL: McpToolDef = {
       app: { type: "string", description: "domain: the target's app it serves (default: same name)" },
       as: { type: "string", description: 'app: its name there ("site": the website)' },
       withDomains: { type: "boolean", description: "app: its own domains move with it" },
+      withPayments: { type: "boolean", description: "app: the source company's own Stripe account (test and live) moves with it" },
       dryRun: { type: "boolean", description: "Only say what would move and stay" }
     },
     required: ["kind", "name", "from", "to"],
@@ -86,6 +93,10 @@ interface Ctx {
   holder?: string;
   /** The phone with its app: "The number … is safe" (movePhoneKind) */
   numbers?: string;
+  /** An app: the source's own Stripe account goes along (stripe-move.ts) */
+  withPayments?: boolean;
+  /** What went along with it, for the record ("with payments (live acct_…)") */
+  also?: string;
 }
 
 /** Recorded in both companies' activity and chats (not for a dry run). */
@@ -93,7 +104,7 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
   if (c.dryRun) return;
   const db = c.env.DB;
   const label = await emailOf(db, c.state.grant.user_id);
-  const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${c.as ? ` as ${c.as}` : ""}${ok ? "" : " (failed)"}`;
+  const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${c.as ? ` as ${c.as}` : ""}${c.also ? ` ${c.also}` : ""}${ok ? "" : " (failed)"}`;
   await Promise.all(
     (c.from.id === c.to.id ? [c.from] : [c.from, c.to]).map(async (co) => {
       await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, action: "move", detail, ok });
@@ -118,6 +129,7 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   if (typeof a.from !== "string" || !a.from || typeof a.to !== "string" || !a.to) return fail("from and to: the two companies (slug or id; listCompanies)");
   if (a.app !== undefined && kind !== "domain") return fail('app is for kind "domain" only (the app the address goes to).');
   if (a.withDomains !== undefined && kind !== "app") return fail('withDomains is for kind "app" only.');
+  if (a.withPayments !== undefined && kind !== "app") return fail('withPayments is for kind "app" only.');
   if (a.as !== undefined && (kind !== "app" || typeof a.as !== "string")) return fail('as is for kind "app" only (the app\'s new name).');
   const [from, to] = await Promise.all([findCompany(env.DB, userId, a.from), findCompany(env.DB, userId, a.to)]);
   if (!from) return notFound(a.from);
@@ -136,7 +148,8 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
         : `from and to are the same company${kind === "app" ? ": give as, the app's new name, to rename it" : ""}.`
     );
   }
-  const c: Ctx = { env, state, from, to, name: a.name.trim(), ...(renamed ? { as } : {}), dryRun: a.dryRun === true, holder: o.lock?.holder };
+  if (a.withPayments === true && from.id === to.id) return fail("withPayments is for a move to another company: inside one company the payments stay where they are.");
+  const c: Ctx = { env, state, from, to, name: a.name.trim(), ...(renamed ? { as } : {}), dryRun: a.dryRun === true, holder: o.lock?.holder, withPayments: a.withPayments === true };
   const locks: CompanyLock[] = [];
   let out: { ok: boolean; answer: McpCallAnswer; what: string };
   try {
@@ -343,7 +356,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   // Its name there, and the same company: only a new name
   const there = c.as ?? name;
   const same = c.from.id === c.to.id;
-  const what = `app ${name}${c.as ? ` (as ${c.as})` : ""}`;
+  let what = `app ${name}${c.as ? ` (as ${c.as})` : ""}`;
   const plan: MoveOutPlan | { error: string } = await src("outPlan", { name });
   if (isErr(plan)) return { ok: false, answer: fail(plan.error), what };
   const folder = c.as ? `apps/${c.as}` : plan.folder;
@@ -382,6 +395,30 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     const more = !(check as { taken?: true }).taken ? "" : c.numbers ? ` ${c.numbers} in ${c.from.name}.` : ` Or give it another name there: the same call with as, e.g. as: "${freeName(c.from.slug, name)}".`;
     return { ok: false, answer: fail(check.error + more), what };
   }
+  // The source's own Stripe account along (withPayments): checked now, switched with the app
+  let pay: PaymentsMovePlan | null = null;
+  if (c.withPayments) {
+    const users = await src("stripeApps");
+    if (isErr(users) || !Array.isArray(users?.apps)) {
+      return { ok: false, answer: fail(isErr(users) && !/^Unknown move step/.test(users.error) ? users.error : "The platform is being updated: try again in a few minutes."), what };
+    }
+    const { apps, links } = users as { apps: string[]; links: string[] };
+    const p = await planPaymentsMove(c.env, {
+      from: c.from,
+      to: c.to,
+      owner: c.state.grant.user_id,
+      app: name,
+      as: there,
+      staying: apps.filter((n) => n !== name),
+      linksStaying: links.filter((n) => n !== name && !apps.includes(n)),
+      uses: plan.payments || links.includes(name)
+    });
+    if (isErr(p)) return { ok: false, answer: fail(p.error), what };
+    pay = p;
+  }
+  const payText = pay ? paymentsMoveText(pay) : null;
+  // Without it: the source's own account stays (said, with the way to take it along)
+  const ownStripe = plan.payments && !same && !pay ? !!(await getAccount(c.env.DB, c.from.id, "live").catch(() => null)) : false;
 
   // What moves and what stays, in words
   const regs = domains?.hostnames.length
@@ -398,7 +435,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(plan.crons.length ? [`crons ${plan.crons.join(", ")}`] : []),
     ...(plan.signups ? [`${plan.signups} sign-up${plan.signups === 1 ? "" : "s"}`] : []),
     "its analytics",
-    ...(domains ? domains.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""} (switches with the app)`) : [])
+    ...(domains ? domains.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""} (switches with the app)`) : []),
+    ...(payText ? [payText.moves] : [])
   ];
   const stays = [
     ...(sec.missing.length ? [`secrets ${sec.missing.join(", ")}: listed by the app but not set in ${c.from.slug} (set them in ${c.to.slug} with uploadSecretLink)`] : []),
@@ -410,22 +448,36 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       c.as
         ? `repo ${r} stays in ${c.from.slug}: it mirrors ${plan.folder}/, and the app's folder is ${folder}/ there (createRepo makes one for it)`
         : `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: moveToCompany {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`
-    )
+    ),
+    ...(payText?.stays ?? [])
   ];
   const after = [
     ...(name === MAIN_APP ? [`${c.from.slug}'s short address says "Not live yet": it has no website then.`] : there === MAIN_APP ? [`It is ${c.to.slug}'s website: its short address serves it.`] : []),
     ...(same && name !== MAIN_APP ? ["Its preview and live addresses have the new name: the old ones stop."] : []),
     ...(name === MAIN_APP && c.as && check.free ? [`On the free plan it is an app like the others then: at most ${MAX_APP_BYTES / 1048576} MB at its next deploy (the website: ${MAX_FREE_SITE_BYTES / 1048576} MB), and ${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} visits a day.`] : []),
     ...(plan.auth ? [`Its users sign in again (sign-in is per ${same ? "app" : "company"}).`] : []),
-    ...(plan.payments && !same ? [`Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); what its apps may ask of live Stripe is allowed again there (decideApproval).`] : []),
+    ...(plan.payments && !same && !pay
+      ? [
+          `Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); what its apps may ask of live Stripe is allowed again there (decideApproval).${ownStripe ? ` ${c.from.slug}'s own live Stripe account stays there: withPayments: true takes it along instead.` : ""}`
+        ]
+      : []),
+    ...(payText?.after ?? []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
   ];
   if (c.dryRun) {
     return {
       ok: true,
       what,
-      answer: answer({ dryRun: true, kind: "app", app: there, from: c.from.slug, to: c.to.slug, moves, ...(stays.length ? { stays } : {}), ...(after.length ? { after } : {}), next: "Call again without dryRun to move it." })
+      answer: answer({ dryRun: true, kind: "app", app: there, from: c.from.slug, to: c.to.slug, moves, ...(stays.length ? { stays } : {}), ...(after.length ? { after } : {}), ...paymentsField(pay), next: "Call again without dryRun to move it." })
     };
+  }
+
+  // What switches with the app: the phone (also), its payments
+  const payments = pay ? paymentsSwitch(c.env, pay) : null;
+  const together = chain([also, payments ?? undefined]);
+  if (pay) {
+    c.also = payText!.detail;
+    what += " with its payments";
   }
 
   // ----- The copy -----
@@ -540,10 +592,16 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   let why = "the old copy couldn't be put away";
   let fin: any;
   try {
-    if (also) {
-      const p = await also.go();
+    if (together) {
+      const p = await together.go();
       if (!p.ok) return abort(p.error);
       alsoSwitched = true;
+    }
+    // Its payments came: the app's keys and signing secret there now, before Stripe's next event
+    if (pay) {
+      const ready = await dst("stripeMoved", { modes: pay.accounts.map((x) => x.mode), name: there }).catch((e: unknown) => ({ error: String(e) }));
+      const missing = isErr(ready) ? [ready.error] : ((ready?.errors ?? []) as string[]);
+      if (missing.length) warnings.push(`Its payment keys in ${c.to.slug} aren't made yet (${missing.join("; ").slice(0, 200)}): its next request makes them.`);
     }
     if (domains) {
       const d = await applyDomainMove(c.env, domains, c.from, c.to);
@@ -565,7 +623,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     // Back as it was: the domains (and the phone) to the old copy (it still runs), the new one away
     const lost = (e: unknown) => ({ ok: false as const, error: String(e) });
     if (switched || alsoSwitched) {
-      let back: { ok: boolean; error?: string } = alsoSwitched ? await also!.back().catch(lost) : { ok: true };
+      const pointing = also ? "numbers" : domains ? "domains" : "payments";
+      let back: { ok: boolean; error?: string } = alsoSwitched ? await together!.back().catch(lost) : { ok: true };
       if (back.ok && switched) back = await applyDomainMove(c.env, reverseDomainMove(domains!, c.holder), c.to, c.from).catch(lost);
       if (!back.ok) {
         console.error("move: not switched back", back.error);
@@ -574,7 +633,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
           ok: false,
           what,
           answer: fail(
-            `Half moved: ${there} runs in ${c.to.slug} and its ${also ? "numbers" : "domains"} point there, but ${why} (${fin.error}) and the ${also ? "numbers" : "domains"} couldn't be switched back. Turn the old one off: setAppEnabled {name: "${name}", enabled: false, company: "${c.from.slug}"}, then deleteApp it there once the new one is checked.`
+            `Half moved: ${there} runs in ${c.to.slug} and its ${pointing} point there, but ${why} (${fin.error}) and the ${pointing} couldn't be switched back. Turn the old one off: setAppEnabled {name: "${name}", enabled: false, company: "${c.from.slug}"}, then deleteApp it there once the new one is checked.`
           )
         };
       }
@@ -584,6 +643,24 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   // The old copy is away: this one's crons and alarms run from here on (it
   // asks the old company itself when this doesn't arrive: MoveIn.waits)
   await dst("inDone", { name: there }).catch((e: unknown) => console.error("move: crons not started yet", String(e).slice(0, 200)));
+  // Its payments: the account's history under the new company too, and the
+  // old company's keys of those modes forgotten (revoked at the switch)
+  if (pay) {
+    const modes = pay.accounts.map((x) => x.mode);
+    await movePaymentsHistory(c.env, pay, incarnation).catch((e: unknown) => {
+      console.error("move: payments history not moved", String(e).slice(0, 200));
+      warnings.push(`Its payments run in ${c.to.slug}, but their past events and revenue are still listed under ${c.from.slug}: write to support.`);
+    });
+    // The old company's keys (revoked already): forgotten there, tried twice
+    let gone: unknown = null;
+    for (let i = 0; i < 2 && !(gone && !isErr(gone)); i++) gone = await src("stripeMoved", { modes, gone: true }).catch((e: unknown) => ({ error: String(e) }));
+    if (!gone || isErr(gone)) {
+      console.error("move: old keys not forgotten", String((gone as { error?: string } | null)?.error).slice(0, 200));
+      warnings.push(`${c.from.slug} still keeps its old payment keys (they no longer work): its own new Stripe setup may fail until support clears them.`);
+    }
+    const untagged = await retagAccounts(c.env, pay);
+    if (untagged.length) warnings.push(`Stripe still tags ${untagged.join(", ")} with ${c.from.slug} (it works as it is; a new Stripe setup in ${c.from.slug} may find it again: write to support then).`);
+  }
   // A new name in one company: what the platform keeps under it goes along
   if (same) {
     const named = ["stripe_app_rule", "stripe_app_refusal", "stripe_delivery", "meet_meeting"];
@@ -624,11 +701,41 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       moves,
       ...(stays.length ? { stays } : {}),
       ...(after.length ? { after } : {}),
+      ...paymentsField(pay),
       ...(plan.objects.length ? { readOnlySeconds: freezeSeconds } : {}),
       ...(warnings.length ? { warnings } : {}),
       oldCopy: `In ${c.from.slug}'s trash for ${TRASH_DAYS} days (trash id ${fin.trashId}${fin.documentsTrashId ? `, its documents ${fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back, turned off.`,
       note: `listApps in ${c.to.slug} shows its addresses${domains ? " (its own domains serve it from there already)" : " (its preview and live addresses are the target company's now)"}. Tell the founder in one line${stays.length ? ", with what stays" : ""}.`
     })
+  };
+}
+
+/** The accounts withPayments moves (or would), per mode */
+const paymentsField = (p: PaymentsMovePlan | null) => (p ? { payments: Object.fromEntries(p.accounts.map((x) => [x.mode, x.accountId])) } : {});
+
+/** Switches that go together, in order: one that fails takes back the ones before it. */
+function chain(list: (Also | undefined)[]): Also | undefined {
+  const all = list.filter((x): x is Also => !!x);
+  if (all.length < 2) return all[0];
+  return {
+    go: async () => {
+      for (let i = 0; i < all.length; i++) {
+        const r = await all[i].go();
+        if (!r.ok) {
+          for (let j = i - 1; j >= 0; j--) await all[j].back().catch(() => {});
+          return r;
+        }
+      }
+      return { ok: true };
+    },
+    back: async () => {
+      let out: { ok: true } | { ok: false; error: string } = { ok: true };
+      for (const x of [...all].reverse()) {
+        const r = await x.back().catch((e: unknown) => ({ ok: false as const, error: String(e) }));
+        if (!r.ok) out = r;
+      }
+      return out;
+    }
   };
 }
 

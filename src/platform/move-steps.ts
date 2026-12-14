@@ -90,6 +90,28 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     // The apps here that answer calls (a phone's move points its numbers at one)
     case "phoneApps":
       return read(apps.phoneApps());
+    // Payments (stripe-move.ts): the apps here that ask for "stripe", and
+    // those that link to Stripe's payment pages; the company's Stripe
+    // account of those modes went (its keys here go) or came (the moved
+    // app's keys and signing secret made now, before Stripe's next event)
+    case "stripeApps":
+      return read({ apps: apps.stripeApps().map((x) => x.app), links: apps.paymentLinkApps() });
+    case "stripeMoved": {
+      const modes = (Array.isArray(a.modes) ? a.modes : []).filter((m: unknown): m is "test" | "live" => m === "test" || m === "live");
+      if (a.gone === true) return read({ forgotten: await apps.stripe.forgetModes(modes) });
+      apps.stripe.fresh();
+      const errors: string[] = [];
+      const own = apps.stripeApps().find((x) => x.app === s(a.name));
+      if (own) {
+        const settings = { webhook: own.webhook, events: own.events };
+        for (const [env, mode, on] of [["production", "live", own.production], ["preview", "test", own.preview]] as const) {
+          if (!on || !modes.includes(mode)) continue;
+          const r = await apps.stripe.ensureApp(own.app, env, settings);
+          if (r.error) errors.push(`${env}: ${r.error}`);
+        }
+      }
+      return read({ ok: true, errors });
+    }
     // A repo (repos.ts)
     case "repoSource":
       return read(await repoMoveSource(await d.repoCtx(), s(a.name)));

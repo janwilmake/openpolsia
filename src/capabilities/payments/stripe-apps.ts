@@ -436,6 +436,28 @@ export class CompanyStripe {
     if (holders.length) this.o.onChange?.();
   }
 
+  /** The company's account in these modes went to another company (the
+   *  move tool's withPayments, stripe-move.ts): every key of those modes
+   *  here goes (revoked, forgotten); the next use makes one on what the
+   *  company has then. */
+  async forgetModes(modes: StripeMode[]): Promise<string[]> {
+    let rows: LocalKeyRow[] = [];
+    try {
+      rows = [...this.o.sql.exec("SELECT * FROM stripe_local_key")] as LocalKeyRow[];
+    } catch {}
+    const holders = rows.filter((r) => modes.includes(r.mode)).map((r) => r.holder);
+    await this.revoke(holders);
+    this.fresh();
+    return holders;
+  }
+
+  /** An account came here (or went): asked again from the next request on,
+   *  not after the memo of "no live account" or a failure. */
+  fresh(): void {
+    this.noLiveAccountUntil = 0;
+    this.failedAt.clear();
+  }
+
   /** A deleted app: its keys and the kinds of live requests allowed for it. */
   async revokeApp(app: string): Promise<void> {
     await this.revoke([appHolder(app, "preview"), appHolder(app, "production")]);
