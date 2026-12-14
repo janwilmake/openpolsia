@@ -116,6 +116,7 @@ import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
+import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
 import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
@@ -1269,9 +1270,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1", "cache", "limits" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect" and "block" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect" and "block" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1477,8 +1478,10 @@ function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<st
     : null;
   const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
   const cpu = c.cpuMs ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : "."}` : null;
-  if (!assets && !env.length && !consumers.length && !notes.length && !redirect && !cpu) return {};
-  return { config: { ...(redirect ? { redirect } : {}), ...(cpu ? { cpu } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
+  const n = c.block?.length || 0;
+  const block = n ? `${n} traffic rule${n === 1 ? "" : "s"}: a matching request gets a 403 before the app runs (still metered as one request, no app CPU). appLogs shows how many each blocked per day.` : null;
+  if (!assets && !env.length && !consumers.length && !notes.length && !redirect && !cpu && !block) return {};
+  return { config: { ...(redirect ? { redirect } : {}), ...(block ? { block } : {}), ...(cpu ? { cpu } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
 }
 
 /** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
@@ -1767,6 +1770,9 @@ export class CompanyApps {
    *  in logBuffer, this many visits for the daily limit, and usage.hold's */
   private pace = new WritePace();
   private heldRequests = 0;
+  /** Requests blocked by traffic rules (app-traffic.ts), not written yet:
+   *  blockedKind → how many */
+  private heldBlocked = new Map<string, number>();
   private heldTimer: ReturnType<typeof setTimeout> | null = null;
   /** When a cron's failure was last made the app's error (app:env:name) */
   private cronErrorAt = new Map<string, number>();
@@ -2785,7 +2791,7 @@ export class CompanyApps {
    *  object awake (billed). */
   private armHeld() {
     if (this.deleted) return;
-    if (!this.heldTimer && (this.logBuffer.size || this.heldRequests || this.usage.waits)) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
+    if (!this.heldTimer && (this.logBuffer.size || this.heldRequests || this.heldBlocked.size || this.usage.waits)) this.heldTimer = setTimeout(() => this.writeHeld(), WINDOW_MS);
   }
 
   /** Write all that waits (its timer, the alarm). Never throws: counts and
@@ -2810,11 +2816,36 @@ export class CompanyApps {
   private dropWaiting() {
     this.logBuffer = new AppLogBuffer();
     this.heldRequests = 0;
+    this.heldBlocked.clear();
     this.usage.dropHeld();
   }
   private writeRequests() {
     if (this.heldRequests) addDailyCount(this.sql, "app_request", this.heldRequests);
     this.heldRequests = 0;
+    this.writeBlocked();
+  }
+  /** Write the blocked counts per rule and day; those older than
+   *  BLOCKED_DAYS go. */
+  private writeBlocked() {
+    if (!this.heldBlocked.size) return;
+    const held = [...this.heldBlocked];
+    this.heldBlocked.clear();
+    for (const [kind, n] of held) addDailyCount(this.sql, kind, n);
+    this.sql.exec("DELETE FROM mail_quota WHERE day < ? AND substr(kind, 1, ?) = ?", new Date(Date.now() - BLOCKED_DAYS * 86400_000).toISOString().slice(0, 10), BLOCKED_KIND.length, BLOCKED_KIND);
+  }
+  /** appLogs: the requests each traffic rule of an app environment blocked
+   *  per day (the last BLOCKED_DAYS days), newest first. */
+  private blockedCounts(app: string, env: AppEnv): { day: string; rule: number; requests: number }[] {
+    try {
+      this.writeBlocked();
+    } catch (e) {
+      console.error("apps: blocked counts not written", String(e).slice(0, 200));
+    }
+    const prefix = blockedKind(app, env, 0).slice(0, -1);
+    const rows = [...this.sql.exec("SELECT day, kind, n FROM mail_quota WHERE substr(kind, 1, ?) = ?", prefix.length, prefix)] as { day: string; kind: string; n: number }[];
+    return rows
+      .map((r) => ({ day: r.day, rule: Number(r.kind.slice(prefix.length)) || 0, requests: Number(r.n) || 0 }))
+      .sort((a, b) => (a.day === b.day ? a.rule - b.rule : a.day < b.day ? 1 : -1));
   }
   /** Today's visits (the daily limit), with the ones not written yet. */
   private requestsToday(): number {
@@ -2909,6 +2940,13 @@ export class CompanyApps {
     const rows = readAppLogs(this.sql, { app: a.name, env, since: since as number | undefined, level: input.level, limit: input.limit, search: input.search });
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     const out: Record<string, unknown> = { app: a.name, env, count: rows.length };
+    // Its traffic rules ("block" in openpolsia.json): what each blocked per day
+    const rules = v ? this.configOf(v)?.block?.length || 0 : 0;
+    const blocked = this.blockedCounts(a.name, env);
+    if (rules || blocked.length) {
+      out.blocked = blocked;
+      out.blockedNote = `Requests the traffic rules ("block" in its ${APP_SETTINGS_FILE}, ${rules} now) answered with a 403 before the app ran, per day (UTC) and rule (1 = the first), the last ${BLOCKED_DAYS} days. They aren't in the lines below.`;
+    }
     if (!rows.length) {
       out.note = !v
         ? `${a.name} has no ${env === "preview" ? "preview" : "live version"}.`
@@ -4815,6 +4853,8 @@ export class CompanyApps {
           // cache.enabled: answered by the cache in front (app-front.ts)
           ...(this.configOf(v)?.cache ? { cache: { gen: Number(env === "preview" ? a.cache_gen_preview : a.cache_gen_production) || 0, ...(this.configOf(v)!.cache!.crossVersion ? { crossVersion: true as const } : {}) } } : {}),
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
+          // Traffic rules (app-traffic.ts): checked at the edge before anything runs
+          ...(this.configOf(v)?.block?.length ? { block: this.configOf(v)!.block } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
@@ -5362,6 +5402,14 @@ export class CompanyApps {
       for (const u of metered) this.usage.hold(u.app, u.m, u.when);
     }
     this.heldRequests += k;
+    // Blocked by traffic rules: counted per rule and day (appLogs)
+    for (const x of (Array.isArray(r?.blocked) ? r.blocked : []).slice(0, 500)) {
+      const rule = Number(x?.rule);
+      const n = Math.min(Math.max(Math.floor(Number(x?.n) || 0), 0), 1_000_000);
+      if (!n || !Number.isInteger(rule) || rule < 1 || rule > MAX_BLOCK_RULES || typeof x.app !== "string" || !validAppName(x.app) || (x.env !== "preview" && x.env !== "production")) continue;
+      const kind = blockedKind(x.app, x.env, rule);
+      this.heldBlocked.set(kind, (this.heldBlocked.get(kind) || 0) + n);
+    }
     // The files grew or shrank (files.ts, through usageBuffer.addFiles):
     // their size is written at once, so its id too
     if (grew) this.noteFilesDelta(Math.max(-1e15, Math.min(1e15, filesDelta)));

@@ -12,6 +12,8 @@
 // - "redirect" (openpolsia.json only): an app that sends every request on
 //   to another address, path and query kept (301): an old domain put on
 //   it with setupDomain needs no redirect worker.
+// - "block" (openpolsia.json only): traffic rules, requests that get a 403
+//   before the app runs (app-traffic.ts).
 //
 // - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
 //   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per
@@ -51,6 +53,7 @@ import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
 import { QUEUE_LIMITS } from "./runtime-api";
 import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
+import { parseBlock, type BlockRule } from "./app-traffic";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -66,6 +69,8 @@ export interface AppConfig {
   server?: string[];
   /** Every request goes on to this address (https://host[/path], no query) */
   redirect?: string;
+  /** Traffic rules: a request that matches one gets a 403 (app-traffic.ts) */
+  block?: BlockRule[];
   /** The assets folder's .assetsignore lines (never served, as on Cloudflare) */
   ignore?: string[];
   /** KV namespaces: their env names (one Durable Object of class KV_CLASS each) */
@@ -619,6 +624,11 @@ export function appConfigOf(
       const r = parseRedirect(settings.redirect, sf);
       if ("error" in r) return r;
       config.redirect = r.value;
+    }
+    if (settings.block !== undefined) {
+      const b = parseBlock(settings.block, sf);
+      if ("error" in b) return b;
+      if (b.value.length) config.block = b.value;
     }
   }
   if (config.objects && !Object.keys(config.objects).length) delete config.objects;

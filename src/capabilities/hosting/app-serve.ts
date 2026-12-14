@@ -26,6 +26,7 @@ import { FAVICON_SVG } from "../../platform/brand";
 import type { AppFrontProps } from "./app-front";
 import { payLifts } from "../../platform/paid-limits";
 import { findAsset, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
+import type { BlockRule } from "./app-traffic";
 
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
@@ -531,6 +532,8 @@ export interface RecordVersion extends SandboxCpu {
   assets?: AssetsSetting;
   /** openpolsia.json "redirect" (app-config.ts): every request goes there */
   redirect?: string;
+  /** openpolsia.json "block": traffic rules, checked before anything runs (app-traffic.ts) */
+  block?: BlockRule[];
   /** cache.enabled: the cache in front answers first (app-front.ts). gen:
    *  how often it was purged; crossVersion: a deploy keeps it */
   cache?: { gen: number; crossVersion?: true };
@@ -584,6 +587,9 @@ export interface EdgeReport {
   /** at: when the usage happened (ms; the sender held it a moment), so it
    *  counts on its own day and month; at most an hour back */
   usage?: { app: string; env: AppEnv; m: Record<string, number>; at?: number }[];
+  /** Requests blocked by an app's traffic rules (app-traffic.ts): how many
+   *  per rule (1 = the first of "block") */
+  blocked?: { app: string; env: AppEnv; rule: number; n: number }[];
   /** The company's files grew (+) or shrank (-) by this many bytes since
    *  the last report (files.ts puts and deletes): storage is billed from the
    *  new size at once */
