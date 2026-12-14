@@ -148,6 +148,8 @@ const KEYS = {
   META_APP_ID: "fb-app",
   META_APP_SECRET: "fb-secret"
 };
+/** The inbox messages forgotten in the company DO, "<company>:<account key>" */
+const forgot: string[] = [];
 const env: any = {
   DB,
   FILES: r2,
@@ -159,6 +161,7 @@ const env: any = {
     idFromName: (n: string) => n,
     get: (id: string) => ({
       mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`),
+      socialInboxForget: async (key: string) => (forgot.push(`${id}:${key}`), 0),
       socialMedia: async (path: string) => (id === "c1" ? docImage(co.sql, path) : null)
     })
   }
@@ -842,6 +845,8 @@ await test("signed_request: the app's secret and HMAC-SHA256 only", async () => 
 await test("data deletion: a forged request deletes nothing; Meta's (from another site too) deletes the user's Facebook accounts, answers the status URL and code", async () => {
   // Company c2 has a Page of the same Facebook user
   await saveAccount(env, "c2", "facebook", { profile: { id: "200000000000009", name: "Beta Page", ownerId: FB_USER }, tokens: { access: "page-token-9" }, grantId: "g1" });
+  const keys = q("SELECT company_id || ':' || account_key AS k FROM social_account WHERE network = 'facebook' ORDER BY company_id").map((r: any) => r.k);
+  forgot.length = 0;
   const forged = await metaPost("data-deletion", signed("not-our-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER }));
   assert.equal(forged.status, 400);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'facebook'")[0].n, 2);
@@ -851,12 +856,14 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   assert.match(body.confirmation_code, /^[0-9a-z]+$/);
   assert.equal(body.url, `${ORIGIN}/connect/meta/deletion/${body.confirmation_code}`);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'facebook'")[0].n, 0, "both companies' Pages of that user");
+  await Promise.all(pending);
+  assert.deepEqual([...forgot].sort(), keys, "their inbox messages too, in each company");
   assert.equal(acct("threads").account_id, THREADS_USER, "another network untouched");
   assert.ok(notes.some((n) => /^c2: deleted the company's Facebook connection/.test(n)));
   const status = await call(body.url);
   assert.equal(status.status, 200);
   const said = await status.text();
-  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress\\.`));
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\), the comments and messages they received in our inbox, and any Page choice in progress\\.`));
   assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
   assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");

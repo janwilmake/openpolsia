@@ -1,6 +1,27 @@
 # TODO
 
-What's left, by owner. Done items are deleted (git history and `research/` hold the details). Last updated 10 Dec 2026. ⏳ = waiting for an approval or a review (Jan's or another party's).
+What's left, by owner. Done items are deleted (git history and `research/` hold the details). Last updated 14 Dec 2026. ⏳ = waiting for an approval or a review (Jan's or another party's).
+
+## Social (most urgent, Jan 14 Dec): posts, replies and DMs on every network, fully live
+
+Distribution for founders. All of it is built (posts, the inbox: `socialInbox`, `replySocial`, approval cards); what's left are the networks' approvals and live tests.
+
+| Network | Posts | Comments / DMs | Open |
+|---|---|---|---|
+| X | ✅ | ✅ mentions, replies (no DMs: X Chat is encrypted) | X app "Read and write" for images, one image post (Jan) |
+| Bluesky, Mastodon | ✅ | ✅ incl. DMs | reconnect both accounts (Jan) |
+| Telegram | ✅ | ✅ bot DMs, channel discussion | – |
+| LinkedIn | ✅ personal | – | company pages: second app + Community Management API request (Jan; texts: Claude) |
+| Instagram, Facebook, Threads | ❌ / Threads testers only | built, `META_INBOX` off | ⏳ one Meta app review for posting + inbox + "comment → DM" (Jan submits; texts, screencast script, test account: Claude); then the keys on prod (Claude) |
+| WhatsApp | – | built | ⏳ Meta Tech Provider: BV verification, 2 videos, approve Twilio (Jan); `META_WA_APP_SECRET` |
+| Google Business | ✅ updates (after access) | built: reviews + replies | ⏳ Google's Business Profile API access (applied); GBP client (Jan) |
+| TikTok | private posts only | – | ⏳ TikTok audit (Jan submits; texts: Claude) |
+| YouTube | ✅ up to 100 users, "unverified" | – | Google app verification (Jan; texts: Claude) |
+| Pinterest | ❌ | – | app + Standard access with a demo video (Jan; script: Claude) |
+| Unipile (own LinkedIn/IG/WhatsApp) | – | built, opt-in | Unipile account (paid) + key by link, one live test (Jan) |
+
+- [ ] **Now** (Claude): every application ready to submit, one checklist per network in `docs/`; /works-with shows each network's real status; "content calendar" is done (scheduled posts + `listPosts`).
+- [ ] After each approval (Claude): keys on prod, the switch on, one approved post and one reply per network from Firmkit's own accounts, then the founder skill and /social updated.
 
 ## Next time (Jan's priorities, in order)
 
@@ -38,7 +59,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] **5 Own domain**: domain sales live ([#216](https://github.com/janwilmake/openpolsia/pull/216), [#223](https://github.com/janwilmake/openpolsia/pull/223); sandbox off since 8 Dec): buy one cheap real domain, check www + bare domain go live, the registrant email, the expiry; keep the "Firmkit AI" account free of our own zones (the registrar token edits all of them); optional: ask Cloudflare's registrar team whether reselling is covered (Jan). Move without downtime: on Cloudflare DNS (where Cloudflare can't pre-validate) the switch is seen while the domain page is open (every 4 s) or by the 15-minute cron, so a founder who changes the record with the page closed can get minutes of 522: a 1-minute check for moving addresses (Claude). Two test subdomains stuck at SSL since 6 Dec (Claude). A bought domain still gets the 48 h "one step left" email with DNS steps and the 7-day release of a domain that never went live: make both ours (an owner alert, never released) (Claude).
 - [ ] **6 Email**: platform emails don't name a domain bought here in its first 26 h (Spamhaus ZRD sent the first weekly update to Spam); a founder's own domain registered the same day can still hit it (Claude, later); Resend: set `RESEND_DOMAIN_LIMIT` to the plan's number, upgrade to Scale before announcing several domains per company ([#213](https://github.com/janwilmake/openpolsia/pull/213)) (Jan); Then newsletter sequences ([business-types.md](research/business-types.md)) (Claude).
 - [ ] **7 Ads**: the Ads section above.
-- [ ] ⏳ **8 Social posts**: X images ([#217](https://github.com/janwilmake/openpolsia/pull/217)): check the X app is "Read and write" (for `media.write`), one test post with an image on X, LinkedIn and Bluesky (Jan); LinkedIn company pages ([#186](https://github.com/janwilmake/openpolsia/pull/186)): a second LinkedIn app, request the Community Management API, once granted secrets `LINKEDIN_PAGES_CLIENT_ID`/`_SECRET` and `LINKEDIN_PAGES` = `1` (Jan); one approved post per live network from Firmkit (Claude). Waiting: TikTok's posting review (then switch `TIKTOK_CLIENT_KEY`/`_SECRET` to production; confirm scheduled Direct Posts fit the audited UX), Meta app review (after the block) with the insights and delete scopes from [#192](https://github.com/janwilmake/openpolsia/pull/192), LinkedIn Community Management API.
+- [ ] **8 Social**: see the Social section at the top.
 - [ ] **9 Meetings**: `add-meetings` in a real browser with a host and the waiting room (Claude); an eval scenario for add-meetings (Claude).
 - [ ] **10 Analytics**: one week of the Firmkit site's numbers against an independent count (Claude).
 - [ ] **11 Recipes / skills**: skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet) (Claude); eval scenarios for add-meetings, answer-email and run-ads (Claude).

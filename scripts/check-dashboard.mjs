@@ -79,7 +79,7 @@ writeFileSync(
     `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
-    `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
+    `export { COMPANIONS, GAPS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error", loader: { ".html": "text", ".md": "text", ".png": "binary" } });
@@ -878,6 +878,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     !!ww &&
       (ww.match(/<tr><td>/g) || []).length === m.gapsWithCompanions().length &&
       wwCompanions.every((x) => ww.includes(`<a href="${x.docs.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">${x.name.replace(/&/g, "&amp;")}</a> <span class="tag">Official</span>${x.beta ? ' <span class="tag dim">Beta</span>' : ""}`))
+  );
+  check(
+    "/works-with: the social networks' row says where each network stands; no content calendar gap (scheduled posts cover it)",
+    m.GAPS["social-networks"].networks.every((n) => ww.includes(`${n.name}: ${n.status.replace(/&/g, "&amp;")}`)) && !ww.includes("content calendar")
   );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));

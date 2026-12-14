@@ -44,6 +44,7 @@ export function gapView(gap: Gap) {
     gap: gap.label,
     kind: gap.kind,
     ...(gap.status ? { status: gap.status } : {}),
+    ...(gap.networks ? { networks: gap.networks.map((n) => `${n.name}: ${n.status}`) } : {}),
     ...(gap.meanwhile ? { meanwhile: gap.meanwhile } : {}),
     use: gap.use.map((id) => {
       const x = COMPANIONS[id];

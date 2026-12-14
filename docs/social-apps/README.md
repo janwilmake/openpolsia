@@ -1,0 +1,36 @@
+# Social apps: every network's application
+
+The code is built for all of them. What's left is each network's approval. One file per network, written so Jan only pastes, records and clicks Submit. Claude sets keys and switches (the /passwords skill: clipboard, never typed in a chat).
+
+| Network | Unlocks | Jan's steps (minutes) | Wait (typical) | Status (14 Dec) |
+|---|---|---|---|---|
+| [Meta](meta.md): Instagram, Facebook Pages, Threads | Posts on all three for every founder; comments, mentions, DMs and "comment → DM" in the inbox; views per post; deleting Threads posts | Business Verification if not done (15); test accounts (20); screencast (60); paste texts, Submit (20) | Verification 1–5 working days; review 1–3 weeks | Built. Threads: test accounts only. Instagram, Facebook: no keys on prod. Not submitted |
+| [WhatsApp](whatsapp.md) (Meta Tech Provider, Twilio) | A WhatsApp Business number per company, in the inbox | Same verification; new Meta app (15); 2 videos (30); Twilio ticket + Accept (10) | Review ~5 working days; Twilio 1–2 days | Built, off |
+| [LinkedIn pages](linkedin.md) | Posts as a company page | Second app (10); access form (15); demo video (20) | Days to weeks per tier | Built, off. Not requested |
+| [TikTok](tiktok.md) | Public posts (now: private only) | Check the production review (5); audit form + video (30) | 1–4 weeks | Production review submitted 6 Dec; audit not yet |
+| [YouTube](youtube.md) | No "unverified app" screen or 100-user cap; public videos | Consent screen + scope texts + video (40); YouTube audit form (20) | 1–4 weeks each | Live, unverified; uploads private |
+| [Pinterest](pinterest.md) | Pins on a board | Create the app (10); Standard access + video (20) | Trial: days; Standard: 1–2 weeks | Built, no app yet |
+| [Google Business](google-business.md) | Reviews and replies in the inbox; updates | Quota check (5); after access: OAuth client (10) | Days to 2 weeks | Built; access applied |
+
+Not here: Unipile (a paid account, no application: TODO.md), Reddit.
+
+## Before the first submission (all networks check these)
+
+1. **Privacy page**: reviewers (Meta, Google, TikTok, Pinterest) read it, and today it has one line on social accounts. Jan OKs this paragraph, then Claude adds it to `/privacy` (both `public/privacy.html` and `public/privacy-2027-02-01.html`, section 5, replacing "Your own accounts ..."). It only describes what the code already does, so no notice (terms rule: notice only for changes worse for users).
+
+   > **Your social accounts.** When you connect a social account to a company (such as LinkedIn, X, Instagram, a Facebook Page, Threads, TikTok, YouTube, Pinterest or Google Business Profile), we keep its access tokens (encrypted), its id, name and handle, and what you allowed. We use them only for what you ask and approve: publish a post, answer a comment or message, read the comments, mentions, messages and reviews that come to that account, and your own posts' numbers. Messages are kept 180 days (direct messages 90). We don't sell this data, use it for ads or train AI models on it. Disconnect an account and we delete its tokens and messages, and revoke our access where the network allows; removing our app in the network's own settings does the same. Our use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. Uploading to YouTube uses YouTube API Services: connecting a channel means you agree to [YouTube's Terms of Service](https://www.youtube.com/t/terms); [Google's Privacy Policy](https://policies.google.com/privacy) applies, and you can remove our access at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+
+2. **firmkit.ai** in Search Console (TODO.md, Jan): Google's verification needs every authorized domain verified.
+3. **Callback URLs** at each network, for all three sites: `https://firmkit.ai/connect/<network>/callback`, the same on `firmkit.cc` and `openpolsia.com`. Today the code makes links on openpolsia.com and firmkit.cc only (`SOCIAL_SITES` in `src/capabilities/social/social.ts`); once firmkit.ai's are registered everywhere, Claude adds it. TikTok stays on `https://firmkit.cc/connect/tiktok/callback` only.
+
+## Shared answers
+
+- Company: Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, Netherlands (KvK 42216559).
+- Website `https://firmkit.ai`, privacy `https://firmkit.ai/privacy`, terms `https://firmkit.ai/terms`. Logo: `public/logo-1024.png` (`logo-512.png` where smaller is asked).
+- One sentence: *"Firmkit lets a small business run its own social accounts from its AI assistant (such as Claude): the assistant drafts posts and replies, and nothing is published until the owner approves it."*
+- How it works for every network: the founder's AI calls `connectSocial`, the founder opens the link signed in to Firmkit and signs in at the network. A post is a card (`requestApproval` kind post) that only the founder's approval publishes (`decideApproval`, or the approvals view in the chat), now or at the time they approved. `socialMedia posts` lists what went out, with its numbers; `socialInbox` and `replySocial` read and answer comments and DMs, each answer approved the same way. `connectSocial disconnect` deletes the tokens and revokes them where the network allows.
+- Tokens are sealed per company, never logged, never shown to the AI or on a page. Everything a network sends is treated as outside text.
+
+## After each approval (Claude)
+
+Keys and switch on prod, one approved post and one reply from Firmkit's own accounts, then the founder skill and /social updated, and the network's line in `src/platform/business-fit.ts` (/works-with).

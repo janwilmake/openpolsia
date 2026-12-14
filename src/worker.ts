@@ -82,6 +82,7 @@ import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mc
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { unipileTick } from "./capabilities/social/unipile";
+import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
 import { handleUnipileHook } from "./capabilities/social/unipile-connect";
 import { pollUnipileInboxes } from "./capabilities/social/inbox-unipile";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
@@ -422,6 +423,8 @@ const worker = {
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       // Catch-alls (domain-catchall.ts): settings not at Cloudflare yet, removals, zones no longer the company's
       ctx.waitUntil(catchallTick(env).catch((e) => console.log("catch-all tick failed", String(e).slice(0, 120))));
+      // Google Search Console for founders' domains (gsc.ts): new and gone domains, a few verified and pulled
+      if (gscConfigured(env)) ctx.waitUntil(gscTick(env).then((r) => (r.added || r.verified || r.pulled || r.removed || r.full) && console.log("gsc tick", JSON.stringify(r))).catch((e) => console.log("gsc tick failed", String(e).slice(0, 120))));
       // Use Firmkit DNS (domain-dns-move.ts): pending zones turned active become the company's
       ctx.waitUntil(dnsMoveTick(env).catch((e) => console.log("dns move tick failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));

@@ -54,6 +54,7 @@ import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos"
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
+import { searchRecordOf } from "../capabilities/analytics/gsc";
 import type { Company } from "../platform/types";
 
 /** The tools mcpDashboardTools makes (MCP_TOOL_NAMES in src/tools/index.ts). */
@@ -245,6 +246,8 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   // Use Firmkit DNS (domain-dns-move.ts): the move of the domain's DNS here
   const moveRow = await getDnsMove(ctx.db, getDomain(host) || host);
   const dnsMove = moveRow && moveRow.company_id === ctx.companyId ? dnsMoveView(moveRow) : undefined;
+  // Google Search Console (gsc.ts): the optional TXT record, when the domain's DNS is the founder's
+  const googleSearch = addresses.length ? await searchRecordOf(ctx.db, ctx.companyId, [...zones]).catch(() => null) : null;
   if (!addresses.length && !wildcards.length && !mail && !catchAll && !dnsMove) {
     const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
     return {
@@ -261,6 +264,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     ...(catchAll ? { catchAll } : {}),
     ...(dnsMove ? { firmkitDns: dnsMove } : {}),
     ...(mail ? { email: mail } : {}),
+    ...(googleSearch ? { googleSearch } : {}),
     note:
       (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
       (addresses.some((a) => "dnsHere" in a) ? "An address with dnsHere: the domain's DNS is here, its steps say what is left; nobody goes to a provider. Others: " : "") +
