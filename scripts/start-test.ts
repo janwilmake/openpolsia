@@ -23,7 +23,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { BUILT_TOOLS, CARRY_MINUTES, deviceOf, inAppOf, readStartCookie, startFunnel } from "../src/platform/start-flow";
+import { BUILT_TOOLS, CARRY_MINUTES, CARRY_PER_IP_HOUR, deviceOf, inAppOf, readStartCookie, startFunnel } from "../src/platform/start-flow";
 import { classifyAgent } from "../src/capabilities/analytics/analytics";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
@@ -31,7 +31,8 @@ import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, s
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
 import { brandSection, funnelSection, moneyByWeek, moneySection, startFunnelSection, waysSection } from "../src/platform/pages/admin-metrics";
 import { brandReport, waysIn } from "../src/platform/ways-in";
-import { sourceName } from "../src/platform/signup-source";
+import { firstTouchHeader, recordSignupSource, sourceName } from "../src/platform/signup-source";
+import { createHash } from "node:crypto";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
@@ -1453,23 +1454,28 @@ await test("opened in the phone's own browser: the line filled in on its page, t
   for (const x of [...safari.seen, ...b.seen]) assert.ok(!/zebra/i.test(decodeURIComponent(x)), x);
 });
 
-await test("the code: 30 minutes, then the start page; an older first visit in that browser stays; a code someone else made shows their line but does nothing until sent", async () => {
+await test("the code: 30 minutes, then the start page; a first visit that browser had stays; a code someone else made shows their line but does nothing until sent", async () => {
   const { path } = await inAppIdea(IG_IOS, "Old idea");
   main.prepare(`UPDATE start_carry SET expires_at = ?`).run(Date.now() - 1);
   assert.equal((await new Browser(IPHONE).go(path)).path, "/start");
-  // The phone's browser was here before: its own first visit stays; after: the app's is the first
+  // The phone's browser has a first visit of its own: it stays (before the app's or after it)
   const safari = new Browser(IPHONE);
   await safari.get("/?utm_source=github");
   const own = safari.jar.get("op_src");
-  await new Promise((r) => setTimeout(r, 5));
   await safari.go((await inAppIdea(IG_IOS, "Kite school")).path);
   assert.equal(safari.jar.get("op_src"), own);
   const app = await inAppIdea(IG_IOS, "Kite school");
   const later = new Browser(IPHONE);
-  await new Promise((r) => setTimeout(r, 5));
   await later.get("/?utm_source=github");
+  const its = later.jar.get("op_src");
   await later.go(app.path);
-  assert.equal(later.jar.get("op_src"), app.b.jar.get("op_src"));
+  assert.equal(later.jar.get("op_src"), its);
+  // ... one without a time (made by hand, or very old) is replaced
+  const bare = new Browser(IPHONE);
+  bare.jar.set("op_src", Buffer.from(JSON.stringify({ us: "spoof" })).toString("base64url"));
+  const third = await inAppIdea(IG_IOS, "Kite school");
+  await bare.go(third.path);
+  assert.equal(bare.jar.get("op_src"), third.b.jar.get("op_src"));
   // Signed in, no company yet: someone else's code fills in their line, and that is all
   const victim = new Browser(IPHONE);
   await signIn(victim, "val@example.com");
@@ -1516,6 +1522,39 @@ await test("inside an app, the emailed link: asked there, opened in the phone's 
   const a1 = await (await d.b.post("/sign-in", { via: "email", email: "gil@example.com", next: d.path })).text();
   const a2 = await (await d.b.post("/sign-in", { via: "email", email: "nobody-yet@example.com", next: d.path })).text();
   assert.equal(a1.replace("gil@example.com", "X"), a2.replace("nobody-yet@example.com", "X"));
+});
+
+await test("the codes: a few hundred an hour per IP, then the page for everyone; an AI app's OAuth keeps that page; where to go after only an emailed link's places", async () => {
+  // An AI app signing in through OAuth in its own WebView: as before
+  const oauth = new Browser(IN_APPS[15][0]);
+  const before = carryRows();
+  const o = await oauth.go("/sign-in?next=" + encodeURIComponent("/oauth/authorize?client_id=x&state=y"));
+  assert.ok(o.path.startsWith("/sign-in?") && o.html.includes('value="google"'));
+  assert.equal(carryRows(), before);
+  // A long or odd address after: the dashboard
+  const long = new Browser(IG_IOS);
+  const l = await long.go("/sign-in?next=" + encodeURIComponent("/dashboard/c1?x=" + "y".repeat(600)));
+  assert.match(l.path, /^\/start\/open\//);
+  const data = JSON.parse(q(`SELECT data FROM start_carry`).at(-1).data);
+  assert.equal(data.n, "/dashboard");
+  // Past the hour's limit for this IP: the page for everyone, nothing stored
+  const busy = new Browser(IG_IOS);
+  const ip = createHash("sha256").update("carry-ip:" + busy.ip).digest("hex").slice(0, 32);
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(new Date().toISOString().slice(0, 10), `start_carry_ip:${ip}:${new Date().getUTCHours()}`, CARRY_PER_IP_HOUR);
+  const n = carryRows();
+  const b = await busy.go("/sign-in?next=/start");
+  assert.ok(b.path === "/sign-in?next=/start" && b.html.includes('value="google"'));
+  assert.equal(carryRows(), n);
+  // Another IP still gets one
+  assert.match((await new Browser(IG_IOS).go("/sign-in?next=/start")).path, /^\/start\/open\//);
+});
+
+await test("a ?ref= of a first visit goes into a sign-up's row only with the row it adds", async () => {
+  main.prepare(`INSERT INTO signup_source (user_id, created_at, utm_source) VALUES ('ref-had', ?, 'github')`).run(new Date().toISOString());
+  await recordSignupSource(DB, "ref-had", firstTouchHeader({ rf: "spoof", us: "x", t: new Date().toISOString() }));
+  assert.deepEqual({ ...q(`SELECT utm_source, ref FROM signup_source WHERE user_id = 'ref-had'`)[0] }, { utm_source: "github", ref: null });
+  await recordSignupSource(DB, "ref-new", firstTouchHeader({ rf: "bio", t: new Date().toISOString() }));
+  assert.equal(q(`SELECT ref FROM signup_source WHERE user_id = 'ref-new'`)[0].ref, "bio");
 });
 
 await test("in a real browser nothing changes: the sign-in step with Google, nothing stored; the plain sign-in page in an app goes out the same way", async () => {

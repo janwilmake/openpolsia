@@ -49,7 +49,8 @@ import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { ONBOARDING_TTL_MS, hasNoCompany, noOpenInvite, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
-import { linkNext, signInRedirect } from "./sign-in";
+import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
+import { reserveDailyLimit } from "./caps";
 import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
@@ -495,10 +496,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
 // a link preview) it is used up: the answer back in the start cookie,
 // marked carried (on its page, acted on only when they send it again, so a
 // link someone else made never gives you their idea), and the first visit
-// as this browser's, unless it has an older one; signed in already (the
+// as this browser's, unless it has one; signed in already (the
 // emailed link) as a new account's source when it has none.
 
 export const CARRY_MINUTES = 30;
+/** Codes one IP (IPv6: its /64) gets an hour */
+export const CARRY_PER_IP_HOUR = 300;
 /** Each app by name; another app is "this app" */
 const APP_NAMES: Record<InApp, string | null> = { x: "X", instagram: "Instagram", facebook: "Facebook", linkedin: "LinkedIn", tiktok: "TikTok", threads: "Threads", snapchat: "Snapchat", app: null };
 
@@ -513,8 +516,14 @@ interface Carried {
 export async function carryToBrowser(request: Request, env: Env, url: URL, next: string): Promise<string | null> {
   if (request.method !== "GET" || !inAppOf(request) || !humanAgent(request)) return null;
   if (isOpenPath(next)) return next;
+  // An AI app's OAuth in its own WebView: the page for everyone, as before
+  if (next.startsWith("/oauth/")) return null;
+  // A few hundred an hour per IP (IPv6: its /64); more: the page for everyone
+  const ip = await sha256Hex("carry-ip:" + ipPrefix(request.headers.get("cf-connecting-ip") || "unknown"));
+  if (!(await reserveDailyLimit(env.DB, `start_carry_ip:${ip.slice(0, 32)}:${new Date().getUTCHours()}`, CARRY_PER_IP_HOUR))) return null;
   const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
-  const data: Carried = { a: isStartPath(next) ? (readStartCookie(request, url)?.answer ?? null) : null, s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n: next };
+  // Where to go after: only where an emailed link may go (a short address; else the dashboard)
+  const data: Carried = { a: isStartPath(next) ? (readStartCookie(request, url)?.answer ?? null) : null, s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n: linkNext(next, url.origin) };
   const now = Date.now();
   try {
     await env.DB.batch([
@@ -570,7 +579,8 @@ async function openCarried(request: Request, env: Env, ctx: Pick<ExecutionContex
   const set: string[] = [];
   if (carry.a) set.push(startCookie(url, carry.a, undefined, undefined, true));
   const own = readFirstTouch(request.headers.get("cookie"));
-  if (carry.s && (!own || (!!carry.s.t && !!own.t && carry.s.t < own.t))) set.push(firstTouchCookie(carry.s, url));
+  // (a code someone else made never replaces a first visit this browser had)
+  if (carry.s && !own?.t) set.push(firstTouchCookie(carry.s, url));
   if (session && carry.s) ctx.waitUntil(sourceOfNewAccount(env.DB, session.user.id, carry.s));
   // Signed in: only where an emailed link may go (sign-in.ts linkNext)
   return see(carry.a ? answerPage(carry.a) : session ? linkNext(carry.n, url.origin) : `/sign-in?next=${encodeURIComponent(carry.n)}`, set);

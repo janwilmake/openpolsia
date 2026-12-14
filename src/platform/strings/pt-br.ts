@@ -152,7 +152,7 @@ export const ptBr: Strings = {
     inAppOpen: "Abrir no Chrome",
     inAppCopy: "Ou copie o link:",
     inAppSent: "Abra pelo seu e-mail: você continua no seu navegador, onde estava.",
-    thisApp: "outro app",
+    thisApp: "este app",
     yourBrowser: "seu navegador"
   },
   ideas: {

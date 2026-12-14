@@ -13,7 +13,7 @@
 //   client added (its first-visit fields stay).
 // - Opened inside an app (X, Instagram ...: start-flow.ts carryToBrowser),
 //   the jump to the phone's own browser takes the cookie along: set there as
-//   the first visit unless that browser has an older one.
+//   the first visit unless that browser has one.
 // - When Better Auth creates the user (Google sign-in, auth.ts), the cookie
 //   goes into signup_source (migrations/0046_signup_source.sql). Users from
 //   before have no row.
@@ -241,7 +241,7 @@ export async function recordSignupSource(db: D1Database, userId: string, cookieH
   try {
     const t = readFirstTouch(cookieHeader);
     if (!t || !userId) return;
-    await db
+    const added = await db
       .prepare(
         `INSERT OR IGNORE INTO signup_source (user_id, created_at, first_seen_at, referrer_host, search_term, landing_path, landing_host, utm_source, utm_medium, utm_campaign, mcp_client, mcp_redirect_host)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -249,7 +249,8 @@ export async function recordSignupSource(db: D1Database, userId: string, cookieH
       .bind(userId, new Date().toISOString(), t.t ?? null, t.r ?? null, t.q ?? null, t.p ?? null, t.h ?? null, t.us ?? null, t.um ?? null, t.uc ?? null, t.c ?? null, t.ch ?? null)
       .run();
     // (apart: without migration 0138 the row above is still stored)
-    if (t.rf) await db.prepare(`UPDATE signup_source SET ref = ? WHERE user_id = ? AND ref IS NULL`).bind(t.rf, userId).run().catch(() => null);
+    // (only with the row it added: one that was there keeps its own)
+    if (t.rf && Number(added.meta?.changes ?? 0) > 0) await db.prepare(`UPDATE signup_source SET ref = ? WHERE user_id = ? AND ref IS NULL`).bind(t.rf, userId).run().catch(() => null);
   } catch (e) {
     console.error("recordSignupSource failed", String(e).slice(0, 200));
   }
