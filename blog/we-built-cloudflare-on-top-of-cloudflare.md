@@ -156,6 +156,16 @@ The goal is fewer than 1 in 100 visits over a second. We're not there yet.
 
 **One visitor leaving broke the app for the next.** We load an app's code once and share that load with everyone who asks meanwhile. If the visitor who started it closes the tab, Cloudflare stops their request. The load never finishes, with no error at all, and everyone after them on that server waits for something that never comes. Now the next visitor takes it over.
 
+## Blocking a bot shouldn't cost money
+
+One of my MCP servers gets 1.75 million requests a day from a single AI agent platform. It connects, lists the tools, and connects again. None of it is a person.
+
+On a normal Cloudflare account, a firewall rule stops that for free, before any code runs. On Firmkit, every founder's site is a custom hostname on *our* zone, so the firewall is one shared list of five rules. Rules per customer domain are an Enterprise feature.
+
+So we're building it ourselves: founders list what to block in `firmkit.json`, we pack those rules into our five free ones, and whatever doesn't fit is turned away by our own code, at $0.30 per million requests. Vercel gives every project its own rules and doesn't bill what they block.
+
+My one wish for Cloudflare: let a platform like ours block for free, per customer.
+
 ## If you build on this too
 
 <ol class="lessons">
