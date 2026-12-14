@@ -37,7 +37,7 @@ import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppA
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
-import { checkRenewalPrices, domainSalesTick, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains } from "./capabilities/domains/domain-setup";
 import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
@@ -327,6 +327,9 @@ const worker = {
             if (held) console.log("domain renewal prices", "checked", held.checked, "held", held.held, "no price", held.unpriced);
             const r = await runDomainRenewals(env);
             if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
+            // Failed and unpaid: retried from the wallet when it was short, the owner reminded 14 and 3 days before the end
+            const f = await followFailedRenewals(env).catch((e) => (console.log("domain failed renewals failed", String(e).slice(0, 120)), null));
+            if (f?.paid || f?.reminded) console.log("domain failed renewals", f.paid, "paid", f.reminded, "reminded");
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
             const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
             if (told) console.log("domain auto-renew-off reminders", told);

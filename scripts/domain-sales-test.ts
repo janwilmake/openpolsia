@@ -24,6 +24,8 @@ import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { walletRenewal,
   DOMAIN_SALES,
+  followFailedRenewals,
+  renewalFailed,
   connectBought,
   DRA_URL,
   REGISTRANT_RIGHTS_URL,
@@ -1463,6 +1465,145 @@ await test("pricing v3 before the notice's date: a domain with its own card is c
   db.prepare(`UPDATE domain_registration SET renewal_paid_for = NULL WHERE id IN (?, ?)`).run(carded.id, bare.id);
   assert.doesNotMatch(String(regView(reg(db, "mybakery.com")!, Date.now(), false).renewal), /wallet/, "its card until the notice's date");
   assert.match(String(regView(reg(db, "handed.com")!, Date.now(), false).renewal), /owner's wallet/);
+});
+
+// ---------- A failed renewal: retried, reminded, the Retry button ----------
+
+await test("a renewal failed because the wallet was short: retried by the daily run after a top-up (one debit, auto-renew on again, not turned off by the tick); limit and price-cap failures never retried; the owner reminded 14 and 3 days before the end, once each (not the 14-day one when it failed later); the Retry button on the domain page", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  // forgithub.com's case: first charged with 32 days left, the wallet empty, auto-recharge off
+  const short = await registered(db, v3, "short.com", 32);
+  const limit = await registered(db, v3, "limit.com", 32);
+  const late = await registered(db, v3, "late.com", 10);
+  adaWallet(db, 0);
+  await renewalFailed(v3, limit, "over the spending limit");
+  await renewalFailed(v3, late, "price above the confirmed one");
+  assert.doesNotMatch(emails.find((m) => /late\.com wasn't renewed/.test(m.subject))!.text, /try again by ourselves/);
+  emails.length = 0;
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 1 });
+  const failMail = emails.find((m) => /short\.com wasn't renewed/.test(m.subject))!;
+  assert.match(failMail.text, /click Retry next to it on your billing page: https:\/\/openpolsia\.com\/billing/);
+  assert.match(failMail.text, /we try again by ourselves once a day until a week before it ends/);
+  assert.match(failMail.text, /\?renew=short\.com/);
+  assert.match(failMail.text, /Click "Let it end" next to Retry, and we stop retrying and reminding you/);
+  for (const d of ["short.com", "limit.com", "late.com"]) assert.equal(reg(db, d)!.auto_renew, 0, `${d}: auto-renew off`);
+  // The domain page: Retry instead of the auto-renew switch
+  const page = await (await route(v3, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(page, /action="\/api\/company\/c1\/registrations\/short\.com\/renew"[^>]*><button class="small" type="submit">Retry the renewal<\/button><\/form> <form method="POST" action="\/api\/company\/c1\/registrations\/short\.com\/auto-renew"[^>]*><input type="hidden" name="on" value="0"><button class="small" type="submit">Let it end \(/);
+  const debits = () => q(db, `SELECT ref, amount_micros FROM wallet_ledger WHERE kind = 'domain'`);
+  // The next daily run, still short: nothing taken, no email (late.com failed 10 days before: no 14-day reminder)
+  emails.length = 0;
+  const T = Date.now();
+  assert.deepEqual(await followFailedRenewals(v3, T + DAY), { paid: 0, reminded: 0 });
+  assert.equal(debits().length, 0);
+  assert.equal(emails.length, 0);
+  // Topped up ($58): the next run pays it from the wallet, once; auto-renew on again here and at Cloudflare
+  adaWallet(db, 58);
+  assert.deepEqual(await followFailedRenewals(v3, T + 2 * DAY), { paid: 1, reminded: 0 });
+  assert.equal(debits().length, 1);
+  assert.equal(debits()[0].amount_micros, -1210 * 10_000);
+  assert.match(debits()[0].ref, new RegExp(`^domain:renew:${short.id}:`));
+  const after = reg(db, "short.com")!;
+  assert.equal(after.renewal_paid_for, after.expires_at);
+  assert.equal(after.auto_renew, 1);
+  assert.equal(cf.registrations.get("short.com")!.auto_renew, true);
+  assert.ok(emails.some((m) => /short\.com: renewal paid/.test(m.subject)));
+  // Never charged twice: the next run, the owner's click, the 15-minute tick
+  assert.deepEqual(await followFailedRenewals(v3, T + 3 * DAY), { paid: 0, reminded: 0 });
+  assert.deepEqual(await walletRenewal(v3, reg(db, "short.com")!, { founderId: "u1" }), { ok: true });
+  assert.equal(q(db, `SELECT COALESCE(SUM(amount_micros), 0) AS s FROM wallet_ledger WHERE kind = 'domain'`)[0].s, -1210 * 10_000, "taken once");
+  await domainSalesTick(v3);
+  assert.equal(reg(db, "short.com")!.auto_renew, 1, "paid: the tick leaves auto-renew on");
+  assert.equal(cf.registrations.get("short.com")!.auto_renew, true);
+  const page2 = await (await route(v3, "GET", "/dashboard/c1/domains"))!.text();
+  assert.doesNotMatch(page2, /registrations\/short\.com\/renew/, "paid: no Retry");
+  // Over the limit or the price cap: never retried, however much the wallet has
+  assert.equal(debits().length, 1, "limit.com and late.com not taken");
+  assert.equal(reg(db, "limit.com")!.renewal_paid_for, null);
+  assert.equal(reg(db, "late.com")!.renewal_paid_for, null);
+  // Reminders, to the owner, with /billing: late.com 3 days before its end (failed after the 14-day mark), limit.com 14 and 3 days before, once each
+  emails.length = 0;
+  const lateEnd = Date.parse(late.expires_at!);
+  assert.deepEqual(await followFailedRenewals(v3, lateEnd - 3 * DAY + 60_000), { paid: 0, reminded: 1 });
+  assert.deepEqual(await followFailedRenewals(v3, lateEnd - 2 * DAY), { paid: 0, reminded: 0 }, "once");
+  const end = Date.parse(reg(db, "limit.com")!.expires_at!);
+  assert.deepEqual(await followFailedRenewals(v3, end - 20 * DAY), { paid: 0, reminded: 0 }, "not yet; late.com ended");
+  assert.deepEqual(await followFailedRenewals(v3, end - 14 * DAY + 60_000), { paid: 0, reminded: 1 });
+  assert.deepEqual(await followFailedRenewals(v3, end - 13 * DAY), { paid: 0, reminded: 0 }, "once");
+  assert.deepEqual(await followFailedRenewals(v3, end - 3 * DAY + 60_000), { paid: 0, reminded: 1 });
+  assert.deepEqual(await followFailedRenewals(v3, end - 2 * DAY), { paid: 0, reminded: 0 }, "once");
+  assert.deepEqual(await followFailedRenewals(v3, end + 60_000), { paid: 0, reminded: 0 }, "ended: nothing");
+  const reminders = emails.filter((m) => /^Reminder: /.test(m.subject));
+  assert.deepEqual(reminders.map((m) => m.subject.split(" ")[1]), ["late.com", "limit.com", "limit.com"]);
+  for (const m of reminders) {
+    assert.equal(m.to, "ada@acme.example");
+    assert.match(m.text, /isn't paid, so it ends on \d{4}-\d{2}-\d{2}/);
+    assert.match(m.text, /billing page: https:\/\/openpolsia\.com\/billing/);
+    assert.doesNotMatch(m.text, /try again by ourselves/, "the owner's to pay");
+    assert.match(m.text, /"Let it end"/);
+  }
+  assert.equal(debits().length, 1, "still not taken");
+  // Turned off by the owner since, or a transfer out: no reminders
+  db.prepare(`DELETE FROM billing_notice WHERE kind LIKE 'domain_renew_remind_%'`).run();
+  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'limit.com'`).run(new Date().toISOString());
+  assert.deepEqual(await followFailedRenewals(v3, end - 2 * DAY), { paid: 0, reminded: 0 });
+  db.prepare(`UPDATE domain_registration SET auto_renew_off_at = NULL, transfer_state = 'requested', transfer_requested_at = ? WHERE domain = 'limit.com'`).run(new Date(end - 3 * DAY).toISOString());
+  assert.deepEqual(await followFailedRenewals(v3, end - 2 * DAY), { paid: 0, reminded: 0 });
+});
+
+await test("a failed renewal: no automatic retry in the last 7 days (the owner's Retry only); Let it end stops retries and reminders; the tick turns auto-renew on again for one paid since (not the owner's choice, nor a transfer out)", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  await registered(db, v3, "a.com", 32);
+  await registered(db, v3, "b.com", 32);
+  adaWallet(db, 0);
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 2 });
+  adaWallet(db, 58);
+  const debits = () => q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length;
+  // b.com: the owner lets it end (the auto-renew-off route): their choice, no more retries or reminders, no buttons
+  const off = await route(v3, "POST", "/api/company/c1/registrations/b.com/auto-renew", { on: "0" });
+  assert.equal(off!.status, 303);
+  assert.ok(reg(db, "b.com")!.auto_renew_off_at, "the owner's choice");
+  const page = await (await route(v3, "GET", "/dashboard/c1/domains"))!.text();
+  assert.doesNotMatch(page, /registrations\/b\.com\/renew/);
+  // 7 days before the end, the wallet full: not taken by itself; the 14-day reminder (a.com only) has no "we try again"
+  emails.length = 0;
+  const end = Date.parse(reg(db, "a.com")!.expires_at!);
+  assert.deepEqual(await followFailedRenewals(v3, end - DOMAIN_SALES.retryStopDays * DAY + 60_000), { paid: 0, reminded: 1 });
+  assert.equal(debits(), 0, "the last week is the owner's");
+  assert.deepEqual(emails.map((m) => m.subject.split(" ")[1]), ["a.com"]);
+  assert.doesNotMatch(emails[0].text, /try again by ourselves/);
+  assert.match(emails[0].text, /click Retry next to it on your billing page/);
+  assert.deepEqual(await followFailedRenewals(v3, end - 3 * DAY + 60_000), { paid: 0, reminded: 1 }, "a.com's 3-day one; b.com none");
+  assert.equal(debits(), 0);
+  // The owner's Retry still pays in the last week
+  const retry = await route(v3, "POST", "/api/company/c1/registrations/a.com/renew");
+  assert.match(retry!.headers.get("location") || "", /done=renewed/);
+  assert.equal(debits(), 1);
+  assert.equal(reg(db, "a.com")!.auto_renew, 1);
+  // The tick's repair: paid since, auto-renew off (an earlier tick, a race), not the owner's choice: on again
+  db.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE domain = 'a.com'`).run();
+  cf.registrations.get("a.com")!.auto_renew = false;
+  db.prepare(`UPDATE domain_registration SET renewal_paid_for = expires_at WHERE domain = 'b.com'`).run();
+  await domainSalesTick(v3);
+  assert.equal(reg(db, "a.com")!.auto_renew, 1, "on again");
+  assert.equal(cf.registrations.get("a.com")!.auto_renew, true);
+  assert.equal(reg(db, "b.com")!.auto_renew, 0, "the owner's choice stays");
+  assert.notEqual(cf.registrations.get("b.com")!.auto_renew, true);
+  // A transfer out requested: left off
+  db.prepare(`UPDATE domain_registration SET auto_renew = 0, transfer_state = 'requested', transfer_requested_at = ? WHERE domain = 'a.com'`).run(new Date().toISOString());
+  cf.registrations.get("a.com")!.auto_renew = false;
+  await domainSalesTick(v3);
+  assert.equal(reg(db, "a.com")!.auto_renew, 0, "transferring out: off");
 });
 
 // ---------- The renewal cap: above the confirmed price + 10%, only the owner's click pays ----------
