@@ -716,7 +716,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb", "/for/smb", "/for/agencies"
+      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb", "/for/smb", "/for/agencies", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -763,7 +763,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     } catch {}
     const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
-    if (!path.startsWith("/vs/") && path !== "/features") {
+    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
       const shown = (html.match(/<details/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
@@ -881,6 +881,25 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     Object.values(m.GUIDE_PAGES).every((h) => ["/for/smb", "/for/agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
       ["/for/smb", "/for/agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
   );
+
+  // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
+  const cof = m.GUIDE_PAGES["/cofounder"];
+  const cofMain = (cof || "").split("<main>")[1]?.split("</main>")[0] || "";
+  check(
+    "/cofounder: distribution, sales and marketing; the first 100 paying customers; shares by agreement; /call and X; the repo and the blog post; no email address, no hours",
+    !!cof &&
+      cofMain.includes("Looking for a co-founder who loves distribution") &&
+      cofMain.includes("Distribution, sales and marketing") &&
+      cofMain.includes("first 100 paying customers") &&
+      cofMain.includes("Shares, by agreement.") &&
+      cofMain.includes('href="/call"') &&
+      cofMain.includes('href="https://x.com/janwilmake"') &&
+      cofMain.includes('href="https://github.com/janwilmake/openpolsia"') &&
+      cofMain.includes('href="/blog/we-built-cloudflare-on-top-of-cloudflare"') &&
+      !/@|mailto:/.test(cofMain) &&
+      !/\bhours?\b/i.test(cofMain)
+  );
+  check("/cofounder: every page's footer links it", Object.values(m.GUIDE_PAGES).every((h) => h.includes(`<a href="/cofounder">We're looking for a co-founder</a>`)));
 
   // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
