@@ -22,6 +22,10 @@ export const TWILIO_HOSTS = {
   numbersUpload: "https://numbers-upload.twilio.com/v2",
   trusthub: "https://trusthub.twilio.com/v1",
   messaging: "https://messaging.twilio.com/v1",
+  /** WhatsApp senders (Channels/Senders, whatsapp.ts): JSON bodies */
+  messagingV2: "https://messaging.twilio.com/v2",
+  /** WhatsApp templates (Content API, whatsapp.ts): JSON bodies */
+  content: "https://content.twilio.com/v1",
   pricing: "https://pricing.twilio.com/v1"
 } as const;
 
@@ -74,15 +78,19 @@ const b64 = (s: string) => btoa(Array.from(new TextEncoder().encode(s), (c) => S
 
 /**
  * One call. GET and DELETE send params in the query; POST as a form, or
- * `body` as given (multipart uploads). Answers the parsed JSON ({} for a
- * 204); throws TwilioError with Twilio's code and message otherwise.
+ * `body` as given (multipart uploads), or `json` as JSON (the Senders and
+ * Content APIs). Answers the parsed JSON ({} for a 204); throws
+ * TwilioError with Twilio's code and message otherwise.
  */
-export async function twilio(creds: TwilioCreds, method: "GET" | "POST" | "DELETE", url: string, params: Params = {}, opts: { body?: FormData; timeoutMs?: number } = {}): Promise<any> {
+export async function twilio(creds: TwilioCreds, method: "GET" | "POST" | "DELETE", url: string, params: Params = {}, opts: { body?: FormData; json?: unknown; timeoutMs?: number } = {}): Promise<any> {
   const u = new URL(url);
   let body: BodyInit | undefined;
-  if (method === "POST") body = opts.body ?? formOf(params);
-  else for (const [k, v] of formOf(params)) u.searchParams.append(k, v);
   const headers: Record<string, string> = { authorization: "Basic " + b64(`${creds.user}:${creds.pass}`), accept: "application/json" };
+  if (method === "POST" && opts.json !== undefined) {
+    body = JSON.stringify(opts.json);
+    headers["content-type"] = "application/json";
+  } else if (method === "POST") body = opts.body ?? formOf(params);
+  else for (const [k, v] of formOf(params)) u.searchParams.append(k, v);
   let res: Response;
   try {
     res = await fetch(u.toString(), { method, headers, body, signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000) });

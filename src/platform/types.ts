@@ -177,6 +177,22 @@ export interface Env {
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */
   TWILIO_PRIMARY_PROFILE_SID?: string;
+  /** WhatsApp per company (whatsapp.ts, docs/whatsapp-tech-provider.md),
+   *  through Twilio's WhatsApp Tech Provider program: our Meta app's id
+   *  (the one with the WhatsApp use case and App Review for
+   *  whatsapp_business_messaging and whatsapp_business_management), its
+   *  Embedded Signup configuration (Facebook Login for Business, login
+   *  variation WhatsApp Embedded Signup), and the Partner Solution id
+   *  Meta shows once we accepted Twilio's request. Not secrets. Any unset:
+   *  WhatsApp answers "Not available yet: WhatsApp onboarding pending". */
+  META_WA_APP_ID?: string;
+  META_WA_CONFIG_ID?: string;
+  TWILIO_WA_PARTNER_SOLUTION_ID?: string;
+  /** Secret: the same Meta app's secret. With it, the sign-up's code is
+   *  exchanged and Meta's debug_token must list the WABA id the page posted
+   *  among the whatsapp_business_management targets; without it, a WABA id
+   *  already on another owner's company is refused. */
+  META_WA_APP_SECRET?: string;
   /** First-party ads (src/capabilities/ads/, research/ads-build.md). ADS:
    *  "1", or a comma-separated list of company ids or slugs: who may use
    *  the ads tools to launch (draft and propose too); unset: nobody.
@@ -270,6 +286,14 @@ export interface Env {
   THREADS_APP_SECRET?: string;
   INSTAGRAM_APP_ID?: string;
   INSTAGRAM_APP_SECRET?: string;
+  /** "1": the social inbox on Meta's networks (social-meta-inbox.ts): the
+   *  inbox permissions are asked at sign-in, accounts are subscribed to the
+   *  webhook, and /connect/meta/webhook answers. Off: none of that (the
+   *  permissions under App Review stay as they are). */
+  META_INBOX?: string;
+  /** The Verify Token typed in Meta's webhook settings (any long random
+   *  string): Meta's GET to the webhook must carry it. */
+  META_WEBHOOK_VERIFY_TOKEN?: string;
   /** TikTok's app (Login Kit for Web, Content Posting API). Its only
    *  redirect URI is https://firmkit.cc/connect/tiktok/callback: TikTok's
    *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
@@ -295,6 +319,16 @@ export interface Env {
    *  (docs/gbp-api-access.md) */
   GBP_CLIENT_ID?: string;
   GBP_CLIENT_SECRET?: string;
+  /** Unipile (unipile.ts): founders connect their own LinkedIn, Instagram,
+   *  WhatsApp or Telegram login (unofficial, opt-in per account). Off
+   *  ("Not available yet") until all three are set. UNIPILE_DSN: the
+   *  workspace's host and port from Unipile's dashboard
+   *  (apiN.unipile.com:PORT); UNIPILE_API_KEY: an access token there;
+   *  UNIPILE_WEBHOOK_SECRET: our own random value, sent back by Unipile's
+   *  webhooks in the Unipile-Auth header (and signing our notify URLs) */
+  UNIPILE_DSN?: string;
+  UNIPILE_API_KEY?: string;
+  UNIPILE_WEBHOOK_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

@@ -278,7 +278,7 @@ await test("payments: the wallet's top-ups, domains by card, the ad balance, the
 await test("wallet use per month and company: this month and last, kinds in small, a former company as Other", async () => {
   const html = await text(await open(env, "/billing"));
   const uses = html.slice(html.indexOf("<h3>Wallet use"));
-  assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Acme`)), [`${MONTH} Acme Apps and AI $3.20, Phone $1.27`, "$4.47"]);
+  assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Acme`)), [`${MONTH} Acme Apps and AI $3.20, Phone and WhatsApp $1.27`, "$4.47"]);
   assert.deepEqual(rowOf(uses, new RegExp(`^${LAST} Bakery`)), [`${LAST} Bakery <b> Apps and AI $0.50`, "$0.50"]);
   assert.deepEqual(rowOf(uses, new RegExp(`^${MONTH} Other`)), [`${MONTH} Other Apps and AI $0.75`, "$0.75"]);
 });
@@ -338,7 +338,7 @@ await test("the CSV: payments and wallet use, a file; one company's alone; a cel
   assert.equal(lines[0], "date,company,type,item,amount,currency");
   assert.ok(lines.includes(`${thisMonth(2).slice(0, 10)},Acme,payment,acme.test (1 year),11.00,USD`));
   assert.ok(lines.includes(`${thisMonth(1).slice(0, 10)},,payment,Wallet top-up,20.00,USD`));
-  assert.ok(lines.includes(`${MONTH},Acme,wallet use,Phone,1.2650,USD`));
+  assert.ok(lines.includes(`${MONTH},Acme,wallet use,Phone and WhatsApp,1.2650,USD`));
   assert.ok(lines.includes(`${MONTH},'=Sum,wallet use,Apps and AI,0.1000,USD`));
   assert.ok(lines.includes(`${MONTH},Other,wallet use,Apps and AI,0.7500,USD`));
   assert.ok(!lines.some((l) => /Bob|99\.00|44\.00|70\.00/.test(l)));

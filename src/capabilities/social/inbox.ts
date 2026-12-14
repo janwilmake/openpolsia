@@ -289,28 +289,53 @@ export function pruneInboxMessages(sql: any, now = Date.now()): number {
   return [...sql.exec("DELETE FROM social_message WHERE (kind = 'dm' AND received_at < ?) OR received_at < ? RETURNING id", ago(KEEP_DAYS.dm), ago(KEEP_DAYS.other))].length;
 }
 
-/** The daily cron: old messages pruned in every company that has social
- *  accounts (also those no new message came to). Companies done. */
-export async function pruneSocialInboxes(env: Env, limit = 2000): Promise<number> {
+/** The daily cron: old messages pruned in every company that has an inbox
+ *  (also those no new message came to): its social accounts, its inbox
+ *  state (social_inbox), and the accounts providers keep elsewhere
+ *  (WhatsApp's sender: whatsapp_sender; Unipile's accounts: unipile_account), a page at a time by id, every
+ *  page. A table not there yet (migrations 0141, 0143, 0145): the ones that are.
+ *  Companies done. */
+export async function pruneSocialInboxes(env: Env, page = 500): Promise<number> {
   if (!env?.DB || !env.COMPANY_DO) return 0;
-  let ids: string[] = [];
-  try {
-    const { results } = await env.DB.prepare(`SELECT DISTINCT company_id FROM social_account LIMIT ?`).bind(limit).all<{ company_id: string }>();
-    ids = (results || []).map((r) => r.company_id);
-  } catch {
-    return 0;
-  }
+  const SOURCES = [
+    `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox UNION SELECT company_id FROM whatsapp_sender UNION SELECT company_id FROM unipile_account`,
+    `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox UNION SELECT company_id FROM unipile_account`,
+    `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox UNION SELECT company_id FROM whatsapp_sender`,
+    `SELECT company_id FROM social_account UNION SELECT company_id FROM social_inbox`,
+    `SELECT company_id FROM social_account`
+  ];
+  let source = 0;
+  let after = "";
   let n = 0;
-  for (const id of ids) {
+  for (;;) {
+    let ids: string[];
     try {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { socialInboxPrune(): Promise<number> };
-      await stub.socialInboxPrune();
-      n++;
+      const { results } = await env.DB.prepare(
+        `SELECT DISTINCT company_id FROM (${SOURCES[source]}) WHERE company_id > ? AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = company_id) ORDER BY company_id LIMIT ?`
+      )
+        .bind(after, page)
+        .all<{ company_id: string }>();
+      ids = (results || []).map((r) => r.company_id);
     } catch (e) {
-      console.log("social inbox prune failed", String((e as Error)?.name || "error").slice(0, 60));
+      if (source < SOURCES.length - 1) {
+        source++;
+        continue;
+      }
+      tableMissing(e);
+      return n;
     }
+    for (const id of ids) {
+      try {
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { socialInboxPrune(): Promise<number> };
+        await stub.socialInboxPrune();
+        n++;
+      } catch (e) {
+        console.log("social inbox prune failed", String((e as Error)?.name || "error").slice(0, 60));
+      }
+    }
+    if (ids.length < page) return n;
+    after = ids[ids.length - 1];
   }
-  return n;
 }
 
 /** In the company's DO: an account disconnected (or a colleague gone):

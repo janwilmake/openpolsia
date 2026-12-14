@@ -21,6 +21,7 @@
 import { SPEND_KINDS_SQL } from "../../platform/pricing";
 import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
+import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, type UnipileNetwork } from "../social/unipile-price";
 import { ZERO_DECIMAL } from "./money";
 
 export interface FinCompany {
@@ -34,7 +35,7 @@ export interface FinCompany {
 /** Something charged again and again. usdMicros null: not known ("—"). */
 export interface Recurring {
   companyId: string | null;
-  kind: "domain" | "phone" | "monthly" | "plan";
+  kind: "domain" | "phone" | "social" | "monthly" | "plan";
   what: string;
   usdMicros: number | null;
   per: "month" | "year";
@@ -89,7 +90,7 @@ export interface Finances {
   paidFor?: FinCompany[];
 }
 
-export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone", domain: "Domains" };
+export const USE_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains" };
 const PAYMENT_KINDS: Record<string, string> = {
   topup: "Wallet top-up",
   recharge: "Auto-recharge",
@@ -132,7 +133,7 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
   const companies = o.companies ?? (await ownedCompanies(db, userId));
   const company = o.company ?? null;
   const only = company?.id ?? null;
-  const [domains, phones, monthly, plan, payments, uses, sales, stripe, ads] = await Promise.all([
+  const [domains, phones, monthly, plan, payments, uses, sales, stripe, ads, social] = await Promise.all([
     ownedDomains(db, userId, only),
     ownedNumbers(db, userId, only),
     only ? null : db.prepare(`SELECT amount_cents, status, next_charge_at FROM monthly_topup WHERE user_id = ?`).bind(userId).first<{ amount_cents: number; status: string; next_charge_at: string | null }>().catch(failed("monthly", null)),
@@ -152,7 +153,8 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
           .bind(only, userId)
           .first<{ n: number; micros: number }>()
           .catch(failed("ad balance", null))
-      : null
+      : null,
+    ownedUnipileAccounts(db, userId, only)
   ]);
   const recurring: Recurring[] = [];
   const alerts: Finances["alerts"] = [];
@@ -204,6 +206,21 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
       paused.add(n.company_id);
       alerts.push({ companyId: n.company_id, text: `Phone paused: ${SUSPENDED[n.suspend_reason || ""] || "paused"}` });
     }
+  }
+  // Accounts through Unipile (unipile.ts): a monthly fee each, prepaid
+  for (const a of social) {
+    const unpaid = a.status === "unpaid";
+    recurring.push({
+      companyId: a.company_id,
+      kind: "social",
+      what: `${UNIPILE_LABEL[a.network as UnipileNetwork] || a.network} through Unipile`,
+      usdMicros: UNIPILE_MONTH_MICROS,
+      per: "month",
+      next: dayOf(a.paid_until),
+      state: unpaid ? "failed" : "on",
+      ...(unpaid ? { note: "unpaid: add credit" } : {}),
+      counted: true
+    });
   }
   if (monthly && ["trialing", "active", "paused", "past_due"].includes(monthly.status)) {
     recurring.push({
@@ -278,6 +295,20 @@ async function ownedNumbers(db: D1Database, userId: string, companyId: string | 
     .bind(userId, companyId)
     .all<Row>()
     .catch(failed("numbers", { results: [] as Row[] }));
+  return results ?? [];
+}
+
+async function ownedUnipileAccounts(db: D1Database, userId: string, companyId: string | null) {
+  type Row = { company_id: string; network: string; paid_until: string | null; status: string };
+  const { results } = await db
+    .prepare(
+      `SELECT u.company_id, u.network, u.paid_until, u.status FROM unipile_account u JOIN "company" c ON c.id = u.company_id
+        WHERE c.user_id = ?1 AND u.status IN ('connected', 'reconnect', 'unpaid') AND (?2 IS NULL OR u.company_id = ?2) ORDER BY u.paid_until LIMIT 200`
+    )
+    .bind(userId, companyId)
+    .all<Row>()
+    // Before migration 0145: none
+    .catch(() => ({ results: [] as Row[] }));
   return results ?? [];
 }
 

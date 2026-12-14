@@ -21,6 +21,8 @@
 //   numbers' fees), charged daily for the last PHONE.meterDays days as a
 //   compare-and-set (phone_usage_day), at Twilio's price + 10%
 //   (PHONE_MARKUP_BPS; the daily cap and the wallet checks count the same).
+//   WhatsApp (whatsapp.ts) is in the same usage: Meta's and Twilio's
+//   per-message fees land in the subaccount's totalprice.
 // - Stops: today's spend at the daily cap (the usage trigger's callback and
 //   the 15-minute check), or the wallet empty: the subaccount is suspended
 //   (calls and texts stop; numbers stay) and the founder gets an email.
@@ -684,6 +686,29 @@ export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.n
   return true;
 }
 
+/** The company's WhatsApp sender (whatsapp.ts) deleted at Twilio, which
+ *  takes it off Meta too: before its number goes. Kept here, not in
+ *  whatsapp.ts, so phone.ts imports nothing of WhatsApp's. */
+export async function dropWhatsAppSender(env: PhoneEnv, companyId: string, creds: TwilioCreds, now = Date.now()): Promise<boolean> {
+  const s = await env.DB.prepare(`SELECT sender_sid FROM whatsapp_sender WHERE company_id = ? AND sender_sid IS NOT NULL AND status != 'closed'`)
+    .bind(companyId)
+    .first<{ sender_sid: string }>()
+    .catch(() => null);
+  if (!s?.sender_sid) return true;
+  try {
+    await twilio(creds, "DELETE", `${TWILIO_HOSTS.messagingV2}/Channels/Senders/${s.sender_sid}`);
+  } catch (e) {
+    if (!(e instanceof TwilioError && e.status === 404)) {
+      console.error("whatsapp: sender not deleted", companyId, String((e as Error)?.message || e).slice(0, 200));
+      return false;
+    }
+  }
+  await env.DB.prepare(`UPDATE whatsapp_sender SET status = 'closed', sender_sid = NULL, signup_nonce = NULL, otp_sealed = NULL, updated_at = ? WHERE company_id = ?`)
+    .bind(nowIso(now), companyId)
+    .run();
+  return true;
+}
+
 /** Close the subaccount for good: Twilio releases every number. The row
  *  stays (closed), for the records. */
 export async function closePhone(env: PhoneEnv, companyId: string, why: string, now = Date.now(), onlySid?: string | null): Promise<boolean> {
@@ -706,6 +731,8 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     }
     const creds = await subCreds(env, row);
     if (creds) {
+      // Its WhatsApp sender off at Twilio and Meta first (the number goes)
+      await dropWhatsAppSender(env, row.company_id, creds);
       await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
       try {
         for (let i = PHONE.meterDays; i >= 0; i--) await chargeDay(env, row, creds, dayOf(now - i * DAY_MS), now);
@@ -725,6 +752,12 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
   // A support stop stays one (enablePhone opens it only through support)
   const at = (await updateAccount(env.DB, row, { status: "closed", suspend_reason: row.suspend_reason === "admin" ? "admin" : why.slice(0, 40), key_secret_sealed: null }, now)) ?? companyId;
   await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), nowIso(now), at).run();
+  // Its WhatsApp sender went with its numbers, and who wrote to it is
+  // forgotten (whatsapp.ts; migration 0143 may not have run)
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE whatsapp_sender SET status = 'closed', signup_nonce = NULL, otp_sealed = NULL, updated_at = ? WHERE company_id = ?`).bind(nowIso(now), at),
+    env.DB.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?`).bind(at)
+  ]).catch(() => {});
   await notifyPhoneChanged(env, at);
   return true;
 }
@@ -1024,6 +1057,16 @@ export async function releaseNumber(env: PhoneEnv, companyId: string, number: un
   const creds = acc ? await subCreds(env, acc) : null;
   if (!creds) return { ok: false as const, error: "Phone's credentials couldn't be read." };
   if (acc?.status === "suspended") return { ok: false as const, error: "Phone is paused: Twilio takes no changes to its numbers until it runs again (closing phone releases them all)." };
+  // The company's WhatsApp number: WhatsApp goes off first (its sender at
+  // Meta); and no number goes while a WhatsApp sign-up is open (its sender
+  // from before may still be on one, and Meta texts the code to another)
+  const wa = await env.DB.prepare(`SELECT status, number, signup_at, sender_sid FROM whatsapp_sender WHERE company_id = ? AND status != 'closed'`)
+    .bind(companyId)
+    .first<{ status: string; number: string; signup_at: string | null; sender_sid: string | null }>()
+    .catch(() => null);
+  if (wa?.status === "signup" && wa.signup_at && Date.parse(wa.signup_at) > now - 60 * 60_000) return { ok: false as const, error: "A WhatsApp sign-up is open for this company: finish it (or wait an hour), then release the number." };
+  // A sign-up left half-way keeps the sender from before (on its number, which the row no longer says)
+  if (wa && (wa.status === "signup" ? !!wa.sender_sid : wa.number === row.number)) return { ok: false as const, error: `${wa.status === "signup" ? "The company's WhatsApp sender from before is still on" : `${row.number} is the company's WhatsApp number`}: turn WhatsApp off first (buyPhoneNumber closeWhatsApp, with the founder's yes), then release it.` };
   try {
     await twilio(creds, "DELETE", `${acct(creds.user)}/IncomingPhoneNumbers/${row.sid}.json`);
   } catch (e) {
@@ -1090,7 +1133,7 @@ export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: Twil
     env.DB.prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, company_id, day, ref, note, created_at)
        SELECT ?1, 'phone', ?2, ?3, ?4, ?5, ?6, ?7 FROM phone_usage_day WHERE company_id = ?3 AND day = ?4 AND charged_micros = ?8`
-    ).bind(row.user_id, -(cost - charged), row.company_id, day, `phone:usage:${row.company_id}:${row.account_sid}:${day}:${charged}`, `phone calls and texts ${day}`, nowIso(now), charged),
+    ).bind(row.user_id, -(cost - charged), row.company_id, day, `phone:usage:${row.company_id}:${row.account_sid}:${day}:${charged}`, `phone calls, texts and WhatsApp ${day}`, nowIso(now), charged),
     env.DB.prepare(`UPDATE phone_usage_day SET charged_micros = ?, updated_at = ? WHERE company_id = ? AND day = ? AND charged_micros = ?`).bind(cost, nowIso(now), row.company_id, day, charged)
   ]);
   return ins?.meta?.changes ? cost - charged : 0;
