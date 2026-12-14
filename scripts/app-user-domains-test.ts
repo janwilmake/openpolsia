@@ -754,6 +754,47 @@ await test("on an app user's domain no sign-in cookie is set (Set-Cookie of the 
   }
 });
 
+/** The same sign-in routes in class App: on its own (App "main" answers), and
+ *  with "entry": "default" (the default export hands every request to it) */
+const SIGNS_IN_APP = SIGNS_IN.replace("export default {\n  async fetch(request, env) {", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {\n  async fetch(request) {\n    const env = this.env;') + "\n";
+const FRONT = 'export default { fetch: (request, env) => env.OBJECTS.App.get(env.OBJECTS.App.idFromName("main")).fetch(request) };\n';
+
+await test('class App (with and without "entry": "default"): on an app user\'s domain the helper in App "main" is told too and refuses signIn, signInLink and sendSignInLink; on the founder\'s domain a link as before', async () => {
+  for (const [name, code, settings] of [
+    ["signapp", SIGNS_IN_APP, '{"domains": true, "auth": true, "email": true}'],
+    ["signfront", SIGNS_IN_APP + FRONT, '{"domains": true, "auth": true, "email": true, "entry": "default"}']
+  ]) {
+    const { d1 } = freshDb();
+    const c1 = fakeCompany({ companyId: "c1" });
+    // env.OBJECTS of the edge's sandbox (the default export)
+    ctx.exports.AppObjects = c1.hosts.exports.AppObjects;
+    try {
+      c1.write(`apps/${name}/index.js`, code);
+      c1.write(`apps/${name}/openpolsia.json`, settings);
+      assert.equal((await c1.apps.deploy({ name, goLive: true }, "acme")).error, undefined);
+      assert.equal((await c1.apps.record(name, "production")).version!.database, true);
+      const env = envOf(d1, { c1 });
+      const theirs = `${name}.tenant.com`;
+      const own = `docs.${name}-own.com`;
+      assert.equal((await gatewayOf(env, "c1", name)("POST", "", { hostname: theirs })).status, 200);
+      assert.equal((await connectDomain(env, "c1", own, { app: name, env: "production" })).ok, true);
+      const get = (host: string, path: string) => worker.fetch(new Request(`https://${host}${path}`), env, ctx);
+      const json = async (host: string, path: string) => (await (await get(host, path)).json()) as any;
+      assert.equal((await json(theirs, "/x")).flag, "1", `${name}: App "main" is told`);
+      assert.equal((await json(own, "/x")).flag, null);
+      assert.match((await json(theirs, "/link")).error, /Sign-in happens on the app's own address/, `${name}: no sign-in link`);
+      assert.match((await json(theirs, "/send")).error, /Sign-in happens on the app's own address/);
+      const signin = await get(theirs, "/signin");
+      assert.equal(signin.status, 403, name);
+      assert.deepEqual(signin.headers.getSetCookie(), []);
+      assert.match((await json(own, "/link")).link, new RegExp(`^https://docs\\.${name}-own\\.com/auth/email\\?t=`), `${name}: the founder's domain as before`);
+    } finally {
+      delete ctx.exports.AppObjects;
+      c1.cleanup();
+    }
+  }
+});
+
 await test('"domains": true needs runtime r35: a server on an older one refuses the deploy; a live version pinned to an older one adds no domain (deploy again)', async () => {
   const old = fakeCompany({ companyId: "c1", runtimes: { ...RUNTIMES, current: "r34" } });
   try {

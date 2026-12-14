@@ -231,7 +231,7 @@ await test("the platform's checks come before the default export: turned off, tr
   }
 });
 
-await test("testApp takes the visitors' way (the default export); queries, scripts and crons stay with App \"main\"", async () => {
+await test("testApp takes the visitors' way (the default export); queries and scripts stay with App \"main\"; a cron runs App's scheduled() when the default export has none", async () => {
   const t = setup();
   try {
     await t.deploy(SETTINGS());
@@ -248,6 +248,25 @@ await test("testApp takes the visitors' way (the default export); queries, scrip
     const cron = (await t.c.apps.runCronNow({ app: "shop", name: "tick", env: "preview" })) as any;
     assert.equal(cron.ok, true, JSON.stringify(cron));
     assert.match(JSON.stringify(cron.logs), /cron in App: tick/);
+    assert.doesNotMatch(JSON.stringify(cron), /no scheduled handler/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("crons: with \"entry\": \"default\" the default export's scheduled() runs (as on Cloudflare), and reaches App from there; without the setting App's as before", async () => {
+  const t = setup();
+  try {
+    const code = APP.replace("export default {\n", 'export default {\n  async scheduled(event, env) { console.log("cron in the default export: " + event.name + ", App has " + (await env.OBJECTS.App.get("main").count())); },\n');
+    await t.deploy(SETTINGS(), "shop", code);
+    const cron = (await t.c.apps.runCronNow({ app: "shop", name: "tick", env: "preview" })) as any;
+    assert.equal(cron.ok, true, JSON.stringify(cron));
+    assert.match(JSON.stringify(cron.logs), /cron in the default export: tick, App has 0/);
+    assert.doesNotMatch(JSON.stringify(cron.logs), /cron in App/);
+    await t.deploy(WITHOUT, "shop", code);
+    const before = (await t.c.apps.runCronNow({ app: "shop", name: "tick", env: "preview" })) as any;
+    assert.equal(before.ok, true, JSON.stringify(before));
+    assert.match(JSON.stringify(before.logs), /cron in App: tick/);
   } finally {
     t.cleanup();
   }

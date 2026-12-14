@@ -4627,8 +4627,8 @@ export class CompanyApps {
 
   /** A class App whose visitors' requests go to the default export
    *  ("entry": "default", app-config.ts): its sandbox has that export too,
-   *  and only internal operations (scripts, queries, restores; crons, see
-   *  cronTarget) go to App "main". */
+   *  and only internal operations (scripts, queries, restores) go to App
+   *  "main"; crons try the default export first (cronTarget). */
   private entryDefault(v: VersionRow): boolean {
     return v.kind === "worker" && !!v.has_app_class && this.configOf(v)?.entry === "default";
   }
@@ -7349,7 +7349,9 @@ export class CompanyApps {
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(a.name, env, payments);
     await this.knowPays(v);
-    if (v.has_app_class) return { host: await this.specFor(a, env, v, MAIN_CLASS, MAIN_OBJECT) };
+    // "entry": "default": the default export's scheduled(), else App "main"'s (app-cron-runner.ts)
+    const main = v.has_app_class ? await this.specFor(a, env, v, MAIN_CLASS, MAIN_OBJECT) : null;
+    if (main && !this.entryDefault(v)) return { host: main };
     const loaderId = this.sandboxId(companyId, a.name, env, v, tier);
     const classes = this.metaOf(v).classes;
     return {
@@ -7358,7 +7360,8 @@ export class CompanyApps {
         loaderId,
         tier,
         ...this.cpuOf(v),
-        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes, ...this.storesOf(v) } } : {})
+        ...(classes.length ? { objects: { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId, tier, ...this.cpuOf(v), classes, ...this.storesOf(v) } } : {}),
+        ...(main ? { main } : {})
       }
     };
   }
