@@ -225,16 +225,5 @@ export function forgetLogPerson(sql: Sql, email: string): number {
   }
 }
 
-/** Document titles that look like the company's context (the Business
- *  Profile and others the founder made), not files of apps or repos */
-export const CONTEXT_DOC = /\b(business[ _-]?profile|bedrijfsprofiel|profiel|profile|company[ _-]?context|context|about|over ons|strategy|strategie|positioning|growth[ _-]?plan|plan|kpis?|milestones?|channels?|stage)\b/i;
-export function contextDocs(sql: Sql, max = 10): string[] {
-  try {
-    return rows(sql, "SELECT title FROM document WHERE title NOT LIKE 'apps/%' AND title NOT LIKE 'repos/%' ORDER BY title LIMIT 2000")
-      .map((r) => String(r.title))
-      .filter((t) => CONTEXT_DOC.test(t.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]/g, " ")))
-      .slice(0, max);
-  } catch {
-    return [];
-  }
-}
+/** The company's context documents (context-docs.ts) */
+export { contextDocs } from "./context-docs";
