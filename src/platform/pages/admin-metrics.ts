@@ -312,7 +312,7 @@ export function brandSection(r: BrandReport | null, days = PERIOD): string {
  *  (signup-source.ts campaignReport), the period next to the one before. */
 export function campaignSection(r: CampaignReport | null): string {
   const head = `<h2>Campaigns and ?ref= links</h2>`;
-  if (!r) return head + '<p class="note">Not available (migration 0137 not applied, or the query failed: see the logs).</p>';
+  if (!r) return head + '<p class="note">Not available (migration 0138 not applied, or the query failed: see the logs).</p>';
   const table = (first: string, rows: CampaignRow[]) =>
     `<div class="box"><table><thead><tr><th>${first}</th><th>Sign-ups</th><th title="Of those sign-ups, with an AI connected by now">Connected</th><th>Sign-ups, ${r.days} days before</th><th>Connected</th></tr></thead><tbody>${
       rows.map((c) => `<tr><td>${c.name === NONE ? "<small>none</small>" : esc(c.name)}</td><td>${c.signups}</td><td>${c.connected}</td><td>${c.signupsBefore}</td><td>${c.connectedBefore}</td></tr>`).join("") || '<tr><td colspan="5">None yet</td></tr>'
@@ -411,7 +411,7 @@ export function startFunnelSection(r: StartFunnelReport | null): string {
 <p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No choices yet"}.${r.langs.length ? ` Seen → signed up per language: ${r.langs.map((l) => `${esc(l.lang)} ${l.seen} → ${l.signedUp}`).join(" · ")}.` : ""} JSON: /admin/api/start-funnel</p>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody><tr><td><strong>All</strong></td>${all}</tr>${days}</tbody></table></div>
 <div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>Asked</th><th>Built</th></tr></thead><tbody>${ais || '<tr><td colspan="6">None yet</td></tr>'}</tbody></table></div>
-<div class="box"><table><thead><tr><th>Browser</th>${DEVICE_STEPS.map((s) => `<th title="${esc(DEVICE_STEP_WORDS[s][1])}">${DEVICE_STEP_WORDS[s][0]}</th>`).join("")}</tr></thead><tbody>${devices || `<tr><td colspan="${DEVICE_STEPS.length + 1}">None yet (counted since migration 0137)</td></tr>`}</tbody></table></div>`;
+<div class="box"><table><thead><tr><th>Browser</th>${DEVICE_STEPS.map((s) => `<th title="${esc(DEVICE_STEP_WORDS[s][1])}">${DEVICE_STEP_WORDS[s][0]}</th>`).join("")}</tr></thead><tbody>${devices || `<tr><td colspan="${DEVICE_STEPS.length + 1}">None yet (counted since migration 0138)</td></tr>`}</tbody></table></div>`;
 }
 
 const DEVICE_WORDS: Record<StartDevice, string> = {

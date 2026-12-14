@@ -240,7 +240,7 @@ export async function recordSignupSource(db: D1Database, userId: string, cookieH
       )
       .bind(userId, new Date().toISOString(), t.t ?? null, t.r ?? null, t.q ?? null, t.p ?? null, t.h ?? null, t.us ?? null, t.um ?? null, t.uc ?? null, t.c ?? null, t.ch ?? null)
       .run();
-    // (apart: without migration 0137 the row above is still stored)
+    // (apart: without migration 0138 the row above is still stored)
     if (t.rf) await db.prepare(`UPDATE signup_source SET ref = ? WHERE user_id = ? AND ref IS NULL`).bind(t.rf, userId).run().catch(() => null);
   } catch (e) {
     console.error("recordSignupSource failed", String(e).slice(0, 200));

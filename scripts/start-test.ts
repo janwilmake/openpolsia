@@ -104,7 +104,7 @@ main.exec(`CREATE TABLE funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL,
 const MIGRATION = readFileSync(join(ROOT, "migrations/0118_start_flow.sql"), "utf8");
 main.exec(MIGRATION);
 main.exec(readFileSync(join(ROOT, "migrations/0119_start_flow_company.sql"), "utf8"));
-const DEVICES = readFileSync(join(ROOT, "migrations/0137_start_device_ref.sql"), "utf8");
+const DEVICES = readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8");
 main.exec(DEVICES);
 main.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL)`);
 const DB = d1(main);

@@ -101,7 +101,7 @@ function mainDb() {
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
-  db.exec(readFileSync(join(ROOT, "migrations/0137_start_device_ref.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8"));
   // The funnel per source: grants, the call log, brands, live charges
   for (const m of ["0028_stripe_revenue", "0038_mcp", "0042_mcp_sessions", "0047_brand", "0050_mcp_grant_ref"]) {
     db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
@@ -468,7 +468,7 @@ async function main() {
     ok(!JSON.stringify(r).includes("@"), "counts only");
     const html = campaignSection({ ...r, byCampaign: [{ name: "<b>x</b>", signups: 1, connected: 0, signupsBefore: 0, connectedBefore: 0 }] });
     ok(html.includes("utm_campaign") && html.includes("?ref=") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: both tables, escaped");
-    ok(campaignSection(null).includes("0137"), "the metrics section without the column says so");
+    ok(campaignSection(null).includes("0138"), "the metrics section without the column says so");
     // (gone again: the funnel per source counts first connections)
     const ids = people.map(([id]) => `'${id}'`).join(", ");
     main.exec(`DELETE FROM mcp_grant WHERE user_id IN (${ids}); DELETE FROM signup_source WHERE user_id IN (${ids}); DELETE FROM "user" WHERE id IN (${ids})`);

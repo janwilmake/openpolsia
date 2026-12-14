@@ -37,7 +37,7 @@
 // mcp_grant, mcp_call: the AI's first call is "asked", the first one that
 // makes or changes something, "built"). Bots are left out (humanPage). The
 // steps up to the choice of the AI also per kind of browser (start_device,
-// migration 0137: a computer, a phone, or the browser inside an app).
+// migration 0138: a computer, a phone, or the browser inside an app).
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
@@ -639,7 +639,7 @@ export interface StartFunnelReport {
   /** What was chosen, and how people signed in */
   details: { step: string; detail: string; n: number }[];
   /** The steps up to the choice of the AI per kind of browser (counted
-   *  since migration 0137), most seen first */
+   *  since migration 0138), most seen first */
   byDevice: ({ device: StartDevice } & Record<DeviceStep, number>)[];
 }
 
