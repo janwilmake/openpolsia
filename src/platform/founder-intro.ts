@@ -117,22 +117,50 @@ export async function deleteIntro(db: D1Database, userId: string, now = Date.now
 }
 
 // ---------- Asking, at most twice ----------
+// The hint (introStep) goes to the founder's own AI with the first answer
+// of a chat once something of theirs is live, with whoami, companyOverview
+// and the company's log, and when a page goes live (mcp.ts). Handing it out
+// is what counts as asking (takeAsk): one chat gets it, at most once a week
+// and twice in all, never in a scheduled run. Reading founderIntro notes
+// nothing: it has the question only for a day after the hint went out.
+
+/** A chat's first answer: no call on its connection this long before it */
+export const CHAT_GAP_MS = 30 * 60_000;
+/** A scheduled run: its connection read dailyIdeas for the routine, or said
+ *  source "routine", at most this long ago (the call log, mcp_call) */
+export const RUN_MS = 60 * 60_000;
+/** founderIntro has the question this long after the hint went out */
+export const ASK_OPEN_MS = 86400_000;
 
 /** SQL on the founder's row: nothing saved, not skipped, and not asked too
  *  often or too recently (?: a week ago) */
 const OPEN = (weekAgo: string) => `intro IS NULL AND links = '[]' AND skipped_at IS NULL AND asks < ${ASKS_MAX} AND COALESCE(asked_at, '') <= ${weekAgo}`;
 
+export interface AskWhen {
+  /** Only something live in this company counts */
+  companyId?: string;
+  /** It went live just now (the row may not be there yet) */
+  live?: boolean;
+  /** The connection of this call: never in a scheduled run on it, and
+   *  only on a chat's first answer unless always */
+  grantId?: string;
+  /** whoami, companyOverview, the log, a page going live: any answer of a chat */
+  always?: boolean;
+}
+
 /** Whether to ask this founder now: never before something of theirs is
- *  live (company_app, repo-index.ts; companyId: in that company; live: it
- *  went live just now, the row may not be there yet). */
-export async function introDue(db: D1Database, userId: string, o: { companyId?: string; live?: boolean } = {}, now = Date.now()): Promise<boolean> {
+ *  live (company_app, repo-index.ts). */
+export async function introDue(db: D1Database, userId: string, o: AskWhen = {}, now = Date.now()): Promise<boolean> {
   try {
     const r = await db
       .prepare(
         `SELECT NOT EXISTS (SELECT 1 FROM founder_intro WHERE user_id = ?1 AND NOT (${OPEN("?2")}))
-            AND (?4 OR EXISTS (SELECT 1 FROM company_app a JOIN "company" c ON c.id = a.company_id WHERE c.user_id = ?1 AND (?3 IS NULL OR c.id = ?3) AND a.live > 0)) AS due`
+            AND (?4 OR EXISTS (SELECT 1 FROM company_app a JOIN "company" c ON c.id = a.company_id WHERE c.user_id = ?1 AND (?3 IS NULL OR c.id = ?3) AND a.live > 0))
+            AND (?5 IS NULL OR NOT EXISTS (SELECT 1 FROM mcp_call WHERE grant_id = ?5 AND at > ?6
+                   AND ((tool = 'dailyIdeas' AND COALESCE(args, '') NOT LIKE '%"founderAsks":true%') OR args LIKE '%"source":"routine"%')))
+            AND (?5 IS NULL OR ?8 OR NOT EXISTS (SELECT 1 FROM mcp_call WHERE grant_id = ?5 AND at > ?7)) AS due`
       )
-      .bind(userId, iso(now - ASK_AGAIN_MS), o.companyId ?? null, o.live ? 1 : 0)
+      .bind(userId, iso(now - ASK_AGAIN_MS), o.companyId ?? null, o.live ? 1 : 0, o.grantId ?? null, iso(now - RUN_MS), iso(now - CHAT_GAP_MS), o.always ? 1 : 0)
       .first<{ due: number }>();
     return r?.due === 1;
   } catch {
@@ -153,10 +181,24 @@ export async function takeAsk(db: D1Database, userId: string, now = Date.now()):
   return !!r;
 }
 
-/** The line whoami and a first page going live give the AI, or null. The
- *  question itself comes from founderIntro, which notes that it did. */
-export async function introStep(db: D1Database, userId: string, o: { companyId?: string; live?: boolean } = {}): Promise<string | null> {
-  return (await introDue(db, userId, o))
+/** Whether the hint went out in the last day and they haven't answered:
+ *  founderIntro then has the question. Reads only. */
+export async function askOpen(db: D1Database, userId: string, now = Date.now()): Promise<boolean> {
+  try {
+    const r = await db
+      .prepare(`SELECT 1 AS x FROM founder_intro WHERE user_id = ? AND intro IS NULL AND links = '[]' AND skipped_at IS NULL AND asked_at > ?`)
+      .bind(userId, iso(now - ASK_OPEN_MS))
+      .first<{ x: number }>();
+    return !!r;
+  } catch {
+    return false;
+  }
+}
+
+/** The line for an answer to the founder's AI, or null; given out is asked
+ *  (takeAsk), so call it only for an answer it goes into (mcp.ts withLine). */
+export async function introStep(db: D1Database, userId: string, o: AskWhen = {}, now = Date.now()): Promise<string | null> {
+  return (await introDue(db, userId, o, now)) && (await takeAsk(db, userId, now).catch(() => false))
     ? "We don't know yet who the founder is. At a calm moment, once what they asked for is done and they are here in the chat (never in a scheduled run): call whoami with founder: true, it has one question for them."
     : null;
 }
