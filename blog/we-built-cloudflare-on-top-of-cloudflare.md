@@ -148,13 +148,28 @@ Every visit goes through our Worker, and that's 13.9 MB. We padded one small Wor
 
 It's a small test: nine starts at the largest size. But all nine were slow.
 
-Then we tried it with our real code. Starting an app without loading our dashboard, billing and ads took the typical first answer from 541 to 296 ms. That's still a test build. It's what we ship next.
+Then we tried it with our real code. Starting an app without loading our dashboard, billing and ads took the typical first answer from 541 to 296 ms in a test build. Now it's live. Over one day, 408,000 visits in production:
 
-The goal is fewer than 1 in 100 visits over a second. We're not there yet.
+| | Typical | 9 in 10 under |
+|---|--:|--:|
+| First visit on a new server | 311 ms | 907 ms |
+| Every other visit | 128 ms | 427 ms |
+
+The goal is fewer than 1 in 100 visits over a second. We're at 3 in 100 (4 the day before). Not there yet.
 
 ## The bug that taught me the most
 
 **One visitor leaving broke the app for the next.** We load an app's code once and share that load with everyone who asks meanwhile. If the visitor who started it closes the tab, Cloudflare stops their request. The load never finishes, with no error at all, and everyone after them on that server waits for something that never comes. Now the next visitor takes it over.
+
+## Blocking a bot shouldn't cost money
+
+One of my MCP servers gets 1.75 million requests a day from a single AI agent platform. It connects, lists the tools, and connects again. None of it is a person.
+
+On a normal Cloudflare account, a firewall rule stops that for free, before any code runs. On Firmkit, every founder's site is a custom hostname on *our* zone, so the firewall is one shared list of five rules. Rules per customer domain are an Enterprise feature.
+
+So we're building it ourselves: founders list what to block in `firmkit.json`, we pack those rules into our five free ones, and whatever doesn't fit is turned away by our own code, at $0.30 per million requests. Vercel gives every project its own rules and doesn't bill what they block.
+
+My one wish for Cloudflare: let a platform like ours block for free, per customer.
 
 ## If you build on this too
 
