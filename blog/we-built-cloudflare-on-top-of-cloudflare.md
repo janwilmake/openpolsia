@@ -148,9 +148,14 @@ Every visit goes through our Worker, and that's 13.9 MB. We padded one small Wor
 
 It's a small test: nine starts at the largest size. But all nine were slow.
 
-Then we tried it with our real code. Starting an app without loading our dashboard, billing and ads took the typical first answer from 541 to 296 ms. That's still a test build. It's what we ship next.
+Then we tried it with our real code. Starting an app without loading our dashboard, billing and ads took the typical first answer from 541 to 296 ms in a test build. Now it's live. Over one day, 408,000 visits in production:
 
-The goal is fewer than 1 in 100 visits over a second. We're not there yet.
+| | Typical | 9 in 10 under |
+|---|--:|--:|
+| First visit on a new server | 311 ms | 907 ms |
+| Every other visit | 128 ms | 427 ms |
+
+The goal is fewer than 1 in 100 visits over a second. We're at 3 in 100 (4 the day before). Not there yet.
 
 ## The bug that taught me the most
 
