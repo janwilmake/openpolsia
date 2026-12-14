@@ -15,7 +15,7 @@
 // and passWrite (company-do.ts), on its own database.
 import { CONTEXT_COLUMNS, contextChange, contextOf, saveContext, type ContextChange } from "./company-context";
 import { addEntry, ensureLog, listEntries, type LogEntry } from "./company-log";
-import { blocksProfile, contextDocs, isBusinessProfile, rankedContextDocs } from "./context-docs";
+import { blocksProfile, candidateTitles, contextDocs, profileTier } from "./context-docs";
 import { recordAudit } from "./audit";
 
 /** Who the pass's log entries name */
@@ -41,13 +41,16 @@ const rows = (sql: Sql, q: string, ...a: unknown[]): Record<string, unknown>[] =
 
 // ---------- In the company's object ----------
 
-/** The company's own profile document, by its path, or null: one named
- *  like a business profile first, else the most relevant that is one under
- *  another name (blocksProfile: a plan, About, mission, ...; not research
- *  or logs). A light read: no table made, nothing else run. */
+/** The company's own profile document, by its path, or null: the pass's
+ *  own "Business Profile" (however old), else one named like a business
+ *  profile, else the most relevant that is one under another name
+ *  (blocksProfile: a plan, About, mission, a .pdf or .docx, ...; not
+ *  research or logs). A light read: no table made, nothing else run. */
 export function profilePath(sql: Sql): string | null {
-  const docs = rankedContextDocs(sql).filter((d) => blocksProfile(d.title));
-  return (docs.find((d) => isBusinessProfile(d.title)) ?? docs[0])?.title ?? null;
+  const own = rows(sql, "SELECT title FROM document WHERE lower(title) IN (?, ?) LIMIT 1", PROFILE_TITLE.toLowerCase(), PROFILE_TITLE.toLowerCase() + ".md")[0];
+  if (own) return String(own.title);
+  const docs = candidateTitles(sql).filter(blocksProfile);
+  return docs.map((title) => ({ title, tier: profileTier(title) })).sort((a, b) => a.tier - b.tier)[0]?.title ?? null;
 }
 
 const pageText = (html: string): string =>

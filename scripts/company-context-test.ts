@@ -826,8 +826,18 @@ await test("pass API: a founder's context document is never overwritten or doubl
     f.write(t, "x");
     assert.equal(profilePath(f.sql), t, t);
   }
-  // Research, logs, a strategy, a pitch or a customer profile aren't a profile: the pass may write one next to them
-  for (const t of ["Market Research", "Growth log", "Strategy", "Pitch", "customer-profile.md", "Marketing plan", "Concept nieuwsbrief"]) {
+  // Also as a .pdf or .docx, or with a version
+  for (const t of ["Business Profile.pdf", "Bedrijfsplan.docx", "Company Profile v2.1", "Over ons.odt", "Profile"]) {
+    const f = fakeCompany({ companyId: "p-" + t });
+    f.write(t, "x");
+    assert.equal(profilePath(f.sql), t, t);
+  }
+  // Research, logs, a strategy, a pitch, a person's profile or a passing word aren't a profile: the pass may write one next to them
+  for (const t of [
+    "Market Research", "Growth log", "Strategy", "Pitch", "customer-profile.md", "Marketing plan", "Concept nieuwsbrief", "Computer vision notes",
+    "Mission control", "About the refund policy", "Founder profile", "Instagram profile bio", "Profile - Sarah Johnson.md", "team/profiel-jan.md",
+    "context.json", "Google Business Profile setup.md", "meetings/x/Mission.md", "crm/acme/About us.md", "Business Profile.zip"
+  ]) {
     const f = fakeCompany({ companyId: "q-" + t });
     f.write(t, "x");
     assert.equal(profilePath(f.sql), null, t);
@@ -838,6 +848,17 @@ await test("pass API: a founder's context document is never overwritten or doubl
   both.write("docs/Company Profile.md", "x");
   both.write("Mission", "x");
   assert.equal(profilePath(both.sql), "docs/Company Profile.md");
+  // The pass's own Business Profile counts however many documents came after it
+  const old = fakeCompany({ companyId: "p-old" });
+  old.write("Business Profile", "x");
+  for (let i = 0; i < 5001; i++) old.write(`notes/n${i}.md`, "x");
+  assert.equal(profilePath(old.sql), "Business Profile");
+  // Titles only: no read through contents, no sort by created_at
+  const asked: string[] = [];
+  const spy = { exec: (q: string, ...a: unknown[]) => (asked.push(q), old.sql.exec(q, ...a)) };
+  profilePath(spy);
+  contextDocs(spy);
+  assert.ok(asked.length >= 2 && asked.every((q) => !/content|created_at/.test(q)), asked.join("\n"));
   // The fields alone still go
   const fields = await admin("POST", "/admin/api/context/company/c3", { stage: "idea" });
   assert.equal(fields.status, 200, JSON.stringify(fields.data));
@@ -920,11 +941,17 @@ await test("context documents: by their names, most relevant first, newest first
   const names = [
     "Mission", "Market Research", "Business Concept", "Plano de Negócio", "Growth log", "ana/00-contexto.md", "Over ons", "Strategy",
     "À propos.md", "Sobre nós", "Über uns.md", "Vision & values", "Pitch deck.md", "Project brief", "brief.md", "ICP.md", "Doelgroep", "Pricing",
-    "Our offer", "Marketing plan", "Research findings", "Competitors.md", "Company notes", "Contexte", "Plan de negocios", "Missão e visão",
-    "Bedrijfsplan", "Customers", "Tone of voice"
+    "Our offering", "Marketing plan", "Research findings", "Competitors.md", "Company notes", "Contexte", "Plan de negocios", "Missão e visão",
+    "Bedrijfsplan", "Target audience", "Tone of voice", "Company Profile v2.1", "Plan v1.2", "Purpose"
   ];
   for (const t of names) g.write(t, "x");
-  for (const t of ["meetings/abc/transcript-strategy.md", "crm/customers.md", "leads/pricing.md", "apps/site/about.md", "docs/node_modules/x/README-about.md", "Mission.png", "pitch-deck.pdf", "Recipes", "Invoice 12", "Notes", "LinkedIn profile", "Concept nieuwsbrief", "Brief aan de gemeente", "Groceries"]) g.write(t, "x");
+  for (const t of ["meetings/abc/transcript-strategy.md", "crm/customers.md", "leads/pricing.md", "apps/site/about.md", "docs/node_modules/x/README-about.md", "Mission.png", "pitch-deck.pdf", "Recipes", "Invoice 12", "Notes", "LinkedIn profile", "Concept nieuwsbrief", "Brief aan de gemeente", "Groceries",
+    // People's data and one-deal files: never read into the pass
+    "customers.csv", "klanten.csv", "clients.json", "Audience.csv", "data/crm/customers.md", "Customers", "Personas", "Customer interviews.md",
+    "Strategy call transcript.md", "Offer letter John Doe.md", "Job offer", "config/services.yaml", "context.json", "docs/meetings/x/Mission.md",
+    "CRM/Strategy.md", "Meetings/x/Strategy.md", "Founder profile", "Instagram profile bio", "Profile - Sarah Johnson.md", "team/profiel-jan.md",
+    "Computer vision notes", "docs/vision-api.md", "Mission control", "About the refund policy", "Google Business Profile setup.md", "Meal plan",
+    "Business Profile.pdf"]) g.write(t, "x");
   const all = contextDocs(g.sql, 100);
   assert.deepEqual([...all].sort(), [...names].sort(), "each found, the rest not");
   const tier = (t: string) => all.indexOf(t);
@@ -937,7 +964,7 @@ await test("context documents: by their names, most relevant first, newest first
   // The caps: 10 names by default, the pass reads 5
   assert.equal(contextDocs(g.sql).length, 10);
   assert.deepEqual(contextDocs(g.sql, 5), all.slice(0, 5));
-  assert.ok(all.slice(0, 5).every((t) => ["Business Concept", "Plano de Negócio", "ana/00-contexto.md", "Contexte", "Plan de negocios", "Bedrijfsplan"].includes(t)), all.slice(0, 5).join(", "));
+  assert.ok(all.slice(0, 5).every((t) => ["Business Concept", "Plano de Negócio", "ana/00-contexto.md", "Contexte", "Plan de negocios", "Bedrijfsplan", "Company Profile v2.1"].includes(t)), all.slice(0, 5).join(", "));
   // A document saved twice is listed once
   g.write("Mission", "y");
   assert.equal(contextDocs(g.sql, 100).filter((t) => t === "Mission").length, 1);
