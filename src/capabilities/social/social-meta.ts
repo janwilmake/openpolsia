@@ -62,6 +62,17 @@ export const META_SCOPES: Record<MetaNetwork, string> = {
   // pages_read_engagement: pages_manage_posts depends on it
   facebook: "pages_show_list,pages_manage_posts,pages_read_engagement"
 };
+/** The social inbox's permissions (social-meta-inbox.ts), asked only with
+ *  META_INBOX "1" (so the publishing review isn't changed until then):
+ *  comments and replies, mentions, DMs and private replies. */
+export const META_INBOX_SCOPES: Record<MetaNetwork, string> = {
+  threads: "threads_read_replies,threads_manage_replies,threads_manage_mentions",
+  instagram: "instagram_business_manage_comments,instagram_business_manage_messages",
+  facebook: "pages_manage_engagement,pages_read_user_content,pages_messaging,pages_manage_metadata"
+};
+export const metaInboxOn = (env: Partial<Env> | undefined) => env?.META_INBOX === "1";
+/** What a sign-in asks for now: posting, and the inbox's with META_INBOX. */
+export const metaScopes = (env: Partial<Env> | undefined, n: MetaNetwork) => (metaInboxOn(env) ? `${META_SCOPES[n]},${META_INBOX_SCOPES[n]}` : META_SCOPES[n]);
 /** Graph API version of Instagram and Facebook (Meta keeps each about two
  *  years): META_API_VERSION overrides it without a deploy. Threads: v1.0. */
 export const META_API_VERSION = "v27.0";
@@ -116,23 +127,23 @@ export const metaTiming = {
 
 // ---------- Keys ----------
 
-function appKeys(env: Partial<Env> | undefined, n: MetaNetwork): { id: string; secret: string } | null {
+export function appKeys(env: Partial<Env> | undefined, n: MetaNetwork): { id: string; secret: string } | null {
   const [id, secret] =
     n === "threads" ? [env?.THREADS_APP_ID, env?.THREADS_APP_SECRET] : n === "instagram" ? [env?.INSTAGRAM_APP_ID, env?.INSTAGRAM_APP_SECRET] : [env?.META_APP_ID, env?.META_APP_SECRET];
   return id && secret ? { id, secret } : null;
 }
 export const metaAvailable = (env: Partial<Env> | undefined, n: MetaNetwork) => !!appKeys(env, n);
 const version = (env: Partial<Env>) => (/^v\d{1,3}\.\d$/.test(env.META_API_VERSION || "") ? env.META_API_VERSION! : META_API_VERSION);
-const igGraph = (env: Partial<Env>) => `${INSTAGRAM_API.graph}/${version(env)}`;
-const fbGraph = (env: Partial<Env>) => `${FACEBOOK_API.graph}/${version(env)}`;
+export const igGraph = (env: Partial<Env>) => `${INSTAGRAM_API.graph}/${version(env)}`;
+export const fbGraph = (env: Partial<Env>) => `${FACEBOOK_API.graph}/${version(env)}`;
 
 /** The network's sign-in for this state and redirect URI. */
 export function metaAuthorizeUrl(env: Env, n: MetaNetwork, redirectUri: string, state: string): string {
   const k = appKeys(env, n)!;
-  if (n === "threads") return `${THREADS_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: META_SCOPES.threads, state })}`;
+  if (n === "threads") return `${THREADS_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: metaScopes(env, "threads"), state })}`;
   if (n === "instagram") {
     // force_reauth: the founder picks the professional account, not whichever is signed in
-    return `${INSTAGRAM_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: META_SCOPES.instagram, state, force_reauth: "true" })}`;
+    return `${INSTAGRAM_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: metaScopes(env, "instagram"), state, force_reauth: "true" })}`;
   }
   // Facebook Login, or Facebook Login for Business with a configuration
   // (META_LOGIN_CONFIG_ID: its permissions replace the scope)
@@ -140,19 +151,19 @@ export function metaAuthorizeUrl(env: Env, n: MetaNetwork, redirectUri: string, 
   if (env.META_LOGIN_CONFIG_ID) {
     q.set("config_id", env.META_LOGIN_CONFIG_ID);
     q.set("override_default_response_type", "true");
-  } else q.set("scope", META_SCOPES.facebook);
+  } else q.set("scope", metaScopes(env, "facebook"));
   return `${FACEBOOK_API.dialog}/${version(env)}/dialog/oauth?${q}`;
 }
 
 // ---------- Requests ----------
 
-interface Answer {
+export interface Answer {
   status: number;
   json: any;
 }
 /** One request to Meta: its status (0: no answer) and JSON. Never throws;
  *  logs the host only (URLs carry tokens). */
-async function call(url: string, init: RequestInit = {}): Promise<Answer> {
+export async function call(url: string, init: RequestInit = {}): Promise<Answer> {
   try {
     const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
     const json = await res.json().catch(() => null);
@@ -162,25 +173,27 @@ async function call(url: string, init: RequestInit = {}): Promise<Answer> {
     return { status: 0, json: null };
   }
 }
-const get = (url: string, params: Record<string, string>) => call(`${url}?${new URLSearchParams(params)}`, { headers: { Accept: "application/json" } });
-const post = (url: string, params: Record<string, string>) =>
+export const get = (url: string, params: Record<string, string>) => call(`${url}?${new URLSearchParams(params)}`, { headers: { Accept: "application/json" } });
+export const post = (url: string, params: Record<string, string>) =>
   call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams(params) });
 
-async function hmac(key: string, data: string): Promise<Uint8Array> {
+export async function hmac(key: string, data: string): Promise<Uint8Array> {
   const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(data)));
 }
-const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 /** Facebook's appsecret_proof: every Graph call with a token proves it comes from us */
-const proof = async (secret: string, token: string) => hex(await hmac(secret, token));
+export const proof = async (secret: string, token: string) => hex(await hmac(secret, token));
 
 /** Meta refused the token for good (expired, revoked, the app removed). */
-const tokenDead = (r: Answer) => r.status === 401 || r.json?.error?.code === 190;
+export const tokenDead = (r: Answer) => r.status === 401 || r.json?.error?.code === 190;
 
-const ID = /^\d{1,30}$/;
-const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
-const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
-const idOf = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" ? v : "");
+export const ID = /^\d{1,30}$/;
+export const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
+/** Control, line-separator, bidi and zero-width characters: never kept from outside text */
+export const UNSAFE_CHARS = /[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g;
+export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(UNSAFE_CHARS, " ").trim().slice(0, 100) : "") || undefined;
+export const idOf = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" ? v : "");
 
 function longLived(json: any): Tokens | null {
   const access = json?.access_token;
@@ -224,7 +237,7 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     if (me.status !== 200 || !ID.test(id)) return noProfile(me);
     const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
     // Threads' screen grants what was asked, all or nothing
-    return { profile: { id, handle, name: cleanName(me.json.name), ownerId: id }, tokens: { ...tokens, scopes: META_SCOPES.threads } };
+    return { profile: { id, handle, name: cleanName(me.json.name), ownerId: id }, tokens: { ...tokens, scopes: metaScopes(env, "threads") } };
   }
 
   if (n === "instagram") {
@@ -245,7 +258,7 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     const scoped = idOf(me.json?.id);
     if (me.status !== 200 || !ID.test(userId)) return noProfile(me);
     const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
-    const scopes = (granted || META_SCOPES.instagram.split(",")).map((x: string) => x.trim()).join(",").slice(0, 300);
+    const scopes = (granted || metaScopes(env, "instagram").split(",")).map((x: string) => x.trim()).join(",").slice(0, 1000);
     return { profile: { id: userId, handle, name: cleanName(me.json.name), ownerId: ID.test(scoped) ? scoped : userId }, tokens: { ...tokens, scopes } };
   }
 
@@ -277,16 +290,16 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
   }
   if (!pages.length) return { error: "No Facebook Page you can post on was shared. Connect again and pick the Page." };
   // What the founder granted, kept with each Page (social.ts hasScope)
-  const scopes = granted.length ? granted.join(",").slice(0, 300) : undefined;
+  const scopes = granted.length ? granted.join(",").slice(0, 1000) : undefined;
   return { pages: pages.slice(0, 50).map((p) => (scopes ? { ...p, scopes } : p)), ownerId };
 }
 
 // ---------- Tokens over time ----------
 
 const tokenName = (network: string) => `social:${network}:token`;
-const reconnectLine = (n: MetaNetwork) => `The ${META_LABEL[n]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
+export const reconnectLine = (n: MetaNetwork) => `The ${META_LABEL[n]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
 
-async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
+export async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
   await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`)
     .bind(new Date().toISOString(), row.company_id, row.network, row.account_id, row.updated_at)
     .run();
@@ -343,6 +356,7 @@ export async function metaAccessToken(env: Env, row: AccountRow): Promise<string
  *  go (LinkedIn's: social.ts pruneLinkedInPageChoices). */
 export async function metaCron(env: Env): Promise<void> {
   await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = 'facebook' AND expires_at < ?`).bind(Date.now()).run();
+  await pruneMetaInbox(env.DB, Date.now());
   if (!env.BETTER_AUTH_SECRET) return;
   const now = Date.now();
   const { results } = await env.DB.prepare(
@@ -375,6 +389,41 @@ export async function revokeMeta(env: Env, n: MetaNetwork, ownerId: string | nul
   if (choosing) return;
   const app = `${k.id}|${k.secret}`;
   await call(`${fbGraph(env)}/${ownerId}/permissions?${new URLSearchParams({ access_token: app, appsecret_proof: await proof(k.secret, app) })}`, { method: "DELETE" });
+}
+
+// ---------- The inbox's permissions (social-meta-inbox.ts, inbox-meta.ts) ----------
+
+export const hasMetaScope = (row: Pick<AccountRow, "scopes">, s: string) => String(row.scopes || "").split(/[\s,]+/).includes(s);
+
+/** Inbox permissions the account wasn't given (it was connected before
+ *  they were asked): [] when all are there, or Meta didn't say (a Page
+ *  whose grant wasn't listed: Meta answers for itself). */
+export function metaInboxMissing(row: Pick<AccountRow, "network" | "scopes">): string[] {
+  if (!isMetaNetwork(row.network) || !row.scopes) return [];
+  return META_INBOX_SCOPES[row.network].split(",").filter((s) => !hasMetaScope(row, s));
+}
+/** listSocialAccounts' line about the inbox, or null (off, or all there). */
+export function metaInboxHint(env: Partial<Env> | undefined, row: Pick<AccountRow, "network" | "scopes">): string | null {
+  if (!metaInboxOn(env) || !isMetaNetwork(row.network)) return null;
+  const missing = metaInboxMissing(row);
+  if (!missing.length) return null;
+  return `The inbox (comments, mentions${row.network === "threads" ? "" : ", DMs"}) needs ${META_LABEL[row.network]}'s newer permissions (${missing.join(", ")}): the founder connects the account again (connectSocial) and allows them.`;
+}
+
+// ---------- The inbox's records (migration 0142; inbox-meta.ts) ----------
+
+/** The private-reply claims of an account (or a whole company): gone with
+ *  it. Tolerates the table missing. */
+export async function forgetMetaInbox(db: D1Database, w: { companyId: string; network?: string; accountId?: string }): Promise<void> {
+  const stmt =
+    w.network && w.accountId
+      ? db.prepare(`DELETE FROM meta_private_reply WHERE company_id = ? AND network = ? AND account_id = ?`).bind(w.companyId, w.network, w.accountId)
+      : db.prepare(`DELETE FROM meta_private_reply WHERE company_id = ?`).bind(w.companyId);
+  await stmt.run().catch(() => {});
+}
+/** The daily cron: claims past Meta's 7 days (8). */
+export async function pruneMetaInbox(db: D1Database, now: number): Promise<void> {
+  await db.prepare(`DELETE FROM meta_private_reply WHERE sent_at < ?`).bind(now - 8 * 86400_000).run().catch(() => {});
 }
 
 export const META_DISCONNECT_NOTE: Record<MetaNetwork, string> = {
@@ -654,7 +703,7 @@ function refused(n: MetaNetwork, status: number): string {
 
 /** A container's state, polled until it can be published. The budget is
  *  the post's: a carousel's items and the carousel share it. */
-async function waitReady(check: () => Promise<Answer>, field: "status" | "status_code", budget: { leftMs: number }): Promise<string> {
+export async function waitReady(check: () => Promise<Answer>, field: "status" | "status_code", budget: { leftMs: number }): Promise<string> {
   for (let i = 0; ; i++) {
     const r = await check();
     if (tokenDead(r)) return "DEAD";
@@ -984,10 +1033,11 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
     // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id
     const stmt =
       n === "facebook"
-        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network`).bind(n, userId)
-        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network`).bind(n, userId, userId);
-    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork }>();
-    companies.push(...(results || []));
+        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network, account_id`).bind(n, userId)
+        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network, account_id`).bind(n, userId, userId);
+    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork; account_id: string }>();
+    for (const r of results || []) await forgetMetaInbox(env.DB, { companyId: r.company_id, network: n, accountId: r.account_id });
+    companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network })));
     await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
   }
   return { networks, userId, companies };

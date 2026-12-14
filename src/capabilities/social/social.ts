@@ -73,6 +73,13 @@
 //   (organizationAcls, role ADMINISTRATOR); one is stored at once, several
 //   wait (sealed, single use, 10 minutes: social_page_choice) for the
 //   founder to pick one on our page (social-connect.ts).
+// - Unipile (unipile.ts): the founder's own LinkedIn, Instagram, WhatsApp or
+//   Telegram login through Unipile, opt-in per account after a risk
+//   warning the founder accepts in the chat (connectUnipile: unipile-app.ts), where the official connection is
+//   missing or in review. Its accounts are apart (unipile_account):
+//   listSocialAccounts shows them with via "unipile"; a LinkedIn one posts
+//   only when a card names its account ("linkedin:<key>"), never as the
+//   bare "linkedin".
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
@@ -89,7 +96,9 @@ import {
   META_LABEL,
   META_NETWORKS,
   META_POSTS_PER_DAY,
+  forgetMetaInbox,
   isMetaNetwork,
+  metaInboxHint,
   metaAvailable,
   metaPostProblem,
   metaProfileOf,
@@ -133,6 +142,18 @@ import {
   uploadLinkedInImage,
   uploadXImage
 } from "./social-images";
+import {
+  disconnectCompanyUnipile,
+  disconnectUnipile,
+  unipileAccounts,
+  unipileAccountsView,
+  unipileAvailable,
+  unipileByChannel,
+  unipileChannel,
+  unipileComment,
+  unipileOffer,
+  unipilePublish
+} from "./unipile";
 
 export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
@@ -816,6 +837,14 @@ export async function connectedChannels(env: Partial<Env> | undefined, companyId
     out.channels.push(accountChannel(r));
     out.labels[accountChannel(r)] = accountLabel(r, first);
   }
+  // A LinkedIn account through Unipile: only by its own channel, never the bare network
+  if (unipileAvailable(env, "linkedin")) {
+    for (const u of await unipileAccounts(env.DB, companyId)) {
+      if (u.network !== "linkedin" || u.status !== "connected") continue;
+      out.channels.push(unipileChannel(u));
+      out.labels[unipileChannel(u)] = `LinkedIn (${u.handle && /^[A-Za-z0-9_.-]{1,60}$/.test(u.handle) ? u.handle + ", " : ""}through Unipile)`;
+    }
+  }
   return out;
 }
 
@@ -837,6 +866,9 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
+  await forgetMetaInbox(env.DB, { companyId });
+  // Accounts through Unipile: deleted there, nothing more charged
+  await disconnectCompanyUnipile(env, companyId).catch(() => {});
 }
 
 /** The daily cron: links a day after they expired, and sign-ins that expired. */
@@ -1539,6 +1571,9 @@ async function postTikTok(env: Env, row: AccountRow, text: string, payload: Reco
 export async function publishPost(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown> = {}, docs?: DocLookup): Promise<Posted> {
   const network = channelNetwork(channel);
   if (!network || !isSocialNetwork(network)) return { error: "No account here." };
+  // An account through Unipile (unipile.ts): its own caps and route
+  const viaUnipile = isAccountChannel(channel) ? await unipileByChannel(env.DB, companyId, channel) : null;
+  if (viaUnipile) return unipilePublish(env, companyId, viaUnipile, text, [...mediaOf(payload), ...(payload.video ? [String(payload.video)] : [])]);
   if (!socialAvailable(env, network)) return { error: notAvailable(network) };
   const row = await channelAccount(env.DB, companyId, channel);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected${isAccountChannel(channel) ? ` as ${channel} (socialMedia accounts)` : " (connectSocial)"}.` };
@@ -1629,6 +1664,11 @@ async function commentLinkedIn(env: Env, row: AccountRow, postUrn: string, text:
 export async function publishReply(env: Env, companyId: string, channel: string, chain: string[], text: string): Promise<{ ref: string } | { error: string }> {
   const network = channelNetwork(channel);
   if (!network || !isSocialNetwork(network)) return { error: "No account here." };
+  const viaUnipile = isAccountChannel(channel) ? await unipileByChannel(env.DB, companyId, channel) : null;
+  if (viaUnipile) {
+    const sent = await unipileComment(env, companyId, viaUnipile.account_key, chain[0], text);
+    return "error" in sent ? sent : { ref: sent.ref };
+  }
   if (!socialAvailable(env, network)) return { error: notAvailable(network) };
   const row = await channelAccount(env.DB, companyId, channel);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected (connectSocial).` };
@@ -1696,9 +1736,9 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const seen = new Set<string>();
       for (const ch of channels) {
         if (!c.channels.includes(ch) || out.includes(ch)) continue;
-        const row = await channelAccount(env.DB, id, ch).catch(() => null);
-        if (!row || seen.has(row.account_key)) continue;
-        seen.add(row.account_key);
+        const key = (await channelAccount(env.DB, id, ch).catch(() => null))?.account_key ?? (await unipileByChannel(env.DB, id, ch).catch(() => null))?.account_key;
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
         out.push(ch);
       }
       return out;
@@ -1706,6 +1746,11 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     cantPost: async (channel, text, payload) => {
       const network = netOf(channel);
       if (!network) return null;
+      // Through Unipile: text only, checked before anything posts
+      if (isAccountChannel(channel) && (mediaOf(payload).length || payload.video)) {
+        const id = await companyId();
+        if (id && (await unipileByChannel(env.DB, id, channel).catch(() => null))) return "Images and videos don't go through Unipile yet: post it without them, or from the official LinkedIn connection.";
+      }
       if (isMoreNetwork(network)) {
         const id = await companyId();
         return id ? morePostProblem(env, id, network, text, payload, docs) : null;
@@ -1765,6 +1810,10 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const id = await companyId();
       if (!id || !netOf(channel)) return null;
       const row = await channelAccount(env.DB, id, channel).catch(() => null);
+      if (!row && isAccountChannel(channel)) {
+        const u = await unipileByChannel(env.DB, id, channel).catch(() => null);
+        return u && u.status === "connected" ? u.unipile_id : null;
+      }
       return row && row.last_error !== "reconnect" ? row.account_id : null;
     },
     mediaFingerprint: async (payload) => {
@@ -1938,14 +1987,19 @@ export function socialTools(ctx: ToolContext) {
                 : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
+              ...(status === "connected" && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
               postsToday: await used(accountPostsKey(ctx.companyId, row)),
               postsPerDay: POSTS_PER_DAY[network]
             });
           }
         }
         const invites = await openInvites(ctx.db, ctx.companyId);
+        // Accounts through Unipile (unipile.ts), and the route itself when it is set up
+        accounts.push(...(await unipileAccountsView(ctx.env, ctx.db, ctx.companyId)));
+        const unipile = unipileOffer(ctx.env);
         return {
           accounts,
+          ...(unipile ? { unipile } : {}),
           ...(invites.length ? { invites } : {}),
           note: `A post card (requestApproval kind post) names its channels: a network (the founder's own account there) or an account (its id). It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link); the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
         };
@@ -1962,6 +2016,12 @@ export function socialTools(ctx: ToolContext) {
       execute: async ({ network, account }) => {
         const env = ctx.env;
         if (!account && !network) return { error: "Give account (socialMedia accounts) or network." };
+        // An account through Unipile ("linkedin:<key>", "whatsapp:<key>"): deleted at Unipile, its monthly fee stops
+        const viaUnipile = account ? await unipileByChannel(ctx.db, ctx.companyId, account).catch(() => null) : null;
+        if (viaUnipile && env) {
+          if (!(await disconnectUnipile(env, viaUnipile))) return { error: "It was disconnected a moment ago." };
+          return { disconnected: true, network: viaUnipile.network, account: unipileChannel(viaUnipile), via: "unipile", note: "Disconnected: removed at Unipile, no more monthly fee." };
+        }
         const channel = String(account || network).trim().toLowerCase();
         const net = channelNetwork(channel);
         if (!net || !isSocialNetwork(net)) return { error: "account: an account's id from socialMedia accounts, e.g. linkedin:3fa9c2d1e0." };
@@ -2006,6 +2066,8 @@ export async function disconnectTheirAccounts(env: Env, companyId: string, userI
     if (row.owner_kind !== "founder" || !grant || !theirs.has(grant)) continue;
     if (await disconnectAccount(env, env.DB, companyId, row).catch(() => false)) n++;
   }
+  // ... and their accounts through Unipile (its fee stops)
+  n += await disconnectCompanyUnipile(env, companyId, userId).catch(() => 0);
   return n;
 }
 
@@ -2018,6 +2080,8 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     .first<SealedRow>()
     .catch(() => null);
   if (!gone) return false;
+  // The inbox's private-reply claims of a Meta account go with it (migration 0142)
+  if (isMetaNetwork(row.network)) await forgetMetaInbox(db, { companyId, network: row.network, accountId: row.account_id });
   if (env) {
     // Before the token is revoked: the social inbox (social/inbox.ts): its
     // state (migration 0141), a Telegram bot's webhook when it is ours, and

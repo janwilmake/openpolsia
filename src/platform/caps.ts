@@ -76,9 +76,24 @@ export const DAILY_CAPS = {
    *  link, or which provider to use; also per IP, per address and IP, and
    *  per address). 80% alerts the owner; reached, the page says to use
    *  Google or Microsoft */
-  signin_email: 3000
+  signin_email: 3000,
+  /** Messages, comments and posts sent through Unipile from founders' own
+   *  accounts (unipile.ts; also UNIPILE_ACCOUNT_DAY per account) */
+  unipile_send: 3000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
+
+/** Per account connected through Unipile and UTC day (unipile.ts, key
+ *  unipile_<kind>:<account key>). Unipile logs in with the founder's own
+ *  session, which the networks don't allow: far below what Unipile says
+ *  they tolerate (about 100 actions a day on LinkedIn, 100 a day and 10 an
+ *  hour on Instagram), so a founder's account doesn't stand out. Only
+ *  answers to people who wrote first or commented, and the founder's own
+ *  posts: no cold outreach. Connection invites, the main cause of LinkedIn
+ *  restrictions, stay off (0: nothing sends them). reads: requests for the
+ *  comments on its own posts (the inbox's own SOCIAL_READS_PER_DAY counts
+ *  the polls: social/inbox-caps.ts). */
+export const UNIPILE_ACCOUNT_DAY = { dm: 20, reply: 20, post: 3, invite: 0, reads: 40 } as const;
 
 /** Per company and UTC day: the bytes outside agents may upload over MCP
  *  (uploadLink, mcp-upload.ts; the unpacked files counted, with

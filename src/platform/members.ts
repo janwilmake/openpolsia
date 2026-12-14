@@ -303,6 +303,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   connectSocial: "admin",
   // The location after a Google sign-in (social-connect.ts): only the founder whose sign-in it was, the owner
   pickSocialAccount: "admin",
+  connectUnipile: "admin",
   inviteSocial: "admin",
   disconnectSocial: "admin",
   deletePost: "admin",
@@ -333,7 +334,7 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
   if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
   // Phone: looking is for members; buying, turning on, caps and paperwork the owner's
-  if (name === "phone") return args.action === undefined || args.action === "status" ? "member" : "owner";
+  if (name === "phone") return args.action === undefined || args.action === "status" || args.action === "whatsapp" || args.action === "templates" ? "member" : "owner";
   if (name === "phoneNumber") return args.action === "search" ? "member" : "owner";
   if (name === "phoneCompliance") return args.action === "requirements" ? "member" : "owner";
   // Ads: looking and drafting are for members, pausing and stopping for admins; proposing, launching and resuming (money) the owner's
