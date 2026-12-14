@@ -716,7 +716,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb", "/for/smb", "/for/agencies", "/cofounder"
+      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/cloudflare", "/mkb", "/for/smb", "/for/agencies", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -901,17 +901,38 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check("/cofounder: every page's footer links it", Object.values(m.GUIDE_PAGES).every((h) => h.includes(`<a href="/cofounder">We're looking for a co-founder</a>`)));
 
-  // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
+  // /capabilities (compare.ts): one compact table, a row per capability (capability, OpenPolsia, the usual tool, price), each row linking its own page; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
-  const cmpTables = [...cmp.matchAll(/<section class="cmp" id="([a-z]+)">[\s\S]*?<\/section>/g)];
+  const cmpRows = [...cmp.matchAll(/<tr id="([a-z]+)">([\s\S]*?)<\/tr>/g)];
   check(
-    "/capabilities: a section per capability (website, email, domains, payments, phone, booking, video calls, social, ads, analytics, repos), each with one table of OpenPolsia and one other product, a sign-up row and a price row",
-    ["website", "email", "domains", "payments", "phone", "booking", "meetings", "social", "ads", "analytics", "repos"].every((id) => cmpTables.some((t) => t[1] === id)) &&
-      cmpTables.every((t) => (t[0].match(/<table>/g) || []).length === 1 && /<tr><th><\/th><th>OpenPolsia<\/th><th>[^<]+<\/th><\/tr>/.test(t[0]) && t[0].includes("<td>Sign-up and bill</td>") && t[0].includes('<tr class="price"><td>Price</td>'))
+    "/capabilities: one table, a row per capability (website, email, domains, payments, phone, booking, video calls, social, ads, analytics, repos) with 4 cells and both prices",
+    (cmp.match(/<table>/g) || []).length === 1 &&
+      cmp.includes("<tr><th>Capability</th><th>OpenPolsia</th><th>The usual tool</th><th>Price</th></tr>") &&
+      ["website", "email", "domains", "payments", "phone", "booking", "meetings", "social", "ads", "analytics", "repos"].every((id) => cmpRows.some((r) => r[1] === id)) &&
+      cmpRows.every((r) => (r[2].match(/<td>/g) || []).length === 4 && /<small>[^<]+: [^<]+<\/small><\/td>$/.test(r[2]))
   );
-  check("/capabilities: each section links its capability page", ["/website", "/email", "/domains", "/payments", "/booking", "/social"].every((p) => cmp.includes(`More: <a href="${p}">`)));
+  check(
+    "/capabilities: each row links its capability page",
+    m.CAPABILITIES.map((k) => k.path).filter((p) => p !== "/newsletter").every((p) => cmpRows.some((r) => r[2].startsWith(`<td><a href="${p}">`)))
+  );
+  check("/capabilities: coming from Cloudflare links /cloudflare", cmp.includes('<a href="/cloudflare">'));
   check("/capabilities: Add to Claude at the top and the bottom, with its own ref", (cmp.match(/connectorUrl=https%3A%2F%2Fopenpolsia\.com%2Fmcp%3Fref%3Dcapabilities/g) || []).length === 2);
   check("/capabilities: ads say they aren't open to every company yet", /id="ads">[\s\S]*?Opening soon/.test(cmp));
+
+  // /cloudflare (cloudflare.ts): the comparison, the steps with real tool names, who should stay, a FAQ; HowTo and FAQPage
+  const cf = m.GUIDE_PAGES["/cloudflare"];
+  const cfLd = JSON.parse(cf.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])["@graph"];
+  const cfHow = cfLd.find((x) => x["@type"] === "HowTo");
+  const cfTools = [...cf.matchAll(/<td><code>[\s\S]*?<\/td>/g)].flatMap((x) => [...x[0].matchAll(/<code>(\w+)<\/code>/g)].map((y) => y[1]));
+  check(
+    "/cloudflare: the comparison, 10 steps, who should stay and the FAQ, in that order; HowTo with the same 10 steps",
+    /Cloudflare or OpenPolsia[\s\S]*The move, step by step[\s\S]*Who should stay on Cloudflare[\s\S]*Questions/.test(cf) &&
+      cfHow?.step?.length === 10 &&
+      cfHow.step.every((s, i) => s["@type"] === "HowToStep" && s.position === i + 1 && cf.includes(`<td>${i + 1}. ${s.name}</td>`))
+  );
+  check("/cloudflare: the tools named in the steps are real tools", cfTools.length >= 8 && cfTools.every((n) => real.has(n)), cfTools.filter((n) => !real.has(n)).join(", "));
+  check("/cloudflare: links the blog post; the post links back", cf.includes('href="/blog/moving-from-cloudflare-to-firmkit"') && readFileSync(join(root, "blog/moving-from-cloudflare-to-firmkit.md"), "utf8").includes("](/cloudflare)"));
+  check("/cloudflare: in the footer of every page, and in llms.txt", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/cloudflare">From Cloudflare</a>')) && m.llmsTxt("https://openpolsia.com").includes("https://openpolsia.com/cloudflare\n"));
 
   // /agents
   const agents = m.GUIDE_PAGES["/agents"];
