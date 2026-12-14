@@ -9,7 +9,7 @@ import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Au
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
-import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
+import { ACCOUNT_PATH, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, formerSiteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
@@ -915,11 +915,14 @@ const worker = {
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
-    // origin only (isCrossSiteWrite), then the landing page; a GET signs
-    // nobody out ---
+    // origin only (isCrossSiteWrite), then the landing page, or with
+    // then=sign-in (an empty dashboard's Use another account) the sign-in
+    // page with Google's account chooser; a GET signs nobody out ---
     if (url.pathname === SIGN_OUT_PATH) {
       if (request.method !== "POST") return Response.redirect(url.origin + "/dashboard", 302);
-      const out = await signOutResponse(auth, request, url.origin + "/");
+      const body = await request.text().catch(() => "");
+      const toSignIn = body.length <= 200 && new URLSearchParams(body).get("then") === SIGN_OUT_THEN_SIGN_IN;
+      const out = await signOutResponse(auth, request, toSignIn ? `${url.origin}${SIGN_IN_PATH}?next=%2Fdashboard&switch=1` : url.origin + "/");
       for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);
       return out;
     }

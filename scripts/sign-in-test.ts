@@ -291,6 +291,15 @@ await test("the page's POSTs and the link's button: same-origin only", async () 
 
 // ---------- Google: the same session model, marked ----------
 
+await test("another account asked for (switch=1, e.g. after Use another account): the page keeps it, Google shows its account chooser", async () => {
+  const html = await (await call(ORIGIN + "/sign-in?next=%2Fdashboard&switch=1")).text();
+  assert.equal((html.match(/name="switch" value="1"/g) || []).length, 1, "on the Google and Microsoft form only");
+  assert.doesNotMatch(await (await call(ORIGIN + "/sign-in?next=%2Fdashboard")).text(), /name="switch"/);
+  const g = new URL((await post("/sign-in", "via=google&next=%2Fdashboard&switch=1")).headers.get("location")!);
+  assert.equal(g.host, "accounts.google.com");
+  assert.equal(g.searchParams.get("prompt"), "select_account");
+});
+
 await test("Google from the page: state cookie, PKCE S256, back to next; the session is a fresh token marked google", async () => {
   const lena = await sessionCookie("u2", "email-link");
   const start = await post("/sign-in", "via=google&next=%2Fdashboard%2Fc1", lena.cookie);
@@ -298,6 +307,7 @@ await test("Google from the page: state cookie, PKCE S256, back to next; the ses
   const g = new URL(start.headers.get("location")!);
   assert.equal(g.host, "accounts.google.com");
   assert.equal(g.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(g.searchParams.get("prompt"), null, "no account chooser by default");
   assert.ok(g.searchParams.get("state"));
   assert.equal(g.searchParams.get("redirect_uri"), ORIGIN + "/api/auth/callback/google");
   googleIdToken = `${b64({ alg: "none", typ: "JWT" })}.${b64({ iss: "https://accounts.google.com", sub: "g-olive", email: "olive@example.com", email_verified: true, name: "Olive", aud: "google-client", exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
