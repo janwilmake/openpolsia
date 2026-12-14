@@ -19,7 +19,7 @@
 //   paymentsSummary's sales, refunds, our fee and net. Payouts aren't
 //   stored (Stripe only).
 import { SPEND_KINDS_SQL } from "../../platform/pricing";
-import { nextRenewalPriceCents, renewalChargeDay, type RegRow } from "../domains/domain-sales";
+import { nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { ZERO_DECIMAL } from "./money";
 
@@ -159,12 +159,12 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
     const end = dayOf(r.expires_at);
     const paid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
     const broke = !!r.expires_at && r.renewal_failed_for === r.expires_at;
-    // A transfer out requested still renews (the renewal crons charge it;
-    // refunded if the domain leaves first)
-    const leaving = r.transfer_state === "requested";
+    // Being transferred out (domain-sales.ts transferringOut): not renewed
+    // here, so no next charge and not counted (a stalled request renews)
+    const leaving = transferringOut(r, now);
     const on = r.auto_renew === 1 && !broke;
     const state: Recurring["state"] = paid ? "paid" : broke ? "failed" : on ? "on" : "off";
-    const next = on && !paid && r.expires_at ? renewalChargeDay(r.expires_at) : null;
+    const next = on && !paid && !leaving && r.expires_at ? renewalChargeDay(r.expires_at) : null;
     recurring.push({
       companyId: r.company_id,
       kind: "domain",
@@ -174,7 +174,7 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
       next,
       state,
       ...(end && (state === "off" || state === "failed") ? { note: `ends ${end}` } : leaving ? { note: "transfer out requested" } : {}),
-      counted: paid || on
+      counted: paid || (on && !leaving)
     });
     const soon = !!r.expires_at && Date.parse(r.expires_at) > now && Date.parse(r.expires_at) - now < 45 * DAY;
     if (broke && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal failed, ends ${end}` });
@@ -243,13 +243,13 @@ export function recurringTotals(items: Recurring[]): { monthMicros: number; year
   return { monthMicros, yearMicros, unknown };
 }
 
-type DomainRow = Pick<RegRow, "domain" | "company_id" | "expires_at" | "auto_renew" | "renewal_cost_cents" | "margin_bps" | "renewal_paid_for" | "renewal_failed_for" | "transfer_state">;
+type DomainRow = Pick<RegRow, "domain" | "company_id" | "expires_at" | "auto_renew" | "renewal_cost_cents" | "margin_bps" | "renewal_paid_for" | "renewal_failed_for" | "transfer_state" | "transfer_requested_at">;
 
 /** The live domains of the founder's companies (not the sandbox's). */
 async function ownedDomains(db: D1Database, userId: string, companyId: string | null): Promise<DomainRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT r.domain, r.company_id, r.expires_at, r.auto_renew, r.renewal_cost_cents, r.margin_bps, r.renewal_paid_for, r.renewal_failed_for, r.transfer_state
+      `SELECT r.domain, r.company_id, r.expires_at, r.auto_renew, r.renewal_cost_cents, r.margin_bps, r.renewal_paid_for, r.renewal_failed_for, r.transfer_state, r.transfer_requested_at
          FROM domain_registration r JOIN "company" c ON c.id = r.company_id
         WHERE c.user_id = ?1 AND r.state = 'registered' AND r.sandbox = 0 AND (?2 IS NULL OR r.company_id = ?2)
         ORDER BY r.expires_at, r.domain LIMIT 500`
