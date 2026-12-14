@@ -72,7 +72,7 @@ export async function handleUnipileHook(
   }
   if (b.event === "message_received" && typeof b.account_id === "string") {
     const row = await env.DB.prepare(`SELECT * FROM unipile_account WHERE unipile_id = ? AND status IN ('connected', 'unpaid')`).bind(b.account_id).first<UnipileRow>().catch(() => null);
-    if (!row || isGroup(b)) return ok();
+    if (!row || isGroup(b, row)) return ok();
     const msg = messageOfWebhook(row, b);
     // As the inbox reads any account: the company's inbox on, and this account's (never a colleague's)
     if (!msg) return ok();
@@ -88,8 +88,16 @@ export async function handleUnipileHook(
   return ok();
 }
 
-/** A group chat's message (Unipile's is_group, or more than two people) */
-const isGroup = (b: any) => b.is_group === true || b.is_group === 1 || (Array.isArray(b.attendees) && b.attendees.length > 2);
+/** A group chat's message: Unipile's is_group, or more than one person in
+ *  its attendees besides the account itself (Unipile lists the others, and
+ *  may list the account too) */
+function isGroup(b: any, row: Pick<UnipileRow, "provider_user_id">): boolean {
+  if (b.is_group === true || b.is_group === 1) return true;
+  if (!Array.isArray(b.attendees)) return false;
+  const self = new Set([b.account_info?.user_id, row.provider_user_id].filter((v) => typeof v === "string" && v));
+  const others = new Set(b.attendees.map((a: any) => String(a?.attendee_provider_id || a?.attendee_id || "")).filter((id: string) => id && !self.has(id)));
+  return others.size > 1;
+}
 
 async function jsonBody(request: Request): Promise<any> {
   const body = await readCapped(request, 64 * 1024, 20_000);

@@ -41,6 +41,7 @@ import { connectedChannels, socialPublisher } from "../src/capabilities/social/s
 import { UNIPILE, UNIPILE_MONTH_MICROS, UNIPILE_WARNING, notifySignature, unipileTick } from "../src/capabilities/social/unipile";
 import { handleUnipileHook } from "../src/capabilities/social/unipile-connect";
 import { runAppTool } from "../src/mcp/mcp-apps";
+import { argsSummary } from "../src/mcp/mcp";
 import { pollUnipileComments } from "../src/capabilities/social/inbox-unipile";
 import { INBOX_PROVIDERS, InboxError } from "../src/capabilities/social/inbox-providers";
 import { sendSocialReply, storeInboxMessages, type InboxMessage, type SocialMessage } from "../src/capabilities/social/inbox";
@@ -379,6 +380,18 @@ await test("a client without panels: the warning in the text to show word for wo
   main.prepare("DELETE FROM unipile_account WHERE network = 'telegram'").run();
 });
 
+await test("the founder sees no panel though the client says it shows them: noPanel gives the text's way; the code is masked in the call log", async () => {
+  const r = await uni({ network: "telegram", noPanel: true }, { panel: true });
+  assert.ok(r.text.includes(UNIPILE_WARNING));
+  assert.ok(r.text.includes(r.meta.code));
+  const a = await uni({ network: "telegram", code: r.meta.code, accept: true, noPanel: true }, { panel: true });
+  assert.match(a.text, /https:\/\/account\.unipile\.com\/hosted-abc/);
+  assert.equal(acct(keyOfLastLink()).ack_via, "chat");
+  main.prepare("DELETE FROM unipile_account WHERE network = 'telegram'").run();
+  const logged = argsSummary({ network: "telegram", code: r.meta.code, accept: true }, "connectUnipile");
+  assert.ok(!logged.includes(r.meta.code), logged);
+});
+
 await test("Unipile refusing the hosted link: the code works again, no account kept, our words", async () => {
   const first = await uni({ network: "telegram" });
   hostedStatus = 400;
@@ -435,6 +448,15 @@ await test("notify: an account Unipile can't show us, or of another network, is 
   assert.equal(acct(k2).status, "failed");
   assert.equal(accounts.has("acc-wrongnet"), false);
   assert.equal(q("SELECT * FROM wallet_ledger WHERE kind = 'social'").length, 1, "nothing charged");
+  // An account Unipile names for another sign-in of ours: not this one's, not deleted
+  await tick("instagram");
+  const k4 = keyOfLastLink();
+  accounts.set("acc-other-key", { id: "acc-other-key", type: "INSTAGRAM", name: "fk-0123456789", created_at: now });
+  await notify(k4, { status: "CREATION_SUCCESS", account_id: "acc-other-key" });
+  assert.equal(acct(k4).status, "pending");
+  assert.equal(accounts.has("acc-other-key"), true);
+  accounts.delete("acc-other-key");
+  main.prepare("DELETE FROM unipile_account WHERE account_key = ?").run(k4);
   // A notify naming an account another row of ours has: nothing changes, nothing deleted
   await tick("instagram");
   const k3 = keyOfLastLink();
@@ -548,8 +570,12 @@ await test("webhooks: the Unipile-Auth header (missing, wrong: 401); a new messa
   assert.equal(got.length, 1);
   // Group chats stay out (other people's conversations)
   await post(msg({ message_id: "msg-5", is_group: true }));
-  await post(msg({ message_id: "msg-6", attendees: [{}, {}, {}] }));
-  assert.equal(got.length, 1);
+  await post(msg({ message_id: "msg-6", attendees: [{ attendee_provider_id: "ACoAAbea" }, { attendee_provider_id: "ACoAAcarl" }] }));
+  assert.equal(got.length, 1, "two others (Unipile lists only the others): a group");
+  // The account itself listed too: still 1:1
+  await post(msg({ message_id: "msg-6b", attendees: [{ attendee_provider_id: "ACoAAbea" }, { attendee_provider_id: "ACoAAself" }] }));
+  assert.equal(got.length, 2);
+  got.pop();
   // The company's inbox off: nothing read
   main.prepare(`INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES ('c1', '*', '', 0, 0)`).run();
   await post(msg({ message_id: "msg-7" }));
@@ -839,6 +865,23 @@ await test("Unipile's list against our rows: a sign-in whose notify never came i
   main.prepare(`INSERT INTO unipile_account (account_key, company_id, network, status, grant_id, ack_user_id, ack_at, ack_version, created_at, updated_at) VALUES ('ffffffffff', 'c1', 'linkedin', 'pending', 'g1', 'u1', ?, 'v', ?, ?)`).run(old, new Date(Date.now() - 2 * 86400_000).toISOString(), new Date(Date.now() - 2 * 86400_000).toISOString());
   await unipileTick(env);
   assert.equal(acct("ffffffffff").status, "failed");
+  // The workspace holds an account no row knows: the admins hear of it
+  assert.equal(q("SELECT * FROM alert_log WHERE kind = 'unipile-strangers'").length, 1);
+});
+
+await test("a sign-in stuck half-way (activating) for a day: failed, its month given back, deleted at Unipile", async () => {
+  const day = new Date(Date.now() - 2 * 86400_000).toISOString();
+  main.prepare(`INSERT INTO unipile_account (account_key, company_id, network, unipile_id, status, grant_id, ack_user_id, ack_at, ack_version, created_at, updated_at) VALUES ('cccccccccc', 'c1', 'telegram', 'acc-stuck', 'activating', 'g1', 'u1', ?, 'v', ?, ?)`).run(day, day, day);
+  main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'social', -6050000, 'c1', ?, 'x', ?)`).run(`unipile:cccccccccc:${day.slice(0, 10)}`, day);
+  accounts.set("acc-stuck", { id: "acc-stuck", type: "TELEGRAM", name: "Ada", created_at: day });
+  const before = balance();
+  await unipileTick(env);
+  assert.equal(acct("cccccccccc").status, "failed");
+  assert.equal(acct("cccccccccc").last_error, "stuck");
+  assert.equal(Math.round((balance() - before) * 100) / 100, 6.05, "the month given back");
+  assert.equal(accounts.has("acc-stuck"), false, "deleted at Unipile (its id is in our row)");
+  await unipileTick(env);
+  assert.equal(Math.round((balance() - before) * 100) / 100, 6.05, "once");
 });
 
 await test("Unipile's settings gone: the months still charged, the admins alerted (nothing reaches Unipile)", async () => {

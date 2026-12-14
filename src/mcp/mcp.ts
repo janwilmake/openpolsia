@@ -299,6 +299,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   callApp: ["body"],
   // A code, and a secret's value (confirm-in-chat.ts)
   confirmAction: ["code", "value"],
+  // The panel's one-time code (unipile-app.ts)
+  connectUnipile: ["code"],
   // A command can hold a customer's details or a key (logArgs: what it changed)
   bash: ["command"],
   bashWrite: ["command"],

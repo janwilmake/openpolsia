@@ -402,14 +402,14 @@ async function startHostedAuth(
 /** What Unipile says of an account: its type, the network's id and handle
  *  for it; null: unknown there (or no answer). Its name isn't used: Unipile
  *  may show the person's own name there instead of ours. */
-async function unipileAccountInfo(env: Env, unipileId: string): Promise<{ type: string; providerUserId: string | null; handle: string | null } | null> {
+async function unipileAccountInfo(env: Env, unipileId: string): Promise<{ type: string; name: unknown; providerUserId: string | null; handle: string | null } | null> {
   if (!UNIPILE_ID.test(unipileId)) return null;
   const r = await unipileApi(env, "GET", `/accounts/${encodeURIComponent(unipileId)}`);
   if (r.status !== 200 || !r.json || typeof r.json !== "object") return null;
   const im = r.json.connection_params?.im || {};
   const handleRaw = im.publicIdentifier || im.username || im.phone_number || null;
   const handle = typeof handleRaw === "string" && /^[A-Za-z0-9_.@+-]{1,100}$/.test(handleRaw) ? handleRaw : null;
-  return { type: String(r.json.type || ""), providerUserId: idOf(im.id ?? im.user_id), handle };
+  return { type: String(r.json.type || ""), name: r.json.name, providerUserId: idOf(im.id ?? im.user_id), handle };
 }
 
 /** Unipile's sign-in ended: its signed notify URL (key and account id), or
@@ -438,6 +438,9 @@ export async function activateUnipile(env: Env, key: string, unipileId: string, 
   // Another row of ours has this account: never touched from here
   if (await db.prepare(`SELECT 1 AS x FROM unipile_account WHERE unipile_id = ? AND account_key != ?`).bind(unipileId, key).first()) return { error: "taken" };
   const info = await unipileAccountInfo(env, unipileId);
+  // Named by us for another sign-in: that one's, never this one's (and not deleted from here)
+  const named = info ? keyOfName(info.name) : null;
+  if (named && named !== key) return { error: "another sign-in" };
   if (!info || info.type !== PROVIDER[row.network]) {
     // Unipile made it for our signed sign-in, but it can't be checked (or is
     // another network): never kept unpaid at Unipile
@@ -523,6 +526,18 @@ async function creditMonth(env: Env, row: UnipileRow, from: number, now: number)
   const paid = await env.DB.prepare(`SELECT user_id FROM wallet_ledger WHERE ref = ?`).bind(monthRef(row, from)).first<{ user_id: string }>();
   if (!paid) return;
   await chargeWallet(env.DB, { userId: paid.user_id, companyId: row.company_id, kind: "social", micros: -UNIPILE_MONTH_MICROS, ref: `${monthRef(row, from)}:back`, note: `${UNIPILE_LABEL[row.network]} account through Unipile not connected: given back`, prepaid: false, now });
+}
+
+/** Every month charged for an account that never connected, given back
+ *  (each once: its own ref) */
+async function creditAll(env: Env, row: UnipileRow, now: number): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT ref FROM wallet_ledger WHERE ref LIKE ? AND kind = 'social' AND amount_micros < 0`)
+    .bind(`unipile:${row.account_key}:%`)
+    .all<{ ref: string }>();
+  for (const r of results || []) {
+    const day = /:(\d{4}-\d{2}-\d{2})$/.exec(r.ref)?.[1];
+    if (day) await creditMonth(env, row, Date.parse(day + "T00:00:00Z"), now);
+  }
 }
 
 /** Delete an account at Unipile (it stops counting there); true: gone. */
@@ -627,8 +642,15 @@ export async function unipileTick(env: Env, now = Date.now()): Promise<{ charged
       out.disconnected++;
     }
   }
-  // Sign-ins that never came back (or stopped half-way)
-  await db.prepare(`UPDATE unipile_account SET status = 'failed', last_error = 'no sign-in', updated_at = ? WHERE status IN ('pending', 'activating') AND updated_at < ?`).bind(iso(now), iso(now - UNIPILE.pendingMs)).run();
+  // Sign-ins that never came back; and ones that stopped half-way
+  // (activating: the month may be charged, the account made at Unipile):
+  // the month given back, the account deleted there (by the cleanup below)
+  await db.prepare(`UPDATE unipile_account SET status = 'failed', last_error = 'no sign-in', updated_at = ? WHERE status = 'pending' AND updated_at < ?`).bind(iso(now), iso(now - UNIPILE.pendingMs)).run();
+  const { results: halfway } = await db
+    .prepare(`UPDATE unipile_account SET status = 'failed', last_error = 'stuck', updated_at = ? WHERE status = 'activating' AND updated_at < ? RETURNING *`)
+    .bind(iso(now), iso(now - UNIPILE.pendingMs))
+    .all<UnipileRow>();
+  for (const row of halfway || []) await creditAll(env, row, now);
   if (!unipileConfigured(env)) return out;
   // Deletes Unipile didn't take
   const { results: undeleted } = await db.prepare(`SELECT * FROM unipile_account WHERE status IN ('disconnected', 'failed') AND last_error = 'delete' LIMIT 50`).all<UnipileRow>();
@@ -654,6 +676,7 @@ export async function unipileTick(env: Env, now = Date.now()): Promise<{ charged
 async function reconcileUnipile(env: Env, now: number): Promise<number> {
   let cursor: string | null = null;
   let deleted = 0;
+  let strangers = 0;
   for (let page = 0; page < 20; page++) {
     const r = await unipileApi(env, "GET", "/accounts", undefined, { limit: "100", ...(cursor ? { cursor } : {}) });
     if (r.status !== 200 || !Array.isArray(r.json?.items)) break;
@@ -666,7 +689,10 @@ async function reconcileUnipile(env: Env, now: number): Promise<number> {
         continue;
       }
       const key = keyOfName(a?.name);
-      if (!key) continue;
+      if (!key) {
+        strangers++;
+        continue;
+      }
       const row = await env.DB.prepare(`SELECT * FROM unipile_account WHERE account_key = ?`).bind(key).first<UnipileRow>();
       if (row?.status === "pending") {
         await activateUnipile(env, key, id, now);
@@ -678,6 +704,12 @@ async function reconcileUnipile(env: Env, now: number): Promise<number> {
     }
     cursor = typeof r.json.cursor === "string" && r.json.cursor ? r.json.cursor : null;
     if (!cursor) break;
+  }
+  // The workspace is ours only: an account none of our rows knows (made in
+  // Unipile's dashboard, another product's) costs money and is left alone
+  if (strangers) {
+    console.error("unipile: accounts in the workspace no row knows", strangers);
+    await alertOwner(env, "unipile-strangers", "Accounts in Unipile that Firmkit doesn't know", `<p>${strangers} account${strangers === 1 ? "" : "s"} in the Unipile workspace belong to no company here (not made by a sign-in of ours). Unipile bills each one. Delete them in Unipile's dashboard, or keep this workspace for Firmkit only.</p>`, 86400_000).catch(() => false);
   }
   return deleted;
 }
