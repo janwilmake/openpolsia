@@ -15,7 +15,13 @@
 // /admin/context; dailyIdeas with the context, the log and the rule about a
 // why in its text; the export has the log; a deleted company has none; a
 // deleted account's entries say "deleted account"; before migration 0134
-// nothing breaks.
+// nothing breaks. The log's rules: what an entry was for and what was done
+// fixed once added, resolve only by its author, an admin or the owner (and
+// it says who); routine only from the owner's own connection; KPIs merged
+// by name without relabelling who wrote the rest; momentum pushed one at a
+// time. The one-time pass (admin API): admins only, a founder's context
+// document never overwritten or doubled, the caps (also the body's, before
+// it is read), its log entry by OpenPolsia counted nowhere, the activity.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -30,15 +36,15 @@ import { CompanyDO } from "../src/platform/company-do";
 import { accountOverview } from "../src/platform/overview";
 import { contextItems } from "../src/platform/pages/account-pages";
 import { adminContextHTML } from "../src/platform/pages/admin-context";
-import { KPIS_CHARS, LINE_MAX, allContexts, contextChange, isoWeek, kpisOf, readContexts, saveContext, weekStart } from "../src/platform/company-context";
-import { LOG_PER_DAY, addEntry, contextDocs, ensureLog, forgetLogPerson, listEntries, logExport, momentumOf, resolveEntry } from "../src/platform/company-log";
+import { KPIS_CHARS, LINE_MAX, allContexts, contextChange, isoWeek, kpisOf, mergeKpis, readContexts, saveContext, saveMomentum, sourceOf, weekStart } from "../src/platform/company-context";
+import { LOG_PER_DAY, addEntry, contextDocs, ensureLog, forgetLogPerson, listEntries, logExport, momentumOf, pushMomentum, resolveEntry } from "../src/platform/company-log";
 import { IDEAS_TOOLS, runIdeasTool } from "../src/platform/ideas/ideas";
 import { toolRole } from "../src/platform/members";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions } from "../src/mcp/mcp";
-import { PROFILE_MAX, passMaterial, passWrite, profilePath, pushMomentum } from "../src/platform/context-pass";
+import { PROFILE_MAX, passMaterial, passWrite, profilePath } from "../src/platform/context-pass";
 import { BUILD_TOOLS, buildRefuses } from "../src/mcp/mcp-oauth";
-import { TRIAL_TOOLS } from "../src/mcp/trial-rules";
+import { TRIAL_TOOLS, trialArgsProblem } from "../src/mcp/trial-rules";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -153,7 +159,7 @@ const COMPANY_DO = {
     // The one-time pass (context-pass.ts), as company-do.ts runs it
     passProfile: async () => profilePath(co(id).sql),
     passMaterial: async () => passMaterial(co(id).sql, co(id).apps.list(rowOf(id).slug)),
-    passWrite: async (o: { profileMarkdown?: string; who: string; did: string }) => {
+    passWrite: async (o: { profileMarkdown?: string; did: string }) => {
       const out = passWrite(co(id).sql, o);
       if (!("conflict" in out)) await pushMomentum(DB, co(id).sql, id);
       return out;
@@ -223,12 +229,14 @@ await test("updateCompany: oneLiner, stage and kpis round-trip; the founder is t
   assert.equal(r.isError, false, r.text);
   assert.equal(r.data.context.oneLiner, "Sourdough boxes for offices in Utrecht");
   assert.equal(r.data.context.stage, "first sign-ups");
-  assert.deepEqual(r.data.context.kpis, kpis);
+  const today = new Date().toISOString().slice(0, 10);
+  const saved = [kpis[0], { ...kpis[1], asOf: today }];
+  assert.deepEqual(r.data.context.kpis, saved, "as of today when no day is given");
   const row = central("c1");
   assert.equal(row.context_line, "Sourdough boxes for offices in Utrecht");
   assert.equal(row.context_source, "founder");
   assert.ok(row.context_updated_at);
-  assert.deepEqual(JSON.parse(row.context_kpis), kpis);
+  assert.deepEqual(JSON.parse(row.context_kpis), saved);
   // Only what is named changes; null clears
   assert.equal((await tool(ada, "updateCompany", { company: "bakery", stage: "first paying customer" })).isError, false);
   assert.equal(central("c1").context_line, "Sourdough boxes for offices in Utrecht");
@@ -264,6 +272,27 @@ await test("updateCompany: the caps (one line, stage, kpis count, size, a day), 
   assert.ok(JSON.stringify(long).length > KPIS_CHARS);
   assert.match(String((kpisOf(long) as any).error), /too long/);
   assert.deepEqual(contextChange({ oneLiner: "" }), { oneLiner: null });
+  // Merged by name: at most 8 with the saved ones
+  const eight = Array.from({ length: 8 }, (_, i) => ({ name: "k" + i, value: i, asOf: "2026-12-14" }));
+  assert.match(String((mergeKpis(eight, [{ name: "new", value: 1 }]) as any).error), /at most 8 in all/);
+  assert.equal((mergeKpis(eight, [{ name: "K3", value: 9 }]) as any).kpis[3].value, 9, "by name, any case");
+  assert.equal((mergeKpis(eight, [{ name: "k3", remove: true }, { name: "new", value: 1 }]) as any).kpis.length, 8);
+});
+
+await test("updateCompany kpis: only the ones named change, a remove is explicit, null drops all; KPI values don't relabel who wrote the rest", async () => {
+  const before = central("c1");
+  const r = await tool(ada, "updateCompany", { company: "bakery", kpis: [{ name: "visitors", value: 125, asOf: "2026-12-15" }], source: "routine" });
+  assert.equal(r.isError, false, r.text);
+  const k = JSON.parse(central("c1").context_kpis);
+  assert.deepEqual(k.map((x: any) => [x.name, x.value]), [["visitors", 125], ["paying customers", "unknown"]]);
+  assert.equal(central("c1").context_source, before.context_source, "KPI values alone: the one line's and stage's source stays");
+  assert.equal(central("c1").context_updated_at, before.context_updated_at);
+  await tool(ada, "updateCompany", { company: "bakery", kpis: [{ name: "revenue", value: 0 }] });
+  await tool(ada, "updateCompany", { company: "bakery", kpis: [{ name: "revenue", remove: true }] });
+  assert.deepEqual(JSON.parse(central("c1").context_kpis).map((x: any) => x.name), ["visitors", "paying customers"]);
+  await tool(ada, "updateCompany", { company: "agency", kpis: [{ name: "x", value: 1 }] });
+  await tool(ada, "updateCompany", { company: "agency", kpis: [{ name: "x", remove: true }] });
+  assert.equal(central("c2").context_kpis, null, "the last one removed: none");
 });
 
 await test("updateCompany: a member may change the context only; a teammate is the source; routine and pass", async () => {
@@ -276,8 +305,13 @@ await test("updateCompany: a member may change the context only; a teammate is t
   const no = await tool(bob, "updateCompany", { company: "bakery", name: "Bob's bakery", stage: "x" });
   assert.equal(no.isError, true);
   assert.equal(central("c1").context_stage, "10 paying customers");
-  await tool(ada, "updateCompany", { company: "bakery", kpis: [{ name: "visitors", value: 130, asOf: "2026-12-15" }], source: "routine" });
+  // routine and pass only from the owner's own connection; ignored for others
+  await tool(bob, "updateCompany", { company: "bakery", stage: "10 paying customers", source: "routine" });
+  assert.equal(central("c1").context_source, "teammate");
+  assert.equal(sourceOf("routine", true, false), "founder", "the owner over another connection (a build)");
+  await tool(ada, "updateCompany", { company: "bakery", stage: "10 paying customers", source: "routine" });
   assert.equal(central("c1").context_source, "routine");
+  await tool(ada, "updateCompany", { company: "bakery", kpis: [{ name: "visitors", value: 130, asOf: "2026-12-15" }] });
   await tool(ada, "updateCompany", { company: "bakery", stage: "first paying customer", source: "pass" });
   assert.equal(central("c1").context_source, "pass");
 });
@@ -298,13 +332,34 @@ await test("companyLog over MCP: add, list, resolve; who and mode from the calle
   assert.equal(eng.data.added.mode, "engine");
   const list = await tool(ada, "companyLog", { company: "bakery" });
   assert.deepEqual(list.data.entries.map((e: any) => e.intention), ["Daily ideas", "Call three offices next week", "Get the first office customers"]);
+  assert.equal(list.data.entries[0].who, "ada@example.com");
   assert.deepEqual(list.data.momentum.founderAndTeam, 1);
   assert.deepEqual(list.data.momentum.engine, 1);
-  const res = await tool(bob, "companyLog", { company: "bakery", action: "resolve", id: plan.data.added.id, result: "done", did: "Called 3, one wants a trial box", note: "trial on Friday" });
+  // What was done and what for don't change after add
+  const rewrite = await tool(bob, "companyLog", { company: "bakery", action: "resolve", id: plan.data.added.id, result: "done", did: "Called 3" });
+  assert.equal(rewrite.isError, true);
+  assert.match(rewrite.text, /don't change after it is added/);
+  const res = await tool(bob, "companyLog", { company: "bakery", action: "resolve", id: plan.data.added.id, result: "done", note: "trial on Friday" });
   assert.equal(res.isError, false, res.text);
   assert.equal(res.data.resolved.result, "done");
   assert.equal(res.data.resolved.note, "trial on Friday");
+  assert.equal(res.data.resolved.resolvedBy, "bob@example.com");
+  assert.equal(res.data.resolved.did, "");
   assert.equal(res.data.momentum.founderAndTeam, 2);
+  // A member resolves only their own; the owner (or an admin) anyone's, and it says who
+  const notHis = await tool(bob, "companyLog", { company: "bakery", action: "resolve", id: added.data.added.id, result: "failed", note: "founder's fault" });
+  assert.equal(notHis.isError, true);
+  assert.match(notHis.text, /Only who wrote this entry, an admin or the owner/);
+  assert.equal(listEntries(co("c1").sql, { limit: 100 }).find((e) => e.id === added.data.added.id)!.result, "done");
+  // A member saying routine is still a teammate
+  const fake = await tool(bob, "companyLog", { company: "bakery", action: "add", intention: "Looks like a routine", source: "routine" });
+  assert.equal(fake.data.added.mode, "teammate");
+  const byOwner = await tool(ada, "companyLog", { company: "bakery", action: "resolve", id: fake.data.added.id, result: "dropped", note: "not needed" });
+  assert.equal(byOwner.data.resolved.resolvedBy, "ada@example.com");
+  assert.equal(byOwner.data.resolved.who, "bob@example.com");
+  // Notes add up
+  const more = await tool(bob, "companyLog", { company: "bakery", action: "resolve", id: plan.data.added.id, result: "done", note: "box sold" });
+  assert.equal(more.data.resolved.note, "trial on Friday · box sold");
   assert.equal((await tool(ada, "companyLog", { company: "bakery", action: "resolve", id: 999, result: "done" })).isError, true);
   assert.equal((await tool(ada, "companyLog", { company: "bakery", action: "resolve", id: plan.data.added.id })).isError, true, "a result is needed");
   assert.equal((await tool(ada, "companyLog", { company: "bakery", action: "add" })).isError, true, "an intention is needed");
@@ -327,6 +382,22 @@ await test("the central fields after each log write: this week's two numbers, ov
   assert.equal(central("x1").momentum_week, null);
 });
 
+await test("momentum to D1: one push at a time, counted right before it is written; an earlier week never over a later one", async () => {
+  const f = co("c3");
+  ensureLog(f.sql);
+  // Two writes whose pushes overlap: the row ends with the latest count
+  addEntry(f.sql, { who: "ada@example.com", mode: "founder", intention: "one", did: "x" });
+  const p1 = pushMomentum(DB, f.sql, "c3");
+  addEntry(f.sql, { who: "ada@example.com", mode: "founder", intention: "two", did: "y" });
+  const p2 = pushMomentum(DB, f.sql, "c3");
+  await Promise.all([p2, p1]);
+  assert.equal(central("c3").momentum_team, 2);
+  await saveMomentum(DB, "c3", { week: "2099-W01", founderAndTeam: 7, engine: 7 });
+  await saveMomentum(DB, "c3", { week: "2026-W01", founderAndTeam: 1, engine: 1 });
+  assert.deepEqual([central("c3").momentum_week, central("c3").momentum_team], ["2099-W01", 7]);
+  run(`UPDATE "company" SET momentum_week = NULL, momentum_team = NULL, momentum_engine = NULL WHERE id = 'c3'`);
+});
+
 await test("momentum: per mode and per ISO week; pending, failed and dropped don't count; a resolve counts in its own week", () => {
   const f = fakeCompany({ companyId: "m1" });
   const T = Date.parse("2026-12-16T10:00:00Z"); // Wednesday of 2026-W51
@@ -344,13 +415,17 @@ await test("momentum: per mode and per ISO week; pending, failed and dropped don
   assert.deepEqual(momentumOf(f.sql, T - 7 * DAY), { week: "2026-W50", founderAndTeam: 1, engine: 0 });
   assert.deepEqual(momentumOf(f.sql, T + 7 * DAY), { week: "2026-W52", founderAndTeam: 0, engine: 1 });
   // Resolved this week: counts in this week, not when it was added
-  resolveEntry(f.sql, later.id, { result: "done" }, T);
+  const any = { email: "owner@x", anyEntry: true };
+  resolveEntry(f.sql, later.id, { result: "done" }, any, T);
   assert.deepEqual(momentumOf(f.sql, T).founderAndTeam, 3);
   // Done again later keeps the first done time; undone leaves the count
-  resolveEntry(f.sql, later.id, { result: "done", note: "still" }, T + 7 * DAY);
+  resolveEntry(f.sql, later.id, { result: "done", note: "still" }, any, T + 7 * DAY);
   assert.deepEqual(momentumOf(f.sql, T + 7 * DAY).founderAndTeam, 0);
-  resolveEntry(f.sql, later.id, { result: "failed" }, T);
+  resolveEntry(f.sql, later.id, { result: "failed" }, any, T);
   assert.deepEqual(momentumOf(f.sql, T).founderAndTeam, 2);
+  // A one-time pass counts nowhere
+  addEntry(f.sql, { who: "OpenPolsia", mode: "pass", intention: "context", did: "filled in", result: "done" }, T);
+  assert.deepEqual(momentumOf(f.sql, T), { week: "2026-W51", founderAndTeam: 2, engine: 2 });
 });
 
 await test("the log: caps a day and per text, newest first, older pages", () => {
@@ -395,12 +470,13 @@ await test("companyOverview: the fields, the latest log, the context documents; 
   assert.equal(c.stage, "first paying customer");
   assert.equal(c.kpis[0].name, "visitors");
   assert.deepEqual(Object.keys(c.momentum).sort(), ["engine", "founderAndTeam", "week"]);
-  assert.equal(c.log.length, 3);
-  assert.equal(c.log[0].mode, "engine");
+  assert.equal(c.log.length, 4);
+  assert.deepEqual(c.log.map((e: any) => e.mode), ["teammate", "engine", "teammate", "founder"]);
   assert.deepEqual(c.documents, ["30-Day Growth Plan", "Business Profile"]);
   assert.match(r.text, /Sourdough boxes for offices in Utrecht · stage: first paying customer/);
   assert.match(r.text, /Done this week \(\d{4}-W\d{2}\): 2 by the founder and team, 1 by routines/);
-  assert.match(r.text, /#\d+ \d{4}-\d{2}-\d{2} teammate bob@example.com: Call three offices next week → Called 3/);
+  assert.match(r.text, /#\d+ \d{4}-\d{2}-\d{2} teammate bob@example.com: Call three offices next week \[done: trial on Friday · box sold\]/);
+  assert.match(r.text, /teammate bob@example.com: Looks like a routine \[dropped: not needed; resolved by ada@example.com\]/);
   assert.match(r.text, /Context documents: 30-Day Growth Plan, Business Profile/);
 });
 
@@ -469,21 +545,24 @@ await test("dailyIdeas: each company's context, its log and context documents; t
   assert.equal(bakery.context.oneLiner, "Sourdough boxes for offices in Utrecht");
   assert.equal(bakery.context.stage, "first paying customer");
   assert.equal(bakery.context.kpis[0].name, "visitors");
-  assert.deepEqual(bakery.log.map((e: any) => e.by), ["engine (ada@example.com)", "teammate (bob@example.com)", "founder"]);
-  assert.equal(bakery.log[1].intention, "Call three offices next week");
-  assert.equal(bakery.log[1].result, "done: trial on Friday");
+  assert.deepEqual(bakery.log.map((e: any) => e.by), ["teammate (bob@example.com)", "engine (ada@example.com)", "teammate (bob@example.com)", "founder"]);
+  assert.equal(bakery.log[0].resolvedBy, "ada@example.com");
+  assert.equal(bakery.log[2].intention, "Call three offices next week");
+  assert.equal(bakery.log[2].result, "done: trial on Friday · box sold");
+  assert.equal(bakery.log[2].resolvedBy, undefined, "resolved by its author");
   assert.deepEqual(bakery.contextDocuments, ["30-Day Growth Plan", "Business Profile"]);
   const text = IDEAS_TOOLS.find((t) => t.name === "dailyIdeas")!.description;
   assert.match(text, /A why only when the log or a company document says it; else say what happened/);
   assert.match(text, /never the founder's/);
-  assert.match(text, /updateCompany kpis\) and one companyLog entry, both with source routine/);
+  assert.match(text, /writes only KPI values it read \(updateCompany kpis, source routine\)\. No companyLog entry/);
 });
 
 await test("the server's instructions: keep the context and the log up to date, unasked, never a guess", () => {
   const t = mcpInstructions({ id: "c1", name: "Bakery" });
   assert.match(t, /Business Profile/);
-  assert.match(t, /update both without being asked; never guess/);
-  assert.match(t, /add one companyLog entry; plain reads add none/);
+  assert.match(t, /Update them without being asked, but only from what the founder said in this chat or what was changed in this chat; never guess/);
+  assert.match(t, /A chat that only read writes nothing: no profile, no fields, no log/);
+  assert.doesNotMatch(t, /from the chat or its data/);
 });
 
 // ---------- Export, delete, a deleted account ----------
@@ -614,7 +693,7 @@ await test("pass API: one company's material, read only", async () => {
   assert.equal(m.numbers.visitors, 40);
   assert.equal(m.numbers.formsSent, 3);
   assert.ok(m.documents.some((d: any) => d.path === "Notes" && d.bytes === 6));
-  assert.equal(m.profile, null);
+  assert.equal(m.profile, "Strategy", "the founder's own context document counts as the profile");
   assert.deepEqual(m.contextDocuments.map((d: any) => d.path), ["Strategy"]);
   assert.equal(m.website[0].path, "apps/site/index.html");
   assert.equal(m.website[0].text, "Eve's & tea Loose tea for cafés");
@@ -642,61 +721,100 @@ await test("pass API: the caps; nothing written", async () => {
   assert.equal(co("x1").sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'Business Profile'").toArray()[0].n, 0);
 });
 
-await test("pass API: a write sets the fields (source pass), the Business Profile, one engine log entry and the activity", async () => {
-  const before = logCount("x1");
-  const r = await admin("POST", "/admin/api/context/company/x1", {
-    oneLiner: "Loose tea for cafés in Leiden",
+await test("pass API: a write sets the fields (source pass), the Business Profile, one log entry by OpenPolsia (no momentum) and the activity", async () => {
+  const before = logCount("c2");
+  const r = await admin("POST", "/admin/api/context/company/c2", {
+    oneLiner: "Websites for bakers in Leiden",
     stage: "live",
     kpis: [{ name: "visitors", value: 40, period: "last 30 days", asOf: nowIso.slice(0, 10) }],
-    profileMarkdown: "# Business Profile\n\n- What and for whom: loose tea for cafés (website, " + nowIso.slice(0, 10) + ")\n- Stage: live\n- How it's run: unknown"
+    profileMarkdown: "# Business Profile\n\n- What and for whom: websites for bakers (website, " + nowIso.slice(0, 10) + ")\n- Stage: live\n- How it's run: unknown"
   });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  const row = central("x1");
-  assert.equal(row.context_line, "Loose tea for cafés in Leiden");
+  const row = central("c2");
+  assert.equal(row.context_line, "Websites for bakers in Leiden");
   assert.equal(row.context_source, "pass");
-  assert.equal(profilePath(co("x1").sql), "Business Profile");
-  assert.match(String(co("x1").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content), /loose tea for cafés/);
-  assert.equal(logCount("x1"), before + 1);
-  const e = listEntries(co("x1").sql)[0];
-  assert.equal(e.mode, "engine");
-  assert.equal(e.who, "boss@example.com");
+  assert.equal(profilePath(co("c2").sql), "Business Profile");
+  assert.match(String(co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content), /websites for bakers/);
+  assert.equal(logCount("c2"), before + 1);
+  const e = listEntries(co("c2").sql)[0];
+  assert.equal(e.mode, "pass");
+  assert.equal(e.who, "OpenPolsia");
   assert.equal(e.result, "done");
   assert.match(e.did, /filled in company context, one-time pass: one line, stage, KPIs, Business Profile/);
-  assert.equal(row.momentum_engine, 1, "this week's numbers pushed");
-  const act = q(`SELECT actor_kind, actor_label, via, action, detail FROM company_audit WHERE company_id = 'x1' AND action = 'context.pass'`);
+  assert.equal(row.momentum_week, isoWeek(Date.now()), "pushed");
+  assert.deepEqual([row.momentum_team, row.momentum_engine], [0, 0], "the pass counts nowhere");
+  const act = q(`SELECT actor_kind, actor_label, via, action, detail FROM company_audit WHERE company_id = 'c2' AND action = 'context.pass'`);
   assert.equal(act.length, 1);
   assert.equal(act[0].actor_kind, "system");
   assert.match(act[0].actor_label, /admin context pass \(boss@example.com\)/);
-  assert.ok(q(`SELECT 1 FROM admin_audit WHERE path = '/admin/api/context/company/x1' AND method = 'POST' AND company_id = 'x1'`).length);
+  assert.ok(q(`SELECT 1 FROM admin_audit WHERE path = '/admin/api/context/company/c2' AND method = 'POST' AND company_id = 'c2'`).length);
 });
 
-await test("pass API: a Business Profile is never overwritten: 409 with its path, nothing written", async () => {
-  const before = { row: central("x1"), log: logCount("x1"), doc: co("x1").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content };
-  const again = await admin("POST", "/admin/api/context/company/x1", { stage: "first paying customer", profileMarkdown: "# Mine now" });
+await test("pass API: a founder's context document is never overwritten or doubled: 409 with its path, nothing written", async () => {
+  const before = { row: central("c2"), log: logCount("c2"), doc: co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content };
+  const again = await admin("POST", "/admin/api/context/company/c2", { stage: "first paying customer", profileMarkdown: "# Mine now" });
   assert.equal(again.status, 409);
   assert.equal(again.data.existing, "Business Profile");
-  assert.deepEqual(central("x1"), before.row);
-  assert.equal(logCount("x1"), before.log);
-  assert.equal(co("x1").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content, before.doc);
-  // Another name for it (the founder's own file) counts too
+  assert.deepEqual(central("c2"), before.row);
+  assert.equal(logCount("c2"), before.log);
+  assert.equal(co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content, before.doc);
+  // Another name for it: the founder's own file, an About or Strategy document
+  const x1 = await admin("POST", "/admin/api/context/company/x1", { profileMarkdown: "# x" });
+  assert.equal(x1.status, 409);
+  assert.equal(x1.data.existing, "Strategy");
   co("c3").write("docs/business-profile.md", "the founder's own");
   const other = await admin("POST", "/admin/api/context/company/c3", { profileMarkdown: "# x" });
   assert.equal(other.status, 409);
   assert.equal(other.data.existing, "docs/business-profile.md");
+  for (const t of ["Bedrijfsprofiel", "About us.md", "over_ons.md"]) {
+    const f = fakeCompany({ companyId: "p-" + t });
+    f.write(t, "x");
+    assert.equal(profilePath(f.sql), t, t);
+  }
   // The fields alone still go
   const fields = await admin("POST", "/admin/api/context/company/c3", { stage: "idea" });
   assert.equal(fields.status, 200, JSON.stringify(fields.data));
   assert.equal(central("c3").context_source, "pass");
 });
 
+await test("pass API: the body is capped before it is read", async () => {
+  const big = await worker.fetch(
+    new Request(ORIGIN + "/admin/api/context/company/c3", { method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json", "content-length": "9999999" }, body: "{}" }),
+    env,
+    ctx
+  );
+  assert.equal(big.status, 413);
+  let pulled = 0;
+  const stream = new ReadableStream({
+    pull(c) {
+      pulled++;
+      c.enqueue(new TextEncoder().encode("x".repeat(16_000)));
+      if (pulled > 50) c.close();
+    }
+  });
+  const streamed = await worker.fetch(
+    new Request(ORIGIN + "/admin/api/context/company/c3", { method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" }, body: stream, duplex: "half" } as any),
+    env,
+    ctx
+  );
+  assert.equal(streamed.status, 413);
+  assert.ok(pulled < 10, `stopped early: ${pulled} chunks`);
+});
+
 await test("the real CompanyDO: the pass's three methods", async () => {
   const { d, f } = realDO("r3");
   assert.equal(await d.passProfile(), null);
-  const w = await d.passWrite({ profileMarkdown: "# Business Profile", who: "boss@example.com", did: "filled in company context, one-time pass: Business Profile" });
+  const w = await d.passWrite({ profileMarkdown: "# Business Profile", did: "filled in company context, one-time pass: Business Profile" });
   assert.equal(w.document.title, "Business Profile");
-  assert.equal(w.log.mode, "engine");
+  assert.equal(w.log.mode, "pass");
+  assert.equal(w.log.who, "OpenPolsia");
   assert.equal(await d.passProfile(), "Business Profile");
-  assert.deepEqual(await d.passWrite({ profileMarkdown: "# again", who: "x", did: "y" }), { conflict: "Business Profile" });
+  assert.deepEqual(await d.passWrite({ profileMarkdown: "# again", did: "y" }), { conflict: "Business Profile" });
+  // The probe is a light read: a company object never set up answers without making its tables
+  const { d: fresh, f: freshF } = realDO("r4");
+  freshF.sql.exec("DROP TABLE document");
+  assert.equal(await fresh.passProfile(), null);
+  assert.equal(freshF.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'document'").toArray()[0].n, 0);
   const m = await d.passMaterial();
   assert.equal(m.profile, "Business Profile");
   assert.equal(m.log.length, 1);
@@ -709,6 +827,8 @@ await test("Jan's build connection may write the log (BUILD_TOOLS); agent trials
   assert.equal(buildRefuses({ client_id: "jan-builds" }, "companyLog", { action: "add", intention: "Built the first version" }), false);
   assert.equal(buildRefuses({ client_id: "jan-builds" }, "updateCompany", { stage: "prototype" }), true);
   assert.ok(!TRIAL_TOOLS.includes("companyLog"));
+  assert.equal(trialArgsProblem("updateCompany", { oneLiner: "x", kpis: [] }), "Saving the company's context (one line, stage, KPIs)");
+  assert.equal(trialArgsProblem("updateCompany", { slug: "x" }), "Changing the slug");
 });
 
 // ---------- Before migration 0134 ----------

@@ -1258,7 +1258,7 @@ function overviewText(d: any, price = PLAN_PRICE): string {
     ...(c.kpis?.length ? [`KPIs: ${c.kpis.map((k: Kpi) => `${k.name} ${k.value}${k.period ? ` (${k.period})` : ""}${k.asOf ? ` as of ${k.asOf}` : ""}`).join("; ")}`] : []),
     ...(m ? [`Done this week (${m.week}): ${m.founderAndTeam} by the founder and team, ${m.engine} by routines`] : []),
     ...(c.log?.length
-      ? ["Log, latest first:", ...c.log.map((e: LogEntry) => `- #${e.id} ${e.at.slice(0, 10)} ${e.mode} ${e.who}: ${e.intention}${e.did ? ` → ${e.did}` : ""} [${e.result}${e.note ? `: ${e.note}` : ""}]`)]
+      ? ["Log, latest first:", ...c.log.map((e: LogEntry) => `- #${e.id} ${e.at.slice(0, 10)} ${e.mode} ${e.who}: ${e.intention}${e.did ? ` → ${e.did}` : ""} [${e.result}${e.note ? `: ${e.note}` : ""}${e.resolvedBy && e.resolvedBy.toLowerCase() !== e.who.toLowerCase() ? `; resolved by ${e.resolvedBy}` : ""}]`)]
       : ["Log: nothing yet."]),
     ...(c.documents?.length ? [`Context documents: ${c.documents.join(", ")}`] : []),
     "",

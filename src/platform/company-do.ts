@@ -9,8 +9,8 @@ import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
 import { late } from "../late";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
-import { LOG_SQL, forgetLogPerson, logExport } from "./company-log";
-import { passMaterial, passWrite, profilePath, pushMomentum, type PassMaterial } from "./context-pass";
+import { LOG_SQL, forgetLogPerson, logExport, pushMomentum } from "./company-log";
+import { passMaterial, passWrite, profilePath, type PassMaterial } from "./context-pass";
 
 import {
   visitorHash,
@@ -1083,9 +1083,9 @@ export class CompanyDO extends DurableObject<Env> {
   // --- The one-time context pass (context-pass.ts), after admin.ts checked
   // the admin: the Business Profile's path, the material, the write ---
 
+  /** A light read for a list of many companies: no init, no alarm */
   async passProfile(): Promise<string | null> {
-    if (!this.hasApps()) return null;
-    await this.ensureInit();
+    if (this.inTrash()) return null;
     return profilePath(this.ctx.storage.sql);
   }
 
@@ -1098,7 +1098,7 @@ export class CompanyDO extends DurableObject<Env> {
     return passMaterial(this.ctx.storage.sql, apps);
   }
 
-  async passWrite(o: { profileMarkdown?: string; who: string; did: string }): Promise<ReturnType<typeof passWrite>> {
+  async passWrite(o: { profileMarkdown?: string; did: string }): Promise<ReturnType<typeof passWrite>> {
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const out = passWrite(sql, o);

@@ -248,7 +248,7 @@ export function companyInfoTools(ctx: ToolContext) {
       description:
         "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis. " +
         "A new slug changes the website's and email address at once; the old ones stop working. identity only from what the founder told you. " +
-        "Context: update it unasked when you learn something new, only from the chat or the company's data.",
+        "Context: update it unasked, only from what the founder said or what was changed in this chat; reads alone write nothing.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
         slug: z
@@ -289,11 +289,10 @@ export function companyInfoTools(ctx: ToolContext) {
         oneLiner: z.string().nullable().optional().describe(`What it is and for whom, one line (max ${LINE_MAX})`),
         stage: z.string().nullable().optional().describe("e.g. idea, prototype, live, first sign-ups, first paying customer, 10 paying customers, or the founder's own milestone"),
         kpis: z
-          .array(z.object({ name: z.string(), value: z.union([z.number(), z.string()]), period: z.string().optional(), asOf: z.string().optional().describe("YYYY-MM-DD") }))
-          .nullable()
+          .array(z.object({ name: z.string(), value: z.union([z.number(), z.string()]).optional(), period: z.string().optional(), asOf: z.string().optional().describe("YYYY-MM-DD, default today"), remove: z.boolean().optional() }))
           .optional()
-          .describe(`The whole list, replacing the saved one (max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
-        source: z.enum(RUN_SOURCES).optional().describe("Context only: routine when no person is in this chat, pass for a one-time pass. Default chat")
+          .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
+        source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
       execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent, oneLiner, stage, kpis, source }) => {
         // The company's context (company-context.ts): checked first, saved
@@ -303,7 +302,8 @@ export function companyInfoTools(ctx: ToolContext) {
         if (accountSecrets !== undefined && context) return { error: "Give accountSecrets alone." };
         const applyContext = async (): Promise<Record<string, unknown>> => {
           if (!context) return {};
-          const saved = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, (ctx.mcp?.role ?? "owner") === "owner"));
+          const owner = (ctx.mcp?.role ?? "owner") === "owner";
+          const saved = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, owner, owner && !ctx.mcp?.build));
           if ("error" in saved) return { contextError: saved.error };
           return { context: contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId)) };
         };

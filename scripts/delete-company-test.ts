@@ -1783,6 +1783,28 @@ await test("panel: Delete is the same second call, once; then Undo; the model he
   for (const old of [first, second]) await viewInNode(deletePanelHTML, old, { tools, act: async (p) => (await until("gone", () => /^Gone/.test(p.text())), shows(p)) });
 }));
 
+await test("panel: a company under another (listCompanies nests it): Delete is there, and it deletes", using({ c1: "Agency", c2: "Client" }, async (w) => {
+  await w.env.DB.prepare(`INSERT INTO company_parent (user_id, company_id, parent_id, updated_at) VALUES ('u1', 'c2', 'c1', ?)`).bind(new Date().toISOString()).run();
+  const { raw, tools } = panelTools(w);
+  const listed = JSON.parse((await raw("listCompanies", {})).content[0].text).companies;
+  assert.ok(!listed.some((c: any) => c.id === "c2"), "not at the top");
+  assert.equal(listed.find((c: any) => c.id === "c1").companies[0].id, "c2", "under its parent");
+  const first = await raw("deleteCompany", { company: "c2" });
+  const run = await viewInNode(deletePanelHTML, first, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Client");
+      assert.doesNotMatch(p.text(), /Gone/);
+      assert.ok(p.click("Delete Client"));
+      await shows(p, "Undo");
+    }
+  });
+  assert.deepEqual(run.errors, []);
+  const left = JSON.parse((await raw("listCompanies", {})).content[0].text);
+  assert.ok(!JSON.stringify(left.companies).includes('"c2"'));
+  assert.ok(left.deleted.some((d: any) => d.name === "Client"));
+}));
+
 await test("panel: Keep it; a code that ran out or was used gets a new list by itself; a change shows the new list; nothing is deleted by any of them", using(undefined, async (w) => {
   const { used, raw, tools } = panelTools(w);
   const kept = await viewInNode(deletePanelHTML, await raw("deleteCompany", { company: "c1" }), {

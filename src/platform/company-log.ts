@@ -9,11 +9,15 @@
 // worked says what it was for.
 //
 // Each entry has who (the account behind the call) and mode: "founder"
-// (the owner in a chat), "teammate" (someone in the team in a chat) or
-// "engine" (an unattended run: a routine, a scheduled task, an agent).
+// (the owner in a chat), "teammate" (someone in the team in a chat),
+// "engine" (an unattended run on the owner's own connection: a routine, a
+// scheduled task, an agent) or "pass" (a one-time pass over companies,
+// counted nowhere). What it was for and what was done never change after
+// it is added; a resolve sets the result, adds to the note and records
+// who resolved it: its author, an admin or the owner.
 // Momentum: per ISO week, the entries done by the founder and team, and
-// those done by the engine (company-context.ts pushes both to D1).
-import { isoWeek, weekStart, type Momentum } from "./company-context";
+// those done by the engine (pushMomentum writes both to D1).
+import { isoWeek, saveMomentum, weekStart, type Momentum } from "./company-context";
 
 export const LOG_SQL = `
   CREATE TABLE IF NOT EXISTS company_log (
@@ -26,12 +30,13 @@ export const LOG_SQL = `
     result TEXT NOT NULL DEFAULT 'pending',
     note TEXT,
     updated_at TEXT NOT NULL,
-    done_at TEXT
+    done_at TEXT,
+    resolved_by TEXT
   );
   CREATE INDEX IF NOT EXISTS company_log_done ON company_log (done_at) WHERE result = 'done';
 `;
 
-export const LOG_MODES = ["founder", "teammate", "engine"] as const;
+export const LOG_MODES = ["founder", "teammate", "engine", "pass"] as const;
 export type LogMode = (typeof LOG_MODES)[number];
 export const LOG_RESULTS = ["pending", "done", "failed", "dropped"] as const;
 export type LogResult = (typeof LOG_RESULTS)[number];
@@ -39,6 +44,8 @@ export type LogResult = (typeof LOG_RESULTS)[number];
 export const INTENTION_MAX = 300;
 export const DID_MAX = 500;
 export const NOTE_MAX = 300;
+/** A note with what each resolve added, at most */
+const NOTES_MAX = 1000;
 /** Entries a company may get in one UTC day (a loop can't fill it) */
 export const LOG_PER_DAY = 100;
 /** What the readers show: the latest */
@@ -54,6 +61,8 @@ export interface LogEntry {
   result: LogResult;
   note: string | null;
   updatedAt: string;
+  /** Who set the result later (resolve), when anyone did */
+  resolvedBy: string | null;
 }
 
 type Sql = { exec: (q: string, ...a: unknown[]) => Iterable<Record<string, unknown>> & { toArray?: () => unknown[]; rowsWritten?: number } };
@@ -79,7 +88,8 @@ const entryOf = (r: Record<string, unknown>): LogEntry => ({
   did: String(r.did ?? ""),
   result: String(r.result) as LogResult,
   note: r.note === null || r.note === undefined ? null : String(r.note),
-  updatedAt: String(r.updated_at)
+  updatedAt: String(r.updated_at),
+  resolvedBy: r.resolved_by === null || r.resolved_by === undefined ? null : String(r.resolved_by)
 });
 
 const isResult = (v: unknown): v is LogResult => (LOG_RESULTS as readonly unknown[]).includes(v);
@@ -127,29 +137,40 @@ export function addEntry(
   return entryOf(r);
 }
 
-/** Change an entry's result (and what was done, the note) later */
-export function resolveEntry(sql: Sql, id: unknown, c: { result?: unknown; did?: unknown; note?: unknown }, now = Date.now()): LogEntry | { error: string } {
+/** Set an entry's result later, and add to its note. What it was for and
+ *  what was done stay as added. by: who resolves (their email), and
+ *  whether they may resolve anyone's (an admin or the owner); else only
+ *  their own. */
+export function resolveEntry(
+  sql: Sql,
+  id: unknown,
+  c: { result?: unknown; note?: unknown; did?: unknown; intention?: unknown },
+  by: { email: string; anyEntry: boolean },
+  now = Date.now()
+): LogEntry | { error: string } {
   ensureLog(sql);
   const n = Number(id);
   if (!Number.isInteger(n) || n < 1) return { error: "id: the entry's number (companyLog list)." };
+  if ((c.did !== undefined && c.did !== null && c.did !== "") || (c.intention !== undefined && c.intention !== null && c.intention !== "")) {
+    return { error: "What an entry was for and what was done don't change after it is added: put what happened since in note, or add a new entry." };
+  }
   if (!isResult(c.result)) return { error: `result: one of ${LOG_RESULTS.join(", ")}.` };
-  const did = text("did", c.did, DID_MAX);
-  if (typeof did !== "string") return did;
   const note = text("note", c.note, NOTE_MAX);
   if (typeof note !== "string") return note;
   const was = rows(sql, "SELECT * FROM company_log WHERE id = ?", n)[0];
   if (!was) return { error: `No entry ${n} in this company's log.` };
+  if (!by.anyEntry && String(was.who).toLowerCase() !== by.email.toLowerCase()) return { error: "Only who wrote this entry, an admin or the owner can resolve it." };
+  const notes = note ? (was.note ? `${String(was.note)} · ${note}` : note) : was.note === null || was.note === undefined ? null : String(was.note);
+  if (notes && notes.length > NOTES_MAX) return { error: `This entry's notes are full (${NOTES_MAX} characters): add a new entry instead.` };
   const at = iso(now);
   const r = rows(
     sql,
-    `UPDATE company_log SET result = ?, did = CASE WHEN ? = '' THEN did ELSE ? END, note = CASE WHEN ? = '' THEN note ELSE ? END, updated_at = ?,
+    `UPDATE company_log SET result = ?, note = ?, resolved_by = ?, updated_at = ?,
             done_at = CASE WHEN ? = 'done' THEN COALESCE(CASE WHEN result = 'done' THEN done_at END, ?) ELSE NULL END
       WHERE id = ? RETURNING *`,
     c.result,
-    did,
-    did,
-    note,
-    note,
+    notes,
+    by.email.slice(0, 200),
     at,
     c.result,
     at,
@@ -176,11 +197,22 @@ export function momentumOf(sql: Sql, now = Date.now()): Momentum {
   const to = iso(weekStart(now) + 7 * 86400_000);
   const r = rows(
     sql,
-    "SELECT SUM(mode = 'engine') AS engine, SUM(mode != 'engine') AS team FROM company_log WHERE result = 'done' AND done_at >= ? AND done_at < ?",
+    "SELECT SUM(mode = 'engine') AS engine, SUM(mode IN ('founder', 'teammate')) AS team FROM company_log WHERE result = 'done' AND done_at >= ? AND done_at < ?",
     from,
     to
   )[0];
   return { week: isoWeek(now), founderAndTeam: Number(r?.team) || 0, engine: Number(r?.engine) || 0 };
+}
+
+/** After a log write, this week's two numbers to the company's row in D1.
+ *  One push at a time per company object, each counted right before it is
+ *  written, so the last write holds the latest numbers (saveMomentum also
+ *  never puts an earlier week over a later one). */
+const pushes = new WeakMap<object, Promise<void>>();
+export function pushMomentum(db: D1Database, sql: Sql, companyId: string): Promise<void> {
+  const next = (pushes.get(sql) ?? Promise.resolve()).then(() => saveMomentum(db, companyId, momentumOf(sql))).catch(() => {});
+  pushes.set(sql, next);
+  return next;
 }
 
 /** Everything, oldest first: the account export (company-do.ts accountExport) */
@@ -203,7 +235,7 @@ export function forgetLogPerson(sql: Sql, email: string): number {
 
 /** Document titles that look like the company's context (the Business
  *  Profile and others the founder made), not files of apps or repos */
-export const CONTEXT_DOC = /\b(business[ _-]?profile|profile|company[ _-]?context|context|about|strategy|positioning|growth[ _-]?plan|plan|kpis?|milestones?|channels?|stage)\b/i;
+export const CONTEXT_DOC = /\b(business[ _-]?profile|bedrijfsprofiel|profiel|profile|company[ _-]?context|context|about|over ons|strategy|strategie|positioning|growth[ _-]?plan|plan|kpis?|milestones?|channels?|stage)\b/i;
 export function contextDocs(sql: Sql, max = 10): string[] {
   try {
     return rows(sql, "SELECT title FROM document WHERE title NOT LIKE 'apps/%' AND title NOT LIKE 'repos/%' ORDER BY title LIMIT 2000")

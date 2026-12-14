@@ -75,11 +75,13 @@ export const weekStart = (ms: number): number => {
 
 const oneLine = (v: unknown): string => String(v ?? "").replace(/\s+/g, " ").trim();
 
-/** The fields a call asks to change, checked; null where it asks nothing */
-export type ContextChange = { oneLiner?: string | null; stage?: string | null; kpis?: Kpi[] | null };
+/** One KPI to set (its value now), or to drop (remove: true) */
+export type KpiUpdate = Kpi | { name: string; remove: true };
 
-/** Check updateCompany's context arguments: a change, or why not. An empty
- *  text or null clears a field. */
+/** The fields a call asks to change, checked. kpis: only the ones named
+ *  change (null: all go). An empty text or null clears a field. */
+export type ContextChange = { oneLiner?: string | null; stage?: string | null; kpis?: KpiUpdate[] | null };
+
 export function contextChange(a: { oneLiner?: unknown; stage?: unknown; kpis?: unknown }): ContextChange | { error: string } {
   const out: ContextChange = {};
   for (const [k, max] of [["oneLiner", LINE_MAX], ["stage", STAGE_MAX]] as const) {
@@ -91,9 +93,24 @@ export function contextChange(a: { oneLiner?: unknown; stage?: unknown; kpis?: u
     out[k] = s || null;
   }
   if (a.kpis !== undefined) {
-    const k = kpisOf(a.kpis);
-    if ("error" in k) return k;
-    out.kpis = k.kpis.length ? k.kpis : null;
+    if (a.kpis === null) out.kpis = null;
+    else {
+      if (!Array.isArray(a.kpis)) return { error: "kpis: a list of {name, value, period, asOf} (or {name, remove: true})." };
+      if (a.kpis.length > KPIS_MAX) return { error: `kpis: at most ${KPIS_MAX}.` };
+      const sets = a.kpis.filter((x) => !(x && typeof x === "object" && (x as { remove?: unknown }).remove === true));
+      const k = kpisOf(sets);
+      if ("error" in k) return k;
+      const drops: KpiUpdate[] = [];
+      for (const x of a.kpis as Record<string, unknown>[]) {
+        if (!(x && typeof x === "object" && x.remove === true)) continue;
+        const name = oneLine(x.name);
+        if (!name || name.length > KPI_NAME_MAX) return { error: `kpis: a KPI to remove needs its name.` };
+        drops.push({ name, remove: true });
+      }
+      const names = [...k.kpis, ...drops].map((x) => x.name.toLowerCase());
+      if (new Set(names).size !== names.length) return { error: "kpis: a KPI named twice." };
+      out.kpis = [...k.kpis, ...drops];
+    }
   }
   return out;
 }
@@ -121,23 +138,53 @@ export function kpisOf(v: unknown): { kpis: Kpi[] } | { error: string } {
   return { kpis };
 }
 
-/** Who a call is: a person in a chat (the owner, or someone in the team),
- *  or an unattended run */
-export const sourceOf = (run: RunSource | undefined, owner: boolean): ContextSource => (run === "routine" ? "routine" : run === "pass" ? "pass" : owner ? "founder" : "teammate");
+/** The saved KPIs with these updates: each named one set (as of today when
+ *  no day is given) or dropped; the others as they were */
+export function mergeKpis(saved: Kpi[], updates: KpiUpdate[], now = Date.now()): { kpis: Kpi[] } | { error: string } {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const out = saved.map((k) => ({ ...k }));
+  for (const u of updates) {
+    const at = out.findIndex((k) => k.name.toLowerCase() === u.name.toLowerCase());
+    if ("remove" in u) {
+      if (at >= 0) out.splice(at, 1);
+      continue;
+    }
+    const next: Kpi = { ...u, asOf: u.asOf || today };
+    if (at >= 0) out[at] = next;
+    else out.push(next);
+  }
+  if (out.length > KPIS_MAX) return { error: `kpis: at most ${KPIS_MAX} in all (${out.length} with the saved ones): remove one with {name, remove: true}.` };
+  return kpisOf(out);
+}
 
-/** Save a change: only the fields it names, with when and who */
-export async function saveContext(db: D1Database, companyId: string, change: ContextChange, source: ContextSource, now = Date.now()): Promise<{ ok: true } | { error: string }> {
+/** Who a call is: a person in a chat (the owner, or someone in the team),
+ *  or an unattended run. routine and pass only from the owner's own
+ *  connection (ownConnection); from anyone else they are ignored. */
+export const sourceOf = (run: RunSource | undefined, owner: boolean, ownConnection = owner): ContextSource =>
+  ownConnection && run === "routine" ? "routine" : ownConnection && run === "pass" ? "pass" : owner ? "founder" : "teammate";
+
+/** Save a change: only the fields it names. When and who (updated-at and
+ *  source) are for the one line and the stage (and a profile the pass
+ *  wrote: profile), not for KPI values, which carry their own day. */
+export async function saveContext(db: D1Database, companyId: string, change: ContextChange, source: ContextSource, now = Date.now(), o: { profile?: boolean } = {}): Promise<{ ok: true } | { error: string }> {
   const sets: string[] = [];
   const values: unknown[] = [];
-  if (change.oneLiner !== undefined) sets.push("context_line = ?"), values.push(change.oneLiner);
-  if (change.stage !== undefined) sets.push("context_stage = ?"), values.push(change.stage);
-  if (change.kpis !== undefined) sets.push("context_kpis = ?"), values.push(change.kpis ? JSON.stringify(change.kpis) : null);
-  if (!sets.length) return { ok: true };
   try {
-    await db
-      .prepare(`UPDATE "company" SET ${sets.join(", ")}, context_updated_at = ?, context_source = ? WHERE id = ?`)
-      .bind(...values, new Date(now).toISOString(), source, companyId)
-      .run();
+    if (change.oneLiner !== undefined) sets.push("context_line = ?"), values.push(change.oneLiner);
+    if (change.stage !== undefined) sets.push("context_stage = ?"), values.push(change.stage);
+    if (change.kpis !== undefined) {
+      let kpis: Kpi[] = [];
+      if (change.kpis) {
+        const row = await db.prepare(`SELECT context_kpis FROM "company" WHERE id = ?`).bind(companyId).first<{ context_kpis: string | null }>();
+        const merged = mergeKpis(contextOf(row).kpis, change.kpis, now);
+        if ("error" in merged) return merged;
+        kpis = merged.kpis;
+      }
+      sets.push("context_kpis = ?"), values.push(kpis.length ? JSON.stringify(kpis) : null);
+    }
+    if (change.oneLiner !== undefined || change.stage !== undefined || o.profile) sets.push("context_updated_at = ?", "context_source = ?"), values.push(new Date(now).toISOString(), source);
+    if (!sets.length) return { ok: true };
+    await db.prepare(`UPDATE "company" SET ${sets.join(", ")} WHERE id = ?`).bind(...values, companyId).run();
     return { ok: true };
   } catch (e) {
     if (contextMissing(e)) return { error: "The company's context isn't on yet (a database change still has to be applied): nothing was saved." };
@@ -145,10 +192,14 @@ export async function saveContext(db: D1Database, companyId: string, change: Con
   }
 }
 
-/** The company object's count for this week, after a log write (company-log.ts) */
+/** The company object's count for this week (company-log.ts pushMomentum) */
 export async function saveMomentum(db: D1Database, companyId: string, m: Momentum): Promise<void> {
   try {
-    await db.prepare(`UPDATE "company" SET momentum_week = ?, momentum_team = ?, momentum_engine = ? WHERE id = ?`).bind(m.week, m.founderAndTeam, m.engine, companyId).run();
+    // Never an earlier week over a later one (ISO weeks sort as text)
+    await db
+      .prepare(`UPDATE "company" SET momentum_week = ?1, momentum_team = ?2, momentum_engine = ?3 WHERE id = ?4 AND (momentum_week IS NULL OR momentum_week <= ?1)`)
+      .bind(m.week, m.founderAndTeam, m.engine, companyId)
+      .run();
   } catch (e) {
     if (!contextMissing(e)) console.error("momentum not saved", String(e).slice(0, 160));
   }

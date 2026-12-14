@@ -195,6 +195,33 @@ async function takeChallenge(env: Env, id: string, userId: string, kind: string)
   return row?.challenge ?? null;
 }
 
+/** The context pass's body, at most */
+const PASS_BODY_MAX = 64_000;
+/** A request's body as text, or null past max bytes: by its length when
+ *  it says one, else read only up to max */
+async function cappedText(request: Request, max: number): Promise<string | null> {
+  const said = Number(request.headers.get("content-length"));
+  if (Number.isFinite(said) && said > max) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) all.set(p, at), (at += p.byteLength);
+  return new TextDecoder().decode(all);
+}
+
 async function emailOfUser(env: Env, userId: string): Promise<string | null> {
   return (await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<string>("email").catch(() => null)) || null;
 }
@@ -493,8 +520,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
         ...material
       });
     }
-    const raw = await request.text();
-    if (raw.length > 64_000) return json({ error: "The body is too large (64 KB at most)." }, 413);
+    const raw = await cappedText(request, PASS_BODY_MAX);
+    if (raw === null) return json({ error: "The body is too large (64 KB at most)." }, 413);
     const body = passBody(jsonObject(raw));
     if ("error" in body) return json(body, 400);
     const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });

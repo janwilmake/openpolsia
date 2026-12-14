@@ -153,7 +153,9 @@
   function check(was) {
     checking = true; render();
     return callTool("listCompanies", {}).then(function (x) {
-      var mine = (x.d.companies || []).filter(function (c) { return c.id === co.id && !c.role; })[0];
+      // listCompanies is the dashboard's tree: a company under another is in its companies
+      var all = function (l) { return (l || []).reduce(function (a, c) { return a.concat([c], all(c.companies)); }, []); };
+      var mine = all(x.d.companies).filter(function (c) { return c.id === co.id && !c.role; })[0];
       var trash = (x.d.deleted || []).filter(function (t) { return t.id === trashId(); })[0];
       if (trash) { co.name = trash.name; until = trash.restoreUntil; return deleted(); }
       if (!mine) { mode = "gone"; return; }

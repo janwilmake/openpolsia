@@ -5,23 +5,27 @@
 //   GET  /admin/api/context/company/<id>       the material to write it from (reads only)
 //   POST /admin/api/context/company/<id>       {oneLiner?, stage?, kpis?, profileMarkdown?}
 // A write sets the central fields with source "pass", adds the document
-// "Business Profile" only when the company has none (a founder's is never
-// overwritten: 409), one log entry in mode engine, and one entry in the
-// company's activity. The company object's side: passMaterial, passProfile
+// "Business Profile" only when the company has no document like it (any
+// name the context documents go by: About, Bedrijfsprofiel, ...; a
+// founder's is never overwritten or doubled: 409), one log entry by
+// "OpenPolsia" in mode pass (momentum counts it nowhere), and one entry in
+// the company's activity. The company object's side: passMaterial, passProfile
 // and passWrite (company-do.ts), on its own database.
-import { CONTEXT_COLUMNS, contextChange, contextOf, saveContext, saveMomentum, type ContextChange } from "./company-context";
-import { addEntry, contextDocs, ensureLog, listEntries, momentumOf, type LogEntry } from "./company-log";
+import { CONTEXT_COLUMNS, contextChange, contextOf, saveContext, type ContextChange } from "./company-context";
+import { CONTEXT_DOC, addEntry, contextDocs, ensureLog, listEntries, type LogEntry } from "./company-log";
 import { recordAudit } from "./audit";
 
+/** Who the pass's log entries name */
+export const PASS_WHO = "OpenPolsia";
 /** The pass writes this document, and only when none like it exists */
 export const PROFILE_TITLE = "Business Profile";
-const PROFILE = /\bbusiness[ _-]?profile\b/i;
+const PROFILE = /\b(business[ _-]?profile|bedrijfsprofiel|company[ _-]?profile)\b/i;
 export const PROFILE_MAX = 20_000;
 /** What one answer carries of a document or a page */
 const DOC_TEXT_MAX = 12_000;
 const PAGE_TEXT_MAX = 6_000;
 const DOCS_LISTED = 1000;
-export const PAGE_MAX = 200;
+export const PAGE_MAX = 50;
 const DAY = 86400_000;
 
 type Sql = { exec: (q: string, ...a: unknown[]) => Iterable<Record<string, unknown>> };
@@ -35,12 +39,13 @@ const rows = (sql: Sql, q: string, ...a: unknown[]): Record<string, unknown>[] =
 
 // ---------- In the company's object ----------
 
-/** The document that is the company's Business Profile, by its path, or null */
+/** The company's own context document, by its path, or null: one named
+ *  like a business profile first, else any that looks like its context
+ *  (CONTEXT_DOC). A light read: no table made, nothing else run. */
 export function profilePath(sql: Sql): string | null {
-  const t = rows(sql, "SELECT title FROM document WHERE title NOT LIKE 'apps/%' AND title NOT LIKE 'repos/%' ORDER BY created_at LIMIT 5000")
-    .map((r) => String(r.title))
-    .find((t) => PROFILE.test(t.replace(/[_-]/g, " ")));
-  return t ?? null;
+  const titles = rows(sql, "SELECT title FROM document WHERE title NOT LIKE 'apps/%' AND title NOT LIKE 'repos/%' ORDER BY created_at LIMIT 5000").map((r) => String(r.title));
+  const name = (t: string) => t.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]/g, " ");
+  return titles.find((t) => PROFILE.test(name(t))) ?? titles.find((t) => CONTEXT_DOC.test(name(t))) ?? null;
 }
 
 const pageText = (html: string): string =>
@@ -98,7 +103,7 @@ export function passMaterial(sql: Sql, apps: { name: string; kind?: string | nul
  *  none, and one log entry by the engine. conflict: the existing one's path. */
 export function passWrite(
   sql: Sql,
-  o: { profileMarkdown?: string; who: string; did: string },
+  o: { profileMarkdown?: string; did: string },
   now = Date.now()
 ): { conflict: string } | { document: { id: string; title: string } | null; log: LogEntry | { error: string } } {
   let document: { id: string; title: string } | null = null;
@@ -109,7 +114,7 @@ export function passWrite(
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", id, PROFILE_TITLE, o.profileMarkdown, new Date(now).toISOString());
     document = { id, title: PROFILE_TITLE };
   }
-  const log = addEntry(sql, { who: o.who, mode: "engine", intention: "Fill in the company's context", did: o.did, result: "done" }, now);
+  const log = addEntry(sql, { who: PASS_WHO, mode: "pass", intention: "Fill in the company's context", did: o.did, result: "done" }, now);
   return { document, log };
 }
 
@@ -119,7 +124,7 @@ export function passWrite(
 export interface PassStub {
   passProfile(): Promise<string | null>;
   passMaterial(): Promise<PassMaterial>;
-  passWrite(o: { profileMarkdown?: string; who: string; did: string }): Promise<ReturnType<typeof passWrite>>;
+  passWrite(o: { profileMarkdown?: string; did: string }): Promise<ReturnType<typeof passWrite>>;
 }
 
 /** POST's body, checked: the fields (contextChange's caps) and the profile */
@@ -235,21 +240,16 @@ export async function runPass(
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   if (body.profileMarkdown) {
     const existing = await stub.passProfile();
-    if (existing) return { status: 409, body: { error: "This company has a Business Profile already: it is never overwritten. Send the fields without profileMarkdown.", existing } };
+    if (existing) return { status: 409, body: { error: "This company has its own context document already: it is never overwritten or doubled. Send the fields without profileMarkdown.", existing } };
   }
   if (Object.keys(body.change).length) {
-    const saved = await saveContext(db, companyId, body.change, "pass", now);
+    const saved = await saveContext(db, companyId, body.change, "pass", now, { profile: !!body.profileMarkdown });
     if ("error" in saved) return { status: 503, body: saved };
   }
   const what = [body.change.oneLiner !== undefined ? "one line" : "", body.change.stage !== undefined ? "stage" : "", body.change.kpis !== undefined ? "KPIs" : "", body.profileMarkdown ? PROFILE_TITLE : ""].filter(Boolean).join(", ");
   const did = `filled in company context, one-time pass: ${what}`;
-  const out = await stub.passWrite({ profileMarkdown: body.profileMarkdown, who: admin.email || "admin pass", did });
-  if ("conflict" in out) return { status: 409, body: { error: "This company has a Business Profile already: it is never overwritten.", existing: out.conflict, fieldsSaved: Object.keys(body.change) } };
+  const out = await stub.passWrite({ profileMarkdown: body.profileMarkdown, did });
+  if ("conflict" in out) return { status: 409, body: { error: "This company has its own context document already: it is never overwritten or doubled.", existing: out.conflict, fieldsSaved: Object.keys(body.change) } };
   await recordAudit(db, { companyId, kind: "system", label: `admin context pass (${admin.email || admin.label})`, via: "admin", action: "context.pass", detail: what });
   return { status: 200, body: { ok: true, wrote: what, document: out.document, log: out.log } };
-}
-
-/** The object's side of a log write: this week's numbers to D1 */
-export async function pushMomentum(db: D1Database, sql: Sql, companyId: string): Promise<void> {
-  await saveMomentum(db, companyId, momentumOf(sql));
 }

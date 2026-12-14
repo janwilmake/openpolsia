@@ -4,7 +4,7 @@ What the short tool descriptions leave out. The rules that keep the founder safe
 
 ## Companies
 
-- `listCompanies`: current is the company this chat works on (none in a chat without an MCP session while the founder has more than one); under is the slug of the company the founder put it under (`updateCompany` parent).
+- `listCompanies`: the founder's companies as their dashboard shows them: a company under another is inside that one's `companies`, not at the top. current is the company this chat works on (none in a chat without an MCP session while the founder has more than one); under is the slug of the company the founder put it under (`updateCompany` parent).
 - `createCompany`: an MCP session works on the new company from then on; other chats keep theirs. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (`updateCompany`) and put its website (apps/site/) with a sign-up form live first (SKILL.md), then work out the business with the founder.
 - For someone else (a client, a friend): `createCompany` with parent (the founder's agency company) shows it under that one on the founder's own dashboard. When it is ready, `manageTeam` action "invite" with role "owner" and their email hands it over in one step: they accept, signed in, and the founder stays an admin (for-someone-else.md).
 - `deleteCompany`: two calls, the second only after the founder's own yes in this chat to the list the first one gave.
