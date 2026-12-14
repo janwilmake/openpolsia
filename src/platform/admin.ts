@@ -25,6 +25,8 @@ import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types"
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
+import { adminContextResponse } from "./pages/admin-context";
+import { allContexts } from "./company-context";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
@@ -441,6 +443,16 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/metrics" && method === "GET") {
     await audit(env, actor, request);
     return adminMetricsResponse(env);
+  }
+  // Every company's context fields (company-context.ts): what it is, its stage, KPIs, momentum
+  if (path === "/admin/context" && method === "GET") {
+    await audit(env, actor, request);
+    return adminContextResponse(env.DB);
+  }
+  if (path === "/admin/api/context" && method === "GET") {
+    await audit(env, actor, request);
+    const rows = await allContexts(env.DB);
+    return rows ? json({ companies: rows }) : json({ error: "Not available (migration 0134 not applied, or the query failed)." }, 503);
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {

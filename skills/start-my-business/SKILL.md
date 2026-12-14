@@ -59,7 +59,16 @@ Once the page is live (for a company that already existed: after step 0), `busin
 
 ## 3. The business profile and the plan
 
-Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "Business Profile": who it's for, their problem, the offer (what the customer gets, and a first price), why this founder, and the 2-3 channels most likely to bring the first customers. For an existing business also: where customers come from now and what probably holds growth back. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
+Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "Business Profile":
+
+- **What and for whom**: who it's for, their problem, the offer (what the customer gets, and a first price), why this founder.
+- **Stage**: by default idea → prototype → live → first sign-ups → first paying customer → 10 → 100 → 1,000 paying customers. The founder may use their own milestones.
+- **How it's run**: who works on it, and how much goes through OpenPolsia (a company with its own team may do most of its work elsewhere).
+- **Channels**: each planned, running or stopped, and whether OpenPolsia can do it (yes, not yet, outside OpenPolsia). Start with the 2-3 most likely to bring the first customers.
+- **KPIs**: by default visitors, sign-ups, paying customers, revenue; the founder may choose others.
+- For an existing business also: where customers come from now and what probably holds growth back.
+
+Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. The founder may change its shape or split it into more documents. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Keep both up to date whenever you learn something new, without being asked. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
 
 Then the document "30-Day Growth Plan": for each week, 3 concrete actions of about 15 minutes for the channels above, with ready-to-use texts. Specific to this business and its place. The grow skill picks it up later.
 

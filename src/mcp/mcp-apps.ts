@@ -13,7 +13,8 @@
 // - stripeRule: revoke a kind of live Stripe request for apps (changeAppRule,
 //   stripe-connect.ts); allow asks the founder again (a card and a confirm
 //   link), since an app the model wrote could otherwise move live money.
-// - overview: one view of the session's company: apps, visitors, sign-ups,
+// - overview: one view of the session's company: what it is (company-context.ts),
+//   its latest log entries (company-log.ts), apps, visitors, sign-ups,
 //   errors, revenue this month, cards and mail waiting, domains, usage
 //   against the month's budget, the plan. The same data the dashboard's
 //   panels read (apps.list, analyticsSummary, signupSummary, usageStatus,
@@ -87,6 +88,8 @@ import { linkSite } from "../platform/brand";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
+import { LOG_SHOWN, contextDocs, listEntries, type LogEntry } from "../platform/company-log";
+import { contextShown, readContexts, type Kpi } from "../platform/company-context";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
@@ -305,7 +308,8 @@ const OVERVIEW_OUTPUT = obj({
       costsMost: orNull("string")
     },
     required: ["month", "usd", "budgetUsd", "warn", "reached", "resetsAt", "topApps", "costsMost"]
-  }
+  },
+  context: { type: "object", description: "oneLiner, stage, kpis, this week's momentum, the latest log entries, documents that look like its context" }
 });
 
 const TOOLS: McpToolDef[] = [
@@ -403,7 +407,7 @@ const TOOLS: McpToolDef[] = [
     name: "overview",
     title: "Overview",
     description:
-      "See the whole company at a glance: its apps (live or preview, addresses, visitors, errors and sign-ups of 7 days), revenue this month, what waits for the founder, email waiting for a reply, own domains, usage against the budget.",
+      "See the whole company at a glance: what it is, its stage, KPIs and latest log; its apps (live or preview, addresses, visitors, errors and sign-ups of 7 days), revenue this month, what waits for the founder, email waiting for a reply, own domains, usage against the budget.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: OVERVIEW_OUTPUT,
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -445,6 +449,10 @@ export interface DoOverview {
   social: ReturnType<typeof networkSummary>;
   usage: { month: string; usd: number; budgetUsd: number | null; warn: boolean; reached: boolean; resetsAt: string; topApps: { app: string; usd: number }[]; costsMost: string | null } | null;
   tier: "paid" | "free" | null;
+  /** The latest log entries, newest first (company-log.ts) */
+  log?: LogEntry[];
+  /** Document titles that look like the company's context (the Business Profile, ...) */
+  contextDocs?: string[];
 }
 
 export interface AppLine {
@@ -518,7 +526,15 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
           costsMost: u.metrics[0] && u.metrics[0].usd > 0 ? u.metrics[0].label : null
         }
       : null,
-    tier: tier === "paid" || tier === "free" ? tier : null
+    tier: tier === "paid" || tier === "free" ? tier : null,
+    log: (() => {
+      try {
+        return listEntries(o.sql, { limit: LOG_SHOWN });
+      } catch {
+        return [];
+      }
+    })(),
+    contextDocs: contextDocs(o.sql)
   };
 }
 
@@ -1165,7 +1181,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
 const monthStart = (now = new Date()) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 
 async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpCallAnswer> {
-  const [inDo, domains, payments, plan] = await Promise.all([
+  const [inDo, domains, payments, plan, contexts] = await Promise.all([
     x.stub.mcpAppData(company, "overview", x.origin),
     storedDomainSummaries(x.env.DB, company.id).catch(() => []),
     // As the old dashboard's Payments section: a mode whose webhook events
@@ -1174,7 +1190,9 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       ? paymentsSummary(x.env, company.id, { fromStripe: true, waitMs: 1_500, waitUntil: x.waitUntil, since: monthStart() }).catch(() => null)
       : Promise.resolve(null),
     // The company's plan is its owner's (members.ts)
-    getPlan(x.env, x.company.owner_id || x.userId)
+    getPlan(x.env, x.company.owner_id || x.userId),
+    // What it is, its stage, KPIs and momentum (company-context.ts)
+    readContexts(x.env.DB, [company.id])
   ]);
   // The trial's end, while trialing (paywall.ts)
   const trialEndsAt = plan.subscribed ? await trialEndsAtOf(x.env.DB, x.company.owner_id || x.userId) : null;
@@ -1210,7 +1228,12 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
     social: inDo.social || [],
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
-    usage: inDo.usage
+    usage: inDo.usage,
+    context: {
+      ...contextShown(contexts.get(company.id)),
+      log: inDo.log ?? [],
+      documents: inDo.contextDocs ?? []
+    }
   };
   // While trialing: the price Stripe charges after it (stripe.ts planPriceText)
   return answer(overviewText(data, trialEndsAt && x.env ? await planPriceText(x.env) : PLAN_PRICE), data);
@@ -1227,7 +1250,20 @@ function overviewText(d: any, price = PLAN_PRICE): string {
       ? `on the trial (${ends}; then ${price}, or without a card with auto-recharge apps with code pause)`
       : "subscribed"
     : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
-  const lines = [`${d.company.name} (${d.company.slug}) · ${plan}`, "", "Apps (last 7 days):"];
+  const c = d.context ?? {};
+  const m = c.momentum;
+  const lines = [
+    `${d.company.name} (${d.company.slug}) · ${plan}`,
+    ...(c.oneLiner || c.stage ? [[c.oneLiner, c.stage ? `stage: ${c.stage}` : ""].filter(Boolean).join(" · ")] : []),
+    ...(c.kpis?.length ? [`KPIs: ${c.kpis.map((k: Kpi) => `${k.name} ${k.value}${k.period ? ` (${k.period})` : ""}${k.asOf ? ` as of ${k.asOf}` : ""}`).join("; ")}`] : []),
+    ...(m ? [`Done this week (${m.week}): ${m.founderAndTeam} by the founder and team, ${m.engine} by routines`] : []),
+    ...(c.log?.length
+      ? ["Log, latest first:", ...c.log.map((e: LogEntry) => `- #${e.id} ${e.at.slice(0, 10)} ${e.mode} ${e.who}: ${e.intention}${e.did ? ` → ${e.did}` : ""} [${e.result}${e.note ? `: ${e.note}` : ""}]`)]
+      : ["Log: nothing yet."]),
+    ...(c.documents?.length ? [`Context documents: ${c.documents.join(", ")}`] : []),
+    "",
+    "Apps (last 7 days):"
+  ];
   for (const a of d.apps as AppLine[]) {
     const state = a.state === "live" ? "live" : a.state === "preview" ? "preview only" : a.state === "off" ? "turned off" : "not made yet";
     const nums =

@@ -650,7 +650,7 @@ const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "
 // What an AI sees (tool-surface.ts): some of those as they are, some as a few behind an action
 const ALL_TOOLS = [
   "account", "adBalance", "adCampaign", "adsStatus", "appLogs", "appUsage", "bash", "bashWrite",
-  "businessFit", "buyDomain", "buyPhoneNumber", "changeAppData", "changePost", "commitFolder", "companyOverview", "confirmAction",
+  "businessFit", "buyDomain", "buyPhoneNumber", "changeAppData", "changePost", "commitFolder", "companyLog", "companyOverview", "confirmAction",
   "connectSocial", "copyFile", "createCompany", "createRepo", "dailyIdeas", "decideApproval", "deleteApp", "deleteCompany",
   "deleteFile", "deployApp", "domainStatus", "draftReply", "editFile", "emailSetupStatus", "getAnalytics", "importAppData",
   "listApprovals", "listApps", "listCompanies", "listConnections", "listFiles", "listMail", "listRepos", "listSecrets",
@@ -704,7 +704,9 @@ await test("the company tools are exactly the one access level: the old Build to
       // Phone on Twilio (phone-tools.ts): billed to the wallet
       "phone", "phoneNumber", "phoneCompliance",
       // Paid ads on our ad accounts (ads-tools.ts): paid from the wallet, each campaign confirmed by the founder
-      "ads", "adCampaign", "adBalance"
+      "ads", "adCampaign", "adBalance",
+      // What the team meant, did and how it went (company-log.ts)
+      "companyLog"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");
@@ -6855,7 +6857,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin"]);
+const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",

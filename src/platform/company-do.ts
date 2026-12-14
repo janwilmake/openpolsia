@@ -9,6 +9,7 @@ import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
 import { late } from "../late";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
+import { LOG_SQL, forgetLogPerson, logExport } from "./company-log";
 
 import {
   visitorHash,
@@ -1102,14 +1103,16 @@ export class CompanyDO extends DurableObject<Env> {
         n += sql.exec(`UPDATE card SET ${col} = 'deleted account' WHERE lower(${col}) = ?`, e).rowsWritten;
       } catch {}
     }
-    return n;
+    // ... and the log entries they wrote (company-log.ts)
+    return n + forgetLogPerson(sql, e);
   }
 
   /** The company's part of its owner's data export (account.ts): document
    *  titles and texts (up to docBudget characters in all; past it, titles
    *  only), email metadata (no bodies), cards, tasks, apps, repos, the
-   *  trash, secret names (never values), and how many list subscribers (not
-   *  who). Reads only; a wiped DO (no app table) answers nothing. */
+   *  trash, secret names (never values), how many list subscribers (not
+   *  who), and the company log. Reads only; a wiped DO (no app table)
+   *  answers nothing. */
   async accountExport(docBudget: number): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { empty: true };
     const { listRepos } = await late();
@@ -1151,7 +1154,8 @@ export class CompanyDO extends DurableObject<Env> {
       secrets = listSecrets(sql).map((x) => x.name);
     } catch {}
     const subscribers = Number(all("SELECT COUNT(*) AS n FROM list_subscriber")[0]?.n) || 0;
-    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers };
+    // The whole log, oldest first (company-log.ts)
+    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers, log: logExport(sql) };
   }
 
   /** A note in the chat about an account tool's write over MCP
@@ -1424,6 +1428,8 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(DOC_REV_SQL);
     // What an agent deleted, kept for 7 days (trash.ts)
     sql.exec(TRASH_SQL);
+    // What the team meant, did and how it went (company-log.ts)
+    sql.exec(LOG_SQL);
     // (Dropped on 30 Nov 2026: the tables site_day, site_visitor, site_ref,
     // site_migration, lead and signup_ip; the columns task.assigned_to and
     // company_secret.hosts.)
@@ -1665,6 +1671,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM chat_message");
       sql.exec("DELETE FROM email");
       sql.exec("DELETE FROM card");
+      sql.exec("DELETE FROM company_log");
       sql.exec("DELETE FROM mail_quota");
       // How its email arrived stays in D1 for 90 days (mail-record.ts): the last counts
       // first (D1 failing doesn't stop the delete)

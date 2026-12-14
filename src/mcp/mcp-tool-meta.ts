@@ -164,6 +164,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   readSkill: read("Read a Skill"),
   // A new slug changes the website and email addresses; the old ones stop
   updateCompany: destructive("Update Company", true, true),
+  // The company log (log.ts): adds and resolves entries; list only reads
+  companyLog: write("Company Log", false),
 
   listRepos: read("List Repos"),
   createRepo: write("Create Repo", false),
@@ -271,6 +273,7 @@ export function isAuditedCall(name: string, args: Record<string, unknown> = {}):
   // Only where the caller's own dashboard shows the company
   // (company-tree.ts): nobody else's business, not in the company's activity
   if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent" || k === "company")) return false;
+  if (name === "companyLog") return args.action === "add" || args.action === "resolve";
   const meta = Object.prototype.hasOwnProperty.call(TOOL_META, name) ? TOOL_META[name] : null;
   return !meta?.annotations.readOnlyHint;
 }

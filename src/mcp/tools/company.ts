@@ -38,6 +38,7 @@ import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-numbers";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
+import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { invitedFor } from "../../platform/invite-why";
@@ -245,8 +246,9 @@ export function companyInfoTools(ctx: ToolContext) {
 
     updateCompany: tool({
       description:
-        "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), or where it shows in the founder's list (parent). " +
-        "A new slug changes the website's and email address at once; the old ones stop working. identity only from what the founder told you.",
+        "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis. " +
+        "A new slug changes the website's and email address at once; the old ones stop working. identity only from what the founder told you. " +
+        "Context: update it unasked when you learn something new, only from the chat or the company's data.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
         slug: z
@@ -283,9 +285,33 @@ export function companyInfoTools(ctx: ToolContext) {
           .string()
           .nullable()
           .optional()
-          .describe(`Show it under another of the founder's companies (id or slug; null or "": the top), up to ${MAX_NESTING} deep; only in their own list (any member may)`)
+          .describe(`Show it under another of the founder's companies (id or slug; null or "": the top), up to ${MAX_NESTING} deep; only in their own list (any member may)`),
+        oneLiner: z.string().nullable().optional().describe(`What it is and for whom, one line (max ${LINE_MAX})`),
+        stage: z.string().nullable().optional().describe("e.g. idea, prototype, live, first sign-ups, first paying customer, 10 paying customers, or the founder's own milestone"),
+        kpis: z
+          .array(z.object({ name: z.string(), value: z.union([z.number(), z.string()]), period: z.string().optional(), asOf: z.string().optional().describe("YYYY-MM-DD") }))
+          .nullable()
+          .optional()
+          .describe(`The whole list, replacing the saved one (max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
+        source: z.enum(RUN_SOURCES).optional().describe("Context only: routine when no person is in this chat, pass for a one-time pass. Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent, oneLiner, stage, kpis, source }) => {
+        // The company's context (company-context.ts): checked first, saved
+        // after the rest went through
+        const context = oneLiner !== undefined || stage !== undefined || kpis !== undefined ? contextChange({ oneLiner, stage, kpis }) : null;
+        if (context && "error" in context) return { error: context.error };
+        if (accountSecrets !== undefined && context) return { error: "Give accountSecrets alone." };
+        const applyContext = async (): Promise<Record<string, unknown>> => {
+          if (!context) return {};
+          const saved = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, (ctx.mcp?.role ?? "owner") === "owner"));
+          if ("error" in saved) return { contextError: saved.error };
+          return { context: contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId)) };
+        };
+        if (context && !name && !slug && !description && !postalAddress && !identity && !clear && parent === undefined) {
+          const out = await applyContext();
+          if (out.contextError) return { error: out.contextError };
+          return { updated: true, companyId: ctx.companyId, ...out };
+        }
         // Under another company (company-tree.ts): the calling founder's own
         // dashboard only; checked before anything else changes, saved last
         let placement: { parent: { id: string; name: string; slug: string } | null } | null = null;
@@ -309,7 +335,7 @@ export function companyInfoTools(ctx: ToolContext) {
         if (placement && !name && !slug && !description && !postalAddress && !identity && !clear) {
           const out = await applyPlacement();
           if (out.parentError) return { error: out.parentError };
-          return { updated: true, companyId: ctx.companyId, ...out };
+          return { updated: true, companyId: ctx.companyId, ...out, ...(await applyContext()) };
         }
         if (accountSecrets !== undefined) {
           if (name || slug || description || postalAddress || identity || clear) return { error: "Give accountSecrets alone." };
@@ -328,7 +354,7 @@ export function companyInfoTools(ctx: ToolContext) {
           };
         }
         if (!name && !slug && !description && !postalAddress && !identity && !clear) {
-          return { error: "At least one of name, slug, description, postalAddress, identity, clearIdentity or parent is required" };
+          return { error: "At least one of name, slug, description, postalAddress, identity, clearIdentity, parent, oneLiner, stage or kpis is required" };
         }
         // The company identity (company-identity.ts): the founder's session only (this tool), never an app
         // Checked now, saved only once the other changes went through (a taken slug saves nothing)
@@ -349,7 +375,7 @@ export function companyInfoTools(ctx: ToolContext) {
           }
           return {};
         };
-        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()) };
+        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()), ...(await applyContext()) };
         let postal: string | undefined;
         if (postalAddress) {
           const p = postalAddressOf(postalAddress);
@@ -439,7 +465,8 @@ export function companyInfoTools(ctx: ToolContext) {
           description: description || undefined,
           ...(postal ? { postalAddress: postal } : {}),
           ...identityOut,
-          ...placementOut
+          ...placementOut,
+          ...(await applyContext())
         };
       }
     }),
@@ -472,12 +499,13 @@ export function whoamiTool(ctx: ToolContext) {
       const liveWebsite = !!site?.production;
       // A preview that never went live (research/drop-off.md): say so
       const previewOnly = !liveWebsite && !!site?.preview;
-      const [usage, own, signups, live, weekly] = await Promise.all([
+      const [usage, own, signups, live, weekly, context] = await Promise.all([
         apps ? apps.usageStatus().catch(() => null) : null,
         apps ? apps.ownDomains().catch(() => ({})) : {},
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
         getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
-        weeklyReviewState(ctx.db, ctx.companyId)
+        weeklyReviewState(ctx.db, ctx.companyId),
+        readContexts(ctx.db, [ctx.companyId])
       ]);
       let forms = 0;
       try {
@@ -517,6 +545,8 @@ export function whoamiTool(ctx: ToolContext) {
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
         stage,
+        // What it is, its stage, KPIs and this week's momentum (company-context.ts)
+        context: contextShown(context.get(ctx.companyId)),
         ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
         ...(needCard.length
           ? {

@@ -5,7 +5,7 @@ description: "Turn on the founder's daily ideas, OpenPolsia's one routine: a sch
 
 # Daily ideas
 
-One scheduled task for all the founder's companies. Once a day it looks, chooses and sends one email. A button in the email opens a chat that starts on that idea. It never works in a company by itself: no changes, no posts, no other email.
+One scheduled task for all the founder's companies. Once a day it looks, chooses and sends one email. A button in the email opens a chat that starts on that idea. It never works in a company by itself: no changes, no posts, no other email. It only notes each company's KPI values and what it did, in the company's log.
 
 Write to the founder in their language, in short lines.
 
@@ -15,7 +15,7 @@ Write to the founder in their language, in short lines.
 2. Look at your own list of scheduled tasks, when you can see it. One that names `dailyIdeas` is there already: say so, and never make a second. When they stopped the emails earlier, `saveProfile dailyIdeas` turns them on again: asking you to turn them on is their word.
 3. Ask for one yes, like this:
 
-   > Every morning I look at what happened in your companies and email you one to three next steps. Click one and we start on it. I change nothing by myself. OK?
+   > Every morning I look at what happened in your companies and email you one to three next steps. Click one and we start on it. I change nothing by myself; I only note the numbers. OK?
 
    At 08:07 in their time zone; ask for the zone in the same message only when you don't know it.
 4. On their yes, make the task the way clients.md says. Name "OpenPolsia daily ideas", every day, only the OpenPolsia connector, and this prompt as it is:
@@ -36,10 +36,10 @@ Say you made something only when a tool of yours did it or the founder says they
 
 ## 2. What each run does
 
-1. **Look.** `dailyIdeas`: what was done since the last run, what is half finished or waits, the numbers, what came of earlier ideas (per kind, and how many emails in a row went unanswered), the founder's replies and what an earlier run learned. Look at replies, unfinished, waits and done first, then the numbers. Then the pages and documents of the two or three companies that matter today (`listFiles`, `readFile`, `getAnalytics` with company), and use only facts from there.
+1. **Look.** `dailyIdeas`: what each company is (its context), its log, what was done since the last run, what is half finished or waits, the numbers, what came of earlier ideas (per kind, and how many emails in a row went unanswered), the founder's replies and what an earlier run learned. Look at replies, unfinished, waits and done first, then the numbers. Then the pages and documents of the two or three companies that matter today (`listFiles`, `readFile`, `getAnalytics` with company), and use only facts from there.
 2. **Choose.** About ten ideas for itself: fix (broken or half done), build, customers (people to find or bring back), sell (an offer, a price), learn (a question that decides the next step). It keeps the best one to three, no two alike. Best is an idea only this company could get, that the founder says yes to at once, and whose first answer in the chat already shows something (the broken line, three names, a finished draft). Unfinished comes before new; kinds the founder started before come first; an idea they left unopened never comes back.
 3. **Or skip.** Nothing worth a minute: no email, for a day, or for up to a week after several emails that did nothing (`suggestedSkipDays`). A reply, a sale, something broken or mail that waits is a reason to write sooner. When `dailyIdeas` says stopped, paused or emailed recently: no email now, skip with one day (stopped: just end). A skip also goes through `sendIdeas`, so every run ends there: that is how the next run knows where to go on.
-4. **Write.** The founder's language (their replies, documents and site show it), plain and short, as a colleague who looked this morning. No figures: OpenPolsia puts the real ones in. No praise, no hurry, no promises. Per idea:
+4. **Write.** The founder's language (their replies, documents and site show it), plain and short, as a colleague who looked this morning. No figures: OpenPolsia puts the real ones in. No praise, no hurry, no promises. Say why something was done only when the log or a company document says it; otherwise say what happened, not why. What a teammate or a routine did is never the founder's. Per idea:
    - status: how it stands, one line (the last activity and the numbers are put before it);
    - title: what to do;
    - pitch: at most three short sentences: the fact you saw, why now, what they have after it;
@@ -47,8 +47,9 @@ Say you made something only when a tool of yours did it or the founder says they
    - prompt: what the chat behind the button gets, shown there to the founder too: the facts and where they are (file names, pages), what to do first without asking, what to show in the first answer, and what needs the founder's yes (going live, sending, spending). That chat can't see this run.
    The subject is the one thing to know, with the company's name. {signups} counts forms sent (every form a visitor posted, log-ins and spam included), not people who signed up: call it that.
 5. **Send.** `sendIdeas`, once, only to the founder's own address, which has to be confirmed.
+6. **Note.** For each company you read numbers of: `updateCompany` with `kpis` (its KPIs from its context, or the defaults: visitors, sign-ups, paying customers, revenue), only values you read, `source: "routine"`. For each company you emailed about: one `companyLog` entry, `source: "routine"`. Never a document.
 
-It knows only what is in OpenPolsia: what was done there, the numbers, and what the founder answered to these emails.
+It knows only what is in OpenPolsia: what was done there, the numbers, each company's context and log, and what the founder answered to these emails.
 
 ## 3. Older routines
 

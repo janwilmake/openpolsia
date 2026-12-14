@@ -237,6 +237,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   businessFit: "member",
   readSkill: "member",
   overview: "member",
+  // The company log (log.ts): what the team meant, did and how it went
+  companyLog: "member",
   pendingApprovals: "member",
   // The work
   uploadLink: "member",
@@ -316,6 +318,9 @@ export const TOOL_ROLES: Record<string, Need> = {
   adBalance: "owner"
 };
 
+/** updateCompany's context arguments (company-context.ts) */
+const CONTEXT_ARGS = ["oneLiner", "stage", "kpis", "source"];
+
 /** The least role one call needs: by tool, and for two tools by what it
  *  does (stripeWrite live and stripeRule allow move live money: the owner;
  *  test mode and revoking a rule don't). Unknown: the owner. */
@@ -342,6 +347,9 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   // Where the company shows on the caller's own dashboard (company-tree.ts):
   // theirs alone, so any member
   if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent")) return "member";
+  // What the company is, its stage and KPIs (company-context.ts): knowledge
+  // anyone in the team may keep up to date
+  if (name === "updateCompany" && Object.keys(args).length && Object.keys(args).every((k) => CONTEXT_ARGS.includes(k))) return "member";
   return Object.prototype.hasOwnProperty.call(TOOL_ROLES, name) ? TOOL_ROLES[name] : "owner";
 }
 

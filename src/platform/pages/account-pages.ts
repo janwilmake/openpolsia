@@ -273,6 +273,8 @@ ul.rows{list-style:none}
 .soc .up{color:var(--forest)}
 .soc .down{color:var(--amber)}
 .soc .spark svg{width:60px;height:16px;color:var(--forest)}
+.soc .stage{color:var(--ink);font-weight:600}
+.soc .line{display:inline-block;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .doms.sum,.tg[aria-expanded=false]~.doms{display:none}
 .tg[aria-expanded=false]~.doms.sum{display:flex}
 .rows.adr li{flex-wrap:wrap}
@@ -550,13 +552,29 @@ function monthItems(t: OverviewTraffic, money?: OverviewMoney): string[] {
   return items;
 }
 
-/** One line under the company: its MCP calls this week (sparkHtml), this month's revenue and cost (the
+/** Done this week (a check), and done by routines (a loop) */
+const DONE_ICON = stroke(`<path d="M5 12.5l4.5 4.5L19 7.5"/>`);
+const ENGINE_ICON = stroke(`<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/>`);
+
+/** Its stage, its one line and this week's momentum (company-context.ts),
+ *  each only when there */
+export function contextItems(x: OverviewCompany["context"]): string[] {
+  if (!x) return [];
+  const items: string[] = [];
+  if (x.stage) items.push(`<span class="stage" title="Stage">${escapeHtml(x.stage)}</span>`);
+  if (x.oneLiner) items.push(`<span class="line" title="${escapeHtml(x.oneLiner)}">${escapeHtml(x.oneLiner)}</span>`);
+  if (x.team) items.push(`<span title="Done this week by you and your team">${DONE_ICON}${x.team}</span>`);
+  if (x.engine) items.push(`<span title="Done this week by routines">${ENGINE_ICON}${x.engine}</span>`);
+  return items;
+}
+
+/** One line under the company: its stage, one line and momentum (contextItems), its MCP calls this week (sparkHtml), this month's revenue and cost (the
  *  owner's), its phone numbers, its social accounts (the network's logo
  *  and the handle, else the account's name, each to its profile in a new
  *  tab; one to connect again dim). Only what is there: zero revenue, zero
  *  cost, no number, no account: not shown; nothing at all: no line. */
 function extrasHtml(c: OverviewCompany): string {
-  const items: string[] = [];
+  const items: string[] = contextItems(c.context);
   const spark = sparkHtml(c.mcpCalls);
   if (spark) items.push(spark);
   items.push(...monthItems(c.traffic || {}, c.money));

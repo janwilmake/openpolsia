@@ -69,6 +69,30 @@ export function treeOrder<T extends { id: string }>(list: T[], parents: Map<stri
   return out;
 }
 
+/** As /dashboard orders companies (overview.ts: LOWER(name), then id) */
+export function byDashboardOrder(a: { id: string; name: string }, b: { id: string; name: string }): number {
+  const x = a.name.toLowerCase();
+  const y = b.name.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+export type Nested<T> = T & { companies?: Nested<T>[] };
+/** The tree /dashboard shows (treeOrder on its order), nested: each company
+ *  with the ones under it in companies (listCompanies) */
+export function nestedTree<T extends { id: string; name: string }>(list: T[], parents: Map<string, string>): Nested<T>[] {
+  const top: Nested<T>[] = [];
+  const path: Nested<T>[] = [];
+  for (const { item, depth } of treeOrder([...list].sort(byDashboardOrder), parents)) {
+    const node: Nested<T> = { ...item };
+    path.length = depth;
+    const up = path[depth - 1];
+    if (up) (up.companies ??= []).push(node);
+    else top.push(node);
+    path[depth] = node;
+  }
+  return top;
+}
+
 /** How many levels hang below the company (0: none) */
 function heightOf(parents: Map<string, string>, companyId: string): number {
   const children = new Map<string, string[]>();
@@ -175,12 +199,7 @@ export async function parentChoices(db: D1Database, userId: string, companyId: s
   };
   const options = mine
     .filter((c) => c.id !== companyId && !under(c.id))
-    // As the dashboard: LOWER(name), then id
-    .sort((a, b) => {
-      const x = a.name.toLowerCase();
-      const y = b.name.toLowerCase();
-      return x < y ? -1 : x > y ? 1 : a.id < b.id ? -1 : 1;
-    });
+    .sort(byDashboardOrder);
   return { parentId: parents.get(companyId) ?? null, options };
 }
 

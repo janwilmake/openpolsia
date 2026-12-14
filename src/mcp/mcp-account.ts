@@ -78,7 +78,8 @@ import { billingState, statementOf } from "../capabilities/payments/billing-cycl
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, onboardingForAgent } from "../platform/onboarding";
-import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
+import { checkPlacement, effectiveParents, nestedTree, placementRows, savePlacement } from "../platform/company-tree";
+import { contextShown, readContexts } from "../platform/company-context";
 import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
@@ -326,7 +327,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "listCompanies",
     description:
-      "All the founder's companies: id, slug, name, current (the one this chat works on) and under (the company it shows under). Also the card gate (autoCharge) and the free allowance.",
+      "All the founder's companies as on their dashboard (companies: the ones under each): id, slug, name, current (this chat's), oneLiner, stage, kpis, momentum. Also the card gate (autoCharge) and the free allowance.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -588,21 +589,29 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const deleting = await beingDeleted(db).catch(() => new Set<string>());
       // Without a session and with more than one: this chat works on none
       const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
-      // Where the founder put each one (company-tree.ts): the parent's slug
-      const parents = effectiveParents(await placementRows(db, userId), new Set(all.map((c) => c.id)));
+      // (a bound grant: only its company)
+      const shown = all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id);
+      // Where the founder put each one (company-tree.ts): the parent's slug,
+      // and the same tree as their dashboard (nestedTree)
+      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.map((c) => c.id))]);
+      const parents = effectiveParents(rows, new Set(shown.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
-        // (a bound grant: only its company)
-        companies: all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
-          ...companyView(c),
-          ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
-          active: true,
-          current: c.id === current?.id,
-          // A delete of it runs now (company-lock.ts)
-          ...(deleting.has(c.id) ? { deleting: true } : {}),
-          // Someone else's company: the caller's role there (members)
-          ...(c.role !== "owner" ? { role: c.role } : {})
-        })),
+        companies: nestedTree(
+          shown.map((c) => ({
+            ...companyView(c),
+            ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
+            active: true,
+            current: c.id === current?.id,
+            // A delete of it runs now (company-lock.ts)
+            ...(deleting.has(c.id) ? { deleting: true } : {}),
+            // Someone else's company: the caller's role there (members)
+            ...(c.role !== "owner" ? { role: c.role } : {}),
+            // What it is, its stage, KPIs, this week's momentum (company-context.ts)
+            ...contextShown(contexts.get(c.id))
+          })),
+          parents
+        ),
         plan: await v3Plan(env, userId, plan.subscribed),
         workingOn: current ? current.slug : null,
         // Their own deleted ones: restoreFromTrash {id} brings one back

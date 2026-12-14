@@ -39,6 +39,7 @@ import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "
 import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
 import { readSkillTool } from "./skill";
+import { companyLogTool, LOG_TOOL } from "./log";
 import { phoneTools } from "../../capabilities/phone/phone-tools";
 import { adsTools } from "../../capabilities/ads/ads-tools";
 
@@ -102,6 +103,7 @@ export const MCP_TOOL_NAMES = [
   "checkDomain",
   "assignDomain",
   "updateCompany",
+  LOG_TOOL,
   "stripeRead",
   "stripeWrite",
   "stripeBranding",
@@ -195,6 +197,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     businessFit: businessFitTool(ctx),
     // The skills as a tool, for clients that don't load them (skill.ts)
     readSkill: readSkillTool(ctx),
+    // What was meant, done and how it turned out (log.ts, company-log.ts)
+    [LOG_TOOL]: companyLogTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),
