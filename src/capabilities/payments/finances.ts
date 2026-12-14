@@ -19,7 +19,7 @@
 //   paymentsSummary's sales, refunds, our fee and net. Payouts aren't
 //   stored (Stripe only).
 import { SPEND_KINDS_SQL } from "../../platform/pricing";
-import { nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
+import { failedRenewalOpen, nextRenewalPriceCents, renewalChargeDay, transferringOut, type RegRow } from "../domains/domain-sales";
 import { MICROS } from "./wallet";
 import { ZERO_DECIMAL } from "./money";
 
@@ -45,7 +45,7 @@ export interface Recurring {
   note?: string;
   /** in the total (fees that recur; not the top-up into the wallet) */
   counted: boolean;
-  /** A domain's failed renewal the owner can still pay: the Retry button */
+  /** A domain's failed renewal the owner can still pay: Retry and Let it end */
   retry?: boolean;
 }
 
@@ -160,7 +160,8 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
   for (const r of domains) {
     const end = dayOf(r.expires_at);
     const paid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
-    const broke = !!r.expires_at && r.renewal_failed_for === r.expires_at;
+    // Failed, unless the owner let it end since ("Let it end": off, their choice)
+    const broke = !!r.expires_at && r.renewal_failed_for === r.expires_at && !r.auto_renew_off_at;
     // Being transferred out (domain-sales.ts transferringOut): not renewed
     // here, so no next charge and not counted (a stalled request renews)
     const leaving = transferringOut(r, now);
@@ -179,8 +180,8 @@ export async function financesOf(db: D1Database, userId: string, o: { companies?
       counted: paid || (on && !leaving)
     });
     const soon = !!r.expires_at && Date.parse(r.expires_at) > now && Date.parse(r.expires_at) - now < 45 * DAY;
-    // Failed, not paid since, before the end, not leaving: the Retry button (domain-sales.ts failedRenewalOpen)
-    if (broke && !paid && !leaving && !!r.expires_at && Date.parse(r.expires_at) > now) recurring[recurring.length - 1].retry = true;
+    // Failed, not paid since, before the end, not leaving: Retry and Let it end
+    if (failedRenewalOpen({ ...r, state: "registered" }, now)) recurring[recurring.length - 1].retry = true;
     if (broke && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal failed, ends ${end}` });
     else if (next && next < today && end) alerts.push({ companyId: r.company_id, text: `${r.domain}: renewal not paid yet, ends ${end}` });
     else if (!paid && !on && soon) alerts.push({ companyId: r.company_id, text: `${r.domain} ends ${end}: auto-renew off` });
@@ -247,13 +248,13 @@ export function recurringTotals(items: Recurring[]): { monthMicros: number; year
   return { monthMicros, yearMicros, unknown };
 }
 
-type DomainRow = Pick<RegRow, "domain" | "company_id" | "expires_at" | "auto_renew" | "renewal_cost_cents" | "margin_bps" | "renewal_paid_for" | "renewal_failed_for" | "transfer_state" | "transfer_requested_at">;
+type DomainRow = Pick<RegRow, "domain" | "company_id" | "expires_at" | "auto_renew" | "renewal_cost_cents" | "margin_bps" | "renewal_paid_for" | "renewal_failed_for" | "transfer_state" | "transfer_requested_at" | "auto_renew_off_at">;
 
 /** The live domains of the founder's companies (not the sandbox's). */
 async function ownedDomains(db: D1Database, userId: string, companyId: string | null): Promise<DomainRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT r.domain, r.company_id, r.expires_at, r.auto_renew, r.renewal_cost_cents, r.margin_bps, r.renewal_paid_for, r.renewal_failed_for, r.transfer_state, r.transfer_requested_at
+      `SELECT r.domain, r.company_id, r.expires_at, r.auto_renew, r.renewal_cost_cents, r.margin_bps, r.renewal_paid_for, r.renewal_failed_for, r.transfer_state, r.transfer_requested_at, r.auto_renew_off_at
          FROM domain_registration r JOIN "company" c ON c.id = r.company_id
         WHERE c.user_id = ?1 AND r.state = 'registered' AND r.sandbox = 0 AND (?2 IS NULL OR r.company_id = ?2)
         ORDER BY r.expires_at, r.domain LIMIT 500`

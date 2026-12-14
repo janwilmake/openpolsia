@@ -192,8 +192,10 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
       : "";
   // Not registered (failed, refunded): the purchase form again, with the same name and term
   const again = retry ? `<p style="margin-top:8px"><a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a></p>` : "";
-  // A failed renewal: Retry pays it (startRenewal) and turns auto-renew on again, in place of the switch
-  const retryRenewal = item.retry ? `<form method="POST" action="${base}/renew" style="display:inline"><button class="small" type="submit">Retry the renewal</button></form>` : "";
+  // A failed renewal: Retry pays it (startRenewal) and turns auto-renew on again; Let it end: auto-renew off, the owner's choice; in place of the switch
+  const retryRenewal = item.retry
+    ? `<form method="POST" action="${base}/renew" style="display:inline"><button class="small" type="submit">Retry the renewal</button></form> <form method="POST" action="${base}/auto-renew" style="display:inline"><input type="hidden" name="on" value="0"><button class="small" type="submit">Let it end (${e(v.expiresAt || "on its date")})</button></form>`
+    : "";
   let dns = "";
   if (item.dns && "error" in item.dns) dns = `<p class="muted">DNS: ${e(item.dns.error)}</p>`;
   else if (item.dns) {

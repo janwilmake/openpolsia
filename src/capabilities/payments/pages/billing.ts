@@ -367,10 +367,11 @@ function recurringHTML(f: Finances): string {
   const all = !f.company;
   const t = recurringTotals(f.recurring);
   const rows = f.recurring.map((r) => {
-    // A failed domain renewal: the domain page's renew path (startRenewal: the wallet, else Stripe's page)
+    // A failed domain renewal: the domain page's routes, renew (startRenewal: the wallet, else Stripe's page) or auto-renew off (the owner's choice)
+    const api = r.companyId ? `/api/company/${encodeURIComponent(r.companyId)}/registrations/${encodeURIComponent(r.what)}` : "";
     const retry =
-      r.retry && r.companyId
-        ? ` <form method="post" action="/api/company/${encodeURIComponent(r.companyId)}/registrations/${encodeURIComponent(r.what)}/renew" class="inl"><button type="submit" class="sec sm">Retry</button></form>`
+      r.retry && api
+        ? ` <form method="post" action="${api}/renew" class="inl"><button type="submit" class="sec sm">Retry</button></form> <form method="post" action="${api}/auto-renew" class="inl"><input type="hidden" name="on" value="0"><button type="submit" class="link">Let it end</button></form>`
         : "";
     const what = `${escapeHtml(r.what)}${r.kind === "monthly" ? " <small>into the wallet</small>" : ""}${STATE_PILL[r.state]}${r.note ? ` <small>${escapeHtml(r.note)}</small>` : ""}${retry}`;
     const price = r.usdMicros === null ? "—" : `${um(r.usdMicros)}/${r.per === "month" ? "mo" : "yr"}`;

@@ -234,11 +234,15 @@ await test("a failed domain renewal: 'failed' with its end date and a Retry butt
   add("dr_f2", "paidnow.test", NOW + 29 * DAY, "renewal_paid_for = expires_at, auto_renew = 1");
   add("dr_f3", "ended.test", NOW - DAY);
   add("dr_f4", "moving.test", NOW + 29 * DAY, `transfer_state = 'requested', transfer_requested_at = '${iso(NOW - DAY)}'`);
+  add("dr_f5", "letgo.test", NOW + 29 * DAY, `auto_renew_off_at = '${iso(NOW)}'`);
   const html = await text(await open(envOf(d2), "/billing"));
-  const form = (d: string) => `<form method="post" action="/api/company/c1/registrations/${d}/renew" class="inl"><button type="submit" class="sec sm">Retry</button></form>`;
-  assert.ok(html.includes(form("forgithub.test")), "the Retry button");
-  assert.deepEqual(rowOf(html, /^forgithub\.test/)?.slice(0, 2), [`forgithub.test failed ends ${iso(NOW + 29 * DAY).slice(0, 10)} Retry`, "Acme"]);
-  for (const d of ["paidnow.test", "ended.test", "moving.test"]) assert.ok(!html.includes(form(d)), `no Retry: ${d}`);
+  const form = (d: string) =>
+    `<form method="post" action="/api/company/c1/registrations/${d}/renew" class="inl"><button type="submit" class="sec sm">Retry</button></form> <form method="post" action="/api/company/c1/registrations/${d}/auto-renew" class="inl"><input type="hidden" name="on" value="0"><button type="submit" class="link">Let it end</button></form>`;
+  assert.ok(html.includes(form("forgithub.test")), "Retry and Let it end");
+  assert.deepEqual(rowOf(html, /^forgithub\.test/)?.slice(0, 2), [`forgithub.test failed ends ${iso(NOW + 29 * DAY).slice(0, 10)} Retry Let it end`, "Acme"]);
+  for (const d of ["paidnow.test", "ended.test", "moving.test", "letgo.test"]) assert.ok(!html.includes(`registrations/${d}/renew`), `no Retry: ${d}`);
+  // Let it end chosen: off, not failed
+  assert.deepEqual(rowOf(html, /^letgo\.test/)?.[0], `letgo.test off ends ${iso(NOW + 29 * DAY).slice(0, 10)}`);
   assert.match(rowOf(html, /^paidnow\.test/)![0], /paid/);
   // One company's page too
   assert.ok((await text(await open(envOf(d2), "/billing?company=acme"))).includes(form("forgithub.test")));

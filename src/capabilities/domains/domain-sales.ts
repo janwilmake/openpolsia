@@ -130,6 +130,10 @@ export const DOMAIN_SALES = {
   /** A failed renewal still unpaid: the owner is reminded this many days
    *  before the end, once each (followFailedRenewals) */
   remindDays: [14, 3],
+  /** A renewal failed because the wallet was short is retried by itself
+   *  until this many days before the end; later only the owner's Retry
+   *  (Cloudflare may not renew when auto-renew goes on that late) */
+  retryStopDays: 7,
   /** An import whose own renewal price at Cloudflare is above this (USD
    *  cents a year, a premium name) isn't imported until the admin confirms
    *  it with renewalCostUsd: no surprise charge of hundreds of dollars */
@@ -2017,8 +2021,9 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
                   : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
           `Auto-renew is off now, ${end}`,
           `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
-          ...(reason === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day until it ends.`] : []),
-          `Or pay on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`
+          ...(reason === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
+          `Or pay on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`,
+          LET_IT_END
         ],
     `domain-renew-failed-${row.id}-${row.expires_at}`
   );
@@ -2356,19 +2361,31 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
  *  the end, no transfer out: the owner can still pay it (the Retry button on
  *  /billing and the domain page: startRenewal, as the renew link). */
 export function failedRenewalOpen(
-  r: Pick<RegRow, "state" | "expires_at" | "renewal_failed_for" | "renewal_paid_for" | "transfer_state"> & { sandbox?: number | null },
+  r: Pick<RegRow, "state" | "expires_at" | "renewal_failed_for" | "renewal_paid_for" | "transfer_state" | "transfer_requested_at"> & { sandbox?: number | null; auto_renew_off_at?: string | null },
   now = Date.now()
 ): boolean {
-  return r.state === "registered" && !r.sandbox && !!r.expires_at && r.renewal_failed_for === r.expires_at && r.renewal_paid_for !== r.expires_at && Date.parse(r.expires_at) > now && r.transfer_state !== "requested";
+  return (
+    r.state === "registered" &&
+    !r.sandbox &&
+    !r.auto_renew_off_at &&
+    !!r.expires_at &&
+    r.renewal_failed_for === r.expires_at &&
+    r.renewal_paid_for !== r.expires_at &&
+    Date.parse(r.expires_at) > now &&
+    !transferringOut(r, now)
+  );
 }
+
+/** The failure email's and the reminders' line for an owner who doesn't want it (the auto-renew-off route: their choice, retries and reminders stop) */
+const LET_IT_END = `Don't need it? Click "Let it end" next to Retry, and we stop retrying and reminding you.`;
 
 /**
  * Daily, after runDomainRenewals: renewals that failed for this end date
- * and are still unpaid (auto-renew off since, not by the owner's choice).
- * Failed because the wallet was short: tried again from the owner's wallet
- * at each daily run (walletRenewal: within their limits, one debit per
- * end date) until the end, as the owner's click could; paid: auto-renew on
- * again. Other reasons (the spending limit, a price above the confirmed
+ * and are still unpaid (auto-renew off since, not by the owner's choice:
+ * "Let it end" stops this). Failed because the wallet was short: tried
+ * again from the owner's wallet at each daily run (walletRenewal: within
+ * their limits, one debit per end date) until retryStopDays before the end;
+ * paid: auto-renew on again. Other reasons (the spending limit, a price above the confirmed
  * one, a card) wait for the owner. Unpaid: the owner is reminded
  * remindDays before the end, once each (billing_notice), unless it failed
  * after that day (the failure email said it).
@@ -2380,22 +2397,23 @@ export async function followFailedRenewals(env: Env, now = Date.now()): Promise<
     `SELECT r.*, c.user_id AS company_owner, ${failure("note")} AS failed_note, ${failure("created_at")} AS failed_at
        FROM domain_registration r JOIN "company" c ON c.id = r.company_id
       WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.renewal_failed_for = r.expires_at
-        AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at) AND (r.transfer_state IS NULL OR r.transfer_state != 'requested')
+        AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at) AND ${NOT_TRANSFERRING_OUT_SQL("?2")}
       ORDER BY r.expires_at LIMIT 100`
   )
-    .bind(new Date(now).toISOString())
+    .bind(new Date(now).toISOString(), transferOutSince(now))
     .all<RegRow & { company_owner: string; failed_note: string | null; failed_at: string | null }>();
   let paid = 0;
   let reminded = 0;
   for (const row of results || []) {
-    if (row.failed_note === WALLET_SHORT && walletRenews(env, row, row.company_owner)) {
+    const end = Date.parse(row.expires_at!);
+    const retries = row.failed_note === WALLET_SHORT && end - now > DOMAIN_SALES.retryStopDays * DAY;
+    if (retries && walletRenews(env, row, row.company_owner)) {
       const w = await walletRenewal(env, row, { now }).catch((e) => (console.error("domain renewal retry", row.domain, String((e as Error)?.message || e).slice(0, 200)), null));
       if (w?.ok) {
         paid++;
         continue;
       }
     }
-    const end = Date.parse(row.expires_at!);
     const d = [...DOMAIN_SALES.remindDays].sort((a, b) => a - b).find((n) => end - now <= n * DAY);
     if (d === undefined || (row.failed_at && Date.parse(row.failed_at) > end - d * DAY)) continue;
     const kind = `domain_renew_remind_${d}`;
@@ -2412,7 +2430,8 @@ export async function followFailedRenewals(env: Env, now = Date.now()): Promise<
       [
         `The renewal of ${row.domain} (${usd(renewalPriceCents(row, now))} for a year) isn't paid, so it ends on ${day(row.expires_at)}: your website and email on it stop then.`,
         `To keep it, click Retry next to it on your billing page: ${billingUrl(env)}`,
-        ...(row.failed_note === WALLET_SHORT ? [`Or add credit to your usage wallet: we try again by ourselves once a day.`] : [])
+        ...(retries ? [`Or add credit to your usage wallet: we try again by ourselves once a day until a week before it ends.`] : []),
+        LET_IT_END
       ],
       `domain-renew-remind-${d}-${row.id}-${row.expires_at}`
     ).catch(() => false);
@@ -2792,6 +2811,20 @@ export async function domainSalesTick(env: Env, now = Date.now()): Promise<void>
   for (const r of stillOn || []) {
     const off = await setAutoRenew(env, r.sandbox === 1, r.domain, false);
     if (off.ok) await db.prepare(`UPDATE domain_registration SET auto_renew = 0, updated_at = ? WHERE id = ?`).bind(nowIso(now), r.id).run();
+  }
+  // The other way: a failed renewal paid since whose auto-renew is off (an
+  // earlier tick turned it off, or the failure landed after the payment),
+  // not the owner's choice, no transfer out, not ended: on again
+  const { results: paidOff } = await db
+    .prepare(
+      `SELECT r.* FROM domain_registration r WHERE r.state = 'registered' AND COALESCE(r.auto_renew, 0) = 0 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ?1
+         AND r.renewal_failed_for = r.expires_at AND r.renewal_paid_for = r.expires_at AND ${NOT_TRANSFERRING_OUT_SQL("?2")} LIMIT 20`
+    )
+    .bind(nowIso(now), transferOutSince(now))
+    .all<RegRow>();
+  for (const r of paidOff || []) {
+    const on = await setAutoRenew(env, r.sandbox === 1, r.domain, true);
+    if (on.ok) await db.prepare(`UPDATE domain_registration SET auto_renew = 1, updated_at = ? WHERE id = ? AND auto_renew_off_at IS NULL`).bind(nowIso(now), r.id).run();
   }
   // Renewal payments whose settle got stuck (claimed, never finished): taken
   // over and finished here; still stuck after an hour, the owner looks
