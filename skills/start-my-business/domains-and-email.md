@@ -29,8 +29,10 @@ For an app whose own users each want their domain on it (a docs tool: docs.their
 
 - Add `"domains": true` to the app's openpolsia.json and deploy it live. The app gets env.CLOUDFLARE_API_TOKEN and env.CLOUDFLARE_ZONE_ID and calls Cloudflare's own custom_hostnames API with them, unchanged. Only the live version adds or removes; a preview lists.
 - Each hostname serves the app's live version. The app reads `request.headers.get("host")` to know whose it is; keep that mapping in the app's own database.
+- Sign-in ("auth": true) happens only on the app's own address: on a user's domain /auth/* answers 404 and getUser sees nobody (that domain's DNS is the user's). Link to the app's own address for login and account pages; the user's domain shows public pages.
 - The user adds a CNAME from their hostname to `cname_target` (in the answer). A bare domain: `apex_tip` says how at their DNS provider (a CNAME on Cloudflare, an ALIAS elsewhere, else www plus a forward). The certificate follows by itself; `status` and `ssl.status` become "active".
-- Refused: a hostname already on Firmkit, wildcards, IP addresses, more than 20 new ones a day per app. Still pending after 7 days: removed.
+- Refused: a hostname already on Firmkit, wildcards, IP addresses, more than 20 new ones a day per app. Still pending after 7 days: removed (and the app can't add it again for 30 days).
+- A hostname used on Firmkit before answers with `txt_required: true` and `ownership_verification` (a TXT record `_openpolsia.<hostname>`): the user adds it as well; nothing is made until it is there. Its first `id` keeps working.
 - $0.11 per hostname a month (Cloudflare's $0.10 + 10%), from the wallet, a day at a time from the moment it is added. `domainStatus list` shows them per app, apart from the founder's own.
 - `"domains": false` later: the ones added keep working; the app adds no more.
 
@@ -48,8 +50,9 @@ async function connectDomain(request, env) {
     const { hostname } = await request.json();
     const r = await cf(env, "", { method: "POST", body: JSON.stringify({ hostname }) });
     if (!r.success) return Response.json({ error: r.errors?.[0]?.message }, { status: 400 });
-    // Keep r.result.id and hostname with the signed-in user's account; show the record to add
-    return Response.json({ id: r.result.id, add: { type: "CNAME", name: hostname, value: r.result.cname_target }, apex: r.result.apex_tip });
+    // Keep r.result.id and hostname with the signed-in user's account; show the records to add
+    const txt = r.result.txt_required ? { type: "TXT", name: r.result.ownership_verification.name, value: r.result.ownership_verification.value } : null;
+    return Response.json({ id: r.result.id, add: [{ type: "CNAME", name: hostname, value: r.result.cname_target }, ...(txt ? [txt] : [])], apex: r.result.apex_tip });
   }
   const id = url.searchParams.get("id");
   if (request.method === "DELETE") return Response.json(await cf(env, `/${encodeURIComponent(id)}`, { method: "DELETE" }));

@@ -482,7 +482,7 @@ await test("in the code: each write that gives a domain to a company also sets i
     }
   assert.deepEqual(wrong, [], "without updated_at two companies' servers can both list the domain for a few seconds");
   assert.deepEqual(other, OTHER, "look at the new one: does it give a domain to a company?");
-  assert.deepEqual(found.sort(), ["capabilities/domains/app-user-domains.ts", "capabilities/domains/domain-manage.ts", "capabilities/domains/domain-manage.ts", "capabilities/domains/domains.ts"], "applyDomainMove (an address, an app's users' all), connectDomain and an app's users' own (app-user-domains.ts add): look at a new one's updated_at (and its time: now)");
+  assert.deepEqual(found.sort(), ["capabilities/domains/app-user-domains.ts", "capabilities/domains/app-user-domains.ts", "capabilities/domains/app-user-domains.ts", "capabilities/domains/domain-manage.ts", "capabilities/domains/domain-manage.ts", "capabilities/domains/domains.ts", "capabilities/domains/domains.ts"], "applyDomainMove (an address, an app's users' all), connectDomain and an app's users' own (app-user-domains.ts: add; and switch-offs of their added_by, here and in removeCompanyDomains, which the check can't read): look at a new one's updated_at (and its time: now)");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

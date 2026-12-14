@@ -33,6 +33,11 @@ import { storedDomainStatuses } from "../src/capabilities/domains/domain-setup";
 import { CNAME_TARGET } from "../src/capabilities/domains/domain-guide";
 import { USE_KINDS } from "../src/capabilities/payments/finances";
 import { SPEND_KINDS_SQL } from "../src/platform/pricing";
+import { resolveCompanyHost } from "../src/capabilities/hosting/company-host";
+import { handleAppAuthStart } from "../src/capabilities/hosting/app-auth-broker";
+import { usersDomainRequest } from "../src/capabilities/hosting/app-serve";
+import { activeOwnDomains as activeOwn0145, ACTIVE_DOMAINS_SQL } from "../src/capabilities/hosting/app-address";
+import { hostFacts } from "../src/capabilities/hosting/host-lookup";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
 
 let passed = 0;
@@ -109,7 +114,11 @@ const cf = {
   /** New hostnames start with this status */
   start: "pending",
   /** Zones whose DNS is at Cloudflare (NS answers) */
-  zones: new Set(["flat-co.com"])
+  zones: new Set(["flat-co.com"]),
+  /** TXT records in DNS: name -> value */
+  txt: new Map<string, string>(),
+  /** The next POST fails after Cloudflare made it (a D1 write that fails is played by the test) */
+  failNext: false
 };
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const req = new Request(input as any, init);
@@ -117,6 +126,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") {
     const name = u.searchParams.get("name") || "";
     if (u.searchParams.get("type") === "NS" && cf.zones.has(name)) return Response.json({ Status: 0, Answer: [{ name, type: 2, data: "ada.ns.cloudflare.com." }] });
+    if (u.searchParams.get("type") === "TXT" && cf.txt.has(name)) return Response.json({ Status: 0, Answer: [{ name, type: 16, data: `"${cf.txt.get(name)}"` }] });
     return Response.json({ Status: 0, Answer: [] });
   }
   if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
@@ -152,7 +162,7 @@ const cfStatus = (hostname: string, status: string) => {
 
 const APP = (name: string) => `export default {
   async fetch(request, env) {
-    return Response.json({ app: "${name}", host: new URL(request.url).hostname, url: request.url, token: env.CLOUDFLARE_API_TOKEN || null, zone: env.CLOUDFLARE_ZONE_ID || null, appEnv: env.APP_ENV });
+    return Response.json({ app: "${name}", host: new URL(request.url).hostname, url: request.url, cookie: request.headers.get("cookie"), token: env.CLOUDFLARE_API_TOKEN || null, zone: env.CLOUDFLARE_ZONE_ID || null, appEnv: env.APP_ENV });
   }
 };`;
 
@@ -172,7 +182,7 @@ function envOf(d1: D1Database, cos: Record<string, Co>): any {
   const control = (id: string) => {
     const c = cos[id];
     if (!c) return { appDomainsSwitch: async () => "gone" };
-    return { ...hostControlOf(c.apps), ...edgeControlOf(c.apps), appDomainsSwitch: async (app: string) => c.apps.domainsSwitch(app) };
+    return { ...hostControlOf(c.apps), ...edgeControlOf(c.apps), appDomainsSwitch: async (app: string) => c.apps.domainsSwitch(app), appAuthInfo: async (app: string, e: any, t: string | null) => c.apps.authInfo(app, e, t) };
   };
   const first = Object.values(cos)[0];
   return {
@@ -181,6 +191,8 @@ function envOf(d1: D1Database, cos: Record<string, Co>): any {
     BETTER_AUTH_SECRET: "test-auth-secret",
     CF_SAAS_TOKEN: "saas-real-token",
     CF_ZONE_ID: "z_saas",
+    GOOGLE_CLIENT_ID: "gid",
+    GOOGLE_CLIENT_SECRET: "gsecret",
     LOADER: first?.workerEnv.LOADER,
     APP_HOST: first?.workerEnv.APP_HOST,
     COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => control(id) }
@@ -458,17 +470,24 @@ await test("refused: a hostname already on Firmkit (any app's, a founder's, a ba
     assert.equal((await docs("POST", "", { hostname: "x.star-co.com" })).status, 409, '"*"');
     db.prepare(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('all-co.com', 'c2', 'docs', 'platform', 'z', 'live', ?, ?)`).run(now, now);
     assert.equal((await docs("POST", "", { hostname: "x.all-co.com" })).status, 409, "a catch-all");
-    db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at, last_released_at) VALUES ('old.tenant.com', 'c2', ?, ?)`).run(now, now);
-    const old = await docs("POST", "", { hostname: "old.tenant.com" });
-    assert.equal(old.status, 409, "connected before by another company: a record to us may be theirs");
-    assert.match(old.json.errors[0].message, /someone else before/);
+    // The www or bare twin of another company's address; a zone another company runs here
+    assert.equal((await docs("POST", "", { hostname: "other-co.com.www-free.com" })).status, 200, "(not a twin)");
+    assert.match((await docs("POST", "", { hostname: "www.www-other.com" })).json.errors?.[0]?.message ?? "", /^$/, "(free)");
+    db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, created_at, updated_at) VALUES ('twin-co.com', 'c2', 'site', 'production', 't', ?, ?)`).run(now, now);
+    const twin = await docs("POST", "", { hostname: "www.twin-co.com" });
+    assert.equal(twin.status, 409, "the twin of another company's address");
+    assert.match(twin.json.errors[0].message, /twin-co\.com is connected on Firmkit by someone else/);
+    db.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES ('dns-co.com', 'c2', 'registrar', 'z', 'dns-move', ?)`).run(now);
+    assert.match((await docs("POST", "", { hostname: "shop.dns-co.com" })).json.errors[0].message, /DNS another company runs/);
+    db.prepare(`INSERT INTO dns_move (zone, company_id, zone_id, name_servers, state, created_at) VALUES ('moved-co.com', 'c2', 'z', '[]', 'pending', ?)`).run(now);
+    assert.equal((await docs("POST", "", { hostname: "a.moved-co.com" })).status, 409, "a zone moving to Firmkit DNS");
     for (const bad of ["*.tenant.com", "1.2.3.4", "[::1]", "acme.openpolsia.app", "x.openpolsia.com", "localhost", "a b.com", "", 42]) {
       const r = await docs("POST", "", { hostname: bad });
       assert.equal(r.status, 400, `${bad}: ${r.status}`);
     }
     assert.equal((await docs("POST", "", "not json")).status, 400);
     // Nothing made for any of them
-    assert.deepEqual(q(db, `SELECT hostname FROM custom_domain WHERE added_by = 'app'`).map((r) => r.hostname), ["one.tenant.com"]);
+    assert.deepEqual(q(db, `SELECT hostname FROM custom_domain WHERE added_by = 'app' ORDER BY hostname`).map((r) => r.hostname), ["one.tenant.com", "other-co.com.www-free.com", "www.www-other.com"]);
     // A wallet that can't pay (no auto-recharge): not added, nothing left behind
     db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', -20000000, 'empty', ?)`).run(now);
     const before = cf.calls.length;
@@ -537,7 +556,7 @@ await test("money: each hostname's day charged daily from the owner's wallet ($0
   assert.match(SPEND_KINDS_SQL, /'app_domain'/);
 });
 
-await test("still pending after 7 days: removed at Cloudflare and here (one live meanwhile stays; a younger one stays); the 15-minute check reads pending ones again", async () => {
+await test("still pending after 7 days: removed at Cloudflare and here by the 15-minute check (one live meanwhile stays; a younger one stays), and held 30 days for this company; the founder's own setup wins over a pending one", async () => {
   const { db, d1 } = freshDb();
   const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
   try {
@@ -547,18 +566,171 @@ await test("still pending after 7 days: removed at Cloudflare and here (one live
     const old = new Date(Date.now() - 8 * 86_400_000).toISOString();
     db.prepare(`UPDATE custom_domain SET created_at = ? WHERE hostname IN ('stale.wait.com', 'late.wait.com')`).run(old);
     cfStatus("late.wait.com", "active");
-    // The 15-minute check: status read again
-    assert.equal(await checkAppUserDomains(env), 3);
-    assert.equal(q(db, `SELECT status FROM custom_domain WHERE hostname = 'late.wait.com'`)[0].status, "active");
-    assert.ok(q(db, `SELECT active_at FROM custom_domain WHERE hostname = 'late.wait.com'`)[0].active_at);
-    const r = await appUserDomainsDaily(env);
-    assert.equal(r.removed, 1);
+    const r = await checkAppUserDomains(env);
+    assert.equal(r.stale, 1);
     assert.deepEqual(q(db, `SELECT hostname FROM custom_domain ORDER BY hostname`).map((x) => x.hostname), ["late.wait.com", "young.wait.com"]);
+    assert.ok(q(db, `SELECT active_at FROM custom_domain WHERE hostname = 'late.wait.com'`)[0].active_at);
     assert.ok(![...cf.hostnames.values()].some((h) => h.hostname === "stale.wait.com"), "gone at Cloudflare");
     assert.ok(q(db, `SELECT last_released_at FROM domain_history WHERE hostname = 'stale.wait.com'`)[0].last_released_at);
+    // Held: this company's apps can't add it again for 30 days
+    db.prepare(`DELETE FROM daily_cap`).run();
+    const again = await docs("POST", "", { hostname: "stale.wait.com" });
+    assert.equal(again.status, 409);
+    assert.match(again.json.errors[0].message, /never pointed here: it can be added again from/);
+    // The founder's own setup wins over an app's pending one (same company here: no proof needed)
+    const won = await connectDomain(env, "c1", "young.wait.com", { app: "docs", env: "production" });
+    assert.equal(won.ok, true, JSON.stringify(won));
+    assert.deepEqual(q(db, `SELECT added_by, is_primary FROM custom_domain WHERE hostname = 'young.wait.com'`), [{ added_by: null, is_primary: 1 }]);
+    // A live one stays the app's
+    db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'late.wait.com'`).run();
+    assert.equal((await connectDomain(env, "c1", "late.wait.com", { app: "docs", env: "production" })).ok, false);
   } finally {
     c1.cleanup();
   }
+});
+
+await test("any history here (this company too) asks for the TXT record first: nothing at Cloudflare, not served, until _openpolsia.<hostname> is there; then made by its GET or the 15-minute check", async () => {
+  const { db, d1 } = freshDb();
+  const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
+  try {
+    const env = envOf(d1, { c1 });
+    const docs = gatewayOf(env, "c1", "docs");
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at, last_released_at) VALUES ('old.history-co.com', 'c1', ?, ?), ('prev.history-co.com', 'c2', ?, ?)`).run(now, now, now, now);
+    const before = cf.calls.length;
+    const r = await docs("POST", "", { hostname: "old.history-co.com" });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.result.txt_required, true);
+    assert.equal(r.json.result.status, "pending");
+    assert.equal(r.json.result.ownership_verification.name, "_openpolsia.old.history-co.com");
+    assert.match(r.json.result.ownership_verification.value, /^openpolsia-verify=[0-9a-f]{32}$/);
+    assert.match(r.json.result.id, /^fk-/);
+    assert.equal((await docs("POST", "", { hostname: "prev.history-co.com" })).json.result.txt_required, true, "another company's before: the same");
+    assert.equal(cf.calls.length, before, "nothing at Cloudflare");
+    assert.equal((await worker.fetch(new Request("https://old.history-co.com/"), env, ctx)).status, 404, "not served");
+    assert.equal((await docs("GET", "")).json.result.find((h: any) => h.hostname === "old.history-co.com").txt_required, true);
+    // Still no TXT: still waiting
+    db.prepare(`UPDATE custom_domain SET updated_at = '2000-01-01T00:00:00.000Z'`).run();
+    assert.equal((await docs("GET", `/${r.json.result.id}`)).json.result.txt_required, true);
+    // The TXT record: its GET makes it at Cloudflare; the first id keeps working
+    cf.txt.set("_openpolsia.old.history-co.com", r.json.result.ownership_verification.value);
+    db.prepare(`UPDATE custom_domain SET updated_at = '2000-01-01T00:00:00.000Z'`).run();
+    const made = await docs("GET", `/${r.json.result.id}`);
+    assert.equal(made.status, 200);
+    assert.equal(made.json.result.txt_required, undefined);
+    assert.match(made.json.result.id, /^0000/, "Cloudflare's id now");
+    assert.deepEqual(cf.calls.slice(before), ["POST /zones/z_saas/custom_hostnames"]);
+    assert.equal((await docs("GET", `/${r.json.result.id}`)).status, 200, "the first id still works");
+    assert.equal((await worker.fetch(new Request("https://old.history-co.com/"), env, ctx)).status, 200, "served");
+    // The other one by the 15-minute check
+    cf.txt.set("_openpolsia.prev.history-co.com", q(db, `SELECT token FROM custom_domain WHERE hostname = 'prev.history-co.com'`).map((x) => `openpolsia-verify=${x.token}`)[0]);
+    const ran = await checkAppUserDomains(env);
+    assert.ok(q(db, `SELECT cf_id FROM custom_domain WHERE hostname = 'prev.history-co.com'`)[0].cf_id, JSON.stringify([ran, q(db, `SELECT hostname, verified_at, cf_id, verification, updated_at FROM custom_domain`), [...cf.txt]]));
+  } finally {
+    c1.cleanup();
+  }
+});
+
+await test("nobody signs in on an app user's domain: the broker refuses it as a return address, the edge refuses /auth/* and drops the session cookies there; the app's own address and the founder's domain unaffected", async () => {
+  const { d1 } = freshDb();
+  const c1 = await companyWith("c1", "acme", { docs: '{"domains": true, "auth": true}' });
+  try {
+    const env = envOf(d1, { c1 });
+    assert.equal((await gatewayOf(env, "c1", "docs")("POST", "", { hostname: "login.tenant.com" })).status, 200);
+    assert.equal((await connectDomain(env, "c1", "docs.acme-login.com", { app: "docs", env: "production" })).ok, true);
+    const resolve = (to: URL) => resolveCompanyHost(new Request(to.toString()), env, to.hostname);
+    const start = (to: string) => {
+      const url = `https://openpolsia.com/app-auth/google?to=${encodeURIComponent(to)}&state=${"s".repeat(43)}`;
+      return handleAppAuthStart(new Request(url), env, new URL(url), resolve);
+    };
+    const refused = await start("https://login.tenant.com/auth/callback");
+    assert.equal(refused.status, 400);
+    assert.match(await refused.text(), /Sign-in happens on the app&#39;s own address|Sign-in happens on the app's own address/);
+    const own = await start("https://docs.acme-login.com/auth/callback");
+    assert.ok([302, 303].includes(own.status), `the founder's own domain signs in: ${own.status}`);
+    const app = await start("https://docs--acme.openpolsia.app/auth/callback");
+    assert.ok([302, 303].includes(app.status), `the app's own address signs in: ${app.status}`);
+    // The edge: /auth/* refused, the helper's cookies dropped (others kept)
+    const cookie = "__Host-op_session=stolen; theme=dark; __Host-op_auth_state=x";
+    for (const path of ["/auth/login", "/auth/callback?op_auth=t", "/auth/email", "/auth"]) {
+      const res = await worker.fetch(new Request(`https://login.tenant.com${path}`, { headers: { cookie } }), env, ctx);
+      assert.equal(res.status, 404, path);
+      assert.match(await res.text(), /Sign-in happens on the app's own address/);
+    }
+    const page = (await (await worker.fetch(new Request("https://login.tenant.com/account", { headers: { cookie } }), env, ctx)).json()) as any;
+    assert.equal(page.cookie, "theme=dark", "the session never reaches the app there");
+    const mine = (await (await worker.fetch(new Request("https://docs.acme-login.com/auth/login", { headers: { cookie } }), env, ctx)).json()) as any;
+    assert.equal(mine.cookie, cookie, "the founder's domain: as before");
+    // The rule itself
+    const only = usersDomainRequest(new Request("https://x.example/a", { headers: { cookie: "__Host-op_session=s" } })) as Request;
+    assert.equal(only.headers.get("cookie"), null);
+    assert.ok(usersDomainRequest(new Request("https://x.example/auth/google")) instanceof Response);
+    assert.ok(!(usersDomainRequest(new Request("https://x.example/authors")) instanceof Response), "only /auth and /auth/*");
+  } finally {
+    c1.cleanup();
+  }
+});
+
+await test("batches: a deleted company's or a whole app's users' hostnames are switched off at once (not served, not billed) and released 50 per run; a live one that stopped pointing here isn't billed after 7 days", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, {});
+  const at = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const ins = db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, active_at, created_at, updated_at, added_by) VALUES (?, ?, 'docs', 'production', 't', ?, ?, 'active', 'active', ?, ?, ?, 'app')`);
+  for (let i = 0; i < 60; i++) ins.run(`b${i}.bulk.com`, "c1", at, `cfb${i}`, at, at, at);
+  ins.run("lapsed.bulk.com", "c2", at, "cfl", at, at, at);
+  // The admin: the whole app
+  const res = await handleAppUserDomainsAdmin(new Request("https://openpolsia.com/admin/api/app-user-domains/off", { method: "POST", body: JSON.stringify({ company: "c1", app: "docs" }) }), env, new URL("https://openpolsia.com/admin/api/app-user-domains/off"));
+  const body = (await res!.json()) as any;
+  assert.equal(body.switchedOff, 60);
+  assert.equal(body.removed.length, APP_USER_DOMAINS.releaseBatch);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = 'c1' AND added_by = 'app-off'`)[0].n, 10);
+  assert.equal((await hostFacts(d1, "hostname", "b59.bulk.com")).domain?.added_by ?? "gone", "app-off");
+  assert.equal((await worker.fetch(new Request("https://b59.bulk.com/"), env, ctx)).status, 404, "switched off: not served");
+  // Billing: the switched-off ones aren't; a lapsed one isn't after 7 days
+  db.prepare(`UPDATE custom_domain SET lapsed_at = ? WHERE hostname = 'lapsed.bulk.com'`).run(new Date(Date.now() - 8 * 86_400_000).toISOString());
+  assert.equal((await appUserDomainsDaily(env)).charged, 0);
+  db.prepare(`UPDATE custom_domain SET lapsed_at = ? WHERE hostname = 'lapsed.bulk.com'`).run(new Date(Date.now() - 86_400_000).toISOString());
+  assert.equal((await appUserDomainsDaily(env)).charged, 1, "lapsed for a day: still billed");
+  // The rest by the 15-minute check
+  assert.equal((await checkAppUserDomains(env)).released, 10);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = 'c1'`)[0].n, 0);
+  // A deleted company: switched off by the check, released 50 a run
+  for (let i = 0; i < 55; i++) ins.run(`d${i}.bulk.com`, "c3", at, `cfd${i}`, at, at, at);
+  db.prepare(`DELETE FROM "company" WHERE id = 'c3'`).run();
+  assert.equal((await checkAppUserDomains(env)).released, 50);
+  assert.equal((await checkAppUserDomains(env)).released, 5);
+});
+
+await test("Cloudflare made it but D1 couldn't keep it: deleted at Cloudflare again, the day given back; before migration 0146 the own domains still resolve", async () => {
+  const { db, d1 } = freshDb();
+  const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
+  try {
+    // A D1 whose write of Cloudflare's answer fails
+    const failing = { ...d1, prepare: (sql: string) => (/^\s*UPDATE custom_domain SET cf_id/.test(sql) ? { bind: () => ({ run: async () => { throw new Error("D1 down"); } }) } : (d1 as any).prepare(sql)), batch: (d1 as any).batch } as any;
+    const env = envOf(failing, { c1 });
+    const before = cf.hostnames.size;
+    const r = await gatewayOf(env, "c1", "docs")("POST", "", { hostname: "lost.tenant.com" });
+    assert.equal(r.status, 502);
+    assert.equal(cf.hostnames.size, before, "deleted at Cloudflare again");
+    assert.equal(q(db, `SELECT 1 FROM custom_domain WHERE hostname = 'lost.tenant.com'`).length, 0);
+    assert.equal(q(db, `SELECT COALESCE(SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE kind = 'app_domain'`)[0].n, 0, "given back");
+  } finally {
+    c1.cleanup();
+  }
+  // Before the migration: the lookups fall back to the old queries
+  const old = new DatabaseSync(":memory:");
+  for (const f of MIGRATIONS) if (f < "0146") old.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  const t = new Date().toISOString();
+  old.exec(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme-co.com', 1, '${t}', '${t}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${t}', 1);
+    INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at, is_primary) VALUES ('www.acme-old.com', 'c1', 'site', 'production', 't', '${t}', 'cf', 'active', 'active', '${t}', '${t}', 1);`);
+  const od = fakeD1(old);
+  assert.deepEqual(await activeOwn0145(od, "c1"), { site: { production: "www.acme-old.com" } });
+  const f = await hostFacts(od, "hostname", "www.acme-old.com");
+  assert.equal(f.domain?.hostname, "www.acme-old.com");
+  assert.deepEqual(f.own, { site: { production: "www.acme-old.com" } });
+  assert.ok(ACTIVE_DOMAINS_SQL("?").includes("added_by"));
+  void db;
 });
 
 await test("a move of the app takes its users' hostnames along (no withDomains needed; updated_at set; history moves; undone puts them back), next to the founder's own; a single one never moves alone", async () => {

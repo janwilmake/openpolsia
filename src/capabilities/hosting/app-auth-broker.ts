@@ -61,6 +61,8 @@ async function resolveReturn(env: Env, raw: string | null, resolve: ResolveAppHo
     t = null;
   }
   if (!t || t instanceof Response || t.trial) return { error: "This address isn't an app that signs in here." };
+  // One of the app's users' own domains (app-user-domains.ts): its DNS isn't the app's
+  if (t.usersDomain) return { error: "Sign-in happens on the app's own address, not on this domain." };
   const token = t.via === "app-host" && t.env === "preview" ? String(t.token || "") : null;
   let info: AppAuthInfo | { error: string };
   try {

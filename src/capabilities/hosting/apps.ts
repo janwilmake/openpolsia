@@ -4127,11 +4127,14 @@ export class CompanyApps {
     // Its custom domains (only released by the purge, unless the founder
     // removed one meanwhile)
     let domains: string[] = [];
+    // ... and how many it added for its own users (app-user-domains.ts)
+    let users = 0;
     try {
       const db = this.o.env?.DB;
       if (db) {
         const companyId = await this.o.companyId();
-        domains = ((await db.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ?").bind(companyId, name).all<{ hostname: string }>()).results || []).map((d) => d.hostname);
+        domains = ((await db.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL").bind(companyId, name).all<{ hostname: string }>()).results || []).map((d) => d.hostname);
+        users = Number((await db.prepare("SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by = 'app'").bind(companyId, name).first<{ n: number }>())?.n) || 0;
       }
     } catch {}
     // Its address (an own domain, when it has one)
@@ -4165,6 +4168,7 @@ export class CompanyApps {
       restored: `app ${name}`,
       ...(a.production_version ? { liveUrl: this.address(name, slug, "production") } : {}),
       ...(domains.length ? { domains } : {}),
+      ...(users ? { usersDomains: users } : {}),
       note: movedTo
         ? `The copy from before its move to ${movedTo} is back, turned off (the app runs in ${movedTo}): setAppEnabled turns it on. Tell the founder.`
         : `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`

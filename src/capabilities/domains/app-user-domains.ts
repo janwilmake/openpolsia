@@ -22,23 +22,39 @@
 //   version on it (company-host.ts: its own canonical, never a redirect),
 //   and the app reads the Host header itself; no tenant id is kept here.
 //   Never a main address, never in the founder's domain flows (FOUNDER_ROW).
-// - A hostname already anywhere on Firmkit (an address, a bare domain sent
-//   on, a "*" or a catch-all, a domain bought here by someone else, or one
-//   another company connected before: a CNAME to us may be left over from
-//   them) is refused. Ownership proof is the user's CNAME (or ALIAS) to us:
-//   Cloudflare validates the hostname and its certificate over HTTP. No
-//   wildcards, no IP addresses. No cap per company (paying lifts limits):
-//   only APP_USER_DOMAINS.perDay new ones per app per UTC day, against a
-//   loop. Still pending after APP_USER_DOMAINS.pendingDays: removed
-//   (appUserDomainsDaily).
+// - A hostname already anywhere on Firmkit is refused: an address (also
+//   the www or bare twin of another company's), a bare domain sent on, a
+//   "*", a catch-all, a zone another company runs here (owned_zone,
+//   dns_move), or one this company's app added before that never pointed
+//   here (held APP_USER_DOMAINS.holdDays, app_domain_hold). Ownership
+//   proof is the user's CNAME (or ALIAS) to us: Cloudflare validates the
+//   hostname and its certificate over HTTP. A hostname with any history
+//   here (connected before by anyone, this company too, or in a domain
+//   bought here by someone else) first needs the TXT record
+//   _openpolsia.<hostname> as founders' domains do (a CNAME to us may be
+//   left over): nothing is made at Cloudflare until it is there (its GET,
+//   or the 15-minute check). No wildcards, no IP addresses. No cap per
+//   company (paying lifts limits): only APP_USER_DOMAINS.perDay new ones per
+//   app per UTC day, against a loop. Still pending after
+//   APP_USER_DOMAINS.pendingDays: removed (checkAppUserDomains, a batch per
+//   run).
+// - Nobody signs in on these hostnames (their DNS is the user's): the auth
+//   broker refuses them as return addresses and the edge refuses /auth/*
+//   there and drops the helper's session cookies (app-serve.ts
+//   usersDomainRequest). Sign-in happens on the app's own address.
 // - Money: APP_USER_DOMAINS.monthMicros per hostname per month (Cloudflare's
 //   $0.10 + 10%), from the company owner's wallet, a day at a time from the
 //   moment it is added (pending ones too): its first day when added
 //   (prepaid; a short wallet is recharged once, else it isn't added), every
-//   next day by the daily cron. Ledger kind APP_USERS_KIND.
+//   next day by the daily cron. Ledger kind APP_USERS_KIND. A live one that
+//   stopped pointing here (checked hourly) isn't billed after
+//   APP_USER_DOMAINS.lapsedDays.
 // - A move of the app takes them along (domain-manage.ts applyDomainMove);
-//   a deleted app's go when it is purged from the trash (company-do.ts);
-//   the admin removes one, or all of an app's (handleAppUserDomainsAdmin).
+//   a deleted app's go when it is purged from the trash (company-do.ts),
+//   a deleted company's with it; the admin removes one, or all of an app's
+//   (handleAppUserDomainsAdmin). Many at once are switched off in one
+//   statement (ADDED_BY_APP_OFF: not served, not billed) and released at
+//   Cloudflare APP_USER_DOMAINS.releaseBatch at a time.
 //   The founder sees them in the domains list (domainStatus list).
 import { reserveDailyLimit } from "../../platform/caps";
 import { noStoreJson as json, type Env } from "../../platform/types";
@@ -50,17 +66,22 @@ import { CNAME_TARGET, PROVIDERS, detectProvider, targetValue } from "./domain-g
 import {
   cfConfigured,
   createCustomHostname,
+  deleteCustomHostname,
   getCustomHostname,
   isNotFound,
   needsOwnershipProof,
   newToken,
   recordConnected,
+  refreshDomain,
   releaseDomain,
   saveFromCloudflare,
+  twinHostname,
+  txtName,
+  txtValue,
   wildcardOwner,
   type CustomDomainRow
 } from "./domains";
-import { ADDED_BY_APP, isPlatformHost, normalizeHostname } from "./hostname";
+import { ADDED_BY_APP, ADDED_BY_APP_OFF, isPlatformHost, normalizeHostname } from "./hostname";
 
 export const APP_USER_DOMAINS = {
   /** New hostnames per app per UTC day (against a loop; no total cap) */
@@ -81,7 +102,17 @@ export const APP_USER_DOMAINS = {
   /** Pending ones read again at Cloudflare per 15-minute run */
   checkBatch: 25,
   /** A body bigger than this isn't read */
-  maxBody: 8 * 1024
+  maxBody: 8 * 1024,
+  /** Released at Cloudflare per call or 15-minute run (a stale pending one,
+   *  a switched-off one): never thousands in one request */
+  releaseBatch: 50,
+  /** A pending one removed after pendingDays: this company's apps can't add
+   *  it again for this long */
+  holdDays: 30,
+  /** Live ones read again at Cloudflare about this often */
+  liveRecheckMs: 60 * 60_000,
+  /** Live, then not pointing here this long: no longer billed */
+  lapsedDays: 7
 } as const;
 
 /** The wallet ledger's kind, and its label on the usage overview */
@@ -137,10 +168,17 @@ const ONLY = `This token works only for Cloudflare's custom_hostnames API of zon
 // ---------- Rows ----------
 
 const ROW_OF_APP = `company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`;
+/** The id of a hostname Cloudflare doesn't have yet (its TXT record first):
+ *  this and its token; it keeps working once Cloudflare's id is there */
+const OUR_ID = "fk-";
+const idOf = (row: Pick<CustomDomainRow, "cf_id" | "token">) => row.cf_id || OUR_ID + row.token;
 
 async function rowById(db: D1Database, c: AppDomainsCaller, id: string): Promise<CustomDomainRow | null> {
   if (!id) return null;
-  return db.prepare(`SELECT * FROM custom_domain WHERE cf_id = ? AND ${ROW_OF_APP}`).bind(id, c.companyId, c.app).first<CustomDomainRow>();
+  // Cloudflare's id, or (made before Cloudflare had it: waiting for its TXT record) ours
+  const row = await db.prepare(`SELECT * FROM custom_domain WHERE cf_id = ? AND ${ROW_OF_APP}`).bind(id, c.companyId, c.app).first<CustomDomainRow>();
+  if (row || !id.startsWith(OUR_ID)) return row;
+  return db.prepare(`SELECT * FROM custom_domain WHERE token = ? AND ${ROW_OF_APP}`).bind(id.slice(OUR_ID.length), c.companyId, c.app).first<CustomDomainRow>();
 }
 
 const parse = (s: string | null | undefined): Record<string, any> => {
@@ -157,8 +195,21 @@ const parse = (s: string | null | undefined): Record<string, any> => {
 function viewOf(row: CustomDomainRow): Record<string, unknown> {
   const v = parse(row.verification);
   const errors: string[] = Array.isArray(v.errors) ? v.errors.filter((e: unknown) => typeof e === "string") : [];
+  // Waiting for the TXT record (nothing at Cloudflare yet): that record is the step
+  if (!row.verified_at) {
+    return {
+      id: idOf(row),
+      hostname: row.hostname,
+      status: "pending",
+      ssl: { status: "initializing", method: "http", type: "dv", validation_records: [] },
+      ownership_verification: { type: "txt", name: txtName(row.hostname), value: txtValue(row.token) },
+      txt_required: true,
+      created_at: row.created_at,
+      cname_target: CNAME_TARGET
+    };
+  }
   return {
-    id: row.cf_id,
+    id: idOf(row),
     hostname: row.hostname,
     status: v.cf_status || row.status || "pending",
     ssl: {
@@ -212,26 +263,57 @@ export async function apexTip(hostname: string): Promise<ApexTip | null> {
 
 // ---------- Why a hostname can't be added ----------
 
-/** Already on Firmkit, in any way, or once another company's: why not; null: free. */
-async function takenReason(env: Env, hostname: string, companyId: string): Promise<string | null> {
+/** Already on Firmkit in any way, or held for this company: why not; null: free. */
+async function takenReason(env: Env, hostname: string, companyId: string, now: number): Promise<string | null> {
   const db = env.DB;
-  const taken = "is already connected on Firmkit.";
-  const row = await db.prepare(`SELECT company_id, added_by, app_name FROM custom_domain WHERE hostname = ?`).bind(hostname).first<{ company_id: string; added_by: string | null; app_name: string }>();
-  if (row) return `${hostname} ${taken}`;
-  if (await db.prepare(`SELECT 1 AS x FROM domain_alias WHERE hostname = ?`).bind(hostname).first()) return `${hostname} ${taken}`;
+  const taken = `${hostname} is already connected on Firmkit.`;
+  const row = await db.prepare(`SELECT company_id FROM custom_domain WHERE hostname = ?`).bind(hostname).first<{ company_id: string }>();
+  if (row) return taken;
+  if (await db.prepare(`SELECT 1 AS x FROM domain_alias WHERE hostname = ?`).bind(hostname).first()) return taken;
+  // The www or bare twin of another company's address: the pair is theirs
+  const twin = twinHostname(hostname);
+  const other = await db
+    .prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ?1 AND company_id != ?2 UNION ALL SELECT 1 FROM domain_alias WHERE hostname = ?1 AND company_id != ?2 LIMIT 1`)
+    .bind(twin, companyId)
+    .first();
+  if (other) return `${twin} is connected on Firmkit by someone else, so ${hostname} can't be added here.`;
   if (await wildcardOwner(db, hostname)) return `${hostname} is in a domain connected on Firmkit with "*".`;
   const labels = hostname.split(".");
   const zones = labels.map((_, i) => labels.slice(i).join(".")).slice(0, -1);
+  const list = zones.map((_, i) => `?${i + 2}`).join(", ");
   const catchall = await db
-    .prepare(`SELECT 1 AS x FROM domain_catchall WHERE zone IN (${zones.map(() => "?").join(", ")}) AND state != 'removing' LIMIT 1`)
-    .bind(...zones)
+    .prepare(`SELECT 1 AS x FROM domain_catchall WHERE zone IN (${list}) AND state != 'removing' AND ?1 = ?1 LIMIT 1`)
+    .bind(companyId, ...zones)
     .first()
     .catch(() => null);
   if (catchall) return `${hostname} is in a domain whose every subdomain is connected on Firmkit.`;
-  // Connected before by another company, or in a domain bought here by
-  // someone else: a record to us may be theirs (needsOwnershipProof)
-  if (await needsOwnershipProof(env, hostname, companyId)) return `${hostname} was connected on Firmkit by someone else before. To protect them it can't be added here; its owner can write to Firmkit's support.`;
+  // A zone another company runs here (Firmkit DNS: bought here, moved here)
+  const zone = await db
+    .prepare(`SELECT 1 AS x FROM owned_zone WHERE zone IN (${list}) AND company_id != ?1 UNION ALL SELECT 1 FROM dns_move WHERE zone IN (${list}) AND company_id != ?1 LIMIT 1`)
+    .bind(companyId, ...zones)
+    .first()
+    .catch(() => null);
+  if (zone) return `${hostname} is in a domain whose DNS another company runs on Firmkit.`;
+  // Added by this company's app before and never pointed here
+  const held = await db
+    .prepare(`SELECT until FROM app_domain_hold WHERE hostname = ? AND company_id = ? AND until > ?`)
+    .bind(hostname, companyId, iso(now))
+    .first<{ until: string }>();
+  if (held) return `${hostname} was added before and never pointed here: it can be added again from ${held.until.slice(0, 10)}.`;
   return null;
+}
+
+/** Any history here (connected before by anyone, this company too, or "*"
+ *  of a parent), or in a domain bought here by someone else: a record to us
+ *  may be left over, so the TXT record proves it first. */
+async function needsTxt(env: Env, hostname: string, companyId: string): Promise<boolean> {
+  if (await needsOwnershipProof(env, hostname, companyId)) return true;
+  const labels = hostname.split(".");
+  const names = [hostname, ...labels.map((_, i) => "*." + labels.slice(i).join(".")).slice(1, -1)];
+  const seen = await env.DB.prepare(`SELECT 1 AS x FROM domain_history WHERE hostname IN (${names.map(() => "?").join(", ")}) LIMIT 1`)
+    .bind(...names)
+    .first();
+  return !!seen;
 }
 
 // ---------- The API ----------
@@ -284,8 +366,13 @@ async function one(env: Env, c: AppDomainsCaller, id: string, now: number): Prom
   if (!row) return notFound();
   const age = now - Date.parse(row.updated_at || "");
   const live = row.status === "active" && row.ssl_status === "active";
-  if (!row.cf_id || age < (live ? APP_USER_DOMAINS.liveRefreshMs : APP_USER_DOMAINS.refreshMs)) return ok(viewOf(row));
+  if (age < (live ? APP_USER_DOMAINS.liveRefreshMs : APP_USER_DOMAINS.refreshMs)) return ok(viewOf(row));
   if (!(await reserveDailyLimit(env.DB, `app_user_domain_read:${c.companyId}`, APP_USER_DOMAINS.readsPerDay))) return ok(viewOf(row));
+  // Waiting for its TXT record: looked for now, and once there made at Cloudflare
+  if (!row.verified_at || !row.cf_id) {
+    const fresh = await advance(env, row);
+    return fresh ? ok(viewOf(fresh)) : notFound();
+  }
   const r = await getCustomHostname(env, row.cf_id);
   if (!r.ok) {
     if (isNotFound(r)) {
@@ -329,7 +416,7 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
   if ("error" in n) return refuse(400, 1400, n.error);
   const hostname = n.hostname;
   if (isPlatformHost(hostname, env)) return refuse(400, 1400, "That is Firmkit's own domain.");
-  const why = await takenReason(env, hostname, c.companyId);
+  const why = await takenReason(env, hostname, c.companyId, now);
   if (why) return refuse(409, 1406, why);
   if (!(await reserveDailyLimit(env.DB, `app_user_domain:${c.companyId}:${c.app}`, APP_USER_DOMAINS.perDay))) {
     return refuse(429, 10429, `${c.app} added ${APP_USER_DOMAINS.perDay} domains today, the most a day. Try again tomorrow (UTC).`);
@@ -337,15 +424,18 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
   const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(c.companyId).first<{ user_id: string }>();
   if (!owner) return forbidden("No such company.");
 
+  // Any history here: the TXT record first (needsTxt)
+  const txt = await needsTxt(env, hostname, c.companyId);
   // The row first: it holds the hostname (its PRIMARY KEY), not served
   // until Cloudflare has it (cf_id). Proven by the user's record to us
+  // (and, with history, the TXT record first: verified_at stays empty)
   const at = iso(now);
   try {
     const r = await env.DB.prepare(
       `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at, added_by)
-       SELECT ?1, ?2, ?3, 'production', ?4, ?5, ?5, ?5, '${ADDED_BY_APP}' WHERE EXISTS (SELECT 1 FROM "company" WHERE id = ?2)`
+       SELECT ?1, ?2, ?3, 'production', ?4, ?5, ?6, ?6, '${ADDED_BY_APP}' WHERE EXISTS (SELECT 1 FROM "company" WHERE id = ?2)`
     )
-      .bind(hostname, c.companyId, c.app, newToken(), at)
+      .bind(hostname, c.companyId, c.app, newToken(), txt ? null : at, at)
       .run();
     if (!r.meta?.changes) return forbidden("No such company.");
   } catch (e) {
@@ -374,6 +464,13 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
       ? chargeWallet(env.DB, { userId: owner.user_id, companyId: c.companyId, kind: APP_USERS_KIND, micros: -micros, ref: `${ref}:back`, note: `${APP_USERS_LABEL}: ${hostname} not added, given back`, prepaid: false, now }).catch(() => "dup" as const)
       : null;
 
+  // Waiting for the TXT record: nothing at Cloudflare yet (its GET, or the 15-minute check, looks)
+  if (txt) {
+    const row = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND added_by = '${ADDED_BY_APP}'`).bind(hostname, c.companyId).first<CustomDomainRow>();
+    if (!row) return refuse(409, 1406, `${hostname} is already connected on Firmkit.`);
+    console.log(JSON.stringify({ app_user_domain: "added, TXT first", company: c.companyId, app: c.app }));
+    return ok(viewOf(row));
+  }
   const r = await createCustomHostname(env, hostname);
   if (!r.ok) {
     await drop();
@@ -381,46 +478,141 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
     if (/duplicate|already exists/i.test(r.error)) return refuse(409, 1406, `${hostname} is already connected on Firmkit.`);
     return refuse(r.httpStatus >= 400 && r.httpStatus < 500 ? 400 : 502, 1400, `Cloudflare couldn't add it: ${r.error}`);
   }
-  const row = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND added_by = '${ADDED_BY_APP}'`).bind(hostname, c.companyId).first<CustomDomainRow>();
-  await saveFromCloudflare(env, row || ({ hostname } as CustomDomainRow), r.result);
+  // Kept here, or not at Cloudflare either (never a hostname there that nothing here knows)
+  try {
+    const row = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND added_by = '${ADDED_BY_APP}'`).bind(hostname, c.companyId).first<CustomDomainRow>();
+    if (!row) throw new Error("its row went meanwhile");
+    await saveFromCloudflare(env, row, r.result);
+  } catch (e) {
+    console.error(JSON.stringify({ app_user_domain_not_saved: String((e as Error)?.message || e).slice(0, 200), company: c.companyId }));
+    await deleteCustomHostname(env, r.result.id).catch(() => null);
+    await drop().catch(() => null);
+    await giveBack();
+    return refuse(502, 10502, "Firmkit couldn't add it just now: try again in a minute.");
+  }
   await recordConnected(env, hostname, c.companyId);
   const tip = await apexTip(hostname).catch(() => null);
   console.log(JSON.stringify({ app_user_domain: "added", company: c.companyId, app: c.app }));
   return ok({ ...r.result, cname_target: CNAME_TARGET, ...(tip ? { apex_tip: tip } : {}) });
 }
 
+/** A hostname waiting for its TXT record, or made here but not at
+ *  Cloudflare: brought forward (refreshDomain: the TXT record, then
+ *  Cloudflare). The fresh row, or null when it is gone. */
+async function advance(env: Env, row: CustomDomainRow): Promise<CustomDomainRow | null> {
+  return refreshDomain(env, row, true);
+}
+
 // ---------- Crons ----------
 
-/** Every 15 minutes: pending ones read again at Cloudflare, so the list
- *  shows their status (the oldest read first). */
-export async function checkAppUserDomains(env: Env): Promise<number> {
-  if (!cfConfigured(env)) return 0;
-  const { results } = await env.DB.prepare(
-    `SELECT * FROM custom_domain WHERE added_by = '${ADDED_BY_APP}' AND active_at IS NULL AND cf_id IS NOT NULL ORDER BY COALESCE(updated_at, '') LIMIT ?`
-  )
+/** Switched-off ones (ADDED_BY_APP_OFF) released at Cloudflare and here,
+ *  at most `most` (of one company or app, when given). */
+async function releaseOff(env: Env, most: number, of?: { companyId: string; app?: string }): Promise<string[]> {
+  const where = of ? ` AND company_id = ?${of.app ? " AND app_name = ?" : ""}` : "";
+  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE added_by = '${ADDED_BY_APP_OFF}'${where} ORDER BY updated_at LIMIT ${Math.max(0, Math.floor(most))}`)
+    .bind(...(of ? [of.companyId, ...(of.app ? [of.app] : [])] : []))
+    .all<CustomDomainRow>();
+  const gone: string[] = [];
+  for (const row of results || []) if ((await releaseDomain(env, row, true)).ok) gone.push(row.hostname);
+  return gone;
+}
+
+/** Switch off (not served, not billed: one statement, any number) the
+ *  hostnames an app added, or all of a company's apps' (before: only
+ *  those added by then); releaseOff and the 15-minute check release them. */
+export async function switchOffAppUserDomains(db: D1Database, companyId: string, app?: string, before?: string): Promise<number> {
+  const r = await db
+    .prepare(
+      `UPDATE custom_domain SET added_by = '${ADDED_BY_APP_OFF}', updated_at = ?1 WHERE company_id = ?2 AND added_by = '${ADDED_BY_APP}'${app ? " AND app_name = ?3" : ""}${before ? ` AND created_at <= ?${app ? 4 : 3}` : ""}`
+    )
+    .bind(iso(Date.now()), companyId, ...(app ? [app] : []), ...(before ? [before] : []))
+    .run();
+  return Number(r.meta?.changes) || 0;
+}
+
+/** Every 15 minutes, a batch of each (never thousands in one run):
+ *  - deleted companies' ones switched off; switched-off ones released;
+ *  - pending ones older than pendingDays read once more, then removed (and
+ *    held for this company holdDays);
+ *  - pending ones: the TXT record looked for, Cloudflare read again;
+ *  - live ones read again about hourly: one that stopped pointing here is
+ *    marked lapsed (not billed after lapsedDays), back again: unmarked. */
+export async function checkAppUserDomains(env: Env, now = Date.now()): Promise<{ released: number; stale: number; checked: number; live: number }> {
+  const out = { released: 0, stale: 0, checked: 0, live: 0 };
+  const db = env.DB;
+  const batch = APP_USER_DOMAINS.releaseBatch;
+  await db
+    .prepare(`UPDATE custom_domain SET added_by = '${ADDED_BY_APP_OFF}', updated_at = ? WHERE added_by = '${ADDED_BY_APP}' AND company_id NOT IN (SELECT id FROM "company")`)
+    .bind(iso(now))
+    .run();
+  out.released = (await releaseOff(env, batch)).length;
+  if (!cfConfigured(env)) return out;
+  // Never live within pendingDays: read once more, then removed (oldest first: the cursor)
+  const { results: old } = await db
+    .prepare(`SELECT * FROM custom_domain WHERE added_by = '${ADDED_BY_APP}' AND active_at IS NULL AND created_at < ? ORDER BY created_at LIMIT ${batch}`)
+    .bind(iso(now - APP_USER_DOMAINS.pendingDays * DAY_MS))
+    .all<CustomDomainRow>();
+  for (const row of old || []) {
+    const fresh = row.cf_id ? await getCustomHostname(env, row.cf_id) : null;
+    if (fresh?.ok) {
+      await saveFromCloudflare(env, row, fresh.result);
+      if (fresh.result.status === "active" && fresh.result.ssl?.status === "active") continue;
+    }
+    if (!(await releaseDomain(env, row, true)).ok) continue;
+    out.stale++;
+    await db
+      .prepare(`INSERT INTO app_domain_hold (hostname, company_id, until) VALUES (?1, ?2, ?3) ON CONFLICT(hostname) DO UPDATE SET company_id = excluded.company_id, until = excluded.until`)
+      .bind(row.hostname, row.company_id, iso(now + APP_USER_DOMAINS.holdDays * DAY_MS))
+      .run();
+  }
+  // Pending: the TXT record (then Cloudflare), or Cloudflare's status
+  const { results: pending } = await db
+    .prepare(`SELECT * FROM custom_domain WHERE added_by = '${ADDED_BY_APP}' AND active_at IS NULL ORDER BY COALESCE(updated_at, '') LIMIT ?`)
     .bind(APP_USER_DOMAINS.checkBatch)
     .all<CustomDomainRow>();
-  let n = 0;
-  for (const row of results || []) {
-    const r = await getCustomHostname(env, row.cf_id!);
+  for (const row of pending || []) {
+    out.checked++;
+    if (!row.verified_at || !row.cf_id) {
+      await advance(env, row);
+      continue;
+    }
+    const r = await getCustomHostname(env, row.cf_id);
     if (r.ok) await saveFromCloudflare(env, row, r.result);
     else if (isNotFound(r)) await releaseDomain(env, row, true);
-    n++;
   }
-  return n;
+  // Live: read again about hourly; lapsed or back
+  const { results: live } = await db
+    .prepare(`SELECT * FROM custom_domain WHERE added_by = '${ADDED_BY_APP}' AND active_at IS NOT NULL AND cf_id IS NOT NULL AND COALESCE(updated_at, '') < ? ORDER BY COALESCE(updated_at, '') LIMIT ?`)
+    .bind(iso(now - APP_USER_DOMAINS.liveRecheckMs), APP_USER_DOMAINS.checkBatch)
+    .all<CustomDomainRow>();
+  for (const row of live || []) {
+    out.live++;
+    const r = await getCustomHostname(env, row.cf_id!);
+    if (!r.ok) {
+      if (isNotFound(r)) await releaseDomain(env, row, true);
+      continue;
+    }
+    await saveFromCloudflare(env, row, r.result);
+    const serves = r.result.status === "active" && r.result.ssl?.status === "active";
+    await db
+      .prepare(serves ? `UPDATE custom_domain SET lapsed_at = NULL WHERE hostname = ? AND lapsed_at IS NOT NULL` : `UPDATE custom_domain SET lapsed_at = COALESCE(lapsed_at, ?2) WHERE hostname = ?1`)
+      .bind(row.hostname, ...(serves ? [] : [iso(now)]))
+      .run();
+  }
+  return out;
 }
 
 /** Daily: each hostname's day charged (those added before today: today's
- *  first day was charged when it was added), then the ones still pending
- *  after APP_USER_DOMAINS.pendingDays removed. */
-export async function appUserDomainsDaily(env: Env, now = Date.now()): Promise<{ charged: number; micros: number; removed: number }> {
-  const out = { charged: 0, micros: 0, removed: 0 };
+ *  first day was charged when it was added; not one that stopped pointing
+ *  here more than lapsedDays ago). */
+export async function appUserDomainsDaily(env: Env, now = Date.now()): Promise<{ charged: number; micros: number }> {
+  const out = { charged: 0, micros: 0 };
   const day = dayOf(now);
   const { results } = await env.DB.prepare(
     `SELECT d.company_id, c.user_id, COUNT(*) AS n FROM custom_domain d JOIN "company" c ON c.id = d.company_id
-      WHERE d.added_by = '${ADDED_BY_APP}' AND d.created_at < ? GROUP BY d.company_id, c.user_id`
+      WHERE d.added_by = '${ADDED_BY_APP}' AND d.created_at < ?1 AND (d.lapsed_at IS NULL OR d.lapsed_at > ?2) GROUP BY d.company_id, c.user_id`
   )
-    .bind(`${day}T00:00:00.000Z`)
+    .bind(`${day}T00:00:00.000Z`, iso(now - APP_USER_DOMAINS.lapsedDays * DAY_MS))
     .all<{ company_id: string; user_id: string; n: number }>();
   for (const g of results || []) {
     const n = Number(g.n) || 0;
@@ -442,38 +634,18 @@ export async function appUserDomainsDaily(env: Env, now = Date.now()): Promise<{
       out.micros += micros;
     }
   }
-  // Never live within pendingDays: read once more at Cloudflare, then removed
-  const { results: old } = await env.DB.prepare(
-    `SELECT * FROM custom_domain WHERE added_by = '${ADDED_BY_APP}' AND active_at IS NULL AND created_at < ? ORDER BY created_at LIMIT 500`
-  )
-    .bind(iso(now - APP_USER_DOMAINS.pendingDays * DAY_MS))
-    .all<CustomDomainRow>();
-  for (const row of old || []) {
-    if (row.cf_id && cfConfigured(env)) {
-      const r = await getCustomHostname(env, row.cf_id);
-      if (r.ok) {
-        await saveFromCloudflare(env, row, r.result);
-        if (r.result.status === "active" && r.result.ssl?.status === "active") continue;
-      }
-    }
-    const gone = await releaseDomain(env, row, true);
-    if (gone.ok) out.removed++;
-  }
   return out;
 }
 
 // ---------- The app's lifecycle ----------
 
-/** Every hostname an app added for its users, from Cloudflare and D1 (the
- *  app was purged from the trash); before: only those added by then. */
+/** The hostnames an app added for its users go (the app was purged from
+ *  the trash; before: only those added by then): switched off at once,
+ *  released releaseBatch now and the rest by the 15-minute check. */
 export async function removeAppUserDomains(env: Env, companyId: string, app: string, before?: string): Promise<number> {
-  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE ${ROW_OF_APP} ORDER BY created_at`).bind(companyId, app).all<CustomDomainRow>();
-  let n = 0;
-  for (const row of results || []) {
-    if (before && row.created_at > before) continue;
-    if ((await releaseDomain(env, row, true)).ok) n++;
-  }
-  return n;
+  const off = await switchOffAppUserDomains(env.DB, companyId, app, before);
+  if (off) await releaseOff(env, APP_USER_DOMAINS.releaseBatch, { companyId, app });
+  return off;
 }
 
 // ---------- What the founder sees (domainStatus list) ----------
@@ -526,7 +698,8 @@ export async function appUserDomainsOfOwner(db: D1Database, userId: string): Pro
 /** The admin's switch (admin.ts runs it, audited):
  *    GET  /admin/api/app-user-domains?company=<id or slug>&app=<name>
  *    POST /admin/api/app-user-domains/off {hostname} or {company, app}:
- *         one hostname, or every one of an app, removed (Cloudflare and D1) */
+ *         one hostname removed (Cloudflare and D1), or every one of an app
+ *         switched off at once and released a batch at a time */
 export async function handleAppUserDomainsAdmin(request: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
   if (p !== "/admin/api/app-user-domains" && p !== "/admin/api/app-user-domains/off") return null;
@@ -553,10 +726,10 @@ export async function handleAppUserDomainsAdmin(request: Request, env: Env, url:
     }
     const company = await companyOf(body?.company);
     if (!company || typeof body?.app !== "string" || !body.app) return json({ error: "hostname, or company and app" }, 400);
-    const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE ${ROW_OF_APP}`).bind(company.id, body.app).all<CustomDomainRow>();
-    const removed: string[] = [];
-    for (const row of results || []) if ((await releaseDomain(env, row, true)).ok) removed.push(row.hostname);
-    return json({ removed, company: company.slug, app: body.app });
+    // All at once switched off; released a batch now, the rest by the 15-minute check
+    const off = await switchOffAppUserDomains(env.DB, company.id, body.app);
+    const removed = await releaseOff(env, APP_USER_DOMAINS.releaseBatch, { companyId: company.id, app: body.app });
+    return json({ switchedOff: off, removed, releasing: Math.max(0, off - removed.length), company: company.slug, app: body.app });
   }
   return json({ error: "Not found" }, 404);
 }

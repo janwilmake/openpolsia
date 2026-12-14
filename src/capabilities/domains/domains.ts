@@ -34,7 +34,7 @@ import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
-import { FOUNDER_ROW, normalizeHostname, targetOf } from "./hostname";
+import { ADDED_BY_APP, ADDED_BY_APP_OFF, FOUNDER_ROW, normalizeHostname, targetOf } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 import { beforeMigration } from "./host-routes";
@@ -330,9 +330,10 @@ async function forgetTwin(db: D1Database, row: Pick<CustomDomainRow, "hostname" 
     .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
 }
 
-/** Every domain of a company (all apps, both environments). */
+/** Every domain the founder connected to a company (all apps, both
+ *  environments; not its apps' users' own: app-user-domains.ts). */
 export async function getCompanyDomains(env: Env, companyId: string): Promise<CustomDomainRow[]> {
-  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<CustomDomainRow>();
+  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND ${FOUNDER_ROW()} ORDER BY created_at`).bind(companyId).all<CustomDomainRow>();
   return results || [];
 }
 
@@ -611,9 +612,17 @@ export async function removeAppDomain(env: Env, companyId: string, target: Domai
   return { ok: true };
 }
 
-/** Remove every domain of a company (company deleted). */
+/** Released here per call of the hostnames a company's apps added for their
+ *  users (app-user-domains.ts): the rest, switched off, by its 15-minute check */
+const APP_USERS_BATCH = 50;
+
+/** Remove every domain of a company (company deleted). Its apps' users'
+ *  ones (any number) are switched off at once and released a batch at a
+ *  time (app-user-domains.ts checkAppUserDomains). */
 export async function removeCompanyDomains(env: Env, companyId: string, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
-  for (const row of await getCompanyDomains(env, companyId)) {
+  await env.DB.prepare(`UPDATE custom_domain SET added_by = '${ADDED_BY_APP_OFF}', updated_at = ? WHERE company_id = ? AND added_by = '${ADDED_BY_APP}'`).bind(new Date().toISOString(), companyId).run();
+  const { results: users } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND added_by IS NOT NULL ORDER BY created_at LIMIT ${APP_USERS_BATCH}`).bind(companyId).all<CustomDomainRow>();
+  for (const row of [...(await getCompanyDomains(env, companyId)), ...(users || [])]) {
     const r = await releaseDomain(env, row, force);
     if (!r.ok) return r;
   }
@@ -687,8 +696,18 @@ export async function connectDomain(
     return { ok: false, error: `This company connected domains ${paidCeiling(DOMAIN_CONNECTS_PER_DAY, paid)} times today. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}`, status: 429 };
   }
 
-  const taken = await getDomainByHostname(env, hostname);
-  // One of an app's users' own (app-user-domains.ts): that app keeps it
+  let taken = await getDomainByHostname(env, hostname);
+  // One of an app's users' own (app-user-domains.ts) that never pointed
+  // here (or is switched off): the founder's own setup wins. It goes, and
+  // the history it left asks the founder for the TXT proof when it was
+  // another company's (needsOwnershipProof below)
+  if (taken?.added_by && (!taken.active_at || taken.added_by === ADDED_BY_APP_OFF)) {
+    const freed = await releaseDomain(env, taken, true);
+    if (!freed.ok) return { ok: false, error: "That domain is busy, please try again in a minute.", status: 409 };
+    console.log(JSON.stringify({ domain: "pending app user's hostname released for the founder's setup", company: companyId }));
+    taken = null;
+  }
+  // One of an app's users' own, live: that app keeps it
   if (taken?.added_by) {
     return taken.company_id === companyId
       ? { ok: false, error: `${hostname} is connected by one of the users of the app ${taken.app_name}: that app manages it (its own Cloudflare calls).`, status: 409 }
@@ -777,7 +796,8 @@ export async function sweepDomains(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT d.*, c.user_id AS owner_id
      FROM custom_domain d
-     LEFT JOIN "company" c ON c.id = d.company_id`
+     LEFT JOIN "company" c ON c.id = d.company_id
+     WHERE ${FOUNDER_ROW("d.")}`
   ).all<CustomDomainRow & { owner_id: string | null }>();
 
   let released = 0;

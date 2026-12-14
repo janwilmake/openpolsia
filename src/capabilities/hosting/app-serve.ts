@@ -154,6 +154,44 @@ export interface AppTarget {
   /** A preview of an agent trial's company not claimed yet (mcp-trial.ts):
    *  trialInterstitial first, every answer withTrialGuard */
   trial?: true;
+  /** A hostname the app added for one of its own users
+   *  (app-user-domains.ts): its DNS is that user's, so nobody signs in
+   *  there (app-edge.ts usersDomainRequest, the broker refuses it) */
+  usersDomain?: true;
+}
+
+/** The helper's sign-in cookies (app-runtime.ts AUTH_COOKIE and
+ *  AUTH_STATE_COOKIE: the same in every runtime) */
+export const APP_AUTH_COOKIES = ["__Host-op_session", "__Host-op_auth_state"];
+/** The helper's sign-in routes (app-runtime.ts AUTH_PREFIX) */
+export const APP_AUTH_PREFIX = "/auth";
+
+/** A visit on an app's users' own domain (AppTarget.usersDomain): the
+ *  helper's sign-in routes refused (a Response), else the request without
+ *  the sign-in cookies, so getUser sees nobody. Whoever runs that domain's
+ *  DNS could point it elsewhere and read what the browser sends there: a
+ *  session or a sign-in token must never be valid on it. At the edge, so
+ *  it holds on every runtime. */
+export function usersDomainRequest(request: Request): Request | Response {
+  const path = new URL(request.url).pathname;
+  if (path === APP_AUTH_PREFIX || path.startsWith(APP_AUTH_PREFIX + "/")) {
+    return new Response("Sign-in happens on the app's own address, not on this domain.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  const raw = request.headers.get("cookie");
+  if (!raw) return request;
+  const kept = raw
+    .split(";")
+    .filter((part) => {
+      const i = part.indexOf("=");
+      return !APP_AUTH_COOKIES.includes((i < 0 ? part : part.slice(0, i)).trim());
+    })
+    .join(";")
+    .trim();
+  if (kept === raw.trim()) return request;
+  const headers = new Headers(request.headers);
+  if (kept) headers.set("cookie", kept);
+  else headers.delete("cookie");
+  return new Request(request, { headers });
 }
 
 /** An unclaimed agent trial's preview, on every answer: nothing loads from
