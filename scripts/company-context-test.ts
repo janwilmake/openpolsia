@@ -22,6 +22,10 @@
 // time. The one-time pass (admin API): admins only, a founder's context
 // document never overwritten or doubled, the caps (also the body's, before
 // it is read), its log entry by OpenPolsia counted nowhere, the activity.
+// Context documents (context-docs.ts): their names in several languages,
+// in any folder but apps, repos, meetings and CRM ones, most relevant
+// first; only a profile, plan, concept, context, About, mission or vision
+// stops the pass writing a Business Profile.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -504,12 +508,12 @@ await test("companyOverview: the fields, the latest log, the context documents; 
   assert.deepEqual(Object.keys(c.momentum).sort(), ["engine", "founderAndTeam", "week"]);
   assert.equal(c.log.length, 4);
   assert.deepEqual(c.log.map((e: any) => e.mode), ["teammate", "engine", "teammate", "founder"]);
-  assert.deepEqual(c.documents, ["30-Day Growth Plan", "Business Profile"]);
+  assert.deepEqual(c.documents, ["Business Profile", "30-Day Growth Plan"], "the profile first");
   assert.match(r.text, /Sourdough boxes for offices in Utrecht · stage: first paying customer/);
   assert.match(r.text, /Done this week \(\d{4}-W\d{2}\): 2 by the founder and team, 1 by routines/);
   assert.match(r.text, /#\d+ \d{4}-\d{2}-\d{2} teammate bob@example.com: Call three offices next week \[done: trial on Friday · box sold\]/);
   assert.match(r.text, /teammate bob@example.com: Looks like a routine \[dropped: not needed; resolved by ada@example.com\]/);
-  assert.match(r.text, /Context documents: 30-Day Growth Plan, Business Profile/);
+  assert.match(r.text, /Context documents: Business Profile, 30-Day Growth Plan/);
 });
 
 await test("listCompanies: the dashboard's tree, nested, each with its fields", async () => {
@@ -582,7 +586,7 @@ await test("dailyIdeas: each company's context, its log and context documents; t
   assert.equal(bakery.log[2].intention, "Call three offices next week");
   assert.equal(bakery.log[2].result, "done: trial on Friday · box sold");
   assert.equal(bakery.log[2].resolvedBy, undefined, "resolved by its author");
-  assert.deepEqual(bakery.contextDocuments, ["30-Day Growth Plan", "Business Profile"]);
+  assert.deepEqual(bakery.contextDocuments, ["Business Profile", "30-Day Growth Plan"]);
   const text = IDEAS_TOOLS.find((t) => t.name === "dailyIdeas")!.description;
   assert.match(text, /A why only when the log or a company document says it; else say what happened/);
   assert.match(text, /never the founder's/);
@@ -728,6 +732,9 @@ await test("pass API: one company's material, read only", async () => {
   co("x1").write("apps/site/index.html", "<html><head><style>b{}</style><script>alert(1)</script></head><body><h1>Eve's &amp; tea</h1><p>Loose tea for cafés</p></body></html>");
   co("x1").write("apps/site/about.html", "<p>" + "about ".repeat(2000) + "</p>");
   co("x1").write("Strategy", "Sell to cafés first (founder, 1 Dec)");
+  co("x1").write("Market Research", "Cafés buy weekly");
+  co("x1").write("Mission", "Good tea in every café");
+  co("x1").write("meetings/2026-12-01-strategy-call.md", "a transcript");
   co("x1").write("Notes", "random");
   run(`INSERT INTO company_traffic_day (company_id, day, visitors, signups, updated_at) VALUES ('x1', ?, 40, 3, ?)`, nowIso.slice(0, 10), nowIso);
   run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('x1', 'u2', 'admin', ?)`, nowIso);
@@ -740,8 +747,9 @@ await test("pass API: one company's material, read only", async () => {
   assert.equal(m.numbers.visitors, 40);
   assert.equal(m.numbers.formsSent, 3);
   assert.ok(m.documents.some((d: any) => d.path === "Notes" && d.bytes === 6));
-  assert.equal(m.profile, "Strategy", "the founder's own context document counts as the profile");
-  assert.deepEqual(m.contextDocuments.map((d: any) => d.path), ["Strategy"]);
+  assert.equal(m.profile, "Mission", "the founder's own mission counts as the profile; a strategy or research doesn't");
+  assert.deepEqual(m.contextDocuments.map((d: any) => d.path), ["Mission", "Strategy", "Market Research"], "most relevant first; no meeting notes");
+  assert.equal(m.contextDocuments[0].text, "Good tea in every café");
   assert.equal(m.website[0].path, "apps/site/index.html");
   assert.equal(m.website[0].text, "Eve's & tea Loose tea for cafés");
   assert.equal(m.website[1].text.length, 6000);
@@ -805,19 +813,31 @@ await test("pass API: a founder's context document is never overwritten or doubl
   assert.deepEqual(central("c2"), before.row);
   assert.equal(logCount("c2"), before.log);
   assert.equal(co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content, before.doc);
-  // Another name for it: the founder's own file, an About or Strategy document
+  // Another name for it: the founder's own file, an About or a Mission
   const x1 = await admin("POST", "/admin/api/context/company/x1", { profileMarkdown: "# x" });
   assert.equal(x1.status, 409);
-  assert.equal(x1.data.existing, "Strategy");
+  assert.equal(x1.data.existing, "Mission");
   co("c3").write("docs/business-profile.md", "the founder's own");
   const other = await admin("POST", "/admin/api/context/company/c3", { profileMarkdown: "# x" });
   assert.equal(other.status, 409);
   assert.equal(other.data.existing, "docs/business-profile.md");
-  for (const t of ["Bedrijfsprofiel", "About us.md", "over_ons.md"]) {
+  for (const t of ["Bedrijfsprofiel", "About us.md", "over_ons.md", "Plano de Negócio", "Business Concept", "founder/00-contexto.md", "Vision.md", "À propos.md", "Business plan.txt", "Sobre nós", "Perfil de la empresa"]) {
     const f = fakeCompany({ companyId: "p-" + t });
     f.write(t, "x");
     assert.equal(profilePath(f.sql), t, t);
   }
+  // Research, logs, a strategy, a pitch or a customer profile aren't a profile: the pass may write one next to them
+  for (const t of ["Market Research", "Growth log", "Strategy", "Pitch", "customer-profile.md", "Marketing plan", "Concept nieuwsbrief"]) {
+    const f = fakeCompany({ companyId: "q-" + t });
+    f.write(t, "x");
+    assert.equal(profilePath(f.sql), null, t);
+  }
+  // A real business profile wins over another blocking name
+  const both = fakeCompany({ companyId: "p-both" });
+  both.write("Business plan", "x");
+  both.write("docs/Company Profile.md", "x");
+  both.write("Mission", "x");
+  assert.equal(profilePath(both.sql), "docs/Company Profile.md");
   // The fields alone still go
   const fields = await admin("POST", "/admin/api/context/company/c3", { stage: "idea" });
   assert.equal(fields.status, 200, JSON.stringify(fields.data));
@@ -891,10 +911,36 @@ await test("before migration 0134: no context read, a write says it isn't on, th
   assert.match(adminContextHTML(null), /migration 0134 not applied/);
 });
 
-await test("context documents: by their names, not apps' or repos' files", () => {
+await test("context documents: by their names, most relevant first, newest first; not apps', repos', meetings' or CRM files", () => {
   const f = fakeCompany({ companyId: "d1" });
   for (const t of ["Business Profile", "business-profile.md", "notes/strategy.md", "KPIs", "apps/site/about.html", "repos/x/plan.md", "Invoice 12", "Milestones"]) f.write(t, "x");
-  assert.deepEqual(contextDocs(f.sql), ["Business Profile", "KPIs", "Milestones", "business-profile.md", "notes/strategy.md"]);
+  assert.deepEqual(contextDocs(f.sql), ["business-profile.md", "Business Profile", "Milestones", "KPIs", "notes/strategy.md"]);
+  // The names the one-time pass found, in several languages, in any folder
+  const g = fakeCompany({ companyId: "d2" });
+  const names = [
+    "Mission", "Market Research", "Business Concept", "Plano de Negócio", "Growth log", "ana/00-contexto.md", "Over ons", "Strategy",
+    "À propos.md", "Sobre nós", "Über uns.md", "Vision & values", "Pitch deck.md", "Project brief", "brief.md", "ICP.md", "Doelgroep", "Pricing",
+    "Our offer", "Marketing plan", "Research findings", "Competitors.md", "Company notes", "Contexte", "Plan de negocios", "Missão e visão",
+    "Bedrijfsplan", "Customers", "Tone of voice"
+  ];
+  for (const t of names) g.write(t, "x");
+  for (const t of ["meetings/abc/transcript-strategy.md", "crm/customers.md", "leads/pricing.md", "apps/site/about.md", "docs/node_modules/x/README-about.md", "Mission.png", "pitch-deck.pdf", "Recipes", "Invoice 12", "Notes", "LinkedIn profile", "Concept nieuwsbrief", "Brief aan de gemeente", "Groceries"]) g.write(t, "x");
+  const all = contextDocs(g.sql, 100);
+  assert.deepEqual([...all].sort(), [...names].sort(), "each found, the rest not");
+  const tier = (t: string) => all.indexOf(t);
+  // Profile, plan, concept and context first; then about and mission; then strategy, customers and pricing; then research and logs
+  for (const [a, b] of [["Plano de Negócio", "Mission"], ["ana/00-contexto.md", "Over ons"], ["Mission", "Strategy"], ["Sobre nós", "Pricing"], ["Strategy", "Market Research"], ["Marketing plan", "Growth log"]]) {
+    assert.ok(tier(a) < tier(b), `${a} before ${b}`);
+  }
+  // Newest first within a tier
+  assert.ok(tier("Bedrijfsplan") < tier("Business Concept"), "newer first");
+  // The caps: 10 names by default, the pass reads 5
+  assert.equal(contextDocs(g.sql).length, 10);
+  assert.deepEqual(contextDocs(g.sql, 5), all.slice(0, 5));
+  assert.ok(all.slice(0, 5).every((t) => ["Business Concept", "Plano de Negócio", "ana/00-contexto.md", "Contexte", "Plan de negocios", "Bedrijfsplan"].includes(t)), all.slice(0, 5).join(", "));
+  // A document saved twice is listed once
+  g.write("Mission", "y");
+  assert.equal(contextDocs(g.sql, 100).filter((t) => t === "Mission").length, 1);
 });
 
 async function sessionCookie(userId: string): Promise<string> {

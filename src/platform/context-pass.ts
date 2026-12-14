@@ -5,21 +5,23 @@
 //   GET  /admin/api/context/company/<id>       the material to write it from (reads only)
 //   POST /admin/api/context/company/<id>       {oneLiner?, stage?, kpis?, profileMarkdown?}
 // A write sets the central fields with source "pass", adds the document
-// "Business Profile" only when the company has no document like it (any
-// name the context documents go by: About, Bedrijfsprofiel, ...; a
-// founder's is never overwritten or doubled: 409), one log entry by
+// "Business Profile" only when the company has no document like it (a
+// profile, plan, concept, context, About, mission or vision under any
+// name: Bedrijfsprofiel, Plano de Negócio, 00-contexto.md, ...; research,
+// logs or a strategy don't count; a founder's is never overwritten or
+// doubled: 409), one log entry by
 // "OpenPolsia" in mode pass (momentum counts it nowhere), and one entry in
 // the company's activity. The company object's side: passMaterial, passProfile
 // and passWrite (company-do.ts), on its own database.
 import { CONTEXT_COLUMNS, contextChange, contextOf, saveContext, type ContextChange } from "./company-context";
-import { CONTEXT_DOC, addEntry, contextDocs, ensureLog, listEntries, type LogEntry } from "./company-log";
+import { addEntry, ensureLog, listEntries, type LogEntry } from "./company-log";
+import { blocksProfile, contextDocs, isBusinessProfile, rankedContextDocs } from "./context-docs";
 import { recordAudit } from "./audit";
 
 /** Who the pass's log entries name */
 export const PASS_WHO = "OpenPolsia";
 /** The pass writes this document, and only when none like it exists */
 export const PROFILE_TITLE = "Business Profile";
-const PROFILE = /\b(business[ _-]?profile|bedrijfsprofiel|company[ _-]?profile)\b/i;
 export const PROFILE_MAX = 20_000;
 /** What one answer carries of a document or a page */
 const DOC_TEXT_MAX = 12_000;
@@ -39,13 +41,13 @@ const rows = (sql: Sql, q: string, ...a: unknown[]): Record<string, unknown>[] =
 
 // ---------- In the company's object ----------
 
-/** The company's own context document, by its path, or null: one named
- *  like a business profile first, else any that looks like its context
- *  (CONTEXT_DOC). A light read: no table made, nothing else run. */
+/** The company's own profile document, by its path, or null: one named
+ *  like a business profile first, else the most relevant that is one under
+ *  another name (blocksProfile: a plan, About, mission, ...; not research
+ *  or logs). A light read: no table made, nothing else run. */
 export function profilePath(sql: Sql): string | null {
-  const titles = rows(sql, "SELECT title FROM document WHERE title NOT LIKE 'apps/%' AND title NOT LIKE 'repos/%' ORDER BY created_at LIMIT 5000").map((r) => String(r.title));
-  const name = (t: string) => t.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]/g, " ");
-  return titles.find((t) => PROFILE.test(name(t))) ?? titles.find((t) => CONTEXT_DOC.test(name(t))) ?? null;
+  const docs = rankedContextDocs(sql).filter((d) => blocksProfile(d.title));
+  return (docs.find((d) => isBusinessProfile(d.title)) ?? docs[0])?.title ?? null;
 }
 
 const pageText = (html: string): string =>
