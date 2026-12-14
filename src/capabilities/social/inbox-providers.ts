@@ -9,8 +9,11 @@
 //   pollSocialInboxes) stores cursor when given (the place read up to,
 //   also when everything read was left out: X's newest_id), else the last
 //   message's meta.cursor, else its receivedAt. meta.cursor is never stored
-//   with the message. A cursor never passes what wasn't read yet (a burst
-//   larger than a poll reads goes on at the next poll). since is null on
+//   with the message. Where the network pages forward (Mastodon's
+//   min_id, Bluesky's DM conversations) a cursor never passes what wasn't
+//   read yet: a burst goes on at the next poll. Where it pages only back
+//   from the newest (X mentions, Bluesky notifications) a burst larger than
+//   a poll reads has its oldest skipped, and the account's note says so. since is null on
 //   the first poll: return only the recent ones (a day or the network's
 //   first page), never the whole history. Only social_account rows the
 //   inbox reads are polled (inbox.ts READ_SQL: never a colleague's). Reads
@@ -88,6 +91,7 @@ export interface InboxMetaContext {
 }
 
 export interface InboxProvider {
+  /** Lowercase letters and _ only, at most 20 (inbox.ts cleanInboxMessage): "whatsapp", "unipile_linkedin" */
   network: string;
   /** How the network reads when social.ts's NETWORK_LABEL doesn't have it */
   label?: string;
@@ -106,7 +110,7 @@ export interface InboxProvider {
   /** replySocial meta: null = fine, else why not. Without it, meta is refused */
   metaProblem?(meta: Record<string, unknown>, ctx: InboxMetaContext): string | null | Promise<string | null>;
   /** An answer with this meta may go after the DM's window_ends_at */
-  afterWindow?(meta: Record<string, unknown>): boolean;
+  afterWindow?(meta: Record<string, unknown>, ctx: InboxMetaContext): boolean;
   /** How often the cron polls this network at most (default 15 minutes) */
   pollEveryMs?: number;
 }

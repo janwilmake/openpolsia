@@ -19,7 +19,7 @@ import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } 
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
-import { pollSocialInboxes } from "./capabilities/social/inbox";
+import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
@@ -295,6 +295,8 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // The social inbox's old messages (social/inbox.ts): also where nothing new came
+      ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears
       // (site-pages.ts); none changed, nothing sent
       const get = selfFetch(env, ctx);

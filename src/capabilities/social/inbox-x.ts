@@ -35,6 +35,7 @@ export function mentionsOnPurpose(text: string, handle: string | null, isReply: 
   return new RegExp(`(^|[^A-Za-z0-9_])@${handle}(?![A-Za-z0-9_])`, "i").test(rest);
 }
 
+export const X_SKIPPED_NOTE = "More X mentions came within the hour than a read takes (60): the oldest of them weren't read (X gives them newest first). Look in the X app for those.";
 /** Pages a poll reads at most (each X_PER_POLL posts). X pages only from
  *  the newest back: a burst past them (60 mentions within the hour) has its
  *  oldest skipped, to keep reads billed and capped */
@@ -83,9 +84,13 @@ export const xInbox: InboxProvider = {
     const tweets = new Map<string, any>();
     let newest: string | null = null;
     let page: string | undefined;
+    let capped = false;
     // Newest first, page after page back to the cursor (a first poll: one page)
     for (let n = 0; n < (since ? X_PAGES : 1); n++) {
-      if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) break;
+      if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) {
+        capped = true;
+        break;
+      }
       const j = await readMentions(env, row, since, page);
       const got: any[] = Array.isArray(j?.data) ? j.data : [];
       await releaseDailyAmount(env.DB, "x_read", X_PER_POLL - Math.min(got.length, X_PER_POLL), day);
@@ -97,7 +102,10 @@ export const xInbox: InboxProvider = {
       page = typeof j.meta?.next_token === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(j.meta.next_token) ? j.meta.next_token : undefined;
       if (!page) break;
     }
-    if (newest) await setInboxNote(env, row, null);
+    // Stopped before the cursor (the pages or the day's reads ran out): X
+    // pages only back from the newest, so the older ones of this burst are
+    // skipped, and the note says so
+    if (newest) await setInboxNote(env, row, since && (page || (capped && data.length)) ? X_SKIPPED_NOTE : null);
     const out: InboxMessage[] = [];
     // Newest first: read oldest first
     for (const t of [...data].reverse()) {

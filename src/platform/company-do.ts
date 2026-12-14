@@ -967,6 +967,11 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     return (await late()).forgetInboxAccount(this.ctx.storage.sql, key);
   }
+  async socialInboxPrune() {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    return (await late()).pruneInboxMessages(this.ctx.storage.sql);
+  }
 
   /** The pending post cards for a colleague's accounts (the invite email's
    *  link lists them: social-team.ts waitingForColleague). */

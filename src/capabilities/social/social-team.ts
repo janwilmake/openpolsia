@@ -371,6 +371,7 @@ export async function colleaguePost(sql: any, site: SiteRef, id: string, channel
       media: [],
       settings: [
         ["Answers", `${String(p.to || "")}: ${String(p.original || "")}`.slice(0, 400)],
+        ...(p.meta && typeof p.meta === "object" ? ([["With", JSON.stringify(p.meta).slice(0, 600)]] as [string, string][]) : []),
         ...(p.originalUrl ? ([["Link", String(p.originalUrl)]] as [string, string][]) : [])
       ],
       when: null,
