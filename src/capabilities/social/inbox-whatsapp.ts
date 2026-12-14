@@ -57,7 +57,10 @@ async function metaProblem(meta: Record<string, unknown>, ctx: InboxMetaContext)
   if (!isTemplate(meta)) return "meta.contentSid: an approved template's SID, HX... (phoneStatus templates).";
   const v = cleanVariables(meta.variables);
   if ("error" in v) return `meta.${v.error}`;
-  return templateDraftProblem(ctx.env as unknown as WaEnv, ctx.companyId, String(meta.contentSid), meta.variables, ctx.text);
+  const why = await templateDraftProblem(ctx.env as unknown as WaEnv, ctx.companyId, String(meta.contentSid), meta.variables, ctx.text);
+  // One that may pass later (Twilio didn't answer, the phone paused): the card waits
+  if (why && !why.final) throw new InboxError(why.error);
+  return why?.error ?? null;
 }
 
 /** An answer through the inbox, to the conversation's contact */

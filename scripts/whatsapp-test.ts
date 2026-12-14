@@ -42,7 +42,7 @@ import {
   whatsappView,
   windowEndsAt
 } from "../src/capabilities/phone/whatsapp";
-import { sendSocialReply, storeInboxMessages, metaRefusal, inboxAccounts, answerRefusal } from "../src/capabilities/social/inbox";
+import { sendSocialReply, storeInboxMessages, metaRefusal, inboxAccounts, answerRefusal, pruneInboxMessages, pruneSocialInboxes } from "../src/capabilities/social/inbox";
 import { INBOX_PROVIDERS } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { DAILY_CAPS } from "../src/platform/caps";
@@ -162,6 +162,7 @@ let tw: {
   refuseSender: boolean;
   senderDown?: boolean;
   messagesDown?: boolean;
+  contentDown?: boolean;
   contents: Map<string, { name: string; body: string; status: string; category?: string }>;
   usage: { category: string; price: string }[];
 };
@@ -230,6 +231,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ sid: id, friendly_name: json.friendly_name, language: json.language, variables: json.variables, types: json.types }, { status: 201 });
     }
     const one = p.match(/^\/v1\/Content\/(HX\w+)$/);
+    if (one && req.method === "GET" && tw.contentDown) return bad(503, "down");
     if (one && req.method === "GET") {
       const c = tw.contents.get(one[1]);
       return c ? Response.json({ sid: one[1], friendly_name: c.name, types: { "twilio/text": { body: c.body } } }) : bad(404, "no content");
@@ -504,7 +506,7 @@ await test("inbound: signature checked with the subaccount's token, into the soc
   const msg = rows[0];
   assert.equal(msg.network, "whatsapp");
   assert.equal(msg.kind, "dm");
-  assert.equal(msg.account_key, NUMBER.slice(1), "the number's digits (the inbox's keys have no +)");
+  assert.equal(msg.account_key, "wa" + NUMBER.slice(1), "wa and the number's digits (no +; never a social_account key)");
   assert.equal(msg.thread_ref, CONTACT);
   assert.equal(msg.author_id, CONTACT);
   assert.equal(msg.author_name, "Bea");
@@ -516,7 +518,7 @@ await test("inbound: signature checked with the subaccount's token, into the soc
   assert.equal(q(db, `SELECT contact FROM whatsapp_window`)[0].contact, CONTACT);
   // The inbox shows the sender as one of the company's accounts
   const accts = await inboxAccounts(env, env.DB, "c1");
-  assert.deepEqual(accts.map((x) => [x.network, x.account_key, x.handle, x.token_enc]), [["whatsapp", NUMBER.slice(1), NUMBER, ""]]);
+  assert.deepEqual(accts.map((x) => [x.network, x.account_key, x.handle, x.token_enc]), [["whatsapp", "wa" + NUMBER.slice(1), NUMBER, ""]]);
   // A photo without text
   await inbound(env, "+31600000000", { Body: "", NumMedia: "1", MediaContentType0: "image/jpeg", MediaUrl0: "https://api.twilio.com/x" });
   const photo = inboxRows()[1];
@@ -561,14 +563,14 @@ await test("answers through the inbox (sendSocialReply): free-form in the window
   // replySocial meta: checked (WhatsApp's own rule), and no other network takes it
   const ctx: any = { env, companyId: "c1", account: (await inboxAccounts(env, env.DB, "c1"))[0], msg, mode: "reply", text: "x" };
   assert.equal(await metaRefusal("whatsapp", undefined, ctx), null);
-  assert.match((await metaRefusal("whatsapp", { contentSid: "nope" }, ctx))!, /contentSid/);
-  assert.match((await metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), to: "+1" }, ctx))!, /contentSid and variables only/);
-  assert.match((await metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), variables: { a: "x" } }, ctx))!, /numbered keys/);
-  assert.match((await metaRefusal("x", { contentSid: "HX" + "1".repeat(32) }, ctx))!, /takes no meta/);
+  assert.match((await metaRefusal("whatsapp", { contentSid: "nope" }, ctx))!.error, /contentSid/);
+  assert.match((await metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), to: "+1" }, ctx))!.error, /contentSid and variables only/);
+  assert.match((await metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), variables: { a: "x" } }, ctx))!.error, /numbered keys/);
+  assert.match((await metaRefusal("x", { contentSid: "HX" + "1".repeat(32) }, ctx))!.error, /takes no meta/);
   // With a template the inbox lets it past its window; Twilio is asked whether Meta approved it
   const made: any = await createTemplate(env, "c1", { name: "order_ready", body: "Hi {{1}}, your order is ready.", category: "UTILITY", examples: { "1": "Ada" } });
   const meta = { contentSid: made.contentSid, variables: { "1": "Ada" } };
-  assert.equal(answerRefusal(doSql, msg, "reply", Date.now(), meta), null);
+  assert.equal(answerRefusal(doSql, msg, "reply", Date.now(), meta, { ...ctx, text: "Hi Ada, your order is ready." }), null);
   const notYet: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada, your order is ready.", meta });
   assert.match(notYet.error, /isn't approved/);
   assert.equal(notYet.close, undefined, "not approved yet: the card waits");
@@ -866,7 +868,13 @@ await test("2nd review 5: a template's card text must be the template as it read
   // At the draft (replySocial runs the same check): refused, with what it reads
   const account = (await inboxAccounts(env, env.DB, "c1"))[0];
   const draft = await metaRefusal("whatsapp", meta, { env, companyId: "c1", account, msg, mode: "reply", text: "Hi Ada, 50% off everything today!" } as any);
-  assert.match(draft!, /It reads: "Hi Ada, your order is ready\."/);
+  assert.match(draft!.error, /It reads: "Hi Ada, your order is ready\."/);
+  assert.equal(draft!.transient, undefined, "never right: refused for good");
+  // Twilio down at the draft: not refused for good, the card may wait
+  tw.contentDown = true;
+  const later = await metaRefusal("whatsapp", meta, { env, companyId: "c1", account, msg, mode: "reply", text: "Hi Ada, your order is ready." } as any);
+  assert.equal(later!.transient, true);
+  tw.contentDown = false;
   assert.equal(await metaRefusal("whatsapp", meta, { env, companyId: "c1", account, msg, mode: "reply", text: "Hi Ada, your order is ready." } as any), null);
   assert.equal(tw.calls.filter((c) => c.url.pathname.endsWith("/Messages.json")).length, 0, "a draft sends nothing");
   // At the approval, and once more when it sends
@@ -922,6 +930,29 @@ await test("2nd review 7: the last two codes from different senders when there a
   await Promise.all([text("+15550001111", "555-555 is your WhatsApp code"), text("+19990000000", "Your WhatsApp code is 666-666")]);
   const codes = ((await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json()) as any).codes;
   assert.deepEqual([...codes].sort(), ["555555", "666666"]);
+});
+
+await test("the daily prune reaches WhatsApp-only companies, page by page, and skips deleted ones", async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO whatsapp_sender (company_id, number, status, created_at, updated_at) VALUES ('c1', ?, 'ONLINE', ?, ?), ('gone', '+15550000001', 'ONLINE', ?, ?)`).run(NUMBER, at, at, at, at);
+  db.prepare(`INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES ('c3', '*', '', 1, ?)`).run(Date.now());
+  const pruned: string[] = [];
+  const env: any = { ...envOf(d1), COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ socialInboxPrune: async () => (pruned.push(id), pruneInboxMessages(doSql)) }) } };
+  storeInboxMessages(doSql, [{ network: "whatsapp", accountKey: "wa" + NUMBER.slice(1), kind: "dm", externalId: "SM" + "e".repeat(32), threadRef: CONTACT, authorId: CONTACT, body: "now old", receivedAt: new Date().toISOString() }]);
+  doSql.exec(`UPDATE social_message SET received_at = ?`, new Date(Date.now() - 200 * 86_400_000).toISOString());
+  assert.equal(inboxRows().length, 1);
+  assert.equal(await pruneSocialInboxes(env, 1), 2, "one company a page, every page");
+  assert.deepEqual(pruned, ["c1", "c3"], "a deleted company's DO isn't woken");
+  assert.equal(inboxRows().length, 0, "the WhatsApp-only company's old DM is gone");
+  // Before migration 0143: the other tables still
+  const old = await fresh({ migrations: false });
+  db.close();
+  old.db.prepare(`INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES ('c3', '*', '', 1, ?)`).run(Date.now());
+  pruned.length = 0;
+  assert.equal(await pruneSocialInboxes({ ...env, DB: old.d1 }, 500), 1);
+  assert.deepEqual(pruned, ["c3"]);
 });
 
 await test("without migration 0143: nothing breaks (no sender, the page refuses to start, hooks answer)", async () => {

@@ -138,8 +138,10 @@ async function updateSender(db: D1Database, companyId: string, sets: Record<stri
     .run();
 }
 
-/** The sender's key in the inbox: its number's digits (the inbox's keys have no "+") */
-export const waKey = (number: string): string => number.replace(/^\+/, "");
+/** The sender's key in the inbox: "wa" and its number's digits (the
+ *  inbox's keys have no "+"; the prefix keeps it apart from social_account's
+ *  10 hex characters, which a 10-digit number would look like) */
+export const waKey = (number: string): string => "wa" + number.replace(/^\+/, "");
 
 export const cleanE164 = (n: unknown): string | null => {
   const s = String(n ?? "").replace(/^whatsapp:/i, "").replace(/[\s()-]/g, "");
@@ -490,14 +492,16 @@ async function templateTextProblem(creds: TwilioCreds, sid: string, vars: Record
 }
 
 /** For the inbox's draft (inbox-whatsapp.ts metaProblem): the template is
- *  the company's and the card's text is it as it will read; null when fine */
-export async function templateDraftProblem(env: WaEnv, companyId: string, contentSid: string, variables: unknown, text: string): Promise<string | null> {
-  if (!whatsappAvailable(env)) return WA_UNAVAILABLE;
+ *  the company's and the card's text is it as it will read; null when
+ *  fine. final: false when it may pass later (Twilio didn't answer) */
+export async function templateDraftProblem(env: WaEnv, companyId: string, contentSid: string, variables: unknown, text: string): Promise<{ error: string; final: boolean } | null> {
+  if (!whatsappAvailable(env)) return { error: WA_UNAVAILABLE, final: false };
   const vars = cleanVariables(variables);
-  if ("error" in vars) return vars.error;
+  if ("error" in vars) return { error: vars.error, final: true };
+  // The phone paused, or its credentials unread: not now, maybe later
   const a = await activeCreds(env, companyId);
-  if ("error" in a) return a.error;
-  return (await templateTextProblem(a.creds, contentSid, vars, text.trim()))?.error ?? null;
+  if ("error" in a) return { error: a.error, final: false };
+  return templateTextProblem(a.creds, contentSid, vars, text.trim());
 }
 
 /**
