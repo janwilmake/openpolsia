@@ -650,7 +650,7 @@ await test("what is in a sandbox's env: when this changes, raise CODE_FORMAT (ap
     await t.deploy("all", { "index.js": WORKER("v1"), "openpolsia.json": '{"email":true,"auth":true,"ai":true,"browser":true}' });
     const v = (await t.c.apps.record("all", "production")).version!;
     const { env } = (await t.c.apps.nearCode("all", "production", v.id)).code;
-    assert.equal(Object.keys(env).sort().join(), "ANTHROPIC_API_KEY,AUTH_SECRET,AUTH_URL,OPENAI_API_KEY,RESEND_KEY");
+    assert.equal(Object.keys(env).sort().join(), "ANTHROPIC_API_KEY,APP_ENV,AUTH_SECRET,AUTH_URL,OPENAI_API_KEY,RESEND_KEY");
   }));
 
 await test("copies are written again while they are read, and go with their app and company", () =>

@@ -27,7 +27,7 @@ The form must post to /signup (start-my-business, signup-form.md), on a static s
 - Turnstile: `listSubscribers` shows `turnstile.siteKey` when it is on; put it in `data-sitekey`. On the company's own domain leave the widget out (it only works on the apps domain). Without a site key, leave out the div and the script. A missing check never loses the sign-up: only the newsletter waits.
 - A ticked box: OpenPolsia emails a confirmation link from the company address (now, or a few minutes later when a limit is reached). Only those who click it are on the list. The visitor sees "Check your inbox and confirm your subscription (the email may take a few minutes)."
 
-Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.com&newsletter=yes`. In the preview the confirmation goes to the founder only (`appLogs emails` env preview shows it).
+Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.com&newsletter=yes`. Mail to example.com is logged, not sent (`appLogs emails` env preview shows it).
 
 ## 3. Write, test, send
 

@@ -20,7 +20,7 @@ Rules:
 
 - Copy the code exactly. Change only the settings at its top (names, addresses, blocks, proposals, sections) and the page texts.
 - Ask before you build; one recipe at a time.
-- The code recipes are worker apps: they need the trial or the Company plan (a tool's paywall answer says how to get it). `"email": true` and `"auth": true` in the app's openpolsia.json for sign-ins and copies. In the preview every email goes to the founder instead (`appLogs emails` env preview shows them); live, to the address in it.
+- The code recipes are worker apps: they need the trial or the Company plan (a tool's paywall answer says how to get it). `"email": true` and `"auth": true` in the app's openpolsia.json for sign-ins and copies. The preview emails real addresses too (an example.com one is logged, not sent; `appLogs emails` env preview shows them).
 - Test in the preview (`deployApp`, `testApp`, `testAppWrite`), show the founder, and `promoteApp` only after their yes.
 - Never invent facts: scope, prices, terms, client addresses and numbers come from the founder or a tool call.
 - Sign-ins are the platform's (handleAuth and getUser in "./__openpolsia.js"): Google, Microsoft and email links, only for the addresses the recipe allows. Never write a login of your own. `setAppEnabled` with signOutUsers signs everyone out.

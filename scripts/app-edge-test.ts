@@ -512,7 +512,7 @@ await test("a worker app runs at the edge with the DO's code, its secrets, env.F
     const j = (await res.json()) as any;
     assert.equal(j.key, "re_first_value_123456", "visitors get the app's own answer (masking is for what OpenPolsia keeps)");
     assert.deepEqual(j.files, { files: { companyId: "c1", app: "api", env: "production", tier: "paid" } }, "env.FILES from the worker's ctx.exports, for this app environment");
-    assert.deepEqual(j.keys, ["FILES", "RESEND_KEY"], "only the listed secrets and FILES");
+    assert.deepEqual(j.keys, ["APP_ENV", "FILES", "RESEND_KEY"], "only the listed secrets, FILES and APP_ENV");
     const load = t.edgeLoader.calls.at(-1)!;
     const rec = await t.c.apps.record("api", "production");
     assert.equal(load.id, rec.version!.loaderId, "the sandbox id is the DO's");

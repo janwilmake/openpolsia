@@ -30,13 +30,13 @@
 //   mail to sign-ups stops for it, replies keep going. The owner hears
 //   earlier (APP_MAIL_WARN).
 // - The company's pause (APP_MAIL_PAUSE): its own bounces and complaints,
-//   from the webhook (tags op_company, op_app, op_env), pause its live app
-//   email, newsletters and sendMail to sign-ups (and contactedVia: outreach.ts);
+//   from the webhook (tags op_company, op_app, op_env), pause its app
+//   email (previews too), newsletters and sendMail to sign-ups (and contactedVia: outreach.ts);
 //   the founder gets a card and an email, the owner an alert. Only
 //   the owner turns it back on.
 // - The company's suppression list: hard bounces, complaints, addresses
 //   Resend suppressed, and unsubscribes (List-Unsubscribe one-click on
-//   every live email, UNSUBSCRIBE_PATH). Checked before every send.
+//   every app email, UNSUBSCRIBE_PATH). Checked before every send.
 // - Limits (APP_MAIL_LIMITS): per company and day by plan (half in the
 //   company's first 7 days; over unpaidDaily only once money was received),
 //   per recipient (3 an hour, 10 a day: sign-up
@@ -62,10 +62,15 @@
 //   whatever address it sends from; app_email logs the address used.
 //   Tags are OpenPolsia's.
 //
-// Preview: never to the real recipient. One copy goes to the founder's own
-// address ("[Preview → visitor@x.com] ..."), at most 20 a day, and its
-// body is kept, so the agent can read a confirm link with appEmailLog.
-// Eval companies send nothing (logged as dry-run).
+// Preview (decided 14 Dec 2026): to the real recipient, through every check
+// and limit above (its sends count toward the company's), plus its own
+// small daily cap (previewDaily), so a buggy preview can't burn the
+// company's reputation. An address on a reserved example domain
+// (example.com, .example, .test, .invalid: RFC 2606/6761) can't receive
+// mail: in a preview it is logged as dry-run and not sent, so a test
+// sign-up bounces nowhere. A preview's body is kept, so the agent can read
+// a confirm link with appEmailLog. The app knows it runs as a preview from
+// env.APP_ENV (apps.ts). Eval companies send nothing (logged as dry-run).
 //
 // Every send is logged (app_email: to, subject, status, error; a ring per
 // app and environment) and is one line in appLogs; each email Resend sends
@@ -92,7 +97,7 @@ export const APP_MAIL_KEY = "re_openpolsia";
 export const RESEND_API_HOST = "api.resend.com";
 
 export const APP_MAIL_LIMITS = {
-  /** Live app email per company and UTC day, by plan */
+  /** App email (previews too) per company and UTC day, by plan */
   daily: { free: 50, paid: 500 } as Record<Tier, number>,
   /** ... at most this until money was received (isPaidCompany): a saved card
    *  or a trial alone isn't enough for more */
@@ -100,7 +105,7 @@ export const APP_MAIL_LIMITS = {
   /** A company's first days: this share of its daily limit */
   newCompanyDays: 7,
   newCompanyShare: 0.5,
-  /** Preview copies to the founder per company and UTC day */
+  /** Preview email per company and UTC day (it counts toward daily too) */
   previewDaily: 20,
   /** Live email to one address from one company's apps */
   perRecipientHour: 3,
@@ -140,7 +145,7 @@ export const APP_MAIL_LIMITS = {
   keptBodyChars: 64 * 1024
 };
 
-/** When a company's live app email pauses (production only; last
+/** When a company's app email pauses (previews' events count too; last
  *  windowDays): a number and a rate together, so a small company's few
  *  typos don't stop it and a bad list does within its first emails. Rates
  *  are of the different people mailed in those days (app_mail_person):
@@ -157,7 +162,7 @@ export const APP_MAIL_PAUSE = {
 
 /** When all app email stops (the circuit breaker): all companies' live app
  *  email over windowDays (sends counted when they go out; hard bounces and
- *  complaints from the webhook). Preview copies, platform and AI mail
+ *  complaints from the webhook), previews included. Platform and AI mail
  *  don't count: they never pass through the breaker either. */
 export const APP_MAIL_BREAKER = {
   windowDays: 7,
@@ -180,6 +185,15 @@ export const APP_MAIL_BREAKER = {
 export const APP_MAIL_WARN = { bounces: 10, bounceRate: 0.03, complaints: 2, complaintRate: 0.0008 };
 
 export const UNSUBSCRIBE_PATH = "/unsubscribe/app-mail";
+
+/** An address on a domain reserved for examples (RFC 2606, RFC 6761):
+ *  example.com, .net, .org and their subdomains, the .example, .test,
+ *  .invalid and .localhost names. No mail can arrive there. */
+export function exampleAddress(address: string): boolean {
+  const domain = String(address).toLowerCase().split("@").pop() || "";
+  return /(^|\.)example\.(com|net|org)$/.test(domain) || /\.(example|test|invalid|localhost)$/.test(domain);
+}
+const EXAMPLE_NOT_SENT = "an example address in a preview: logged, not sent";
 
 /** All app email off (the APP_MAIL_OFF var: "1" or "true"). */
 export function appMailOff(env: Pick<Env, "APP_MAIL_OFF">): boolean {
@@ -947,10 +961,10 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     if (type === "email.sent") await countMailStat(env.DB, "account", "sent");
     if (countedBounce) await countMailStat(env.DB, "account", "bounced");
     if (complaint) await countMailStat(env.DB, "account", "complained");
-    // Live app email and every company email (mail.ts counts its sends as
-    // "apps") are what the breaker watches; preview copies
-    // and platform mail are not
-    const risky = tags?.env === "production" ? tags.companyId : companyMailTag(d.tags);
+    // App email (previews too) and every company email (mail.ts counts its
+    // sends as "apps") are what the breaker watches; a newsletter's test to
+    // the founder and platform mail are not
+    const risky = tags && !(tags.newsletter && tags.env === "preview") ? tags.companyId : companyMailTag(d.tags);
     if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced", Date.now(), 1, risky);
     if (risky && complaint) await countMailStat(env.DB, "apps", "complained", Date.now(), 1, risky);
     if (risky && (countedBounce || complaint)) await checkBreaker(env);
@@ -1225,7 +1239,7 @@ export class CompanyAppMail {
       row.env,
       APP_MAIL_LIMITS.logRows
     );
-    const line = `email to ${row.to_addr}${row.sent_to && row.sent_to !== row.to_addr ? ` (preview copy to the founder)` : ""}: ${row.status}${row.error ? ` (${row.error.slice(0, 200)})` : ""}`;
+    const line = `email to ${row.to_addr}: ${row.status}${row.error ? ` (${row.error.slice(0, 200)})` : ""}`;
     this.h.log(row.app, row.env as AppEnv, row.status === "sent" || row.status === "preview" || row.status === "dry-run" ? "info" : "warn", line);
     return id;
   }
@@ -1318,7 +1332,7 @@ export class CompanyAppMail {
     const base = { app, env, at: now, to_addr: email.to, sent_to: null as string | null, subject: email.subject, resend_id: null as string | null };
     const refuse = (a: AppMailAnswer, status = "refused") => {
       this.record({ ...base, status, error: String(a.body.message || "") });
-      if (env === "production") recordRefused(this.sql, "app", "", now);
+      recordRefused(this.sql, "app", "", now);
       return a;
     };
     if (appMailOff(this.h.env)) return refuse(fail(503, "application_error", "App email is turned off on OpenPolsia for now. Try again later."));
@@ -1343,10 +1357,8 @@ export class CompanyAppMail {
     if (g.breaker) {
       return refuse(fail(503, "application_error", "App email is paused on OpenPolsia for all companies for now (the shared sending account's bounce or complaint rate is too high). Try again later."));
     }
-    if (env === "production") {
-      const p = this.paused();
-      if (p) return refuse(fail(403, "restricted_api_key", `App email is paused for this company: ${p.reason} The founder has a card about it; OpenPolsia turns it back on once the cause is fixed.`));
-    }
+    const p = this.paused();
+    if (p) return refuse(fail(403, "restricted_api_key", `App email is paused for this company: ${p.reason} The founder has a card about it; OpenPolsia turns it back on once the cause is fixed.`));
     const sup = this.suppressed(email.to);
     if (sup) return refuse(fail(422, "suppressed", `${email.to} is on this company's suppression list (${SUPPRESS_TEXT[sup.reason] || sup.reason}): OpenPolsia doesn't send to it again.`));
     // Someone who said no to the company's email (outreach.ts) gets none from its apps either.
@@ -1362,7 +1374,14 @@ export class CompanyAppMail {
         return false;
       }
     })();
-    if (saidNo && env === "production") return refuse(fail(422, "suppressed", `${email.to} asked this company not to email them: OpenPolsia doesn't send to it.`));
+    if (saidNo) return refuse(fail(422, "suppressed", `${email.to} asked this company not to email them: OpenPolsia doesn't send to it.`));
+    // A preview's test address that can't receive mail: logged with its
+    // body (the confirm link), not sent, no limit taken
+    if (env === "preview" && exampleAddress(email.to)) {
+      const id = `dry-run-${crypto.randomUUID()}`;
+      this.record({ ...base, status: "dry-run", error: EXAMPLE_NOT_SENT, resend_id: id, idem, body: email.text || email.html || "" });
+      return { status: 200, body: { id }, headers: { "OpenPolsia-Not-Sent": EXAMPLE_NOT_SENT } };
+    }
 
     let facts: CompanyFacts | null;
     try {
@@ -1379,57 +1398,55 @@ export class CompanyAppMail {
     const giveBack = () => {
       for (const u of undo.splice(0)) u();
     };
+    const { limit, young, oncePaid } = this.dailyLimit(tier, facts.createdAt, now, tier !== "paid" || (await knownPaidCompany(this.h.env.DB, await this.h.companyId())) !== false);
+    // A preview: its own small cap first, then everything live mail passes
     if (env === "preview") {
-      if (!facts.founderEmail) return refuse(fail(422, "validation_error", "Preview email goes to the founder only, and the founder's address isn't known."));
       if (!reserveDailyCount(this.sql, "app_mail_preview", APP_MAIL_LIMITS.previewDaily)) {
-        return refuse(fail(429, "daily_quota_exceeded", `Preview email: at most ${APP_MAIL_LIMITS.previewDaily} copies a day go to the founder. Try again tomorrow, or read the emails already sent with appLogs emails.`));
+        return refuse(fail(429, "daily_quota_exceeded", `This company's previews sent ${APP_MAIL_LIMITS.previewDaily} emails today, the daily limit for previews. Try again tomorrow, test with an address on example.com (logged, not sent), or put the app live.`));
       }
       undo.push(() => releaseDailyCount(this.sql, "app_mail_preview"));
-    } else {
-      const { limit, young, oncePaid } = this.dailyLimit(tier, facts.createdAt, now, tier !== "paid" || (await knownPaidCompany(this.h.env.DB, await this.h.companyId())) !== false);
-      if (!this.peopleFrom()) this.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('people_from', ?)", JSON.stringify({ day: dayOf(now), before: dailyCount(this.sql, "app_mail") }));
-      const share = shareCap(g);
-      if (share < limit && dailyCount(this.sql, "app_mail") >= share) {
-        return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${share} emails today: one company's share of OpenPolsia's shared sending (${APP_MAIL_LIMITS.share * 100}% of its daily volume). Try again tomorrow.`));
-      }
-      if (!reserveDailyCount(this.sql, "app_mail", limit)) {
-        return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${limit} emails today, the daily limit${oncePaid ? " until the first payment" : young ? ` for a company's first ${APP_MAIL_LIMITS.newCompanyDays} days` : ""}. Try again tomorrow.${oncePaid ? payLifts(null, false, oncePaid / limit) : ""}`));
-      }
-      undo.push(() => releaseDailyCount(this.sql, "app_mail"));
-      // One company's live email per minute (every live send has a row here)
-      const perMinute = young ? APP_MAIL_LIMITS.companyPerMinuteYoung : APP_MAIL_LIMITS.companyPerMinute;
-      const lastMinute = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE at > ?", now - 60_000)][0] as any)?.n) || 0;
-      if (lastMinute >= perMinute) {
-        giveBack();
-        return refuse(fail(429, "rate_limit_exceeded", `This company's apps sent ${lastMinute} emails in the last minute: at most ${perMinute} a minute. Try again in a minute.`, { "retry-after": "60" }));
-      }
-      const key = addressKey(email.to);
-      const count = (since: number) => Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE address = ? AND at > ?", key, since)][0] as any)?.n) || 0;
-      const hour = count(now - 3600_000);
-      const day = count(now - DAY_MS);
-      if (hour >= APP_MAIL_LIMITS.perRecipientHour || day >= APP_MAIL_LIMITS.perRecipientDay) {
-        giveBack();
-        return refuse(
-          fail(429, "rate_limit_exceeded", `${email.to} already got ${hour >= APP_MAIL_LIMITS.perRecipientHour ? `${hour} emails in the last hour` : `${day} emails in the last day`} from this company's apps: at most ${APP_MAIL_LIMITS.perRecipientHour} an hour and ${APP_MAIL_LIMITS.perRecipientDay} a day per recipient.`)
-        );
-      }
-      // Who was mailed, for the bounce and complaint rates
-      const was = ([...this.sql.exec("SELECT at FROM app_mail_person WHERE address = ?", key)][0] as { at: number } | undefined)?.at;
-      this.sql.exec("INSERT INTO app_mail_person (address, at) VALUES (?, ?) ON CONFLICT(address) DO UPDATE SET at = excluded.at", key, now);
-      undo.push(() => {
-        if (was === undefined) this.sql.exec("DELETE FROM app_mail_person WHERE address = ? AND at = ?", key, now);
-        else this.sql.exec("UPDATE app_mail_person SET at = ? WHERE address = ? AND at = ?", was, key, now);
-      });
-      const rid = ([...this.sql.exec("INSERT INTO app_mail_rcpt (address, at) VALUES (?, ?) RETURNING rowid AS r", key, now)][0] as { r: number }).r;
-      undo.push(() => this.sql.exec("DELETE FROM app_mail_rcpt WHERE rowid = ?", rid));
     }
+    if (!this.peopleFrom()) this.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('people_from', ?)", JSON.stringify({ day: dayOf(now), before: dailyCount(this.sql, "app_mail") }));
+    const share = shareCap(g);
+    if (share < limit && dailyCount(this.sql, "app_mail") >= share) {
+      giveBack();
+      return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${share} emails today: one company's share of OpenPolsia's shared sending (${APP_MAIL_LIMITS.share * 100}% of its daily volume). Try again tomorrow.`));
+    }
+    if (!reserveDailyCount(this.sql, "app_mail", limit)) {
+      giveBack();
+      return refuse(fail(429, "daily_quota_exceeded", `This company's apps sent ${limit} emails today, the daily limit${oncePaid ? " until the first payment" : young ? ` for a company's first ${APP_MAIL_LIMITS.newCompanyDays} days` : ""}. Try again tomorrow.${oncePaid ? payLifts(null, false, oncePaid / limit) : ""}`));
+    }
+    undo.push(() => releaseDailyCount(this.sql, "app_mail"));
+    // One company's email per minute (every send has a row here)
+    const perMinute = young ? APP_MAIL_LIMITS.companyPerMinuteYoung : APP_MAIL_LIMITS.companyPerMinute;
+    const lastMinute = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE at > ?", now - 60_000)][0] as any)?.n) || 0;
+    if (lastMinute >= perMinute) {
+      giveBack();
+      return refuse(fail(429, "rate_limit_exceeded", `This company's apps sent ${lastMinute} emails in the last minute: at most ${perMinute} a minute. Try again in a minute.`, { "retry-after": "60" }));
+    }
+    const key = addressKey(email.to);
+    const count = (since: number) => Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_rcpt WHERE address = ? AND at > ?", key, since)][0] as any)?.n) || 0;
+    const hour = count(now - 3600_000);
+    const day = count(now - DAY_MS);
+    if (hour >= APP_MAIL_LIMITS.perRecipientHour || day >= APP_MAIL_LIMITS.perRecipientDay) {
+      giveBack();
+      return refuse(
+        fail(429, "rate_limit_exceeded", `${email.to} already got ${hour >= APP_MAIL_LIMITS.perRecipientHour ? `${hour} emails in the last hour` : `${day} emails in the last day`} from this company's apps: at most ${APP_MAIL_LIMITS.perRecipientHour} an hour and ${APP_MAIL_LIMITS.perRecipientDay} a day per recipient.`)
+      );
+    }
+    // Who was mailed, for the bounce and complaint rates
+    const was = ([...this.sql.exec("SELECT at FROM app_mail_person WHERE address = ?", key)][0] as { at: number } | undefined)?.at;
+    this.sql.exec("INSERT INTO app_mail_person (address, at) VALUES (?, ?) ON CONFLICT(address) DO UPDATE SET at = excluded.at", key, now);
+    undo.push(() => {
+      if (was === undefined) this.sql.exec("DELETE FROM app_mail_person WHERE address = ? AND at = ?", key, now);
+      else this.sql.exec("UPDATE app_mail_person SET at = ? WHERE address = ? AND at = ?", was, key, now);
+    });
+    const rid = ([...this.sql.exec("INSERT INTO app_mail_rcpt (address, at) VALUES (?, ?) RETURNING rowid AS r", key, now)][0] as { r: number }).r;
+    undo.push(() => this.sql.exec("DELETE FROM app_mail_rcpt WHERE rowid = ?", rid));
 
     const companyId = await this.h.companyId();
-    const sentTo = env === "preview" ? (facts.founderEmail as string) : email.to;
-    const note = `Preview copy from your app ${app} on OpenPolsia. Live, this email goes to ${email.to}; previews only ever reach you.`;
-    const subject = env === "preview" ? `[Preview → ${email.to}] ${email.subject}` : email.subject;
-    const html = email.html ? (env === "preview" ? `<p style="padding:8px 12px;background:#fff7d6;border:1px solid #e6c84f;font:14px sans-serif">${escapeHtml(note)}</p>\n${email.html}` : email.html) : undefined;
-    const text = email.text ? (env === "preview" ? `${note}\n\n${email.text}` : email.text) : undefined;
+    const sentTo = email.to;
+    const { subject, html, text } = email;
     const kept = env === "preview" ? email.text || email.html || "" : null;
 
     // The app's own address when the company may send from it, else the
@@ -1457,10 +1474,8 @@ export class CompanyAppMail {
     const name = (email.fromName || displayName(`${facts.name} <x@x.x>`) || facts.slug).replace(/"/g, "");
     const headers: Record<string, string> = {};
     if (email.entityRefId) headers["X-Entity-Ref-ID"] = email.entityRefId;
-    if (env === "production") {
-      headers["List-Unsubscribe"] = `<${await unsubscribeUrl(this.h.env.BETTER_AUTH_SECRET, companyId, email.to)}>`;
-      headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
-    }
+    headers["List-Unsubscribe"] = `<${await unsubscribeUrl(this.h.env.BETTER_AUTH_SECRET, companyId, email.to)}>`;
+    headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
     const replyTo = email.replyTo || identity.replyTo;
     const payload: Record<string, unknown> = {
       from: `"${name}" <${identity.address}>`,
@@ -1468,7 +1483,6 @@ export class CompanyAppMail {
       subject,
       ...(html ? { html } : {}),
       ...(text ? { text } : {}),
-      // Preview copies keep them
       ...(email.attachments?.length ? { attachments: email.attachments.map((a) => ({ filename: a.filename, content: a.content, content_type: a.contentType })) } : {}),
       ...(replyTo ? { reply_to: replyTo } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
@@ -1496,23 +1510,20 @@ export class CompanyAppMail {
       console.log("app mail: resend refused", r.status, r.message.slice(0, 200));
       return refuse(answer, "failed");
     }
-    if (env === "production") recordSent(this.sql, { resendId: r.id, kind: "app", domain: recordDomain(facts.slug, identity.address), to: email.to }, now);
+    recordSent(this.sql, { resendId: r.id, kind: "app", domain: recordDomain(facts.slug, identity.address), to: email.to }, now);
     // One email, and one more for each started MB of attachments
     const attached = (email.attachments || []).reduce((n, a) => n + a.bytes, 0);
     this.h.bill(app, 1 + Math.ceil(attached / (1024 * 1024)));
-    if (env === "production") {
-      const p = countMailStat(this.h.env.DB, "apps", "sent", now, 1, companyId).catch((e) => console.error("app mail stat failed", String(e).slice(0, 200)));
-      if (this.h.waitUntil) this.h.waitUntil(p);
-      else await p;
-    }
-    this.record({ ...base, sent_to: sentTo, from_addr: identity.address, status: env === "preview" ? "preview" : "sent", error: null, resend_id: r.id || null, idem, body: kept });
+    const stat = countMailStat(this.h.env.DB, "apps", "sent", now, 1, companyId).catch((e) => console.error("app mail stat failed", String(e).slice(0, 200)));
+    if (this.h.waitUntil) this.h.waitUntil(stat);
+    else await stat;
+    this.record({ ...base, sent_to: sentTo, from_addr: identity.address, status: "sent", error: null, resend_id: r.id || null, idem, body: kept });
     return {
       status: 200,
       body: { id: r.id },
       headers: {
         ...(rewritten.length ? { "OpenPolsia-Rewritten": rewritten.join(", ") } : {}),
-        "OpenPolsia-From": identity.address,
-        ...(env === "preview" ? { "OpenPolsia-Preview": `sent to the founder, not to ${email.to}` } : {})
+        "OpenPolsia-From": identity.address
       }
     };
   }
@@ -1521,15 +1532,16 @@ export class CompanyAppMail {
   event(ev: AppMailEvent): { ok: true } {
     const now = Date.now();
     this.prune(now);
-    const row = [...this.sql.exec("SELECT id, to_addr, status FROM app_email WHERE resend_id = ?", String(ev.resendId))][0] as { id: string; to_addr: string; status: string } | undefined;
+    const row = [...this.sql.exec("SELECT id, to_addr, sent_to, status FROM app_email WHERE resend_id = ?", String(ev.resendId))][0] as { id: string; to_addr: string; sent_to: string | null; status: string } | undefined;
     const to = singleAddress(row?.to_addr || ev.to || "");
     const hard = ev.type === "bounced" && ev.bounceType === "Permanent";
     const status = ev.type === "bounced" ? (hard ? "bounced" : "soft-bounced") : ev.type;
     if (row && (STATUS_RANK[status] || 0) > (STATUS_RANK[row.status] || 0)) {
       this.sql.exec("UPDATE app_email SET status = ?, error = COALESCE(?, error) WHERE id = ?", status, ev.message ? ev.message.slice(0, 500) : null, row.id);
     }
-    // A preview copy went to the founder: nothing about the recipient
-    if (ev.env !== "production" || !to) return { ok: true };
+    // A preview copy to the founder (before 14 Dec 2026) or a newsletter's
+    // test to the founder: nothing about the recipient
+    if (!to || (row?.sent_to && row.sent_to !== row.to_addr) || (ev.newsletter && ev.env !== "production")) return { ok: true };
     if (hard) this.suppress(to, "bounced", ev.app);
     else if (ev.type === "complained") this.suppress(to, "complained", ev.app);
     else if (ev.type === "suppressed") this.suppress(to, "suppressed", ev.app);
@@ -1565,7 +1577,7 @@ export class CompanyAppMail {
     const since = now - APP_MAIL_PAUSE.windowDays * DAY_MS;
     return {
       paused: this.paused(),
-      today: { sent: dailyCount(this.sql, "app_mail"), limit, previewCopies: dailyCount(this.sql, "app_mail_preview"), previewLimit: APP_MAIL_LIMITS.previewDaily },
+      today: { sent: dailyCount(this.sql, "app_mail"), limit, previewSent: dailyCount(this.sql, "app_mail_preview"), previewLimit: APP_MAIL_LIMITS.previewDaily },
       last7Days: { sent: this.sentInWindow(now), people: this.peopleInWindow(now), hardBounces: this.countEvents("bounce", since), complaints: this.countEvents("complaint", since) },
       suppressed: Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_suppression")][0] as any)?.n) || 0
     };
@@ -1597,7 +1609,9 @@ export class CompanyAppMail {
         ? { emails: wrapUntrusted(`emails the app ${input.app} sent (${env}), newest first`, rows.map(formatEmailLine).join("\n")) }
         : { note: `No emails from ${input.app} (${env}) yet.` }),
       ...(await this.status()),
-      ...(env === "preview" ? { previewNote: "Preview emails went to the founder only. appLogs emails with an id shows one in full (its body: find a confirm link there and open it with testApp)." } : {})
+      ...(env === "preview"
+        ? { previewNote: `Preview email goes to the real recipient (at most ${APP_MAIL_LIMITS.previewDaily} a day, counted in today's sent); to an example.com address it is logged, not sent. appLogs emails with an id shows one in full (its body: find a confirm link there and open it with testApp).` }
+        : {})
     };
   }
 
@@ -1638,5 +1652,5 @@ function formatEmailLine(r: EmailRow & { has_body?: number }): string {
 /** testApp's `emails`: what the request sent. */
 export function testEmails(app: string, rows: EmailRow[]): { emails?: string } {
   if (!rows.length) return {};
-  return { emails: wrapUntrusted(`emails the app ${app} sent during this request (preview: copies to the founder; appLogs emails with the id shows one in full)`, rows.map(formatEmailLine).join("\n")) };
+  return { emails: wrapUntrusted(`emails the app ${app} sent during this request (appLogs emails with the id shows one in full)`, rows.map(formatEmailLine).join("\n")) };
 }

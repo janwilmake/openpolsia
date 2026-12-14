@@ -77,7 +77,7 @@ Keep what belongs to each customer in the app's own database (`class App`, as in
 ## Test
 
 1. `deployApp`, then `testApp` /auth/login: the sign-in page. `testApp` can't sign in with Google or Microsoft itself: give the founder the preview address and ask them to sign in once; `useAppAsFounder` shows what getUser gives the founder (team "owner").
-2. `testAppWrite` POST /auth/email with email=<the founder's address> (contentType application/x-www-form-urlencoded). In the preview the email goes to the founder; `appLogs emails` shows it with the link.
+2. `testAppWrite` POST /auth/email with email=<the founder's address> (contentType application/x-www-form-urlencoded). The preview sends it for real; `appLogs emails` shows it with the link.
 3. `promoteApp` once the founder says it can go live.
 
 To sign everyone out (a lost laptop, a client who left): `setAppEnabled` with enabled true and signOutUsers "production" (or "preview"). Every session and unused link of that app stops working.

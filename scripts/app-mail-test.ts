@@ -3,7 +3,8 @@
 // api.resend.com with the placeholder key, the request checks (one
 // recipient, no header injection, sizes), the from address (the company's,
 // whatever the app or the brand), the limits (per company, per recipient,
-// share, preview), preview going to the founder only, the suppression list,
+// share, preview), preview going to the real recipient within its own cap
+// (an example address logged, not sent), env.APP_ENV, the suppression list,
 // the company's auto-pause, the circuit breaker (and that platform and AI
 // mail don't stop for it), unsubscribe, billing, appEmailLog and testApp.
 // Worker apps really run (scripts/app-fakes.ts); D1 is Node's SQLite with
@@ -28,6 +29,7 @@ import {
   displayName,
   shareCap,
   checkBreaker,
+  exampleAddress,
   breakerReason,
   unsubscribeUrl,
   handleUnsubscribe,
@@ -178,6 +180,7 @@ const MAIL_APP = `export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/key") return new Response(String(env.RESEND_KEY));
+    if (url.pathname === "/env") return new Response(String(env.APP_ENV));
     if (request.method === "POST" && url.pathname === "/signup") {
       const form = await request.formData();
       const res = await fetch("https://api.resend.com/emails", {
@@ -330,15 +333,20 @@ await test("openpolsia.json: \"email\": true; never together with a RESEND_KEY s
   }
 });
 
-await test("deploy: env.RESEND_KEY is the placeholder only with \"email\"; the result says from where and that preview goes to the founder", async () => {
+await test("deploy: env.RESEND_KEY is the placeholder only with \"email\"; the result says from where and how preview mail goes; env.APP_ENV says preview or production", async () => {
   reset();
   const t = await withMailApp();
   try {
     const e = t.deployOut.email as any;
     assert.equal(e.from, "acme@openpolsia.app");
-    assert.match(e.preview, /founder/);
+    assert.match(e.preview, /recipient too, at most 20 a day; to an example\.com address logged, not sent\. env\.APP_ENV/);
     const res = await appTools(t.c.apps, () => "acme").testApp.execute({ app: "site", path: "/key", method: "GET" }, {} as any);
     assert.equal(res.body, APP_MAIL_KEY);
+    // Which environment runs: preview, and live after promoteApp
+    assert.equal((await appTools(t.c.apps, () => "acme").testApp.execute({ app: "site", path: "/env", method: "GET" }, {} as any)).body, "preview");
+    assert.ok(!t.c.apps.promote("site", "acme").error);
+    const live = await t.c.apps.serve("site", "production", new Request("https://site--acme.openpolsia.app/env"));
+    assert.equal(await live.response!.text(), "production");
     // Without "email" the app has no key
     t.c.write("apps/site/openpolsia.json", `{}`);
     await t.c.apps.deploy({ name: "site" }, "acme");
@@ -351,36 +359,42 @@ await test("deploy: env.RESEND_KEY is the placeholder only with \"email\"; the r
 
 // ---------- The gateway ----------
 
-await test("gateway: api.resend.com with the placeholder is answered in-process; preview goes to the founder only, marked as a preview copy", async () => {
+await test("gateway: api.resend.com with the placeholder is answered in-process; preview goes to the real recipient as it is, with one-click unsubscribe, counted, its body kept", async () => {
   reset();
   const t = await withMailApp();
   try {
-    const r = await t.send(t.gateway("site", "preview"), email({ tags: [{ name: "company", value: "c2" }] }));
+    const r = await t.send(t.gateway("site", "preview"), email({ to: "visitor@acme-fans.com", tags: [{ name: "company", value: "c2" }] }));
     assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
     assert.match((await json(r)).id, /^re_/);
     assert.equal(r.headers.get("openpolsia-rewritten"), "from, tags");
-    assert.match(String(r.headers.get("openpolsia-preview")), /founder, not to visitor@example\.com/);
+    assert.equal(r.headers.get("openpolsia-preview"), null);
     assert.equal(resend.calls.length, 1);
     const p = lastCall();
     assert.equal(p.auth, "Bearer re_platform_key", "sent with OpenPolsia's own key");
-    assert.deepEqual(p.body.to, ["founder@acme.example"], "never to the real recipient");
-    assert.equal(p.body.subject, "[Preview → visitor@example.com] Welcome");
-    assert.match(p.body.html, /Preview copy from your app site.*visitor@example\.com/s);
+    assert.deepEqual(p.body.to, ["visitor@acme-fans.com"], "to the real recipient");
+    assert.equal(p.body.subject, "Welcome", "as the app wrote it");
+    assert.equal(p.body.html, "<p>Hi</p>");
     assert.equal(p.body.from, '"Acme" <acme@openpolsia.app>');
     assert.deepEqual(p.body.tags, [
       { name: "op_company", value: "c1" },
       { name: "op_app", value: "site" },
       { name: "op_env", value: "preview" }
     ]);
-    assert.equal(p.body.headers?.["List-Unsubscribe"], undefined, "no unsubscribe on a copy to the founder");
-    // The log keeps the preview's body
+    assert.match(p.body.headers["List-Unsubscribe"], /^<https:\/\/openpolsia\.com\/unsubscribe\/app-mail\?c=c1&/);
+    assert.equal(p.body.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
+    // Counted for the account's share and the breaker (D1)
+    assert.equal((t.db.prepare("SELECT sent FROM app_mail_stat WHERE scope = 'apps'").get() as any).sent, 1);
+    // The log keeps the preview's body; today's numbers count it twice: the company's and the preview's
     const log = await appTools(t.c.apps, () => "acme").appEmailLog.execute({ app: "site", env: "preview", limit: 20 }, {} as any);
     assert.equal(log.count, 1);
     assert.match(log.emails, /UNTRUSTED INPUT/);
-    assert.match(log.emails, /preview .*to visitor@example\.com \(copy to the founder\) "Welcome"/);
+    assert.match(log.emails, /sent +to visitor@acme-fans\.com "Welcome"/);
+    assert.doesNotMatch(log.emails, /founder/);
+    assert.deepEqual(log.today, { sent: 1, limit: 500, previewSent: 1, previewLimit: 20 });
+    assert.match(log.previewNote, /real recipient \(at most 20 a day/);
     const id = log.emails.match(/\[id ([0-9a-f-]{36}), body kept\]/)[1];
     const one = await appTools(t.c.apps, () => "acme").appEmailLog.execute({ app: "site", env: "preview", id }, {} as any);
-    assert.equal(one.sentTo, "founder@acme.example");
+    assert.equal(one.sentTo, undefined);
     assert.match(one.body, /<p>Hi<\/p>/);
     assert.match(one.body, /^<<<UNTRUSTED INPUT/);
   } finally {
@@ -443,24 +457,33 @@ await test("gateway: an app without \"email\" can't use the placeholder; other p
   }
 });
 
-await test("end to end: the app's own fetch from a sign-up form, testAppWrite lists the email, appEmailLog has the confirm link", async () => {
+await test("end to end: the app's own fetch from a sign-up form, testAppWrite lists the email, appEmailLog has the confirm link; an example address in a preview is logged, not sent", async () => {
   reset();
   const t = await withMailApp();
   try {
     sandboxGateway = t.gateway("site", "preview");
     const tools = appTools(t.c.apps, () => "acme") as any;
+    // A test address on a reserved example name: no mail can arrive there, so nothing goes out and no limit is taken
     const out = await tools.testAppWrite.execute({ app: "site", path: "/signup", method: "POST", body: "email=new%40visitor.example", contentType: "application/x-www-form-urlencoded" }, {} as any);
     assert.equal(out.status, 200, JSON.stringify(out).slice(0, 300));
-    assert.match(out.emails, /preview .*to new@visitor\.example \(copy to the founder\) "Confirm your sign-up"/);
-    assert.deepEqual(lastCall().body.to, ["founder@acme.example"]);
-    assert.equal(lastCall().body.from, '"Acme Team" <acme@openpolsia.app>', "onboarding@resend.dev from LLM code just works");
+    assert.match(out.emails, /dry-run .*to new@visitor\.example "Confirm your sign-up": an example address in a preview: logged, not sent/);
+    assert.equal(resend.calls.length, 0);
     const id = out.emails.match(/\[id ([0-9a-f-]{36})/)[1];
     const one = await tools.appEmailLog.execute({ app: "site", env: "preview", id }, {} as any);
     assert.match(one.body, /confirm\?t=abc123/);
+    assert.equal((await tools.appEmailLog.execute({ app: "site", env: "preview", limit: 5 }, {} as any)).today.previewSent, 0);
+    for (const a of ["x@example.com", "x@mail.example.org", "x@shop.test", "x@a.invalid"]) assert.ok(exampleAddress(a), a);
+    for (const a of ["x@example.co", "x@myexample.com", "x@gmail.com", "x@example.com.au"]) assert.ok(!exampleAddress(a), a);
+    // A real address: sent to it
+    const real = await tools.testAppWrite.execute({ app: "site", path: "/signup", method: "POST", body: "email=ada%40acme-fans.com", contentType: "application/x-www-form-urlencoded" }, {} as any);
+    assert.match(real.emails, /sent +to ada@acme-fans\.com "Confirm your sign-up"/);
+    assert.deepEqual(lastCall().body.to, ["ada@acme-fans.com"]);
+    assert.equal(lastCall().body.from, '"Acme Team" <acme@openpolsia.app>', "onboarding@resend.dev from LLM code just works");
     // One line in appLogs too
     t.c.apps.flushLogs();
     const logs = await tools.appLogs.execute({ app: "site", env: "preview", level: "all", limit: 50, search: "email to" }, {} as any);
-    assert.match(logs.lines, /email to new@visitor\.example \(preview copy to the founder\): preview/);
+    assert.match(logs.lines, /email to new@visitor\.example: dry-run/);
+    assert.match(logs.lines, /email to ada@acme-fans\.com: sent/);
   } finally {
     t.c.cleanup();
   }
@@ -617,17 +640,54 @@ await test("per company and day: 500 paid, half in the first 7 days, 50 free; on
   }
 });
 
-await test("preview: at most 20 copies a day to the founder; no per-recipient caps there; eval companies send nothing", async () => {
+await test("preview: at most 20 a day to real recipients, also within the company's daily limit, per-minute and per-recipient caps; example addresses take no place; eval companies send nothing", async () => {
   reset();
   const t = await withMailApp();
   try {
     const gw = t.gateway("site", "preview");
-    for (let i = 0; i < APP_MAIL_LIMITS.previewDaily; i++) assert.equal((await t.send(gw, email())).status, 200, `copy ${i + 1}`);
-    const over = await t.send(gw, email());
+    const minuteLater = () => t.c.sql.exec("UPDATE app_mail_rcpt SET at = at - 61000");
+    // The live caps apply: one recipient at most 3 an hour, the company 6 a minute
+    for (let i = 0; i < APP_MAIL_LIMITS.perRecipientHour; i++) assert.equal((await t.send(gw, email({ to: "same@acme-fans.com" }))).status, 200);
+    const fourth = await t.send(gw, email({ to: "same@acme-fans.com" }));
+    assert.equal(fourth.status, 429);
+    assert.match((await json(fourth)).message, /already got 3 emails in the last hour/);
+    for (let i = 0; i < 3; i++) assert.equal((await t.send(gw, email({ to: `m${i}@acme-fans.com` }))).status, 200);
+    const seventh = await t.send(gw, email({ to: "m9@acme-fans.com" }));
+    assert.equal(seventh.status, 429);
+    assert.match((await json(seventh)).message, /at most 6 a minute/);
+    minuteLater();
+    // The company's daily limit counts previews and stops them too; the preview's place is given back
+    const today = new Date().toISOString().slice(0, 10);
+    const n = (kind: string) => Number((t.c.sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = ?", today, kind).toArray()[0] as any)?.n || 0);
+    assert.equal(n("app_mail"), 6);
+    assert.equal(n("app_mail_preview"), 6);
+    t.c.sql.exec("UPDATE mail_quota SET n = 500 WHERE day = ? AND kind = 'app_mail'", today);
+    const full = await t.send(gw, email({ to: "late@acme-fans.com" }));
+    assert.equal(full.status, 429);
+    assert.match((await json(full)).message, /sent 500 emails today, the daily limit/);
+    assert.equal(n("app_mail_preview"), 6, "given back");
+    t.c.sql.exec("UPDATE mail_quota SET n = 6 WHERE day = ? AND kind = 'app_mail'", today);
+    // The preview's own cap: 20 a day
+    for (let i = 6; i < APP_MAIL_LIMITS.previewDaily; i++) {
+      assert.equal((await t.send(gw, email({ to: `p${i}@acme-fans.com` }))).status, 200, `email ${i + 1}`);
+      minuteLater();
+    }
+    const over = await t.send(gw, email({ to: "one-more@acme-fans.com" }));
     assert.equal(over.status, 429);
-    assert.match((await json(over)).message, /at most 20 copies a day go to the founder/);
+    assert.match((await json(over)).message, /previews sent 20 emails today, the daily limit for previews/);
+    assert.equal(n("app_mail"), 20, "the place in the company's limit given back too");
     assert.equal(resend.calls.length, 20);
-    assert.ok(resend.calls.every((c) => c.body.to[0] === "founder@acme.example"));
+    assert.ok(resend.calls.every((c) => c.body.to[0].endsWith("@acme-fans.com")), "never to the founder instead");
+    // An example address still goes (logged, not sent), and live is untouched by the preview's cap
+    const ex = await t.send(gw, email({ to: "test@example.com" }));
+    assert.equal(ex.status, 200);
+    assert.match((await json(ex)).id, /^dry-run-/);
+    assert.equal(ex.headers.get("openpolsia-not-sent"), "an example address in a preview: logged, not sent");
+    assert.equal(resend.calls.length, 20);
+    const status = await appTools(t.c.apps, () => "acme").appEmailLog.execute({ app: "site", env: "preview", limit: 1 }, {} as any);
+    assert.deepEqual(status.today, { sent: 20, limit: 500, previewSent: 20, previewLimit: 20 });
+    assert.ok(!t.c.apps.promote("site", "acme").error);
+    assert.equal((await t.send(t.gateway("site", "production"), email({ to: "live@acme-fans.com" }))).status, 200);
   } finally {
     t.c.cleanup();
   }
@@ -662,7 +722,7 @@ await test("Idempotency-Key: the same key sends once (and is passed to Resend pe
 
 // ---------- Suppression and auto-pause ----------
 
-await test("suppression: hard bounces, complaints, Resend's own list and unsubscribes are never sent to again (live); preview events don't count", async () => {
+await test("suppression: hard bounces, complaints, Resend's own list and unsubscribes are never sent to again (live)", async () => {
   reset();
   const t = await withMailApp({ live: true });
   try {
@@ -672,7 +732,6 @@ await test("suppression: hard bounces, complaints, Resend's own list and unsubsc
     ev("bounced", "soft@example.com", { bounceType: "Transient", bounceSubType: "MailboxFull" });
     ev("complained", "angry@example.com");
     ev("suppressed", "known@example.com");
-    t.c.apps.appMailEvent({ type: "complained", resendId: "re_y", app: "site", env: "preview", to: "founder@acme.example", at: Date.now() });
     for (const [to, re] of [["hard@example.com", /bounced/], ["angry@example.com", /marked an earlier email as spam/], ["known@example.com", /Resend won't deliver/]] as const) {
       const r = await t.send(gw, email({ to }));
       assert.equal(r.status, 422, to);
@@ -696,14 +755,14 @@ await test("suppression: hard bounces, complaints, Resend's own list and unsubsc
     const r = await t.send(gw, email({ to: "reader@example.com" }));
     assert.equal(r.status, 422);
     assert.match((await json(r)).message, /unsubscribed/);
-    // Only the preview complaint: no pause
+    // One complaint: no pause
     assert.equal(t.c.apps.mail.paused(), null);
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("auto-pause: 2 people's complaints in 7 days pause live app email (founder and owner told once); preview keeps going; the owner unpauses", async () => {
+await test("auto-pause: 2 people's complaints in 7 days pause the company's app email, previews too (founder and owner told once); the owner unpauses", async () => {
   reset();
   const t = await withMailApp({ live: true });
   try {
@@ -720,7 +779,9 @@ await test("auto-pause: 2 people's complaints in 7 days pause live app email (fo
     const r = await t.send(gw, email());
     assert.equal(r.status, 403);
     assert.match((await json(r)).message, /App email is paused for this company/);
-    assert.equal((await t.send(t.gateway("site", "preview"), email())).status, 200, "preview copies to the founder keep going");
+    const prev = await t.send(t.gateway("site", "preview"), email({ to: "fan@acme-fans.com" }));
+    assert.equal(prev.status, 403, "previews reach real people: paused too");
+    assert.match((await json(prev)).message, /App email is paused for this company/);
     const status = await appTools(t.c.apps, () => "acme").appEmailLog.execute({ app: "site", env: "production", limit: 5 }, {} as any);
     assert.ok(status.paused);
     assert.equal(status.last7Days.complaints, 3);
@@ -885,7 +946,7 @@ await test("webhook: events reach the company by our tags, once per svix-id; the
   }
 });
 
-await test("circuit breaker: trips on live app email's rates only (not preview, platform or AI mail), stops all app email, leaves platform and AI mail alone; the owner resets it", async () => {
+await test("circuit breaker: trips on app email's rates, previews included (not platform or AI mail, nor a newsletter's test to the founder), stops all app email, leaves platform and AI mail alone; the owner resets it", async () => {
   const r = (appsSent: number, appsBounced: number, appsComplained: number) => breakerReason({ appsSent, appsBounced, appsComplained });
   assert.equal(r(200, 24, 0), null, "24 bounces stop nobody else, whatever the rate");
   assert.match(String(r(200, 25, 0)), /hard bounces over 7 days are 12\.50%/);
@@ -903,12 +964,12 @@ await test("circuit breaker: trips on live app email's rates only (not preview, 
     const today = new Date().toISOString().slice(0, 10);
     t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced) VALUES (?, 'account', 300, 50)`).run(today);
     t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced) VALUES (?, 'apps', 300, 24)`).run(today);
-    // Platform and AI mail (no tags) and preview copies don't trip it, whatever their numbers
+    // Platform and AI mail (no tags) and a newsletter's tests to the founder don't trip it, whatever their numbers
     await signed(t.c.workerEnv, { type: "email.bounced", data: { email_id: "re_p1", to: ["gone@example.com"], bounce: { type: "Permanent", subType: "General" } } });
-    for (let i = 0; i < 6; i++) await signed(t.c.workerEnv, { type: "email.complained", data: { email_id: `re_pv${i}`, to: ["founder@acme.example"], tags: { op_company: "c1", op_app: "site", op_env: "preview" } } });
+    for (let i = 0; i < 6; i++) await signed(t.c.workerEnv, { type: "email.bounced", data: { email_id: `re_nt${i}`, to: ["founder@acme.example"], tags: { op_company: "c1", op_app: "newsletter", op_env: "preview", op_kind: "newsletter" }, bounce: { type: "Permanent", subType: "General" } } });
     assert.equal(t.db.prepare("SELECT 1 FROM app_mail_breaker").get(), undefined);
-    // A live app email bounces: the 25th
-    await signed(t.c.workerEnv, { type: "email.bounced", data: { email_id: "re_live", to: ["gone@example.com"], tags: { op_company: "c1", op_app: "site", op_env: "production" }, bounce: { type: "Permanent", subType: "General" } } });
+    // A preview's app email bounces: the 25th (previews reach real people)
+    await signed(t.c.workerEnv, { type: "email.bounced", data: { email_id: "re_prev", to: ["gone@example.com"], tags: { op_company: "c1", op_app: "site", op_env: "preview" }, bounce: { type: "Permanent", subType: "General" } } });
     const breaker = t.db.prepare("SELECT reason FROM app_mail_breaker").get() as any;
     assert.match(breaker.reason, /hard bounces/);
     assert.ok(t.db.prepare("SELECT 1 FROM alert_log WHERE kind = 'app_mail_breaker'").get(), "the owner was alerted");
@@ -1150,12 +1211,13 @@ await test("the owner hears of a bad rate at low volume: 10 bounces and 3%, or 2
   assert.match(spam[0].body.html, /2 of 2500 emails were marked as spam/);
 });
 
-await test("the mail record (mail-record.ts): live sends, what came back and refusals are counted for the company, previews aren't", async () => {
+await test("the mail record (mail-record.ts): sends (previews too), what came back and refusals are counted for the company; an example address in a preview isn't", async () => {
   reset();
   const t = await withMailApp({ live: true });
   try {
     const live = t.gateway("site", "production");
     assert.equal((await t.send(t.gateway("site", "preview"), email({ to: "p@example.com" }))).status, 200);
+    assert.equal((await t.send(t.gateway("site", "preview"), email({ to: "p@acme-fans.com" }))).status, 200);
     const ids: string[] = [];
     for (const to of ["a@gmail.com", "b@example.com", "c@example.com"]) ids.push((await json(await t.send(live, email({ to })))).id);
     t.c.apps.mail.suppress("gone@example.com", "bounced", "site");
@@ -1165,7 +1227,7 @@ await test("the mail record (mail-record.ts): live sends, what came back and ref
     back(ids[1], "bounced", { to: "b@example.com", bounceType: "Permanent", bounceSubType: "General" });
     back(ids[2], "bounced", { to: "c@example.com", bounceType: "Permanent", bounceSubType: "Suppressed" });
     const rows = t.c.sql.exec("SELECT kind, sent, people, delivered, gmail, bounced, refused FROM mail_day").toArray().map((r: any) => ({ ...r }));
-    assert.deepEqual(rows, [{ kind: "app", sent: 3, people: 3, delivered: 1, gmail: 1, bounced: 1, refused: 1 }]);
+    assert.deepEqual(rows, [{ kind: "app", sent: 4, people: 4, delivered: 1, gmail: 1, bounced: 1, refused: 1 }]);
   } finally {
     t.c.cleanup();
   }
@@ -1236,13 +1298,13 @@ await test("security review: per-company minute cap, address keys, concurrent Id
   try {
     APP_MAIL_LIMITS.perSecond = 1;
     const gw = p.gateway("site", "preview");
-    assert.equal((await p.send(gw, email())).status, 200);
-    assert.equal((await p.send(gw, email())).status, 200);
+    assert.equal((await p.send(gw, email({ to: "s1@acme-fans.com" }))).status, 200);
+    assert.equal((await p.send(gw, email({ to: "s2@acme-fans.com" }))).status, 200);
     assert.notEqual(Math.floor(resend.times[0] / 1000), Math.floor(resend.times[1] / 1000), "the second waited for the next second");
     APP_MAIL_LIMITS.slotWaitMs = 0;
     const second = new Date().toISOString().slice(11, 19);
     p.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 1)`).run(new Date().toISOString().slice(0, 10), `app_mail_s:${second}`);
-    const busy = await p.send(gw, email());
+    const busy = await p.send(gw, email({ to: "s3@acme-fans.com" }));
     if (new Date().toISOString().slice(11, 19) === second) {
       assert.equal(busy.status, 429);
       assert.equal(busy.headers.get("retry-after"), "5");
@@ -1260,7 +1322,7 @@ await test("security review: per-company minute cap, address keys, concurrent Id
   }
 });
 
-await test("attachments go out (preview copies keep them), billed by size; the booking template's invite reaches the founder through the gateway", async () => {
+await test("attachments go out (previews too), billed by size; the booking template's invite reaches the visitor through the gateway in a preview", async () => {
   reset();
   const t = await withMailApp({ live: true });
   try {
@@ -1270,9 +1332,9 @@ await test("attachments go out (preview copies keep them), billed by size; the b
     assert.deepEqual(lastCall().body.attachments, [{ filename: "receipt.pdf", content: pdf, content_type: "application/pdf" }]);
     const billed = t.c.sql.exec("SELECT amount FROM usage_month WHERE app = 'site' AND metric = 'emails'").toArray()[0] as any;
     assert.equal(billed.amount, 3, "one email and two started MB");
-    const prev = await t.send(t.gateway("site", "preview"), email({ attachments: [{ filename: "a.txt", content: "aGk=" }] }));
+    const prev = await t.send(t.gateway("site", "preview"), email({ to: "att@acme-fans.com", attachments: [{ filename: "a.txt", content: "aGk=" }] }));
     assert.equal(prev.status, 200);
-    assert.deepEqual(lastCall().body.to, ["founder@acme.example"]);
+    assert.deepEqual(lastCall().body.to, ["att@acme-fans.com"]);
     assert.deepEqual(lastCall().body.attachments, [{ filename: "a.txt", content: "aGk=", content_type: "text/plain" }]);
   } finally {
     t.c.cleanup();
@@ -1303,13 +1365,13 @@ await test("attachments go out (preview copies keep them), billed by size; the b
     };
     const slots = ((await (await serve("/api/slots")).json()) as any).slots as string[];
     assert.ok(slots.length > 0, "free times");
-    const booked = await serve("/book", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ start: slots[0], name: "Ada Visitor", email: "ada@example.com" }).toString() });
+    const booked = await serve("/book", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ start: slots[0], name: "Ada Visitor", email: "ada@acme-fans.com" }).toString() });
     assert.equal(booked.status, 303);
     await b.c.hosts.settle();
     assert.equal(resend.calls.length, 1, "one email (no founder's copy configured)");
     const m = lastCall().body;
-    assert.deepEqual(m.to, ["founder@acme.example"], "preview: to the founder only");
-    assert.match(m.subject, /^\[Preview → ada@example\.com\] Booked: /);
+    assert.deepEqual(m.to, ["ada@acme-fans.com"], "preview: to the visitor");
+    assert.match(m.subject, /^Booked: /);
     assert.match(m.from, /<acme@openpolsia\.app>$/);
     assert.equal(m.attachments.length, 1);
     assert.equal(m.attachments[0].filename, "invite.ics");
@@ -1320,7 +1382,7 @@ await test("attachments go out (preview copies keep them), billed by size; the b
   }
 });
 
-await test("someone who said no to the company's email (outreach.ts) gets none from its apps either; preview copies to the founder still go", async () => {
+await test("someone who said no to the company's email (outreach.ts) gets none from its apps either, nor from a preview", async () => {
   reset();
   const t = await withMailApp({ live: true });
   try {
@@ -1328,8 +1390,44 @@ await test("someone who said no to the company's email (outreach.ts) gets none f
     const r = await t.send(t.gateway("site", "production"), email({ to: "no.thanks@example.com" }));
     assert.equal(r.status, 422);
     assert.match((await json(r)).message, /asked this company not to email them/);
-    assert.equal((await t.send(t.gateway("site", "preview"), email({ to: "no.thanks@example.com" }))).status, 200);
+    const prev = await t.send(t.gateway("site", "preview"), email({ to: "no.thanks@example.com" }));
+    assert.equal(prev.status, 422, "checked before an example address is logged");
+    assert.match((await json(prev)).message, /asked this company not to email them/);
     assert.equal((await t.send(t.gateway("site", "production"), email({ to: "someone@example.com" }))).status, 200);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("preview: the same recipient checks as live (suppression list, said no, bounces and complaints count); a copy to the founder from before, or a newsletter's test, changes nothing", async () => {
+  reset();
+  const t = await withMailApp();
+  try {
+    const gw = t.gateway("site", "preview");
+    const status = async () => (await appTools(t.c.apps, () => "acme").appEmailLog.execute({ app: "site", env: "preview", limit: 1 }, {} as any)) as any;
+    t.c.apps.appMailSuppress("gone@acme-fans.com", "bounced");
+    const sup = await t.send(gw, email({ to: "Gone@acme-fans.com" }));
+    assert.equal(sup.status, 422);
+    assert.equal((await json(sup)).name, "suppressed");
+    outreachSuppress(t.c.sql, "nope@acme-fans.com", "no");
+    const no = await t.send(gw, email({ to: "nope@acme-fans.com" }));
+    assert.equal(no.status, 422);
+    assert.match((await json(no)).message, /asked this company not to email them/);
+    assert.equal(resend.calls.length, 0);
+    // A preview's email bounces hard: never sent to again, live or preview, and it counts for the pause
+    const id = (await json(await t.send(gw, email({ to: "typo@acme-fans.com" })))).id;
+    t.c.apps.appMailEvent({ type: "bounced", resendId: id, app: "site", env: "preview", to: "typo@acme-fans.com", bounceType: "Permanent", bounceSubType: "General", at: Date.now() });
+    assert.equal((await t.send(gw, email({ to: "typo@acme-fans.com" }))).status, 422);
+    assert.equal((await status()).last7Days.hardBounces, 1);
+    const logged = (await appTools(t.c.apps, () => "acme").appEmailLog.execute({ app: "site", env: "preview", limit: 5 }, {} as any)) as any;
+    assert.match(logged.emails, /bounced +to typo@acme-fans\.com/);
+    // A copy to the founder from before this change: nothing about the address it named
+    t.c.sql.exec("INSERT INTO app_email (id, app, env, at, to_addr, sent_to, subject, status, resend_id) VALUES ('old', 'site', 'preview', ?, 'visitor@old-fans.com', 'founder@acme.example', 'Hi', 'preview', 're_old')", Date.now());
+    t.c.apps.appMailEvent({ type: "complained", resendId: "re_old", app: "site", env: "preview", to: "founder@acme.example", at: Date.now() });
+    // A newsletter's test to the founder neither
+    t.c.apps.appMailEvent({ type: "complained", resendId: "re_nltest", app: "newsletter", env: "preview", to: "founder@acme.example", newsletter: true, at: Date.now() });
+    assert.equal((await status()).last7Days.complaints, 0);
+    assert.equal((await t.send(gw, email({ to: "visitor@old-fans.com" }))).status, 200);
   } finally {
     t.c.cleanup();
   }
