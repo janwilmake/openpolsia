@@ -109,9 +109,11 @@ const missingTable = (e: unknown) => /no such table/i.test(String(e));
 
 /** Live addresses only: a connected address that went live (it was
  *  proven, and served), and bare-domain redirects to one. A pending,
- *  unproven address anyone can type never counts. */
-const LIVE_ADDRESSES = `SELECT hostname, company_id FROM custom_domain WHERE active_at IS NOT NULL
-  UNION ALL SELECT a.hostname, a.company_id FROM domain_alias a JOIN custom_domain d ON d.hostname = a.primary_hostname AND d.company_id = a.company_id WHERE d.active_at IS NOT NULL`;
+ *  unproven address anyone can type never counts, nor one an app added for
+ *  one of its own users (added_by, app-user-domains.ts: that domain is the
+ *  user's, its search data never the founder's). */
+const LIVE_ADDRESSES = `SELECT hostname, company_id FROM custom_domain WHERE active_at IS NOT NULL AND added_by IS NULL
+  UNION ALL SELECT a.hostname, a.company_id FROM domain_alias a JOIN custom_domain d ON d.hostname = a.primary_hostname AND d.company_id = a.company_id WHERE d.active_at IS NOT NULL AND d.added_by IS NULL`;
 
 /** Every domain with live addresses here: the companies with one under it. */
 async function domainsHere(db: D1Database): Promise<Map<string, Set<string>>> {
@@ -183,7 +185,7 @@ async function ensureOurTxt(z: NonNullable<Awaited<ReturnType<typeof ourZone>>>,
 async function mainHost(db: D1Database, companyId: string, domain: string): Promise<string | null> {
   const row = await db
     .prepare(
-      `SELECT hostname FROM custom_domain WHERE company_id = ?1 AND env = 'production' AND active_at IS NOT NULL AND (hostname = ?2 OR substr(hostname, -length(?3)) = ?3)
+      `SELECT hostname FROM custom_domain WHERE company_id = ?1 AND env = 'production' AND active_at IS NOT NULL AND added_by IS NULL AND (hostname = ?2 OR substr(hostname, -length(?3)) = ?3)
        ORDER BY (app_name = 'site') DESC, COALESCE(is_primary, 0) DESC, created_at, hostname LIMIT 1`
     )
     .bind(companyId, domain, "." + domain)
@@ -547,7 +549,7 @@ export async function searchForCompany(db: D1Database, companyId: string, o: { a
   const days = Math.min(Math.max(o.days ?? 28, 1), 90);
   const top = Math.min(Math.max(o.top ?? 10, 1), 50);
   const { results: hosts } = await db
-    .prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND env = 'production'${o.app ? " AND app_name = ?" : ""}`)
+    .prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND env = 'production' AND added_by IS NULL${o.app ? " AND app_name = ?" : ""}`)
     .bind(...(o.app ? [companyId, o.app] : [companyId]))
     .all<{ hostname: string }>();
   const domains = [...new Set((hosts || []).map((h) => registrable(h.hostname)).filter((d): d is string => !!d))];

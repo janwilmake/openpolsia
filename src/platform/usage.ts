@@ -624,7 +624,7 @@ export class CompanyUsage {
     this.sql.exec(USAGE_TABLES_SQL);
     // A hold's metric (AI's neurons, Google Places' micro-dollars): added later
     const holdCols = ([...this.sql.exec("PRAGMA table_info(usage_hold)")] as { name: string }[]).map((c) => c.name);
-    if (!holdCols.includes("metric")) this.sql.exec("ALTER TABLE usage_hold ADD COLUMN metric TEXT NOT NULL DEFAULT 'ai_neurons'");
+    if (holdCols.length && !holdCols.includes("metric")) this.sql.exec("ALTER TABLE usage_hold ADD COLUMN metric TEXT NOT NULL DEFAULT 'ai_neurons'");
     this.ready = true;
     // Once: budgets founders lowered on the dashboard (PR #77) are cleared,
     // since founders no longer have a field to raise them again; from now

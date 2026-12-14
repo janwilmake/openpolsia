@@ -32,7 +32,8 @@ export function hostLookup(request: Request, env: Env, host: string, hold: (p: P
       resolveCompanyHost(request, env, host, async (by, value) => {
         const facts = await hostFacts(env.DB, by, value);
         const id = facts.company?.id;
-        const listed = facts.trial === "none" && (by === "slug" || (by === "hostname" && !!facts.domain && isServable(facts.domain)));
+        // (not an app's users' own hostname: the region's list leaves those out, host-lookup.ts companyHosts)
+        const listed = facts.trial === "none" && (by === "slug" || (by === "hostname" && !!facts.domain && !facts.domain.added_by && isServable(facts.domain)));
         if (id && listed && nearOn(env, id)) hold(hint(by, value).then((was) => (was === id ? undefined : keepHint(env, `${by}/${value}`, id))));
         return facts;
       }),

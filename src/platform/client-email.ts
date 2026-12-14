@@ -41,7 +41,8 @@ export async function inboundMailboxRefusal(db: D1Database, email: string, compa
   const checks: [string, unknown[]][] = [
     [`SELECT 1 AS x FROM mail_domain WHERE ?1 = domain OR ?1 LIKE '%.' || domain LIMIT 1`, [d]],
     [`SELECT 1 AS x FROM domain_registration WHERE state IN ('checkout', 'paid', 'registering', 'registered') AND (?1 = domain OR ?1 LIKE '%.' || domain) LIMIT 1`, [d]],
-    [`SELECT 1 AS x FROM custom_domain WHERE company_id = ?2 AND (hostname = ?1 OR hostname = 'www.' || ?1 OR ?1 LIKE '%.' || hostname) LIMIT 1`, [d, companyId]]
+    // (not one an app added for its users: app-user-domains.ts; their mail isn't the company's)
+    [`SELECT 1 AS x FROM custom_domain WHERE company_id = ?2 AND added_by IS NULL AND (hostname = ?1 OR hostname = 'www.' || ?1 OR ?1 LIKE '%.' || hostname) LIMIT 1`, [d, companyId]]
   ];
   for (const [sql, args] of checks) {
     try {
