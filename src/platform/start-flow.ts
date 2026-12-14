@@ -20,7 +20,10 @@
 // it survives Google, Microsoft and an emailed link opened in the same
 // browser; signing out ends it too (dropStartAnswer). Opened in another browser the two questions are asked again: the
 // link would have to carry the answer, and then anyone could ask for a link
-// to your address with their text as your company's idea.
+// to your address with their text as your company's idea. The one way across:
+// out of an app's browser, where Google refuses to sign in (carryToBrowser:
+// kept 30 minutes on the server, by a code, and asked again with the line
+// filled in).
 //
 // Who is in the flow: start_flow (migration 0118), a row for everyone who
 // reached /start signed in. They are done when an AI is connected (a live
@@ -46,8 +49,8 @@ import { sha256Hex } from "./encode";
 import { classifyAgent } from "../capabilities/analytics/analytics";
 import { ONBOARDING_TTL_MS, hasNoCompany, noOpenInvite, onboardingFromForm, parseOnboarding, pendingOnboarding, saveOnboarding, waitingChoice, type Onboarding } from "./onboarding";
 import { recordFunnel } from "./paywall";
-import { signInRedirect } from "./sign-in";
-import { sourceOfView, withFirstTouch } from "./signup-source";
+import { linkNext, signInRedirect } from "./sign-in";
+import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
@@ -56,15 +59,20 @@ import { turnOnUrl } from "./pages/routines-button";
 import { CLIENTS, type ClientGuide } from "./pages/clients";
 import { START_DRAFT, type StartStep, type StartUser } from "./start-hooks";
 import { DEFAULT_LANG, browserLang, chosenLang, isLang, landingLangOf, langOf, langSwitch, type Lang } from "./strings";
-import { type AnswerError, type StartCompany, aiPageHTML, choosePageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, type StartView } from "./pages/start-pages";
+import { type AnswerError, type StartCompany, aiPageHTML, choosePageHTML, connectPageHTML, donePageHTML, growPageHTML, inAppPageHTML, newPageHTML, type StartView } from "./pages/start-pages";
 
 export const START_PATH = "/start";
 export const START_STATUS_PATH = "/api/start/status";
 export const START_INSTALL_PATH = "/api/start/install";
 const STEP = /^\/start(?:\/(new|grow|ai|done)|\/connect\/([a-z0-9-]{1,32}))?$/;
 
+/** Out of an app's browser: carryToBrowser */
+export const OPEN_PREFIX = "/start/open/";
+const OPEN = /^\/start\/open\/([A-Za-z0-9_-]{32})$/;
+export const isOpenPath = (p: string): boolean => OPEN.test(p);
+
 /** A /start address an emailed sign-in link may go back to (sign-in.ts) */
-export const isStartPath = (p: string): boolean => STEP.test(p);
+export const isStartPath = (p: string): boolean => STEP.test(p) || OPEN.test(p);
 
 // ---------- The answer before sign-in: a cookie ----------
 
@@ -79,8 +87,10 @@ const enc = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(
 const dec = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
 
 /** The visitor's cookie: null without one, else their answer (null: none
- *  yet, or too old). It comes from the browser: read back as one of ours. */
-export function readStartCookie(request: Request, url: URL): { answer: Onboarding | null; build?: boolean } | null {
+ *  yet, or too old). It comes from the browser: read back as one of ours.
+ *  carried: brought from an app's browser (carryToBrowser), shown on its
+ *  page but acted on only once they send it again. */
+export function readStartCookie(request: Request, url: URL): { answer: Onboarding | null; build?: boolean; carried?: true } | null {
   const name = cookieName(url);
   for (const part of (request.headers.get("cookie") || "").split(";")) {
     const i = part.indexOf("=");
@@ -90,8 +100,8 @@ export function readStartCookie(request: Request, url: URL): { answer: Onboardin
     try {
       const text = dec(raw);
       const o = parseOnboarding(text);
-      const build = (JSON.parse(text) as { build?: unknown }).build;
-      return { ...(typeof build === "boolean" ? { build } : {}), answer: o && Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS ? o : null };
+      const { build, carried } = JSON.parse(text) as { build?: unknown; carried?: unknown };
+      return { ...(typeof build === "boolean" ? { build } : {}), ...(carried === true ? { carried } : {}), answer: o && Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS ? o : null };
     } catch {
       return { answer: null };
     }
@@ -99,9 +109,9 @@ export function readStartCookie(request: Request, url: URL): { answer: Onboardin
   return null;
 }
 
-function startCookie(url: URL, answer: Onboarding | null, maxAge = ONBOARDING_TTL_MS / 1000, build?: boolean): string {
+function startCookie(url: URL, answer: Onboarding | null, maxAge = ONBOARDING_TTL_MS / 1000, build?: boolean, carried?: true): string {
   const secure = url.protocol === "https:" ? "; Secure" : "";
-  return `${cookieName(url)}=${maxAge ? enc(JSON.stringify({ ...answer, build })) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+  return `${cookieName(url)}=${maxAge ? enc(JSON.stringify({ ...answer, build, carried })) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
 }
 
 /** Someone signs out, or another account takes over: an answer still in this
@@ -208,25 +218,39 @@ export function humanPage(request: Request): boolean {
 const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
 
 /** The browser inside an app, by what it says of itself (current user
- *  agents; Threads is Instagram's code, so it goes first). For the counts
- *  only: no page changes by it. */
+ *  agents; Threads is Instagram's code, so it goes first). The counts
+ *  (countDevice) and the way out of them (carryToBrowser): Google refuses
+ *  its sign-in in these (disallowed_useragent), by the same signs, Android's
+ *  "; wv)" and an iPhone's browser without "Safari/". */
 const APPS: [device: StartDevice, ua: RegExp][] = [
   ["threads", /\bBarcelona\b/],
   ["instagram", /\bInstagram\b/],
   ["facebook", /\bFBA[NV]\/|\bFB_IAB\b|\bFBIOS\b|\[FB/],
-  ["x", /Twitter for i(?:Phone|Pad)|TwitterAndroid/],
+  ["x", /Twitter for i(?:Phone|Pad)|TwitterAndroid|\bTwitter\/\d/],
   ["linkedin", /\bLinkedInApp\b/],
   ["tiktok", /musical_ly|BytedanceWebview|\bTikTok\b|\btrill_/],
   ["snapchat", /\bSnapchat\b/],
   // Any other app: Android's WebView says "; wv)", an iPhone's says no Safari
-  ["app", /; wv\)|\bMicroMessenger\b|\bLine\/|\bPinterest\b|^(?=.*\b(?:iPhone|iPad)\b)(?!.*\bSafari\/).*\bMobile\//]
+  ["app", /; wv\)|\bMicroMessenger\b|\bLine\/|\bPinterest\b|^(?=.*\b(?:iPhone|iPad|iPod)\b)(?!.*\bSafari\/).*\bMobile\//]
 ];
 export const START_DEVICES = ["computer", "phone", "x", "instagram", "facebook", "linkedin", "tiktok", "threads", "snapchat", "app"] as const;
 export type StartDevice = (typeof START_DEVICES)[number];
+/** X's newer iPhone app says nothing of itself: its links come from t.co */
+const FROM_X = /^(?:t\.co|(?:mobile\.)?(?:x|twitter)\.com)$/;
 export const deviceOf = (request: Request): StartDevice => {
   const ua = agentOf(request);
-  return APPS.find(([, re]) => re.test(ua))?.[0] ?? (isPhone(request) ? "phone" : "computer");
+  const app = APPS.find(([, re]) => re.test(ua))?.[0];
+  if (app === "app" && [referrerParts(request.headers.get("referer"), "").r, readFirstTouch(request.headers.get("cookie"))?.r].some((h) => h && FROM_X.test(h))) return "x";
+  return app ?? (isPhone(request) ? "phone" : "computer");
 };
+export type InApp = Exclude<StartDevice, "phone" | "computer">;
+/** The browser inside an app, or null in a real one (also Safari's and
+ *  Chrome's own views that apps open: Google takes those) */
+export const inAppOf = (request: Request): InApp | null => {
+  const d = deviceOf(request);
+  return d === "phone" || d === "computer" ? null : d;
+};
+
 /** The steps counted per kind of browser: up to the choice of the AI. in:
  *  the first page of the flow signed in */
 export type DeviceStep = "seen" | "start" | "choice" | "in" | "ai";
@@ -296,14 +320,14 @@ function page(html: string, o: { nonce: string; frameSrc?: string[]; status?: nu
 
 const agentOf = (request: Request) => request.headers.get("user-agent") || "";
 const isAndroid = (request: Request) => /Android/i.test(agentOf(request));
-/** The browser inside X, Instagram, Facebook or LinkedIn says so itself */
-const IN_APP = /\b(?:Instagram|FBA[NV]|FB_IAB|LinkedInApp|Twitter for iPhone|TwitterAndroid)\b/;
 export const isPhone = (request: Request) => request.headers.get("sec-ch-ua-mobile") === "?1" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(request.headers.get("user-agent") || "");
 
 /** /start and its steps, and the two calls its pages make; null for any
  *  other path. POSTs are same-origin only (worker.ts isCrossSiteWrite). */
 export async function handleStart(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   const p = url.pathname;
+  const open = p.match(OPEN);
+  if (open) return openCarried(request, env, ctx, url, auth, open[1]);
   const api = p === START_STATUS_PATH || p === START_INSTALL_PATH;
   const m = p.match(STEP);
   if (!m && !api) return null;
@@ -323,7 +347,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const cookie = readStartCookie(request, url);
   // Who builds it (start-hooks.ts): on the two pages with a line
   const offer = step === "new" || step === "grow" ? ((await START_DRAFT?.offer?.(env, { lang, brand, userId: session?.user.id }).catch(() => null)) ?? null) : null;
-  const view: StartView = { brand, lang, nonce, phone: isPhone(request), android: isAndroid(request), us: request.cf?.country === "US", inApp: IN_APP.test(agentOf(request)), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
+  const view: StartView = { brand, lang, nonce, phone: isPhone(request), android: isAndroid(request), us: request.cf?.country === "US", inApp: !!inAppOf(request), path: p + (url.searchParams.has("more") ? "?more=1" : ""), agree: (offer && START_DRAFT?.agree({ lang, brand })) || "", offer };
   const form = method === "POST" ? new URLSearchParams((await request.text().catch(() => "")).slice(0, 8000)) : null;
 
   // The answer, from either of the two pages with a line
@@ -370,7 +394,8 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const user: StartUser = { id: session.user.id, email: String(session.user.email || ""), name: String(session.user.name || "") };
   const drop = cookie ? [startCookie(url, null, 0)] : [];
   const noCompany = await hasNoCompany(env.DB, user.id);
-  const carried = given && "answer" in given ? given.answer : (cookie?.answer ?? null);
+  // (one carried from an app's browser waits for its button: carryToBrowser)
+  const carried = given && "answer" in given ? given.answer : cookie?.carried ? null : (cookie?.answer ?? null);
   if (given && "error" in given) return askAgain(given.error, given.text);
   if (askWho && noCompany) return step === "new" || step === "grow" ? ask(old) : see(askWho);
   if (carried && noCompany) {
@@ -453,6 +478,110 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const guide = guideOfGrant(live) ?? guideOf(ai);
   const ideas = (await offerIdeasHere(env.DB, user.id).catch(() => false)) ? turnOnUrl(brand, lang, guide?.ref ?? null) : null;
   return page(donePageHTML(view, { guide, name: clientOf(live), grow, message, plan, ideas, draft: draft?.html, company: message ? null : await companyOf(env.DB, user.id, flow) }), { nonce, frameSrc: draft?.frameSrc });
+}
+
+// ---------- Out of an app's browser ----------
+//
+// Inside X, Instagram, Facebook, LinkedIn, TikTok, Threads or Snapchat
+// (inAppOf) Google refuses to sign in. The sign-in page there (sign-in.ts)
+// sends a signed-out visitor to /start/open/<code> instead: how to open it
+// in the phone's own browser (••• and Open in Safari; Chrome by an intent
+// link; Copy link), or a sign-in link by email. "Open in browser" opens the
+// address the app shows, so the code is in it, and nothing else is: 32
+// random letters (192 bits), kept as their SHA-256 in start_carry
+// (migration 0140) with what this browser had: the answer, the first visit
+// (signup-source.ts) and where sign-in goes after. CARRY_MINUTES, once.
+// In the app's browser the page only shows it. In a real one (a person, not
+// a link preview) it is used up: the answer back in the start cookie,
+// marked carried (on its page, acted on only when they send it again, so a
+// link someone else made never gives you their idea), and the first visit
+// as this browser's, unless it has an older one; signed in already (the
+// emailed link) as a new account's source when it has none.
+
+export const CARRY_MINUTES = 30;
+/** Each app by name; another app is "this app" */
+const APP_NAMES: Record<InApp, string | null> = { x: "X", instagram: "Instagram", facebook: "Facebook", linkedin: "LinkedIn", tiktok: "TikTok", threads: "Threads", snapchat: "Snapchat", app: null };
+
+interface Carried {
+  a: Onboarding | null;
+  s: FirstTouch | null;
+  n: string;
+}
+
+/** The sign-in page for `next` in an app's browser, signed out: where to
+ *  send them instead. null: a real browser, or nothing stored. */
+export async function carryToBrowser(request: Request, env: Env, url: URL, next: string): Promise<string | null> {
+  if (request.method !== "GET" || !inAppOf(request) || !humanAgent(request)) return null;
+  if (isOpenPath(next)) return next;
+  const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
+  const data: Carried = { a: isStartPath(next) ? (readStartCookie(request, url)?.answer ?? null) : null, s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n: next };
+  const now = Date.now();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM start_carry WHERE expires_at < ?`).bind(now),
+      env.DB.prepare(`INSERT INTO start_carry (code_hash, data, expires_at) VALUES (?, ?, ?)`).bind(await sha256Hex(code), JSON.stringify(data), now + CARRY_MINUTES * 60_000)
+    ]);
+    return OPEN_PREFIX + code;
+  } catch (e) {
+    console.error("start carry not stored", String(e).slice(0, 120));
+    return null;
+  }
+}
+
+/** A code's row while it lasts; take: used up (one statement, so two
+ *  browsers never both get it) */
+async function carriedBy(db: D1Database, code: string, take: boolean): Promise<Carried | null> {
+  const row = await db
+    .prepare(take ? `DELETE FROM start_carry WHERE code_hash = ? AND expires_at > ? RETURNING data` : `SELECT data FROM start_carry WHERE code_hash = ? AND expires_at > ?`)
+    .bind(await sha256Hex(code), Date.now())
+    .first<{ data: string }>()
+    .catch(() => null);
+  if (!row) return null;
+  try {
+    const o = JSON.parse(row.data) as { a?: unknown; s?: FirstTouch | null; n?: unknown };
+    return { a: parseOnboarding(JSON.stringify(o.a ?? null)), s: o.s ? readFirstTouch(firstTouchHeader(o.s)) : null, n: typeof o.n === "string" ? o.n : START_PATH };
+  } catch {
+    return null;
+  }
+}
+
+/** /start/open/<code> */
+async function openCarried(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, code: string): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
+  const switched = langSwitch(request, url);
+  if (switched) return switched;
+  const app = inAppOf(request);
+  if (app) {
+    const carry = await carriedBy(env.DB, code, false);
+    const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
+    const view: StartView = { brand: brandOfHost(url.hostname), lang: visitorLang(request, null), nonce, phone: isPhone(request), android: isAndroid(request), inApp: true, path: url.pathname, agree: "" };
+    // Gone (used, or too old): this page still, without what it carried
+    const here = carry ? url.pathname : START_PATH;
+    return page(inAppPageHTML(view, { app: APP_NAMES[app], link: url.origin + here, next: here, idea: !!carry?.a, error: url.searchParams.has("e") }), { nonce });
+  }
+  // A link preview or a HEAD uses nothing up
+  if (request.method !== "GET" || !humanAgent(request)) return see(START_PATH);
+  const carry = await carriedBy(env.DB, code, true);
+  const cookie = readStartCookie(request, url);
+  const answerPage = (a: Onboarding) => `${START_PATH}/${a.method === "existing" ? "grow" : "new"}`;
+  // Used already (say, opened twice): on with what this browser has
+  if (!carry) return see(cookie?.answer ? answerPage(cookie.answer) : START_PATH);
+  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  const set: string[] = [];
+  if (carry.a) set.push(startCookie(url, carry.a, undefined, undefined, true));
+  const own = readFirstTouch(request.headers.get("cookie"));
+  if (carry.s && (!own || (!!carry.s.t && !!own.t && carry.s.t < own.t))) set.push(firstTouchCookie(carry.s, url));
+  if (session && carry.s) ctx.waitUntil(sourceOfNewAccount(env.DB, session.user.id, carry.s));
+  // Signed in: only where an emailed link may go (sign-in.ts linkNext)
+  return see(carry.a ? answerPage(carry.a) : session ? linkNext(carry.n, url.origin) : `/sign-in?next=${encodeURIComponent(carry.n)}`, set);
+}
+
+/** Signed in already when the code was used (an emailed link opened in this
+ *  browser): the first visit it carried is the account's, if the account is
+ *  new and has none (recordSignupSource keeps one that is there) */
+async function sourceOfNewAccount(db: D1Database, userId: string, t: FirstTouch): Promise<void> {
+  const u = await db.prepare(`SELECT "createdAt" AS at FROM "user" WHERE id = ?`).bind(userId).first<{ at: string }>().catch(() => null);
+  if (u && Date.now() - Date.parse(u.at) < 2 * CARRY_MINUTES * 60_000) await recordSignupSource(db, userId, firstTouchHeader(t));
 }
 
 /** Connecting an AI with something built already: the daily ideas have

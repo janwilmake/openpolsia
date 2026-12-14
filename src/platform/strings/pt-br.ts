@@ -143,7 +143,17 @@ export const ptBr: Strings = {
     use: "{email} entra aqui com {provider}.",
     confirmTitle: "Entrar?",
     confirm: "Como {email}.",
-    signsOut: "Você entrou como {email}: essa conta vai sair."
+    signsOut: "Você entrou como {email}: essa conta vai sair.",
+    inAppTitle: "Abra isto no {browser}",
+    inAppWhy: "O login com o Google não funciona dentro de {app}.",
+    inAppIdea: "Sua ideia vem junto.",
+    inAppIos: "Toque em *•••* no topo e depois em *Abrir no Safari* ou *Abrir no navegador*.",
+    inAppAndroid: "Ou toque em *⋮* no topo e depois em *Abrir no navegador*.",
+    inAppOpen: "Abrir no Chrome",
+    inAppCopy: "Ou copie o link:",
+    inAppSent: "Abra pelo seu e-mail: você continua no seu navegador, onde estava.",
+    thisApp: "outro app",
+    yourBrowser: "seu navegador"
   },
   ideas: {
     turnOnMessage: "Ative minhas ideias do dia do {brand}.",

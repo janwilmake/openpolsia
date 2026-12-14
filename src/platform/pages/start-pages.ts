@@ -21,7 +21,8 @@ export interface StartView {
   android?: boolean;
   /** In the US (Gemini takes a server of your own only there) */
   us?: boolean;
-  /** Opened inside X, Instagram, Facebook or LinkedIn */
+  /** Opened inside an app (X, Instagram, Facebook, LinkedIn, TikTok,
+   *  Threads, Snapchat or another: start-flow.ts inAppOf) */
   inApp?: boolean;
   /** This page's address: the language menu's links */
   path: string;
@@ -244,6 +245,34 @@ export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o:
   );
 }
 
+/** The sign-in step inside an app's browser (X, Instagram ...), where
+ *  Google refuses: /start/open/<code> (start-flow.ts carryToBrowser). Out to
+ *  the phone's own browser at this address (link), or a sign-in link by
+ *  email that goes on to it (next). app: its name, null for another. */
+export function inAppPageHTML(v: StartView, o: { app: string | null; link: string; next: string; idea: boolean; error: boolean }): string {
+  const s = stringsOf(v.lang);
+  const w = s.signIn;
+  const browser = v.android ? "Chrome" : v.phone ? "Safari" : w.yourBrowser;
+  const title = fill(w.inAppTitle, { browser });
+  // Chrome by Android's intent link; where that isn't let through, the same page again
+  const u = new URL(o.link);
+  const chrome = `intent://${u.host}${u.pathname}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(o.link)};end`;
+  const how = v.android ? `<p><a class="btn full" href="${esc(chrome)}">${esc(w.inAppOpen)}</a></p><p>${rich(w.inAppAndroid)}</p>` : `<p>${rich(w.inAppIos)}</p>`;
+  return shell(
+    v,
+    title,
+    `<h1>${esc(title)}</h1><p class="who">${esc(fill(w.inAppWhy, { app: o.app ?? w.thisApp }))}${o.idea ? ` ${esc(w.inAppIdea)}` : ""}</p>
+${how}<p class="note">${esc(w.inAppCopy)}</p>${copyBox(s, o.link, { one: true })}
+<div class="or">${esc(w.or)}</div>
+<form method="post" action="/sign-in" class="mail"><input type="hidden" name="next" value="${esc(o.next)}"><input class="line" type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${esc(w.emailLabel)}"${o.error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
+      o.error ? `<p class="err" id="err" role="alert">${esc(w.badEmail)}</p>` : ""
+    }
+<button class="btn plain full" type="submit" name="via" value="email">${esc(w.send)}</button></form>
+<p class="foot"><a href="/terms">${esc(w.terms)}</a><a href="/privacy">${esc(w.privacy)}</a></p>`,
+    { script: copyScript(s) }
+  );
+}
+
 /** ... and its messages: check your email, sign in as, expired */
 export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { title: string; line: string; button?: { label: string; action: string; fields?: Record<string, string> } }): string {
   const b = o.button;
@@ -327,7 +356,7 @@ ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptS
   return `${add}${english}<p lang="en">${ours((v.phone && guide.connect.phone) || guide.connect.text)}</p>${guide.connect.box ? copyBox(s, ours(guide.connect.box), { install: !add }) : address}<p class="note"><a href="${guide.path}" target="_blank" rel="noopener">${esc(c.allSteps)}</a></p>`;
 }
 
-/** In the browser of X, Instagram, Facebook or LinkedIn nobody is signed in
+/** In an app's browser (X, Instagram ...) nobody is signed in
  *  to their AI: this page's address, for a real one (Pally needs none) */
 const realBrowser = (v: StartView, s: Strings, guide: ClientGuide) =>
   v.inApp && worksHere(v, guide) && guide.ref !== "pally"

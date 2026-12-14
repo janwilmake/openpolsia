@@ -11,6 +11,9 @@
 //   the visitor having seen a page sets it too, with the client's name and
 //   the host it returns to; a cookie from an earlier page view only gets the
 //   client added (its first-visit fields stay).
+// - Opened inside an app (X, Instagram ...: start-flow.ts carryToBrowser),
+//   the jump to the phone's own browser takes the cookie along: set there as
+//   the first visit unless that browser has an older one.
 // - When Better Auth creates the user (Google sign-in, auth.ts), the cookie
 //   goes into signup_source (migrations/0046_signup_source.sql). Users from
 //   before have no row.
@@ -97,6 +100,11 @@ function setCookie(t: FirstTouch, url: URL): string {
   const secure = url.protocol === "https:" ? "; Secure" : "";
   return `${SOURCE_COOKIE}=${b64urlEncode(JSON.stringify(sanitize(t)))}; Path=/; Max-Age=${MAX_AGE_S}; HttpOnly; SameSite=Lax${secure}`;
 }
+
+/** The cookie as Set-Cookie, and as a Cookie header (recordSignupSource):
+ *  a first visit carried from an app's own browser (start-flow.ts) */
+export const firstTouchCookie = (t: FirstTouch, url: URL): string => setCookie(t, url);
+export const firstTouchHeader = (t: FirstTouch): string => `${SOURCE_COOKIE}=${b64urlEncode(JSON.stringify(sanitize(t)))}`;
 
 /** Search engines' query parameters; most don't send them any more. */
 const SEARCH_PARAMS = ["q", "query", "wd", "text"];

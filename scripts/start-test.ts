@@ -12,14 +12,19 @@
 // back to the step where someone stopped; the languages: which one, their
 // addresses and tags, crawlers, the menu, sign-in and its email; the draft hook's place; same-origin POSTs; the page's headers
 // and script; the counts (bots out) and the numbers; every language has
-// the same keys; it runs without its tables. The dashboard's "Set up
+// the same keys; it runs without its tables. Inside an app's own browser
+// (X, Instagram ...: Google refuses there): which ones, the way out to the
+// phone's browser with the answer and the first visit (once, 30 minutes,
+// nothing in the address, acted on only when sent again), the emailed link
+// from there; real browsers unchanged. The dashboard's "Set up
 // routines": which app a connection is, its link, its message.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { BUILT_TOOLS, deviceOf, readStartCookie, startFunnel } from "../src/platform/start-flow";
+import { BUILT_TOOLS, CARRY_MINUTES, deviceOf, inAppOf, readStartCookie, startFunnel } from "../src/platform/start-flow";
+import { classifyAgent } from "../src/capabilities/analytics/analytics";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
@@ -106,6 +111,8 @@ main.exec(MIGRATION);
 main.exec(readFileSync(join(ROOT, "migrations/0119_start_flow_company.sql"), "utf8"));
 const DEVICES = readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8");
 main.exec(DEVICES);
+const CARRY = readFileSync(join(ROOT, "migrations/0140_start_carry.sql"), "utf8");
+main.exec(CARRY);
 main.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL)`);
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
@@ -1333,8 +1340,211 @@ await test("connecting an AI first (/oauth/authorize): the same question, only f
   assert.ok(!c.seen.concat(logs).some((x) => /Zeilschool/.test(decodeURIComponent(x))), "in no address or log");
 });
 
+// ---------- Inside an app's own browser ----------
+
+const IOS_WV = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22F76";
+const ANDROID_WV = "Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A.240905.015; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.7499.34 Mobile Safari/537.36";
+const IN_APPS: [ua: string, app: string][] = [
+  [`${IOS_WV} Twitter for iPhone/11.20`, "x"],
+  [`${ANDROID_WV} TwitterAndroid`, "x"],
+  [`${IOS_WV} Instagram 410.0.0.28.71 (iPhone16,2; iOS 18_5; en_US; en; scale=3.00; 1290x2796; 829365402)`, "instagram"],
+  [`${ANDROID_WV} Instagram 410.0.0.53.71 Android (35/15; 480dpi; 1080x2340; samsung; SM-S921B; e1s; s5e9945; en_US; 830240012)`, "instagram"],
+  [`${IOS_WV} [FBAN/FBIOS;FBAV/530.0.0.41.106;FBBV/770521510;FBDV/iPhone16,2;FBMD/iPhone;FBSN/iOS;FBSV/18.5;FBSS/3;FBCR/;FBID/phone;FBLC/en_US;FBOP/80]`, "facebook"],
+  [`${ANDROID_WV} [FB_IAB/FB4A;FBAV/530.0.0.48.74;]`, "facebook"],
+  [`${IOS_WV} LinkedInApp/9.31.2170`, "linkedin"],
+  [`${ANDROID_WV} LinkedInApp`, "linkedin"],
+  [`${IOS_WV} musical_ly_41.2.0 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/en Region/US ByteFullLocale/en`, "tiktok"],
+  [`${ANDROID_WV} trill_410205 JsSdk/1.0 NetType/WIFI Channel/googleplay AppName/musical_ly app_version/41.2.5 ByteLocale/en BytedanceWebview/d8a21c6`, "tiktok"],
+  [`${IOS_WV} Barcelona 403.0.0.24.86 (iPhone16,2; iOS 18_5; en_US; en; scale=3.00; 1290x2796; 820468155) NW/3`, "threads"],
+  [`${ANDROID_WV} Barcelona 403.0.0.30.79 Android (35/15; 480dpi; 1080x2340; samsung; SM-S921B; e1s; s5e9945; en_US; 820468193)`, "threads"],
+  [`${IOS_WV} Snapchat/13.48.0.44 (like Safari/8621.2.5.10.8, panda)`, "snapchat"],
+  [`${ANDROID_WV} Snapchat/13.48.0.44 (SM-S921B; Android 15#S921BXXS4AYC1#35; gzip; )`, "snapchat"],
+  [IOS_WV, "app"],
+  [ANDROID_WV, "app"]
+];
+const IG_IOS = IN_APPS[2][0];
+const IG_ANDROID = IN_APPS[3][0];
+const REAL: string[] = [
+  IPHONE,
+  ANDROID,
+  CHROME,
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.92 Mobile/15E148 Safari/604.1",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/146.0 Mobile/15E148 Safari/605.1.15",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) GSA/400.0.1 Mobile/15E148 Safari/604.1",
+  "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15"
+];
+const carryRows = () => Number(q(`SELECT COUNT(*) AS n FROM start_carry`)[0].n);
+/** In an app's browser: the idea typed, then the sign-in step (its address, its page) */
+async function inAppIdea(ua: string, line = "Zebra yoga in Gent", method: "new" | "grow" = "new") {
+  const b = new Browser(ua);
+  await b.get("/?utm_source=instagram&utm_campaign=bio");
+  await b.post(`/start/${method}`, method === "new" ? { onboarding: "idea", onboarding_text: line } : { onboarding: "existing", onboarding_text: line });
+  const at = await b.go("/sign-in?next=/start");
+  return { b, ...at };
+}
+
+await test("an app's own browser, by its user agent: each app on iPhone and Android, X's newer iPhone app by t.co; Safari, Chrome and the others aren't", () => {
+  const of = (ua: string, headers: Record<string, string> = {}) => new Request(ORIGIN + "/sign-in", { headers: { "user-agent": ua, ...headers } });
+  assert.deepEqual(IN_APPS.map(([ua]) => deviceOf(of(ua))), IN_APPS.map(([, app]) => app));
+  for (const [ua] of IN_APPS) assert.equal(classifyAgent(ua).agent, "human", ua);
+  // X's iPhone app now says nothing of itself: its links come from t.co, kept in the first visit
+  assert.equal(inAppOf(of(IOS_WV, { referer: "https://t.co/" })), "x");
+  assert.equal(inAppOf(of(IOS_WV, { cookie: `op_src=${Buffer.from(JSON.stringify({ r: "t.co", p: "/" })).toString("base64url")}` })), "x");
+  assert.equal(inAppOf(of(IPHONE, { referer: "https://t.co/" })), null, "Safari after a link from X is Safari");
+  for (const ua of REAL) assert.equal(inAppOf(of(ua)), null, ua);
+});
+
+await test("inside an app: the sign-in step says how to open it in Safari, carries a code in its address and nothing else; no Google there", async () => {
+  const before = carryRows();
+  const { b, path, html, res } = await inAppIdea(IG_IOS);
+  assert.match(path, /^\/start\/open\/[A-Za-z0-9_-]{32}$/);
+  assert.equal(carryRows(), before + 1);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.match(res.headers.get("content-security-policy")!, /script-src 'nonce-/);
+  assert.ok(html.includes("<h1>Open this in Safari</h1>") && html.includes("Google sign-in doesn't work inside Instagram. Your idea comes along."), html);
+  assert.ok(html.includes("Tap <strong>•••</strong> at the top, then <strong>Open in Safari</strong>"));
+  assert.ok(html.includes(`<code>https://openpolsia.com${path}</code>`) && html.includes("data-copy"));
+  assert.ok(!html.includes('value="google"') && !html.includes('value="microsoft"') && !html.includes("intent://"));
+  assert.ok(html.includes(`name="next" value="${path}"`) && html.includes('value="email"'));
+  // Nothing of the line or the source in any address, and none stored in the clear but in the row
+  for (const x of b.seen) assert.ok(!/zebra|instagram|bio/i.test(decodeURIComponent(x).replace("utm_source=instagram&utm_campaign=bio", "")), x);
+  const row = q(`SELECT * FROM start_carry`).at(-1);
+  assert.match(row.code_hash, /^[0-9a-f]{64}$/);
+  assert.ok(!row.code_hash.includes(path.split("/").pop()));
+  assert.ok(row.expires_at - Date.now() > (CARRY_MINUTES - 1) * 60_000 && row.expires_at - Date.now() <= CARRY_MINUTES * 60_000);
+  // The app's browser only shows it, again and again
+  for (let i = 0; i < 2; i++) assert.equal((await b.get(path)).status, 200);
+  assert.equal(carryRows(), before + 1);
+  // Android: Chrome by its intent link, back to this page where that isn't let through
+  const a = await inAppIdea(IG_ANDROID);
+  const chrome = `intent://openpolsia.com${a.path}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent("https://openpolsia.com" + a.path)};end`;
+  assert.ok(a.html.includes("<h1>Open this in Chrome</h1>") && a.html.includes(`href="${chrome}"`) && a.html.includes("<strong>⋮</strong>"), a.html);
+  // In another language too
+  const nl = new Browser(IG_IOS, ORIGIN, "nl");
+  assert.ok((await nl.go("/sign-in?next=/start")).html.includes("Open dit in Safari"));
+});
+
+await test("opened in the phone's own browser: the line filled in on its page, the way and the first visit kept; once; then sign-in makes the company of that line", async () => {
+  const { b, path } = await inAppIdea(IG_IOS, "Zebra yoga in Gent");
+  const src = b.jar.get("op_src") ?? b.jar.get("__Host-op_src");
+  assert.ok(src, [...b.jar.keys()].join());
+  // A link preview uses nothing up
+  assert.equal((await new Browser("facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)").get(path)).status, 303);
+  const safari = new Browser(IPHONE);
+  const there = await safari.go(path);
+  assert.equal(there.path, "/start/new");
+  assert.ok(there.html.includes('value="Zebra yoga in Gent"'), "the line, filled in");
+  assert.equal(safari.jar.get("op_src"), src, "the first visit, as this browser's");
+  assert.equal(readStartCookie(new Request(ORIGIN, { headers: { cookie: `__Host-op_start=${safari.jar.get("__Host-op_start")}` } }), new URL(ORIGIN))?.carried, true);
+  // Once: a second browser gets the start, the app's browser the page without it
+  assert.equal((await new Browser(IPHONE).go(path)).path, "/start");
+  const gone = (await b.go(path)).html;
+  assert.ok(gone.includes("<code>https://openpolsia.com/start</code>") && !gone.includes("Your idea comes along"));
+  // "Grow my company": back to its own page
+  const g = await inAppIdea(IG_IOS, "bakery.example.com, bread", "grow");
+  assert.equal((await new Browser(IPHONE).go(g.path)).path, "/start/grow");
+  // Sent again, then signed in: the company of that line, from Instagram's link
+  await safari.post("/start/new", { onboarding: "idea", onboarding_text: "Zebra yoga in Gent" });
+  assert.equal((await signIn(safari, "zoe@example.com")).path, "/start/ai");
+  assert.equal(onboardingOf("zoe@example.com").text, "Zebra yoga in Gent");
+  const s = q(`SELECT utm_source, utm_campaign, landing_path FROM signup_source WHERE user_id = ?`, userId("zoe@example.com"))[0];
+  assert.deepEqual({ ...s }, { utm_source: "instagram", utm_campaign: "bio", landing_path: "/" });
+  for (const x of [...safari.seen, ...b.seen]) assert.ok(!/zebra/i.test(decodeURIComponent(x)), x);
+});
+
+await test("the code: 30 minutes, then the start page; an older first visit in that browser stays; a code someone else made shows their line but does nothing until sent", async () => {
+  const { path } = await inAppIdea(IG_IOS, "Old idea");
+  main.prepare(`UPDATE start_carry SET expires_at = ?`).run(Date.now() - 1);
+  assert.equal((await new Browser(IPHONE).go(path)).path, "/start");
+  // The phone's browser was here before: its own first visit stays; after: the app's is the first
+  const safari = new Browser(IPHONE);
+  await safari.get("/?utm_source=github");
+  const own = safari.jar.get("op_src");
+  await new Promise((r) => setTimeout(r, 5));
+  await safari.go((await inAppIdea(IG_IOS, "Kite school")).path);
+  assert.equal(safari.jar.get("op_src"), own);
+  const app = await inAppIdea(IG_IOS, "Kite school");
+  const later = new Browser(IPHONE);
+  await new Promise((r) => setTimeout(r, 5));
+  await later.get("/?utm_source=github");
+  await later.go(app.path);
+  assert.equal(later.jar.get("op_src"), app.b.jar.get("op_src"));
+  // Signed in, no company yet: someone else's code fills in their line, and that is all
+  const victim = new Browser(IPHONE);
+  await signIn(victim, "val@example.com");
+  const theirs = await inAppIdea(IG_IOS, "Their scam idea");
+  const at = await victim.go(theirs.path);
+  assert.equal(at.path, "/start/new");
+  assert.ok(at.html.includes('value="Their scam idea"'));
+  assert.equal(await pendingOnboarding(DB, userId("val@example.com")), null);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = ?`, userId("val@example.com"))[0].n, 0);
+  assert.equal((await victim.go("/start")).path, "/start", "the first question, not their line");
+  assert.equal(await pendingOnboarding(DB, userId("val@example.com")), null);
+});
+
+await test("inside an app, the emailed link: asked there, opened in the phone's browser it signs in, then the line and the first visit; limited the same; a wrong address back on the page", async () => {
+  const { b, path } = await inAppIdea(IG_IOS, "Gelato bikes");
+  const wrong = await b.post("/sign-in", { via: "email", email: "nope", next: path });
+  assert.equal(wrong.headers.get("location"), `${path}?e=1`);
+  assert.ok((await b.go(`${path}?e=1`)).html.includes(en.signIn.badEmail));
+  const sent = await b.post("/sign-in", { via: "email", email: "gil@example.com", next: path });
+  assert.equal(sent.status, 200);
+  assert.ok((await sent.text()).includes(en.signIn.inAppSent));
+  const link = mails.at(-1)!.text.match(/https:\/\/\S+\/sign-in\/link\S+/)![0];
+  assert.ok(link.endsWith("&next=" + encodeURIComponent(path)), link);
+  // The mail app opens the phone's browser: nothing of the app's browser there
+  const safari = new Browser(IPHONE);
+  const end = await openLink(safari, link);
+  assert.equal(end.path, "/start/new");
+  assert.ok(end.html.includes('value="Gelato bikes"'));
+  const s = q(`SELECT utm_source, utm_campaign FROM signup_source WHERE user_id = ?`, userId("gil@example.com"))[0];
+  assert.deepEqual({ ...s }, { utm_source: "instagram", utm_campaign: "bio" });
+  await safari.post("/start/new", { onboarding: "idea", onboarding_text: "Gelato bikes" });
+  assert.equal(onboardingOf("gil@example.com").text, "Gelato bikes");
+  // The sign-in emails' limits hold here too
+  const was = env.SIGNIN_RATE;
+  env.SIGNIN_RATE = { limit: async () => ({ success: false }) };
+  try {
+    const c = await inAppIdea(IG_IOS);
+    assert.equal((await c.b.post("/sign-in", { via: "email", email: "gil@example.com", next: c.path })).status, 429);
+  } finally {
+    env.SIGNIN_RATE = was;
+  }
+  // The answer is the same for an address with an account and one without
+  const d = await inAppIdea(IG_IOS);
+  const a1 = await (await d.b.post("/sign-in", { via: "email", email: "gil@example.com", next: d.path })).text();
+  const a2 = await (await d.b.post("/sign-in", { via: "email", email: "nobody-yet@example.com", next: d.path })).text();
+  assert.equal(a1.replace("gil@example.com", "X"), a2.replace("nobody-yet@example.com", "X"));
+});
+
+await test("in a real browser nothing changes: the sign-in step with Google, nothing stored; the plain sign-in page in an app goes out the same way", async () => {
+  const before = carryRows();
+  for (const ua of REAL) {
+    const b = new Browser(ua);
+    await b.post("/start/new", { onboarding: "idea", onboarding_text: "Plain" });
+    const at = await b.go("/sign-in?next=/start");
+    assert.equal(at.path, "/sign-in?next=/start", ua);
+    assert.ok(at.html.includes('value="google"'), ua);
+  }
+  assert.equal(carryRows(), before);
+  // Sign in from the landing page inside an app: no line to carry, the first visit and where to go
+  const b = new Browser(IN_APPS[0][0]);
+  await b.get("/?ref=x-bio");
+  const at = await b.go("/sign-in?next=/dashboard");
+  assert.match(at.path, /^\/start\/open\//);
+  assert.ok(at.html.includes("inside X.") && !at.html.includes("Your idea"));
+  const real = new Browser(IPHONE);
+  assert.equal((await real.followed(await real.get(at.path))).path, "/sign-in?next=%2Fdashboard");
+});
+
 await test("without its tables (the migration not applied yet) the flow still runs", async () => {
-  main.exec("DROP TABLE start_flow; DROP TABLE start_count; DROP TABLE start_device");
+  main.exec("DROP TABLE start_flow; DROP TABLE start_count; DROP TABLE start_device; DROP TABLE start_carry");
+  // Inside an app: the sign-in step for everyone, as before
+  const app = new Browser(IG_IOS);
+  await app.post("/start/new", { onboarding: "idea", onboarding_text: "Rafts" });
+  const there = await app.go("/sign-in?next=/start");
+  assert.ok(there.path === "/sign-in?next=/start" && there.html.includes('value="google"'));
   const b = new Browser();
   assert.equal((await b.get("/")).status, 200);
   assert.equal((await b.get("/start")).status, 200);
@@ -1344,6 +1554,7 @@ await test("without its tables (the migration not applied yet) the flow still ru
   assert.equal((await pendingOnboarding(DB, userId("raf@example.com")))?.text, "Rafts");
   main.exec(MIGRATION);
   main.exec(DEVICES.replace(/ALTER TABLE[^;]*;/, ""));
+  main.exec(CARRY);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

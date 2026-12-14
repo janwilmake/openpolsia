@@ -143,7 +143,17 @@ export const nl: Strings = {
     use: "{email} logt hier in met {provider}.",
     confirmTitle: "Inloggen?",
     confirm: "Als {email}.",
-    signsOut: "Je bent ingelogd als {email}: dat account wordt uitgelogd."
+    signsOut: "Je bent ingelogd als {email}: dat account wordt uitgelogd.",
+    inAppTitle: "Open dit in {browser}",
+    inAppWhy: "Inloggen met Google werkt niet in {app}.",
+    inAppIdea: "Je idee gaat mee.",
+    inAppIos: "Tik bovenaan op *•••* en dan op *Open in Safari* of *Open in browser*.",
+    inAppAndroid: "Of tik bovenaan op *⋮* en dan op *Open in browser*.",
+    inAppOpen: "Open in Chrome",
+    inAppCopy: "Of kopieer de link:",
+    inAppSent: "Open hem vanuit je e-mail: je gaat verder in je browser, waar je was.",
+    thisApp: "deze app",
+    yourBrowser: "je browser"
   },
   ideas: {
     turnOnMessage: "Zet mijn dagelijkse ideeën van {brand} aan.",
