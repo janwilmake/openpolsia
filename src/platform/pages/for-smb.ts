@@ -1,5 +1,5 @@
-// /for/smb: /mkb (mkb.ts) in English, for small and medium businesses
-// anywhere. First: the business becomes AI-native (site, customers,
+// /for/smb: for small and medium businesses anywhere (the Dutch /mkb
+// redirects here). First: the business becomes AI-native (site, customers,
 // bookings, email, payments and phone in one place the team's own Claude
 // runs); then what replacing the usual SaaS tools saves.
 //

@@ -78,7 +78,9 @@ export const CAPABILITIES: Capability[] = [
       ["Sign-ups", "A form on your website saves each sign-up, also without a card.", ["testAppWrite", "queryAppDb"]],
       ["Apps with data", "A database per app with restore, scheduled jobs and scripts (with a saved card).",["queryAppDb", "changeAppData", "runAppCron"]],
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
-      ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]]
+      ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]],
+      ["Traffic rules", 'A "block" list in openpolsia.json: requests by header, user agent, country, path or IP get a 403 before your app runs. Blocked requests show in the logs.', ["deployApp", "appLogs"]],
+      ["Move it", "To another company with its data; its domains and Stripe account can come along. A big app (up to 5 GB) copies in the background while it keeps serving.", ["moveToCompany"]]
     ],
     asks: [
       { id: "landing", prompt: "Put a landing page live for my bakery, and check it on a phone." },
@@ -276,11 +278,11 @@ export const CAPABILITIES: Capability[] = [
   {
     path: "/social",
     name: "Social posting",
-    short: "Posts go out when you approve",
+    short: "Posts and replies, after your OK",
     ic: "social",
     colors: ["#ffb4a3", "#c2413a", "#33090a"],
     title: "Social posts your AI drafts, you approve | OpenPolsia",
-    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord; each goes out from your own account when you approve it, now or at a time you pick.",
+    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord, and answers comments and DMs; each goes out from your own account when you approve it.",
     h1: "Posts your AI drafts. Out when you approve.",
     bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord", "You say yes to each post; schedule it if you like"],
     mock: {
