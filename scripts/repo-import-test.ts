@@ -1057,7 +1057,9 @@ await test("move: repoRefs reads every branch and tag of a repo (the same histor
   assert.ok(ART.repos.get(`${a.companyId}--shop`)!.tokens.every((t) => t.state !== "active"), "its read token is revoked");
   assert.match((await repoRefs(a.ctx, "nope") as any).error, /No repo named "nope"/);
   assert.ok(!isErr(await createRepo(a.ctx, { name: "blank" })));
-  assert.deepEqual(await repoRefs(a.ctx, "blank"), { refs: {} });
+  assert.deepEqual(await repoRefs(a.ctx, "blank"), { refs: {}, head: null, public: false });
+  assert.equal(ra.head, "refs/heads/main", "its default branch");
+  assert.equal(ra.public, false);
   // Under another name: the same history there
   const src = await repoMoveSource(a.ctx, "shop");
   assert.ok(!isErr(src));
@@ -1066,6 +1068,25 @@ await test("move: repoRefs reads every branch and tag of a repo (the same histor
   assert.equal(rowOf(c.sql, "shop-acme").folder, "repos/shop-acme");
   assert.deepEqual(await repoRefs(c.ctx, "shop-acme"), ra);
   assert.ok(!isErr(await repoMoveDone(a.ctx, { name: src.name, tokenId: src.tokenId, artifactName: src.artifactName, trash: false })));
+});
+
+await test("move: an empty repo whose copy (or the one there) is empty too goes to the trash only while it is still empty", async () => {
+  const a = company();
+  const b = company();
+  assert.ok(!isErr(await createRepo(a.ctx, { name: "blank" })));
+  assert.ok(!isErr(await createRepo(b.ctx, { name: "blank" })));
+  const src = await repoMoveSource(a.ctx, "blank");
+  assert.ok(!isErr(src) && src.empty);
+  const done = await repoMoveDone(a.ctx, { name: src.name, tokenId: src.tokenId, artifactName: src.artifactName, trash: true, refs: {}, remote: src.remote, secret: src.secret });
+  assert.ok(!isErr(done) && done.trashId, JSON.stringify(done));
+  assert.equal(rowOf(a.sql, "blank"), undefined);
+  // A commit meanwhile: it isn't empty anymore, so it stays
+  assert.ok(!isErr(await importRepo(a.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  const full = await repoMoveSource(a.ctx, "shop");
+  assert.ok(!isErr(full));
+  const kept = await repoMoveDone(a.ctx, { name: full.name, tokenId: full.tokenId, artifactName: full.artifactName, trash: true, refs: {}, remote: full.remote, secret: full.secret });
+  assert.ok(isErr(kept) && (kept as any).changed, JSON.stringify(kept));
+  assert.ok(rowOf(a.sql, "shop"), "the original stays");
 });
 
 await test("move: an empty repo moves as an empty repo", async () => {

@@ -532,12 +532,20 @@ await test("an object with an alarm: the alarm is set in a step of its own once 
       if (a.body.phase === "rows" && rowsLost++ === 0) throw new Error("Network connection lost.");
       return out;
     });
-    w.stubs.set("inEnable", (id, a) => (enables.push(a), w.real(id, "inEnable", a)));
+    let waits: any = null;
+    w.stubs.set("inEnable", async (id, a) => {
+      enables.push(a);
+      // An alarm that fires before the switch comes back in seconds, not an hour
+      const row = [...c2.sql.exec("SELECT created_at FROM app WHERE name = 'notes'")][0] as any;
+      waits = await c2.apps.hostSpec("notes", "production", "App", "main", row.created_at);
+      return w.real(id, "inEnable", a);
+    });
     const out = await w.move({ name: "notes" });
     assert.equal(out.error, false, out.text);
     assert.equal(alarmTries, 2, "tried again in a fresh step");
     assert.equal(enables.length, 1);
     assert.equal(enables[0].alarms, undefined, "the switch sets no alarm");
+    assert.deepEqual(waits, { wait: "The app is moving here.", ms: 30_000 });
     // Each object's alarm step comes after its data and before the switch
     const order = w.steps.filter((s) => /^c2:(inObject|inAlarm|inEnable)$/.test(s));
     const firstAlarm = order.indexOf("c2:inAlarm");
@@ -1043,13 +1051,28 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
     // The one there has another history: refused, naming as; the old one as it was
     const SAME = { "refs/heads/main": "a".repeat(40), "refs/tags/v1": "b".repeat(40) };
     let theirs: Record<string, string> = { ...SAME, "refs/heads/main": "c".repeat(40) };
-    w.stubs.set("repoRefs", (id, a) => (id === "c1" ? (a.name === "shop" ? { refs: SAME } : { error: "no such repo" }) : a.name === "shop" ? { refs: theirs } : { error: "no such repo" }));
+    let theirHead = "refs/heads/main";
+    let theirPublic = true;
+    let mine: Record<string, string> = SAME;
+    w.stubs.set("repoRefs", (id, a) =>
+      id === "c1"
+        ? a.name === "shop"
+          ? { refs: mine, head: Object.keys(mine).length ? "refs/heads/main" : null, public: true }
+          : { error: "no such repo" }
+        : a.name === "shop"
+          ? { refs: theirs, head: Object.keys(theirs).length ? theirHead : null, public: theirPublic }
+          : { error: "no such repo" }
+    );
     const clash = await repo();
     assert.match(clash.body.error, /^beta already has a repo named "shop" with another history \(main at another commit or only on one side\)\. Give it another name there: the same call with as, e\.g\. as: "acme-shop"\./);
     assert.equal(copies, 0);
     assert.equal(done.at(-1).trash, false, "the old one stays (its read token revoked)");
-    // The same history there (an earlier copy): moved, only the old one to its trash
+    // The same commits, another default branch: refused too
     theirs = { ...SAME };
+    theirHead = "refs/heads/dev";
+    assert.match((await repo()).body.error, /with another history \(the default branch is main here and dev there\)/);
+    theirHead = "refs/heads/main";
+    // The same history there (an earlier copy): moved, only the old one to its trash
     const sameDry = await repo({ dryRun: true });
     assert.equal(sameDry.error, false, sameDry.text);
     assert.match(sameDry.body.alreadyThere, /beta has "shop" already, with the same history .*nothing is copied, only acme's goes to its trash/);
@@ -1061,6 +1084,19 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
     assert.match(same.body.oldCopy, /trash id tr1/);
     assert.equal(copies, 0, "nothing copied");
     assert.deepEqual([done.at(-1).trash, done.at(-1).refs], [true, SAME], "checked again as it goes (a push meanwhile keeps it)");
+    // The one there is private: the answer says so, and gives no public clone address
+    theirPublic = false;
+    const priv = await repo();
+    assert.equal(priv.body.public, false);
+    assert.match(priv.body.note, /<a clone link from listRepos clone in beta>/);
+    theirPublic = true;
+    // Both empty: moved the same way (the old one checked still empty as it goes)
+    mine = {};
+    theirs = {};
+    const empty = await repo();
+    assert.equal(empty.error, false, empty.text);
+    assert.deepEqual([done.at(-1).trash, done.at(-1).refs], [true, {}]);
+    mine = SAME;
     // Under another name there: copied as that, its own folder follows the name
     const named: any[] = [];
     w.stubs.set("repoCopy", (_id, a) => (named.push(a), { repo: { name: a.name }, branches: 1, tags: 0, commits: 3 }));

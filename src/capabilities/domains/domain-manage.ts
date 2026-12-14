@@ -23,7 +23,7 @@ import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
 import { promotePrimary } from "./domains";
-import { twinHostname } from "./hostname";
+import { TWIN_SQL, twinHostname } from "./hostname";
 
 const DAY = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -196,9 +196,12 @@ export interface DomainMovePlan {
   name: string;
   hostnames: HostnameMove[];
   /** Moving addresses whose page loads go on to their twin (x <-> www.x),
-   *  also moving: they keep that where they go (to_twin), also when the
-   *  twin isn't main there */
+   *  also moving: they keep that where they go (to_twin), when the twin
+   *  isn't main there */
   toTwin?: string[];
+  /** The moving addresses marked to_twin before the move (a move undone
+   *  puts exactly these back) */
+  twinsBefore?: string[];
   /** Bare domains (or www) that redirect to a moving address (domain_alias) */
   aliases: string[];
   /** The registration (bought or moved here), when the name is one */
@@ -332,8 +335,20 @@ export async function planDomainMove(
   }
   for (const r of rows) if (r.move && r.move !== "done") return { error: `${r.hostname} is in the middle of a move to another app (setupDomain): move it once that is done.` };
 
+  // Which of them send page loads on to their twin now (the twin is main,
+  // or a move kept it): they keep that where they go
+  const flagged = new Set(await toTwinOf(db, o.from.id, rows.map((r) => r.hostname)));
+  const toTwin = rows
+    .filter((r) => {
+      const t = rows.find((x) => x.hostname === twinHostname(r.hostname) && x.app_name === r.app_name && x.env === r.env);
+      return !!t && r.is_primary !== 1 && (t.is_primary === 1 || flagged.has(r.hostname));
+    })
+    .map((r) => r.hostname);
   // Main addresses first: each stays main where it goes, unless that app
-  // environment has one already (an app can have several addresses)
+  // environment has one already (an app can have several addresses); one
+  // that sends page loads on to its twin last, so it never becomes the main
+  // address of an app that has none (its twin does)
+  const last = new Set(toTwin);
   const hostnames: HostnameMove[] = rows
     .map((r) => ({
       hostname: r.hostname,
@@ -343,7 +358,7 @@ export async function planDomainMove(
       live: r.status === "active",
       primary: r.is_primary === 1
     }))
-    .sort((a, b) => Number(b.primary) - Number(a.primary) || a.hostname.localeCompare(b.hostname));
+    .sort((a, b) => Number(b.primary) - Number(a.primary) || Number(last.has(a.hostname)) - Number(last.has(b.hostname)) || a.hostname.localeCompare(b.hostname));
   if (o.to.id === o.from.id) {
     const same = hostnames.find((h) => h.toApp === h.fromApp);
     if (same) return { error: `${same.hostname} serves ${same.toApp} already. Give app: the app of ${o.to.slug} it should serve.` };
@@ -369,15 +384,6 @@ export async function planDomainMove(
       }
     }
   }
-  // Which of them send page loads on to their twin now (the twin is main,
-  // or a move kept it): they keep that where they go
-  const flagged = new Set(await toTwinOf(db, o.from.id, rows.map((r) => r.hostname)));
-  const toTwin = rows
-    .filter((r) => {
-      const t = rows.find((x) => x.hostname === twinHostname(r.hostname) && x.app_name === r.app_name && x.env === r.env);
-      return !!t && r.is_primary !== 1 && (t.is_primary === 1 || flagged.has(r.hostname));
-    })
-    .map((r) => r.hostname);
   const aliases = hostnames.length
     ? (
         await all<{ hostname: string }>(
@@ -387,7 +393,7 @@ export async function planDomainMove(
         )
       ).map((a) => a.hostname)
     : [];
-  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), aliases, registration, stays };
+  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays };
 }
 
 /** Which of these addresses send page loads on to their twin by a move's
@@ -404,6 +410,29 @@ async function toTwinOf(db: D1Database, companyId: string, hostnames: string[]):
     if (!/no such column/i.test(String(e))) throw e;
     return [];
   }
+}
+
+/** After the routing rows moved: x and www.x keep their redirect where
+ *  they went, marked (to_twin) only where the app there has another main
+ *  address (else the main one decides, as before); a move undone puts the
+ *  marks back exactly as they were. */
+async function keepTwins(db: D1Database, plan: DomainMovePlan, companyId: string): Promise<void> {
+  const q = (list: string[]) => (list.length ? list.map(() => "?").join(", ") : "NULL");
+  const before = plan.twinsBefore || [];
+  // Nothing marked or to mark (also every move before migration 0139)
+  if (!plan.toTwin?.length && !before.length) return;
+  const mark = plan.back ? plan.hostnames.map((h) => h.hostname) : plan.toTwin || [];
+  if (!mark.length) return;
+  const sql = plan.back
+    ? `UPDATE custom_domain SET to_twin = CASE WHEN hostname IN (SELECT value FROM json_each(?)) THEN 1 ELSE NULL END WHERE company_id = ? AND hostname IN (${q(mark)})`
+    : `UPDATE custom_domain SET to_twin = CASE WHEN EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = custom_domain.company_id AND o.app_name IS custom_domain.app_name
+        AND o.env = custom_domain.env AND o.is_primary = 1 AND o.hostname != custom_domain.hostname AND o.hostname != ${TWIN_SQL("custom_domain.hostname")}) THEN 1 ELSE NULL END
+       WHERE company_id = ? AND hostname IN (${q(mark)})`;
+  await db
+    .prepare(sql)
+    .bind(...(plan.back ? [JSON.stringify(before)] : []), companyId, ...mark)
+    .run()
+    .catch((e) => console.log("domain move: twin redirect not kept", String(e).slice(0, 200)));
 }
 
 /** The same addresses back where they were (a move that couldn't finish). */
@@ -470,15 +499,7 @@ export async function applyDomainMove(
     if (mine.length) await db.batch(mine).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
     return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
-  // x and www.x keep their redirect where they went, also when the one it
-  // goes to isn't main there (that app had a main address of its own)
-  if (plan.toTwin?.length) {
-    await db
-      .prepare(`UPDATE custom_domain SET to_twin = 1 WHERE company_id = ? AND hostname IN (${plan.toTwin.map(() => "?").join(", ")})`)
-      .bind(to.id, ...plan.toTwin)
-      .run()
-      .catch((e) => console.log("domain move: twin redirect not kept", String(e).slice(0, 200)));
-  }
+  await keepTwins(db, plan, to.id);
   // The app environments they left: the oldest address left is main there
   // when the main one moved
   const left = new Map(plan.hostnames.map((h) => [`${h.fromApp}:${h.env}`, { app: h.fromApp, env: h.env }]));

@@ -260,7 +260,7 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
     // the old one going to its trash. Another history: refused, with as
     const [mine, theirs] = await Promise.all([src("repoRefs", { name: source.name }), dst("repoRefs", { name: there })]);
     const unread = isErr(mine) ? mine.error : isErr(theirs) ? theirs.error : null;
-    const differ = unread ? `and the two histories couldn't be compared (${unread})` : refsDiffer((mine as { refs: Record<string, string> }).refs, (theirs as { refs: Record<string, string> }).refs);
+    const differ = unread ? `and the two histories couldn't be compared (${unread})` : refsDiffer(mine as RepoRefs, theirs as RepoRefs);
     if (differ) {
       await done(false);
       return {
@@ -271,15 +271,19 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
         what
       };
     }
-    const already = `${c.to.slug} has "${there}" already, with the same history (every branch and tag at the same commit): nothing is copied, only ${c.from.slug}'s goes to its trash.`;
+    const target = theirs as RepoRefs;
+    const already = `${c.to.slug} has "${there}" already, with the same history (every branch and tag at the same commit, the same default branch): nothing is copied, only ${c.from.slug}'s goes to its trash.`;
+    // Its page and clone address there are the one that is there (public or not)
+    const kept = { ...summary, public: target.public };
+    const keptNote = `Its page is now ${summary.addresses.after}; the old address no longer answers (no redirect), so update clones: git remote set-url origin ${target.public ? summary.addresses.after + ".git" : `<a clone link from listRepos clone in ${c.to.slug}>`}. Tell the founder in one line.`;
     if (c.dryRun) {
       await done(false);
-      return { ok: true, answer: answer({ dryRun: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...summary, alreadyThere: already, next: "Call again without dryRun to move it." }), what };
+      return { ok: true, answer: answer({ dryRun: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...kept, alreadyThere: already, next: "Call again without dryRun to move it." }), what };
     }
     // Checked again as it goes: a push meanwhile keeps it where it is
-    const gone = await src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash: true, refs: (theirs as { refs: Record<string, string> }).refs, remote: source.remote, secret: source.secret });
+    const gone = await src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash: true, refs: target.refs, remote: source.remote, secret: source.secret });
     if (isErr(gone) && (gone as { changed?: boolean }).changed) return { ok: false, what, answer: fail(`Not moved: ${gone.error} ${c.from.slug}'s repo is unchanged. Try again.`) };
-    return { ok: true, what, answer: answer({ moved: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...summary, alreadyThere: already, ...trashed(gone), note }) };
+    return { ok: true, what, answer: answer({ moved: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...kept, alreadyThere: already, ...trashed(gone), note: keptNote }) };
   }
   if (c.dryRun) {
     await done(false);
@@ -317,13 +321,18 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
   };
 }
 
-/** Where two repos' branches and tags differ (a few named), or null when
- *  every one is at the same commit. */
-function refsDiffer(a: Record<string, string>, b: Record<string, string>): string | null {
-  const names = [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])].sort();
-  const off = names.filter((n) => a?.[n] !== b?.[n]).map((n) => n.replace(/^refs\/(heads|tags)\//, ""));
-  if (!off.length) return null;
-  return `${off.slice(0, 3).join(", ")}${off.length > 3 ? ` and ${off.length - 3} more` : ""} at another commit or only on one side`;
+/** A repo's branches and tags (ref -> commit) and default branch (repos.ts repoRefs) */
+type RepoRefs = { refs: Record<string, string>; head?: string | null; public?: boolean };
+
+/** Where two repos' branches and tags differ (a few named), or their
+ *  default branch, or null when every one is at the same commit. */
+function refsDiffer(a: RepoRefs, b: RepoRefs): string | null {
+  const names = [...new Set([...Object.keys(a.refs || {}), ...Object.keys(b.refs || {})])].sort();
+  const off = names.filter((n) => a.refs?.[n] !== b.refs?.[n]).map((n) => n.replace(/^refs\/(heads|tags)\//, ""));
+  if (off.length) return `${off.slice(0, 3).join(", ")}${off.length > 3 ? ` and ${off.length - 3} more` : ""} at another commit or only on one side`;
+  const branch = (h: string | null | undefined) => (h || "none").replace(/^refs\/heads\//, "");
+  if ((a.head ?? null) !== (b.head ?? null)) return `the default branch is ${branch(a.head)} here and ${branch(b.head)} there`;
+  return null;
 }
 
 /** A repo name to offer where its own is taken (at most 25 characters). */

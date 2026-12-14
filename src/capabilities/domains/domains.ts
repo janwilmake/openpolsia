@@ -34,7 +34,7 @@ import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
-import { normalizeHostname, targetOf } from "./hostname";
+import { normalizeHostname, targetOf, twinHostname } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 import { beforeMigration } from "./host-routes";
@@ -304,6 +304,16 @@ export async function setPrimary(db: D1Database, row: Pick<CustomDomainRow, "hos
     .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
 }
 
+/** An address went: its twin (x <-> www.x) no longer sends page loads on
+ *  to it (to_twin; also when it is connected again later) */
+async function forgetTwin(db: D1Database, row: Pick<CustomDomainRow, "hostname" | "company_id">): Promise<void> {
+  await db
+    .prepare(`UPDATE custom_domain SET to_twin = NULL WHERE hostname = ? AND company_id = ? AND to_twin IS NOT NULL`)
+    .bind(twinHostname(row.hostname), row.company_id)
+    .run()
+    .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
+}
+
 /** Every domain of a company (all apps, both environments). */
 export async function getCompanyDomains(env: Env, companyId: string): Promise<CustomDomainRow[]> {
   const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<CustomDomainRow>();
@@ -528,6 +538,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
   if (!r.ok) {
     if (isNotFound(r)) {
       await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+      await forgetTwin(env.DB, row);
       await recordReleased(env, row.hostname);
       await promotePrimary(env.DB, row.company_id, targetOf(row));
       return null;
@@ -550,6 +561,7 @@ export async function releaseDomain(env: Env, row: CustomDomainRow, force: boole
   }
   await releaseBareDomains(env, row.hostname);
   await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+  await forgetTwin(env.DB, row);
   await recordReleased(env, row.hostname);
   // The main address went: the oldest other one of the app environment is main now
   await promotePrimary(env.DB, row.company_id, targetOf(row));
