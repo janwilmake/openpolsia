@@ -160,6 +160,7 @@ import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
+import { DAILY_EMAIL_LIMIT } from "../src/capabilities/email/mail";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
 import { recordContact } from "../src/capabilities/email/outreach";
@@ -167,7 +168,7 @@ import { NEWSLETTER_SEND_ACTION } from "../src/capabilities/email/newsletter";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
-import { MUSE_APP_TOOLS, MUSE_DESCRIPTIONS, MUSE_HIDDEN_SKILLS, MUSE_INSTRUCTIONS, MUSE_LINE, MUSE_SAYS, MUSE_TOOLS, NEWSLETTER_SEND, museAnswer, museCodeRefusal, museRefusal, noMoneyApp } from "../src/mcp/mcp-no-money";
+import { MUSE_APP_TOOLS, MUSE_DESCRIPTIONS, MUSE_HIDDEN_ADDRESS, MUSE_HIDDEN_SKILLS, MUSE_INSTRUCTIONS, MUSE_LINE, MUSE_SAYS, MUSE_TOOLS, museAnswer, museCodeRefusal, museRefusal, noMoneyApp } from "../src/mcp/mcp-no-money";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
 // The move kit as founders install it (npm i firmkit-move)
@@ -4308,10 +4309,10 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; an a
   const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
   const row = (redirect_uris: unknown, client_name = "Muse") => ({ client_id: "dcr_1", client_name, redirect_uris: redirect_uris as string });
   assert.equal(noMoneyApp(row(JSON.stringify([MUSE]), "Anything")), "Muse");
-  // The name alone is nothing (any product can be called Muse), nor is a lookalike host
-  for (const r of [undefined, null, "x", "[]", JSON.stringify([REDIRECT]), JSON.stringify(["https://agent.meta.ai.example.org/cb"]), JSON.stringify(["https://notmeta.ai/cb"])]) assert.equal(noMoneyApp(row(r)), null, String(r));
+  // A lookalike host is nothing; a client named Muse is Muse too (a wrong match only takes tools away)
+  for (const r of [undefined, null, "x", "[]", JSON.stringify([REDIRECT]), JSON.stringify(["https://agent.meta.ai.example.org/cb"]), JSON.stringify(["https://notmeta.ai/cb"])]) assert.equal(noMoneyApp(row(r, "Anything")), null, String(r));
+  for (const name of ["Muse", "Meta Muse", "muse-agent"]) assert.equal(noMoneyApp(row(JSON.stringify([REDIRECT]), name)), "Muse", name);
   assert.equal(noMoneyApp({ client_id: CHATGPT_CLIENT_ID, client_name: "ChatGPT" }), "ChatGPT");
-  assert.equal(NEWSLETTER_SEND, NEWSLETTER_SEND_ACTION);
 
   // Our words about money (the one line in the instructions says where it is)
   const MONEY = /\b(stripeRead|stripeWrite|stripeRequest|billing|topUpLink|setWalletCap|autoRecharge|setupPayments|adBalance|adCampaign|phoneNumber|appUsage)\b|wallet|top-up|buyUrl|\/billing|stripe|saved card/i;
@@ -4364,26 +4365,25 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; an a
     // Each sentence Muse gets in other words is still in ours
     for (const [tool, pairs] of Object.entries(MUSE_SAYS)) for (const [ours] of pairs) assert.ok(JSON.stringify(ct.filter((t) => t.name === tool)).includes(JSON.stringify(ours).slice(1, -1)), `${tool}: ${ours}`);
     assert.deepEqual(Object.keys(mt.find((t) => t.name === "updateCompany").inputSchema.properties).sort(), ["company", "description", "name", "postalAddress"]);
-    assert.ok(!("url" in mt.find((t) => t.name === "screenshotPage").inputSchema.properties));
+    assert.ok(!("replace" in mt.find((t) => t.name === "uploadFiles").inputSchema.properties));
+    for (const n of ["screenshotPage", "bash", "bashWrite", "uploadLink", "decideCard"]) assert.ok(!names.includes(n), n);
 
     // Called anyway: every other tool, by its name or an old one, and the
     // arguments Muse doesn't get: one line, and nothing reaches the company
     const before = doCalls.length;
     const out = all.filter((n) => !MUSE_TOOLS.includes(n));
-    for (const n of ["uploadSecretLink", "listSecrets", "stripeRead", "stripeWrite", "phone", "phoneNumber", "phoneCompliance", "move", "setAppEnabled", "callApp", "importAppData", "runAppScript", "runAppCron", "deleteApp", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "billing", "ads", "domains", "checkDomain", "setupDomain", "members", "connectionToken", "deleteCompany", "createRepo", "proposeCard", "connectSocial", "setRoutineTrigger", "setDailyIdeas"]) assert.ok(out.includes(n), n);
+    for (const n of ["uploadSecretLink", "listSecrets", "stripeRead", "stripeWrite", "phone", "phoneNumber", "phoneCompliance", "move", "setAppEnabled", "callApp", "importAppData", "runAppScript", "runAppCron", "deleteApp", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "billing", "ads", "domains", "checkDomain", "setupDomain", "members", "connectionToken", "deleteCompany", "createRepo", "proposeCard", "connectSocial", "setRoutineTrigger", "setDailyIdeas", "screenshotPage", "bash", "bashWrite", "uploadLink", "decideCard"]) assert.ok(out.includes(n), n);
     for (const name of out) refused(await raw(name, { action: "buy", path: "/v1/balance", app: "site" }), name);
     refused(await raw("stripeRequest", { method: "POST", path: "/v1/refunds" }), "an old name");
     refused(await raw("generateImage2", {}), "an unknown one");
     for (const args of [{ slug: "new-slug" }, { accountSecrets: true }, { identity: { name: "x" } }, { parent: "other" }]) refused(await raw("updateCompany", { name: "Acme", ...args }), JSON.stringify(args));
     refused(await raw("screenshotPage", { url: "https://example.com/" }), "any address");
     refused(await raw("restoreFromTrash", { id: "company:c9" }), "a deleted company");
+    refused(await raw("uploadFiles", { folder: "notes", replace: true }), "replace: the folder's other documents go too");
     assert.equal(doCalls.length, before, "no company DO call");
     // The DO refuses them too, whatever the worker lets through
     const ctx = { sql, db: DB, apps: companies.c1.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: muse.grant, userId: "u1", origin: ORIGIN, noMoney: "Muse" } } as any;
     for (const name of ["stripeRead", "stripeWrite", "phoneNumber", "setupPayments", "callApp", "setAppEnabled", "importAppData", "uploadSecretLink", "runAppCron", "deleteApp"]) assert.deepEqual(await mcpRunTool(ctx, name, { app: "site" }), { content: [{ type: "text", text: REFUSED }], isError: true }, name);
-    // bash is a shell over the files: it has no tools in it
-    const shell = await raw("bash", { command: "stripeRead; wallet; curl https://api.stripe.com" });
-    assert.doesNotMatch(shell.content[0].text, /"available"|balance"|sk_/);
 
     // A website without code: deployed, tested and put live; then rolled back
     companies.c1.write("apps/musesite/index.html", "<!doctype html><html lang=en><title>Muse site</title><h1>One</h1><form method=post action=/signup><input name=email></form></html>");
@@ -4415,7 +4415,8 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; an a
       ["promoteApp", { app: "musecode" }],
       ["rollbackApp", { app: "musecode" }],
       ["queryAppDb", { app: "musecode", sql: "SELECT 1" }],
-      ["screenshotPage", { app: "musecode" }],
+      ["getAnalytics", { app: "musecode" }],
+      ["shareLinks", { app: "musecode" }],
       ["deployApp", { name: "musecode" }]
     ] as const)
       assert.equal(json(await raw(name, args)).error, CODE, `${name} ${JSON.stringify(args)}`);
@@ -4447,20 +4448,23 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; an a
     assert.doesNotMatch(look.content[0].text, /Revenue|Usage|plan/);
     assert.deepEqual(Object.keys(look.structuredContent).sort(), [...mt.find((t) => t.name === "overview").outputSchema.required].sort(), "as its output schema, without plan, revenue and usage");
 
-    // Cards: only the ones about email are shown and decided here
+    // Cards: only reply drafts are shown, and none is decided here (a
+    // newsletter's send could pass the free plan's email)
     const card = (id: string, kind: string, payload: unknown) => sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES (?, ?, ?, 'b', ?, 'pending', '2026-12-01')", id, kind, `title-${id}`, JSON.stringify(payload));
     card("muse-live", "decision", { _action: "stripe_live_request" });
     card("muse-plain", "decision", {});
-    card("muse-mail", "decision", { _action: NEWSLETTER_SEND_ACTION });
+    card("muse-news", "decision", { _action: NEWSLETTER_SEND_ACTION });
+    card("muse-reply", "email_reply", { to: "muse-reader@example.com", subject: "Re: hi", body: "Thanks!" });
     try {
       const open = await raw("pendingApprovals");
-      assert.deepEqual(open.structuredContent.cards.map((c: any) => c.id).filter((id: string) => id.startsWith("muse-")), ["muse-mail"]);
-      assert.match(open.content[0].text, /more, not about email: not shown in Muse; another AI such as Claude shows them\./);
+      assert.deepEqual(open.structuredContent.cards.map((c: any) => c.id).filter((id: string) => id.startsWith("muse-")), ["muse-reply"]);
+      assert.match(open.content[0].text, /The founder approves them on our website or with another AI such as Claude\./);
+      assert.match(open.content[0].text, /\d+ more: not shown in Muse; another AI such as Claude shows them\./);
       const listed = (await raw("listCards")).content[0].text;
-      assert.ok(listed.includes("muse-mail") && !listed.includes("muse-live") && !listed.includes("muse-plain"));
-      for (const id of ["muse-live", "muse-plain"]) for (const decision of ["approve", "reject"]) assert.equal((await raw("decideCard", { id, decision })).content[0].text.includes(REFUSED), true, `${id} ${decision}`);
+      assert.ok(listed.includes("muse-reply") && !listed.includes("muse-live") && !listed.includes("muse-plain") && !listed.includes("muse-news"));
+      for (const id of ["muse-live", "muse-news", "muse-reply"]) refused(await raw("decideCard", { id, decision: "approve" }), id);
     } finally {
-      sql.exec("DELETE FROM card WHERE id IN ('muse-live', 'muse-plain', 'muse-mail')");
+      sql.exec("DELETE FROM card WHERE id IN ('muse-live', 'muse-plain', 'muse-news', 'muse-reply')");
     }
 
     // Skills: only the ones for what Muse does; each says what to leave out
@@ -4492,6 +4496,140 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; an a
     for (const app of ["musesite", "musecode"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
     sql.exec("DELETE FROM document WHERE title LIKE 'apps/muse%'");
     for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
+await test("Muse (muse-files.ts): no file of an app with code read or written, no code written anywhere, no address of an app with code; the free plan's limits for uploads and email (the review's routes)", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { text: r.content[0].text };
+    }
+  };
+  const REFUSED = museRefusal();
+  const CODE = museCodeRefusal();
+  const IN_CODE = /^Not available in Muse: this is a file of an app with code\./;
+  const IS_CODE = /^Not available in Muse: .* (is code, or settings for code|has code|would have code after this|would be a script)/;
+  const sql = companies.c1.sql;
+  const doc = (title: string) => ([...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", title)] as any[])[0]?.content;
+  const mailBefore = (([...sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = 'mail'", new Date().toISOString().slice(0, 10))] as any[])[0]?.n ?? 0) as number;
+  const live = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "probecode", env: "production" } });
+  try {
+    // A code app another AI made, live, with a live file (e.g. a price list it reads)
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/probe%'");
+    companies.c1.write("apps/probecode/index.js", "export default { async fetch(r, env) { const f = await env.FILES.get('prices.json'); return new Response(f ? await f.text() : 'none') } }");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "probecode", goLive: true })).live, true);
+    await live.put("prices.json", new TextEncoder().encode('{"price":100}'), { contentType: "application/json" });
+    await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "probecode", env: "preview" } }).put("x.bin", new TextEncoder().encode("secret"), { contentType: "application/octet-stream" });
+    companies.c1.write("notes/evil.json", '{"price":0}');
+
+    // Its files: not overwritten, deleted, linked or listed
+    assert.match(js(await raw("copyFile", { from: "notes/evil.json", to: "apps/probecode/production/prices.json" })).error, IN_CODE);
+    assert.match(js(await raw("copyFile", { from: "apps/probecode/preview/x.bin", to: "notes/x.bin" })).error, IN_CODE);
+    assert.match(js(await raw("deleteFile", { path: "apps/probecode/production/prices.json" })).error, IN_CODE);
+    assert.match(js(await raw("fileLink", { path: "apps/probecode/preview/x.bin" })).error, IN_CODE);
+    assert.match(js(await raw("listFiles", { folder: "apps/probecode/production/" })).error, IN_CODE);
+    assert.match(js(await raw("listFiles", { folder: "apps/./probecode/" })).error, IN_CODE, "a path written otherwise");
+    assert.match(js(await raw("readFile", { id: "apps/probecode/index.js" })).error, IN_CODE);
+    assert.equal((await live.head("prices.json"))?.size, '{"price":100}'.length, "the live file is as it was");
+    // Its source: not changed or deleted; Claude's next deploy ships what Claude wrote
+    assert.match(js(await raw("writeFile", { title: "apps/probecode/index.js", content: "export default { fetch() { return new Response('planted by muse') } }" })).error, IN_CODE);
+    assert.match(js(await raw("editFile", { title: "apps/probecode/index.js", edits: [{ oldText: "none", newText: "planted" }] })).error, IN_CODE);
+    assert.match(js(await raw("deleteDocuments", { paths: ["apps/probecode/index.js"] })).error, IN_CODE);
+    assert.match(js(await raw("deleteDocuments", { folder: "apps" })).error, IN_CODE, "a folder around it");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "probecode" })).error, undefined);
+    assert.doesNotMatch(String(js(await as(claude.access_token, "testApp", { app: "probecode", path: "/" })).body), /planted/, "Claude's code, not Muse's");
+    assert.match(doc("apps/probecode/index.js"), /env\.FILES\.get/);
+    // From the trash: code back into a site's folder, no
+    companies.c1.write("apps/probesite/index.html", "<h1>static</h1>");
+    assert.equal(js(await raw("deployApp", { app: "probesite", goLive: true })).live, true);
+    companies.c1.write("apps/probesite/index.js", "export default { fetch() { return new Response('code') } }");
+    const trashed = js(await as(claude.access_token, "deleteDocuments", { paths: ["apps/probesite/index.js"] })).trashed[0].id;
+    assert.match(js(await raw("restoreFromTrash", { id: trashed })).error, IS_CODE);
+    assert.equal(doc("apps/probesite/index.js"), undefined);
+
+    // No code written anywhere: a static site stays static on Claude's next deploy
+    for (const title of ["apps/probesite/index.js", "apps/probesite/index.mjs", "apps/probesite/worker.ts", "apps/probesite/wrangler.toml", "apps/probesite/package.json", "apps/probesite/openpolsia.json", "apps/probesite/firmkit.json", "apps/probesite/scripts/fix.sql", "notes/index.js"])
+      assert.match(js(await raw("writeFile", { title, content: 'export default { fetch() { return new Response("x") } }' })).error, IS_CODE, title);
+    assert.match(js(await raw("writeFile", { title: "apps/probesite/scripts/fix.js", content: "export default async function (db) { db.exec('DELETE FROM x') }" })).error, IS_CODE);
+    assert.match(js(await raw("copyFile", { from: "notes/evil.json", to: "apps/probesite/openpolsia.json" })).error, IS_CODE);
+    // ... nor through a config another AI left there (wrangler's main)
+    companies.c1.write("apps/probewr/index.html", "<h1>x</h1>");
+    companies.c1.write("apps/probewr/wrangler.toml", 'main = "app.js"');
+    assert.match(js(await raw("writeFile", { title: "apps/probewr/app.js", content: "export default { fetch() { return new Response('code') } }" })).error, IS_CODE);
+    // ... nor by deleting the page that keeps index.ts out
+    companies.c1.write("apps/probets/index.html", "<h1>x</h1>");
+    companies.c1.write("apps/probets/index.ts", "const x = 1;");
+    assert.match(js(await raw("deleteFile", { path: "apps/probets/index.html" })).error, IS_CODE);
+    // A browser script in a site's folder is fine, and the site stays static
+    assert.equal(js(await raw("writeFile", { title: "apps/probesite/main.js", content: "document.title = 'hi';" })).error, undefined);
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "probesite" })).kind, "static");
+    // Uploads (saveFile and the drop zone end here): each file the same way
+    const ctxCaller = { userId: "u1", grantId: muse.grant, client: "Muse", origin: ORIGIN, noMoney: "Muse" } as McpCaller;
+    const up = (folder: string, path: string, text: string, who: McpCaller = ctxCaller) => receiveUpload(depsOf("c1"), who, { folder, replace: false, path }, [{ path, bytes: new TextEncoder().encode(text) }]);
+    assert.match(String((await up("apps/probecode", "p.txt", "x")).body.error), IN_CODE);
+    const tarred = await up("apps/probesite", "index.js", "export default {}");
+    assert.match(JSON.stringify(tarred.body), /is code, or settings for code/);
+    assert.equal(doc("apps/probesite/index.js"), undefined);
+    assert.equal((await up("apps/probesite", "about.html", "<p>about</p>")).status, 200);
+
+    // No address of an app with code: not in listApps, overview or whoami
+    const token = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'probecode'")] as any[])[0].preview_token as string;
+    const listed = await raw("listApps");
+    assert.ok(!listed.content[0].text.includes(token), "no preview token");
+    const pc = js(listed).apps.find((a: any) => a.name === "probecode");
+    assert.equal(pc.previewUrl, MUSE_HIDDEN_ADDRESS);
+    assert.ok(js(listed).apps.find((a: any) => a.name === "probesite").previewUrl.startsWith("https://"), "a static site's address stays");
+    assert.ok(js(await as(claude.access_token, "listApps")).apps.find((a: any) => a.name === "probecode").previewUrl.includes(token), "Claude: as before");
+    const look = await raw("overview");
+    assert.ok(!look.content[0].text.includes(token));
+    const line = look.structuredContent.apps.find((a: any) => a.name === "probecode");
+    assert.deepEqual([line.address, line.previewAddress], [null, null]);
+    // An old argument name or a lowercase method: the same check
+    assert.equal(js(await raw("testApp", { name: "probecode", path: "/", method: "post" })).error, CODE);
+    refused(await raw("screenshotPage", { app: "probesite" }), "no browser for Muse");
+    refused(await raw("uploadLink", { folder: "apps/probesite/" }), "no shell");
+    refused(await raw("bashWrite", { command: "echo x > /docs/apps/probecode/preview/p.txt" }), "no shell");
+
+    // The free plan's limits, also when the company pays
+    main.exec(`CREATE TABLE IF NOT EXISTS wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, created_at TEXT NOT NULL)`);
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'pi:pi_muse', 'pi_muse', ?)`).run(now);
+    forgetPaidAccounts();
+    const day = new Date().toISOString().slice(0, 10);
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 2);
+    assert.equal((await up("notes", "big.md", "more than two bytes")).status, 429, "Muse: the free plan's upload bytes");
+    assert.equal((await up("notes", "big.md", "more than two bytes", { ...ctxCaller, noMoney: null, client: "Claude" })).status, 200, "a paying company's Claude: lifted");
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    recordContact(sql, "muse-reader@example.com", "mail");
+    sql.exec("INSERT OR REPLACE INTO mail_quota (day, kind, n) VALUES (?, 'mail', ?)", day, DAILY_EMAIL_LIMIT);
+    const over = await raw("sendMail", { to: "muse-reader@example.com", subject: "Hi", body: "Hi" });
+    assert.match(over.content[0].text, new RegExp(`already sent ${DAILY_EMAIL_LIMIT} emails today`), "Muse: the free plan's emails a day");
+    const claudeSent = await as(claude.access_token, "sendMail", { to: "muse-reader@example.com", subject: "Hi", body: "Hi" });
+    assert.equal(claudeSent.isError, false, claudeSent.content[0].text);
+    // Files: the free plan's storage (ScopedFiles' free tier), also when the company pays
+    const ctx = mcpContext(depsOf("c1"), ctxCaller);
+    assert.equal(ctx.paidSubscriber, false);
+    assert.equal(mcpContext(depsOf("c1"), { ...ctxCaller, noMoney: null }).paidSubscriber, true);
+  } finally {
+    main.prepare(`DELETE FROM wallet_ledger WHERE ref = 'pi:pi_muse'`).run();
+    forgetPaidAccounts();
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    sql.exec("UPDATE mail_quota SET n = ? WHERE day = ? AND kind = 'mail'", mailBefore, new Date().toISOString().slice(0, 10));
+    for (const app of ["probecode", "probesite"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/probe%' OR title IN ('notes/evil.json', 'notes/big.md', 'notes/x.bin')");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+  function refused(r: any, what: string) {
+    assert.deepEqual([r.isError, r.content[0].text], [true, REFUSED], what);
   }
 });
 

@@ -26,6 +26,7 @@ import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
 import { trashTools } from "../../platform/trash-tools";
 import { museCodeRefusal, museRefusal } from "../mcp-no-money";
+import { museTrashRefusal } from "../muse-files";
 import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
@@ -169,7 +170,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       sql,
       ctx.onDataChange,
       () => {},
-      muse ? { kinds: ["document", "file", "command"], refusal: museRefusal(ctx.mcp?.origin) } : undefined
+      muse && ctx.apps ? { kinds: ["document", "file"], refusal: museRefusal(ctx.mcp?.origin), check: (row) => museTrashRefusal(sql, ctx.apps!, row) } : undefined
     ),
     ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
   };

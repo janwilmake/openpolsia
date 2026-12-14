@@ -1,7 +1,7 @@
 // The agent's tools for the trash (trash.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash, type TrashKind } from "./trash";
+import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash, type TrashOnly } from "./trash";
 
 /** only: restoreFromTrash puts back only these kinds, else answers the
  *  refusal (Muse's: no app or repo, mcp-no-money.ts) */
@@ -10,7 +10,7 @@ export function trashTools(
   sql: any,
   onChange?: (type: string) => void,
   docChanged?: (...titles: string[]) => void,
-  only?: { kinds: readonly TrashKind[]; refusal: string }
+  only?: TrashOnly
 ) {
   return {
     deleteDocuments: tool({

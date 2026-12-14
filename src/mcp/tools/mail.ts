@@ -64,7 +64,7 @@ export function mailTools(ctx: ToolContext) {
           : undefined;
         if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
         const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia });
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia, freeLimit: ctx.mcp?.noMoney === "Muse" });
         if ("error" in out && out.error === COLD_MAIL_REFUSAL) return { error: `${COLD_MAIL_REFUSAL} ${CONTACTED_VIA_HINT}` };
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder

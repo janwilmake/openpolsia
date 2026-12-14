@@ -11,7 +11,11 @@
 // a tool added later is out until it is put here. Where a tool works on
 // both a static site and an app with code, only on an app without code
 // (CompanyApps.hasCode, checked again inside deploy, test, promote and
-// rollback, with no await in between: museCodeRefusal). And no wallet,
+// rollback, with no await in between: museCodeRefusal); no address of an
+// app with code in its answers (mcp-tools.ts, mcp-apps.ts overview); no
+// file in an app with code, and no code written anywhere (muse-files.ts);
+// the free plan's daily limits (uploads, email, file storage), so Muse
+// never adds paid usage. And no wallet,
 // billing, price or Stripe in its instructions, descriptions and answers
 // (noMoneyTools, museText, museAnswer).
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, type ClientHints, type NoMoneyApp } from "./mcp-chatgpt";
@@ -20,9 +24,10 @@ import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 
 /** Muse's: it registers itself (dynamic registration, client_name "Muse")
  *  with the redirect https://agent.meta.ai/api/hatch/oauth/callback. The host
- *  is the sign: any product can be called Muse, but the code of this one
- *  only goes to Meta (agent.meta.ai now forwards to muse.ai, so that too). */
-export function isMuseClient(grant: Pick<Grant, "redirect_uris">): boolean {
+ *  is the sign (agent.meta.ai now forwards to muse.ai, so that too); a
+ *  client named Muse counts too: a wrong match only takes tools away. */
+export function isMuseClient(grant: Pick<Grant, "redirect_uris"> & { client_name?: string | null }): boolean {
+  if (/muse/i.test(String(grant.client_name ?? ""))) return true;
   try {
     return (JSON.parse(grant.redirect_uris || "[]") as string[]).some((u) => /(^|\.)(meta|muse)\.ai$/.test(new URL(u).hostname));
   } catch {
@@ -31,7 +36,7 @@ export function isMuseClient(grant: Pick<Grant, "redirect_uris">): boolean {
 }
 
 /** The app without money tools that a connection is, or null */
-export const noMoneyApp = (grant: Pick<Grant, "client_id" | "client_name" | "redirect_uris">, hints: ClientHints = {}): NoMoneyApp | null =>
+export const noMoneyApp = (grant: Pick<Grant, "client_id" | "client_name"> & { redirect_uris?: string | null }, hints: ClientHints = {}): NoMoneyApp | null =>
   isMuseClient(grant) ? "Muse" : isChatGptClient(grant, hints) ? "ChatGPT" : null;
 
 /** What Muse may call, by the name of the tool that runs (after an old
@@ -40,15 +45,21 @@ export const noMoneyApp = (grant: Pick<Grant, "client_id" | "client_name" | "red
 export const MUSE_TOOLS: readonly string[] = [
   // The account and the company: its name and description (MUSE_COMPANY_ARGS)
   "whoami", "overview", "listCompanies", "switchCompany", "createCompany", "updateCompany", "readSkill", "businessFit",
-  // Documents and files (restoreFromTrash: not an app or a repo)
-  "listFiles", "readFile", "writeFile", "editFile", "deleteFile", "deleteDocuments", "copyFile", "uploadFiles", "uploadLink", "fileLink", "saveFile", "bash", "bashWrite", "listTrash", "restoreFromTrash",
-  // Websites without code: only an app without code (CompanyApps.hasCode)
-  "listApps", "deployApp", "testApp", "testAppWrite", "promoteApp", "rollbackApp", "screenshotPage", "queryAppDb", "getAnalytics", "shareLinks", "listSubscribers",
-  // The company's email, and the cards of email (museCard)
-  "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "draftNewsletter", "sendToList", "pendingApprovals", "listCards", "decideCard"
+  // Documents and files, outside apps with code and without code
+  // (muse-files.ts; restoreFromTrash: not an app or a repo). No shell (bash,
+  // bashWrite) and no upload link (uploadLink): Muse has no shell
+  "listFiles", "readFile", "writeFile", "editFile", "deleteFile", "deleteDocuments", "copyFile", "uploadFiles", "fileLink", "saveFile", "listTrash", "restoreFromTrash",
+  // Websites without code: only an app without code (CompanyApps.hasCode).
+  // No screenshotPage: a page of its own could send the browser to an app
+  // with code
+  "listApps", "deployApp", "testApp", "testAppWrite", "promoteApp", "rollbackApp", "queryAppDb", "getAnalytics", "shareLinks", "listSubscribers",
+  // The company's email; the cards are only shown (museCard): the founder
+  // approves them elsewhere, so no send past the free plan's limit
+  "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "draftNewsletter", "sendToList", "pendingApprovals", "listCards"
 ];
-/** The tools that work on one app (its argument "app"): on an app without code only */
-export const MUSE_APP_TOOLS: readonly string[] = ["deployApp", "testApp", "testAppWrite", "promoteApp", "rollbackApp", "screenshotPage", "queryAppDb"];
+/** The tools that work on one app (its argument "app", or the website):
+ *  on an app without code only */
+export const MUSE_APP_TOOLS: readonly string[] = ["deployApp", "testApp", "testAppWrite", "promoteApp", "rollbackApp", "queryAppDb", "getAnalytics", "shareLinks"];
 /** updateCompany: the name and description (and the postal address a newsletter needs) */
 const MUSE_COMPANY_ARGS = ["name", "description", "postalAddress", "company"];
 
@@ -70,8 +81,9 @@ export function noMoneyRefusal(app: NoMoneyApp | null | undefined, tool: string,
   const out =
     hiddenFor(app, tool) ||
     (tool === "updateCompany" && Object.keys(args).some((k) => given(k) && !MUSE_COMPANY_ARGS.includes(k))) ||
-    (tool === "screenshotPage" && given("url")) ||
-    (tool === "restoreFromTrash" && /^company:/.test(String(args.id ?? "")));
+    (tool === "restoreFromTrash" && /^company:/.test(String(args.id ?? ""))) ||
+    // (replace: the folder's other documents go too)
+    (tool === "uploadFiles" && args.replace === true);
   return out ? museRefusal(origin) : null;
 }
 /** What Muse does, and where the rest is */
@@ -81,11 +93,13 @@ export const museRefusal = (_origin?: string) => `Not available in Muse. ${MUSE_
 /** An app with code (a worker version as its preview or live): not deployed,
  *  tested, put live, rolled back, read or seen from Muse */
 export const museCodeRefusal = (_origin?: string) => `Not available in Muse: this app has code. ${MUSE_DOES} For apps with code use another AI such as Claude, with the same account.`;
+/** A file of an app with code, or code (muse-files.ts) */
+export const museFilesRefusal = (why: string) => `Not available in Muse: ${why} ${MUSE_DOES} For code use another AI such as Claude, with the same account.`;
+/** In place of an address of an app with code, in an answer */
+export const MUSE_HIDDEN_ADDRESS = "(an app with code: its address isn't shown in Muse)";
 
-/** The cards Muse shows and decides: email (a reply draft, a newsletter's send) */
-export const NEWSLETTER_SEND = "newsletter_send";
-export const museCard = (c: { kind?: unknown; payload?: unknown }): boolean =>
-  c.kind === "email_reply" || (!!c.payload && typeof c.payload === "object" && (c.payload as { _action?: unknown })._action === NEWSLETTER_SEND);
+/** The cards Muse shows (never decides): reply drafts */
+export const museCard = (c: { kind?: unknown }): boolean => c.kind === "email_reply";
 
 /** What names money in our own texts */
 const MONEY = /wallet|top[- ]?up|tops up|\bbilling\b|stripe|setupPayments|live payments|auto-?recharge|auto-?charge|\b(saved|company's|the) card with\b|card gate|payment (keys|card)|buyUrl|\bbuy\b|\bpaid (plan|account)|\bpaying compan|\bthe plan\b|\b(ad|phone)(Balance|Campaign|Number|Compliance)\b|(?<!-)\bads\b|appUsage|revenue|\bprice\b.*%|monthly budget/i;
@@ -113,7 +127,7 @@ export function museText(text: string): string {
 
 /** Muse's tools/list: only MUSE_TOOLS, without the arguments it doesn't
  *  get and the texts about money. */
-const MUSE_ARGS_OUT: Record<string, string[]> = { screenshotPage: ["url"], updateCompany: ["slug", "identity", "clearIdentity", "accountSecrets", "parent"] };
+const MUSE_ARGS_OUT: Record<string, string[]> = { updateCompany: ["slug", "identity", "clearIdentity", "accountSecrets", "parent"], uploadFiles: ["replace"] };
 /** What overview doesn't answer (mcp-apps.ts overview), so not in its output schema */
 export const MUSE_OVERVIEW_OUT = ["plan", "revenue", "usage"];
 /** Muse's own words for a tool that does less there */
@@ -121,9 +135,9 @@ export const MUSE_DESCRIPTIONS: Record<string, string> = {
   deployApp:
     'Deploy the files of a folder (default apps/<app>/; the website is the app "site", folder apps/site/) as a new PREVIEW of a website without code, and return its secret preview URL. ' +
     "index.html and its files: pages, CSS, browser scripts, images. No index.js, index.ts or wrangler main, and no settings for secrets, payments, phone, email or crons: an app with code is refused here. " +
-    "Its forms that post to /signup save sign-ups (queryAppDb lists them). The files are copied: later edits need another deploy. Test it with testApp and screenshotPage, then promoteApp; goLive: true puts it live at once (small fixes, or after the founder agreed).",
+    "Its forms that post to /signup save sign-ups (queryAppDb lists them). The files are copied: later edits need another deploy. Test it with testApp, then promoteApp; goLive: true puts it live at once (small fixes, or after the founder agreed).",
   updateCompany: "Change the company's name, description and/or postal address (every newsletter's footer shows it). Only from what the founder told you.",
-  restoreFromTrash: "Undo a deletion: put a file, documents or what a bashWrite command changed back from the trash, as they were. Use the id from the delete result or listTrash. An app, a repo or a company: another AI such as Claude."
+  restoreFromTrash: "Undo a deletion: put a file or documents back from the trash, as they were. Use the id from the delete result or listTrash. An app, a repo, a company or a shell command's change: another AI such as Claude."
 };
 /** Where the money is in the middle of a sentence that stays: our words, and
  *  Muse's (mcp-test.ts checks each is still there) */
@@ -131,8 +145,7 @@ export const MUSE_SAYS: Record<string, [string, string][]> = {
   pendingApprovals: [["live Stripe requests and payment rules for apps, ", ""], ["keys to add, Stripe verification, ", "keys to add, "]],
   decideCard: [["allows a kind of payment request for an app, opens Stripe's verification, ", ""], [", except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule.", "."], ["email to customers, post publicly or move real money:", "email to customers or post publicly:"]],
   overview: [[" revenue this month,", ""], [", own domains, this month's usage against the budget, and the plan.", " and own domains."]],
-  whoami: [["slug, plan, the", "slug, the"], [" this month's app budget,", ""], [", sign-ups, live payments)", ", sign-ups)"]],
-  screenshotPage: [[" or of any public http(s) page", ""]]
+  whoami: [["slug, plan, the", "slug, the"], [" this month's app budget,", ""], [", sign-ups, live payments)", ", sign-ups)"]]
 };
 export function noMoneyTools(app: NoMoneyApp | null, tools: McpToolDef[]): McpToolDef[] {
   if (!app) return tools;
@@ -195,7 +208,7 @@ export function museAnswer(tool: string, answer: McpCallAnswer, origin: string):
 export const MUSE_LINE = `This connection is Muse's. ${MUSE_DOES} ${MUSE_ELSEWHERE} When the founder asks for one of those, or a tool refuses, say so in one line and go on with the rest.`;
 export const MUSE_INSTRUCTIONS = [
   MUSE_LINE,
-  "Access: you can read, write, upload and delete the company's files (deleted ones stay in the trash 7 days: restoreFromTrash), deploy a website without code (index.html and its files), test it, put it live and roll it back, read its numbers and sign-ups, read and send the company's email (sendMail sends at once, within the daily limits), and change the company's name and description. Each change you make is recorded in the company's activity, which the founder doesn't read on their own: tell them yourself what you changed.",
-  'A website is a folder of documents: apps/site/ for the company\'s website, apps/<app>/ for another. The flow: writeFile or editFile (uploadFiles shows the founder a drop zone for images; with a shell, uploadLink), deployApp (a preview), testApp and screenshotPage, then promoteApp; rollbackApp puts the previous live version back. A form that posts to /signup saves sign-ups: queryAppDb lists them, getAnalytics counts visitors.',
-  "Cards wait for the founder's approval: pendingApprovals shows the ones about email (reply drafts from draftReply, a newsletter from sendToList); decideCard decides one only when the founder says so for that card. overview shows the company at a glance."
+  "Access: you can read, write, upload and delete the company's files, except an app with code's and code itself (deleted ones stay in the trash 7 days: restoreFromTrash), deploy a website without code (index.html and its files), test it, put it live and roll it back, read its numbers and sign-ups, read and send the company's email (sendMail sends at once, within the free plan's daily limits), and change the company's name and description. Each change you make is recorded in the company's activity, which the founder doesn't read on their own: tell them yourself what you changed.",
+  "A website is a folder of documents: apps/site/ for the company's website, apps/<app>/ for another. The flow: writeFile or editFile (uploadFiles shows the founder a drop zone for images), deployApp (a preview), testApp, then promoteApp; rollbackApp puts the previous live version back. A form that posts to /signup saves sign-ups: queryAppDb lists them, getAnalytics counts visitors.",
+  "Cards wait for the founder's approval: pendingApprovals shows the reply drafts (draftReply); the founder approves them on our website or with another AI, or you send the reply with sendMail when they say so. A newsletter (sendToList) waits there too. overview shows the company at a glance."
 ];

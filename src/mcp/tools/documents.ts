@@ -13,6 +13,7 @@ import { editVersion, type KeptVersion } from "../mcp-upload";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
+import { museWriteRefusal } from "../muse-files";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
  *  this, or null: code, what sets code up, or any file in a folder that has
@@ -89,6 +90,13 @@ export function documentTools(ctx: ToolContext) {
     if (!title.trim()) return { error: "Not saved: the title is empty." };
     const refused = ctx.mcp?.build ? buildWriteRefusal(sql, title, content) : null;
     if (refused) return { error: refused };
+    // Muse: no file of an app with code, no code (muse-files.ts); a renamed
+    // document leaves its old path
+    if (ctx.mcp?.noMoney === "Muse" && ctx.apps) {
+      const was = id ? ([...sql.exec("SELECT title FROM document WHERE id = ?", id)][0] as { title?: string } | undefined)?.title : undefined;
+      const muse = museWriteRefusal(sql, ctx.apps, [{ path: title, content }, ...(was && String(was) !== title ? [{ path: String(was), content: null }] : [])]);
+      if (muse) return { error: muse };
+    }
     if (new TextEncoder().encode(content).length > MAX_SAVED_DOC_BYTES) return { error: `Not saved: larger than ${MAX_SAVED_DOC_BYTES / 1e6} MB, the most a document holds.` };
     // No id: the document already at this path (the newest, the one a
     // deploy uses), not a second copy beside it

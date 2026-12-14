@@ -62,6 +62,8 @@ import { noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
 import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
+import { museRefusal, noMoneyApp } from "./mcp-no-money";
+import { museFolderRefusal, museWriteRefusal } from "./muse-files";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */
@@ -311,7 +313,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   if (!request.body || length === "0") return answer({ error: `Nothing was sent. ${HOW}`, link: NOT_USED }, 400);
 
   const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path"), linkHash: hash };
-  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
+  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), noMoney: noMoneyApp(grant), ...(await actingAs(env.DB, grant.user_id, owned)) };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;
@@ -465,6 +467,10 @@ async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
  *  was sent, or the files themselves (mcp-file-transfer.ts, which read and
  *  checked them). */
 export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array> | UploadEntry[]): Promise<UploadAnswer> {
+  // Muse: the free plan's limits, no file of an app with code and no code
+  // (mcp-no-money.ts, muse-files.ts)
+  const muse = caller.noMoney === "Muse" && d.apps ? d.apps : null;
+  if (muse) d = { ...d, paid: false };
   const sql = d.sql;
   const folder = cleanFolder(u.folder);
   const fail = (status: number, error: string): UploadAnswer => {
@@ -474,6 +480,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const bad = uploadFolderError(folder, u.replace);
   if (bad) return fail(400, bad);
   if (u.path != null && u.replace) return fail(400, "replace takes the whole folder as a .tar.gz, not one file with ?path=. Send the folder: tar czf - -C <folder> . | curl -sS -T - '<this url>' (without ?path=), or get a link without replace for one file.");
+  const museFolder = muse ? (u.replace ? museRefusal() : museFolderRefusal(sql, muse, folder, false)) : null;
+  if (museFolder) return fail(403, museFolder);
 
   // 1. What was sent: one file, or a tar (gzipped or not)
   const notSaved: NotSaved[] = [];
@@ -574,7 +582,9 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     }
     if (e.photo) notes.set(title, e.photo);
     const p = planEntry(rel, title, e.bytes);
-    if ("reason" in p) notSaved.push({ path: rel, reason: p.reason });
+    const museBad = muse && !("reason" in p) ? museWriteRefusal(sql, muse, [{ path: title, content: p.to === "document" && p.kind === "text" ? p.content : "" }]) : null;
+    if (museBad) notSaved.push({ path: rel, reason: museBad });
+    else if ("reason" in p) notSaved.push({ path: rel, reason: p.reason });
     else planned.set(title, p);
     if (!("reason" in p) && p.to === "document" && p.kind === "binary") binaries.set(title, e.bytes);
   }
@@ -667,7 +677,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
 
   // 5. Today's bytes for the company (unpacked), and the earlier versions
   const total = writes.reduce((n, w) => n + w.p.bytes, 0) + filePlan.reduce((n, p) => n + p.data.byteLength, 0);
-  if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(d.db, d.companyId))))) {
+  if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, !muse && (await isPaidCompany(d.db, d.companyId)))))) {
     return {
       status: 429,
       takenAt,

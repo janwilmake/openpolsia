@@ -26,7 +26,8 @@ import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 import type { NoMoneyApp } from "./mcp-chatgpt";
-import { MUSE_APP_TOOLS, museCodeRefusal, noMoneyRefusal } from "./mcp-no-money";
+import { MUSE_APP_TOOLS, MUSE_HIDDEN_ADDRESS, museCodeRefusal, noMoneyRefusal } from "./mcp-no-money";
+import { museFilesCall } from "./muse-files";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -137,7 +138,8 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     userName: d.userName,
     mailFrom: d.mailFrom,
     mailDryRun: d.mailDryRun,
-    paidSubscriber: d.paid,
+    // Muse: the free plan's limits, so it adds no paid usage (mcp-no-money.ts)
+    paidSubscriber: d.paid && caller.noMoney !== "Muse",
     runBy: `mcp:${caller.client}`.slice(0, 120),
     mcp: {
       grantId: caller.grantId,
@@ -386,6 +388,15 @@ const text = (v: unknown, isError: boolean): McpCallAnswer => {
 /** Tools that change what an app's visitors get (app-region.ts). */
 const TOLD_TOOLS = new Set(["deployApp", "promoteApp", "rollbackApp", "setAppEnabled", "deleteApp", "deleteSecret", "moveSecret", "updateCompany"]);
 
+/** A tool's answer without the strings that hold one of these (the
+ *  addresses and preview tokens of apps with code, for Muse) */
+function withoutAddresses<T>(out: T, marks: string[]): T {
+  if (!marks.length) return out;
+  const walk = (v: unknown): unknown =>
+    typeof v === "string" ? (marks.some((m) => v.includes(m)) ? MUSE_HIDDEN_ADDRESS : v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" && !(v instanceof Uint8Array) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  return walk(out) as T;
+}
+
 export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown): Promise<McpCallAnswer> {
   const tools = companyTools(ctx);
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return { unknownTool: true };
@@ -411,11 +422,20 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     input = v.value;
   }
   // Muse: only an app without code (mcp-no-money.ts; deploy, test, promote
-  // and rollback check it again where they pick the version)
-  const app = ctx.mcp?.noMoney === "Muse" && ctx.apps && MUSE_APP_TOOLS.includes(name) ? (input as { app?: unknown } | null)?.app : undefined;
-  if (typeof app === "string" && ctx.apps!.hasCode(app)) return text({ error: museCodeRefusal(ctx.mcp?.origin) }, true);
+  // and rollback check it again where they pick the version), no file of
+  // one and no code (muse-files.ts)
+  const muse = ctx.mcp?.noMoney === "Muse" && ctx.apps ? ctx.apps : null;
+  if (muse) {
+    const a = (input ?? {}) as Record<string, unknown>;
+    const app = MUSE_APP_TOOLS.includes(name) ? (a.app ?? "site") : undefined;
+    if (typeof app === "string" && muse.hasCode(app)) return text({ error: museCodeRefusal(ctx.mcp?.origin) }, true);
+    const files = museFilesCall(ctx.sql, muse, name, a);
+    if (files) return text({ error: files }, true);
+  }
   try {
-    const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+    let out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
+    // Muse: no address of an app with code in the answer
+    if (muse) out = withoutAddresses(out, muse.codeAddresses(ctx.companySlug));
     // The tools' own way to fail: { error: "..." }
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
     // Seen by every visitor when this answers, or the answer says so

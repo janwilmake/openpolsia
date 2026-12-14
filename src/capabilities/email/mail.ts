@@ -462,7 +462,16 @@ export async function shortHash(text: string): Promise<string> {
 export async function sendCompanyEmail(
   from: MailSender,
   mail: { to: string; subject: string; body: string; from?: string },
-  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean; contactedVia?: string } = {}
+  opts: {
+    headers?: Record<string, string>;
+    idempotencyKey?: string;
+    fromFallback?: boolean;
+    inReplyToEmailId?: string;
+    callGuest?: boolean;
+    contactedVia?: string;
+    /** The free plan's daily limit whatever the company pays (Muse's: mcp-no-money.ts) */
+    freeLimit?: boolean;
+  } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
   const rows = await verifiedMailDomains(from.db, from.companyId);
@@ -486,7 +495,7 @@ export async function sendCompanyEmail(
     releaseDailyCount(sql, "mail");
     gate.release?.();
   };
-  const paid = from.db ? await isPaidCompany(from.db, from.companyId) : false;
+  const paid = from.db && !opts.freeLimit ? await isPaidCompany(from.db, from.companyId) : false;
   const limit = paidCeiling(DAILY_EMAIL_LIMIT, paid);
   if (!reserveMailQuota(sql, limit)) {
     gate.release?.();

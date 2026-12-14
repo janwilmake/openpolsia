@@ -1,0 +1,169 @@
+// Muse's files (mcp-no-money.ts): documents and files, but none of an app
+// with code (read or written: its source, its live and preview files), and
+// no code written anywhere. Code Muse wrote would run on the next deploy
+// from another AI, with the company's secrets; Muse reads customer email,
+// so it is open to prompt injection. As Jan's build connection's check
+// (documents.ts buildWriteRefusal), for every way a file is written,
+// deleted or read: mcp-tools.ts (by the tool's arguments), documents.ts
+// (writeFile and editFile, with their final text), mcp-upload.ts (each file
+// of an upload, saveFile's too) and the trash (restoreFromTrash).
+import { findEntry } from "../capabilities/hosting/app-entry";
+import { isScriptContent } from "../capabilities/hosting/app-scripts";
+import { isPrivateFile } from "../capabilities/hosting/runtime-api";
+import type { CompanyApps } from "../capabilities/hosting/apps";
+import { museFilesRefusal } from "./mcp-no-money";
+
+type Sql = { exec: (query: string, ...binds: unknown[]) => Iterable<unknown> };
+
+/** A path as the platform stores it: no leading or trailing "/", no "."
+ *  or ".." parts, backslashes as "/" */
+export function normPath(p: unknown): string {
+  const out: string[] = [];
+  for (const s of String(p ?? "").replace(/\\/g, "/").split("/")) {
+    if (!s || s === ".") continue;
+    if (s === "..") out.pop();
+    else out.push(s);
+  }
+  return out.join("/");
+}
+const inside = (path: string, folder: string) => !!folder && (path === folder || path.startsWith(folder + "/"));
+
+/** The folders of the apps with code (CompanyApps.hasCode): their files
+ *  (apps/<app>/, with preview/ and production/) and the folder they deploy from */
+export function codeFolders(sql: Sql, apps: Pick<CompanyApps, "hasCode">): string[] {
+  const rows = [...sql.exec("SELECT name, folder FROM app")] as { name: string; folder: string | null }[];
+  return [...new Set(rows.filter((r) => apps.hasCode(String(r.name))).flatMap((r) => [`apps/${r.name}`, normPath(r.folder || `apps/${r.name}`)]))].filter(Boolean);
+}
+
+const IN_CODE_APP = "this is a file of an app with code.";
+/** A file or folder read: not in an app with code */
+export function museReadRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, path: unknown): string | null {
+  const p = normPath(path);
+  return codeFolders(sql, apps).some((f) => inside(p, f)) ? museFilesRefusal(IN_CODE_APP) : null;
+}
+
+/** A folder written as a whole (deleted, uploaded into): not in an app with
+ *  code, nor (around) one that holds an app with code */
+export function museFolderRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, folder: unknown, around = true): string | null {
+  const p = normPath(folder);
+  return codeFolders(sql, apps).some((f) => inside(p, f) || (around && (!p || inside(f, p)))) ? museFilesRefusal(IN_CODE_APP) : null;
+}
+
+/** Names that are code, or settings that set code up: index.js, any
+ *  TypeScript or JSX, SQL, wrangler, package.json, openpolsia.json ... */
+const CODE_NAME = /^index\.m?js$|\.(cjs|[mc]?ts|[jt]sx|sql)$/;
+
+/** Documents and files written (content; "" when unknown, e.g. a binary
+ *  file) or deleted (null), by path: none in an app with code, no code or
+ *  its settings, and no folder that has code, or would have after this
+ *  (an app can be deployed from any folder: every folder above counts) */
+export function museWriteRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, changes: { path: unknown; content: string | null }[]): string | null {
+  const code = codeFolders(sql, apps);
+  const all = changes.map((c) => ({ path: normPath(c.path), content: c.content }));
+  for (const c of all) {
+    if (code.some((f) => inside(c.path, f))) return museFilesRefusal(IN_CODE_APP);
+    const name = c.path.split("/").at(-1)!.toLowerCase();
+    if (c.content !== null && (isPrivateFile(name) || CODE_NAME.test(name))) return museFilesRefusal(`${c.path} is code, or settings for code. A browser script can have another name, e.g. main.js.`);
+  }
+  const folders = new Set<string>();
+  for (const c of all) {
+    const parts = c.path.split("/");
+    for (let i = parts.length - 1; i > 0; i--) folders.add(parts.slice(0, i).join("/"));
+  }
+  for (const folder of folders) {
+    const pre = folder + "/";
+    // As a deploy reads the folder (apps.ts): the newest at a path counts;
+    // the text only of what findEntry reads
+    const have = new Map<string, string>();
+    for (const d of sql.exec(
+      "SELECT title, CASE WHEN lower(title) GLOB '*.[a-z]*s*' OR lower(title) GLOB '*.toml' THEN content ELSE '' END AS content FROM document WHERE substr(title, 1, ?) = ? ORDER BY created_at DESC, rowid DESC",
+      pre.length,
+      pre
+    ) as Iterable<{ title: string; content: string }>) {
+      const p = String(d.title).slice(pre.length);
+      if (!have.has(p)) have.set(p, String(d.content));
+    }
+    const before = findEntry(have);
+    for (const c of all) {
+      if (!c.path.startsWith(pre)) continue;
+      const rel = c.path.slice(pre.length);
+      if (c.content === null) have.delete(rel);
+      else {
+        if (isScriptContent(rel, c.content)) return museFilesRefusal(`${c.path} would be a script for an app's database.`);
+        have.set(rel, c.content);
+      }
+    }
+    if (before) return museFilesRefusal(`${folder}/ has code.`);
+    if (findEntry(have)) return museFilesRefusal(`${folder}/ would have code after this.`);
+  }
+  return null;
+}
+
+/** Documents by id or path: their paths */
+export function documentPaths(sql: Sql, refs: unknown[]): string[] {
+  const out: string[] = [];
+  for (const r of refs) {
+    if (typeof r !== "string" || !r) continue;
+    const d = [...sql.exec("SELECT title FROM document WHERE id = ? LIMIT 1", r)][0] as { title?: string } | undefined;
+    out.push(d?.title ? String(d.title) : r);
+  }
+  return out;
+}
+
+/** What a Muse call of a files tool may not do, or null (mcp-tools.ts;
+ *  writeFile and editFile: documents.ts, with their final text) */
+export function museFilesCall(sql: Sql, apps: Pick<CompanyApps, "hasCode">, tool: string, a: Record<string, any>): string | null {
+  switch (tool) {
+    case "readFile":
+      return museReadRefusal(sql, apps, documentPaths(sql, [a.id ?? a.title])[0] ?? "");
+    case "writeFile":
+    case "editFile":
+      return [a.id, a.title].map((r) => documentPaths(sql, [r])[0]).filter(Boolean).map((p) => museReadRefusal(sql, apps, p)).find(Boolean) ?? null;
+    case "listFiles":
+      return museReadRefusal(sql, apps, a.folder ?? "");
+    case "fileLink":
+      return museReadRefusal(sql, apps, a.path);
+    case "copyFile": {
+      const from = normPath(a.from);
+      const doc = [...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", from)][0] as { content?: string } | undefined;
+      return museReadRefusal(sql, apps, from) ?? museWriteRefusal(sql, apps, [{ path: a.to, content: doc ? String(doc.content ?? "") : "" }]);
+    }
+    case "deleteFile":
+      return museWriteRefusal(sql, apps, [{ path: a.path, content: null }]);
+    case "deleteDocuments": {
+      const paths = [...documentPaths(sql, [...(a.ids ?? []), ...(a.paths ?? [])])];
+      if (a.folder !== undefined && a.folder !== null && String(a.folder).trim() !== "") {
+        const bad = museFolderRefusal(sql, apps, a.folder);
+        if (bad) return bad;
+        const pre = normPath(a.folder) + "/";
+        for (const d of sql.exec("SELECT title FROM document WHERE substr(title, 1, ?) = ?", pre.length, pre) as Iterable<{ title: string }>) paths.push(String(d.title));
+      }
+      return paths.length ? museWriteRefusal(sql, apps, paths.map((path) => ({ path, content: null }))) : null;
+    }
+    case "uploadFiles":
+    case "saveFile":
+      return a.folder === undefined ? null : museFolderRefusal(sql, apps, a.folder, false);
+  }
+  return null;
+}
+
+/** A trash entry Muse may restore: a file or documents (no app, repo or
+ *  shell command), none of them in an app with code or code */
+export function museTrashRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, row: { id: string; kind: string; data?: string | null }): string | null {
+  let data: Record<string, any> = {};
+  try {
+    data = JSON.parse(row.data || "{}") || {};
+  } catch {}
+  if (row.kind === "file") {
+    const scope = data.scope || {};
+    const path = scope.kind === "app" ? `apps/${scope.app}/${scope.env}/${data.path}` : String(data.path ?? "");
+    return museWriteRefusal(sql, apps, [{ path, content: "" }]);
+  }
+  if (row.kind === "document") {
+    const docs = [...sql.exec("SELECT title, content FROM trash_document WHERE trash_id = ?", row.id)] as { title: string; content: string }[];
+    // An undo removes what the change added
+    const added = documentPaths(sql, Array.isArray(data.added) ? data.added : []);
+    return museWriteRefusal(sql, apps, [...docs.map((d) => ({ path: d.title, content: String(d.content ?? "") })), ...added.map((path) => ({ path, content: null }))]);
+  }
+  return null;
+}

@@ -38,6 +38,13 @@ export const MAX_TRASH_DOCUMENTS = 500;
 
 export const TRASH_KINDS = ["app", "file", "repo", "document", "command"] as const;
 export type TrashKind = (typeof TRASH_KINDS)[number];
+/** What a connection may restore (Muse's: mcp-no-money.ts): these kinds,
+ *  and of them what check doesn't refuse */
+export interface TrashOnly {
+  kinds: readonly TrashKind[];
+  refusal: string;
+  check?: (row: { id: string; kind: string; data?: string | null }) => string | null;
+}
 
 export const TRASH_SQL = `
   CREATE TABLE IF NOT EXISTS trash (
@@ -191,10 +198,12 @@ export class CompanyTrash {
   }
 
   /** Put one deletion back. The trash row goes only when it worked. */
-  async restore(id: string, only?: { kinds: readonly TrashKind[]; refusal: string }): Promise<RestoreResult & { kind?: TrashKind; name?: string }> {
+  async restore(id: string, only?: TrashOnly): Promise<RestoreResult & { kind?: TrashKind; name?: string }> {
     const row = trashRow(this.sql, id);
     if (!row) return { error: `Nothing in the trash with id ${String(id || "").slice(0, 60)}: it was restored already, or deleted for good after ${TRASH_DAYS} days.` };
     if (only && !only.kinds.includes(row.kind)) return { error: only.refusal };
+    const refused = only?.check?.(row);
+    if (refused) return { error: refused };
     const h = this.handlers[row.kind];
     if (!h) return { error: `A ${row.kind} can't be restored here.` };
     if (busy.has(row.id)) return { error: "This is being restored or deleted right now." };

@@ -441,6 +441,8 @@ export interface DoOverview {
   social: ReturnType<typeof networkSummary>;
   usage: { month: string; usd: number; budgetUsd: number | null; warn: boolean; reached: boolean; resetsAt: string; topApps: { app: string; usd: number }[]; costsMost: string | null } | null;
   tier: "paid" | "free" | null;
+  /** The apps with code (CompanyApps.hasCode): Muse gets none of their addresses */
+  codeApps?: string[];
 }
 
 export interface AppLine {
@@ -514,7 +516,8 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
           costsMost: u.metrics[0] && u.metrics[0].usd > 0 ? u.metrics[0].label : null
         }
       : null,
-    tier: tier === "paid" || tier === "free" ? tier : null
+    tier: tier === "paid" || tier === "free" ? tier : null,
+    codeApps: list.filter((a) => o.apps.hasCode(a.name)).map((a) => a.name)
   };
 }
 
@@ -991,11 +994,12 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
           : role === "admin" && views.some((v) => v.approver === "owner")
             ? ' The founder works as an admin here: cards marked "Only the owner approves it" go to the owner (rejecting is fine).'
             : "";
+      const decides = x.noMoney === "Muse" ? "The founder approves them on our website or with another AI such as Claude." : "Decide one with decideCard only on the founder's word.";
       const text = views.length
-        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
+        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. ${decides}${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
       const elsewhere = all.length - cards.length;
-      return answer(elsewhere ? `${text}\n\n${elsewhere} more, not about email: not shown in Muse; another AI such as Claude shows them.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
+      return answer(elsewhere ? `${text}\n\n${elsewhere} more: not shown in Muse; another AI such as Claude shows them.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);
@@ -1189,7 +1193,8 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       tier: inDo.tier,
       trialEndsAt
     },
-    apps: inDo.apps,
+    // Muse: no address of an app with code (mcp-no-money.ts)
+    apps: noMoney ? inDo.apps.map((a) => (inDo.codeApps?.includes(a.name) ? { ...a, address: null, previewAddress: null } : a)) : inDo.apps,
     revenue: payments
       ? {
           month: monthStart().slice(0, 7),
@@ -1212,7 +1217,7 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       : null,
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
     social: inDo.social || [],
-    domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
+    domains: domains.filter((d) => !noMoney || !inDo.codeApps?.includes(String(d.app))).map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
     usage: inDo.usage
   };
   if (noMoney) return answer(overviewText(data, null), Object.fromEntries(Object.entries(data).filter(([k]) => !MUSE_OVERVIEW_OUT.includes(k))));

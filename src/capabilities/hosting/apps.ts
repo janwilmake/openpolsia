@@ -3924,6 +3924,19 @@ export class CompanyApps {
     return !!a && [a.preview_version, a.production_version].some((id) => this.version(id)?.kind === "worker");
   }
 
+  /** What gives away where the apps with code are: their preview tokens
+   *  and preview and live addresses (Muse gets none: mcp-tools.ts) */
+  codeAddresses(slug: string): string[] {
+    const out: string[] = [];
+    for (const r of this.sql.exec("SELECT name FROM app") as Iterable<{ name: string }>) {
+      const a = this.app(String(r.name));
+      if (!a || !this.hasCode(a.name)) continue;
+      if (a.preview_token) out.push(a.preview_token);
+      out.push(this.address(a.name, slug, "production").replace(/\/+$/, ""), this.address(a.name, slug, "preview", a.preview_token).replace(/\/+$/, ""));
+    }
+    return out.filter((m) => m.length >= 8);
+  }
+
   /** The live version before `cur` (what rollback puts back). */
   private previousLive(name: string, cur: VersionRow): VersionRow | undefined {
     return [...this.sql.exec("SELECT * FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? ORDER BY created_at DESC LIMIT 1", name, cur.created_at)][0] as VersionRow | undefined;
