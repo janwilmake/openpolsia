@@ -3286,6 +3286,9 @@ export class CompanyApps {
       filesOnly?: boolean;
       /** No code, and no app that has code (hasCode): the refusal (Muse's, mcp-no-money.ts) */
       noCode?: string;
+      /** The folder and its files as read for this deploy: a refusal, or null
+       *  (Muse's: no code folder in or around it, nothing secret in it) */
+      check?: (folder: string, files: Map<string, string>) => string | null;
     },
     slug: string
   ): Promise<Record<string, unknown>> {
@@ -3360,13 +3363,9 @@ export class CompanyApps {
     scripts.sort();
     const maxBytes = (await this.tier()) === "paid" ? MAX_APP_BYTES_PAID : name === MAIN_APP ? MAX_FREE_SITE_BYTES : MAX_APP_BYTES;
     if (badPaths.length) return { error: `Invalid file paths: ${badPaths.slice(0, 5).join(", ")}. Use paths like ${prefix}index.html.` };
-    // noCode (Muse): nothing published that holds an app with code's secret preview address
-    if (input.noCode) {
-      const tokens = this.codeTokens().map((t) => t.toLowerCase());
-      if ([...byPath.values()].some((c) => tokens.some((t) => String(c).toLowerCase().includes(t)))) {
-        return { error: `${input.noCode} (${prefix} holds the secret preview address of an app with code.)` };
-      }
-    }
+    // Checked on what was read, right after (Muse: muse-files.ts)
+    const refused = input.check?.(folder, byPath);
+    if (refused) return { error: refused };
     if (!byPath.size) return { error: `No files in ${prefix}. Write the app's files there first (writeFile with titles like ${prefix}index.html).` };
     if (byPath.size > MAX_APP_FILES) return { error: `${byPath.size} files in ${prefix}; an app can have at most ${MAX_APP_FILES}.` };
 
@@ -3947,6 +3946,16 @@ export class CompanyApps {
     if (hadCode || !this.hasCode(name)) return;
     this.sql.exec("UPDATE app SET preview_token = ? WHERE name = ?", newPreviewToken(), name);
     this.changed();
+  }
+
+  /** The preview tokens of the apps without code (Muse: their preview
+   *  addresses may be shown, muse-files.ts) */
+  staticTokens(): string[] {
+    const out: string[] = [];
+    for (const r of this.sql.exec("SELECT name, preview_token FROM app WHERE preview_token IS NOT NULL") as Iterable<{ name: string; preview_token: string }>) {
+      if (!this.hasCode(String(r.name))) out.push(String(r.preview_token));
+    }
+    return out;
   }
 
   /** The preview tokens of the apps with code (Muse: muse-files.ts) */

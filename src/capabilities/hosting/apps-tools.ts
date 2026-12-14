@@ -29,7 +29,9 @@ export function appTools(
   origin?: () => string | undefined,
   filesOnly?: boolean,
   seen?: string,
-  noCode?: string
+  noCode?: string,
+  /** deployApp: the folder and its files as read (Muse's check, muse-files.ts) */
+  deployCheck?: (folder: string, files: Map<string, string>) => string | null
 ) {
   const changed = () => onDataChange?.("app");
   return {
@@ -50,7 +52,7 @@ export function appTools(
         goLive: z.boolean().optional().describe("Also put this version live at once (default false)")
       }),
       execute: async ({ app: name, folder, goLive }) => {
-        const out = await apps.deploy({ name, folder, goLive, filesOnly, noCode }, slug());
+        const out = await apps.deploy({ name, folder, goLive, filesOnly, noCode, check: deployCheck }, slug());
         if (!out.error) changed();
         return out;
       }

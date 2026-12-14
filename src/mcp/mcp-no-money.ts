@@ -173,35 +173,39 @@ const addressMarks = (addresses: string[]) =>
     .map((m) => new RegExp(`\\S*${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\S*`, "gi"));
 /** Any value without the addresses (the preview tokens and addresses of
  *  apps with code, for Muse: CompanyApps.codeAddresses): each word that has
- *  one becomes MUSE_HIDDEN_ADDRESS */
-export function withoutAddresses<T>(out: T, addresses: string[]): T {
+ *  one becomes MUSE_HIDDEN_ADDRESS. With `allowed` (the preview tokens of
+ *  the user's apps without code), every preview address with another token
+ *  goes too: an allowlist, whatever company it is of */
+export function withoutAddresses<T>(out: T, addresses: string[], allowed?: string[]): T {
   const marks = addressMarks(addresses);
-  if (!marks.length) return out;
-  const clean = (v: string) => marks.reduce((t, m) => t.replace(m, MUSE_HIDDEN_ADDRESS), v);
+  if (!marks.length && !allowed) return out;
+  const ok = new Set((allowed ?? []).map((t) => t.toLowerCase()));
+  const previews = (t: string) => (allowed ? t.replace(/\S*--preview-([a-z0-9]+)--\S*/gi, (w, token: string) => (ok.has(token.toLowerCase()) ? w : MUSE_HIDDEN_ADDRESS)) : t);
+  const clean = (v: string) => previews(marks.reduce((t, m) => t.replace(m, MUSE_HIDDEN_ADDRESS), v));
   const walk = (v: unknown): unknown =>
     typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" && !(v instanceof Uint8Array) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
   return walk(out) as T;
 }
 /** A tool's answer for Muse without those addresses: its texts (a JSON one
  *  value by value) and everything else in it. mcp.ts: every answer */
-export function answerWithoutAddresses(answer: McpCallAnswer, addresses: string[]): McpCallAnswer {
-  if ("unknownTool" in answer || !addresses.length) return answer;
+export function answerWithoutAddresses(answer: McpCallAnswer, addresses: string[], allowed?: string[]): McpCallAnswer {
+  if ("unknownTool" in answer || (!addresses.length && !allowed)) return answer;
   const content = answer.content.map((c) => {
     if (c.type !== "text") return c;
     try {
       const v = JSON.parse(c.text);
       if (v && typeof v === "object") {
-        const w = withoutAddresses(v, addresses);
+        const w = withoutAddresses(v, addresses, allowed);
         return JSON.stringify(w) === JSON.stringify(v) ? c : { ...c, text: JSON.stringify(w, null, 1) };
       }
     } catch {
       // plain text
     }
-    return { ...c, text: withoutAddresses(c.text, addresses) };
+    return { ...c, text: withoutAddresses(c.text, addresses, allowed) };
   });
   // (and the rest: structuredContent, _meta for an MCP app's view)
   const { content: _content, ...rest } = answer;
-  return { ...withoutAddresses(rest, addresses), content } as McpCallAnswer;
+  return { ...withoutAddresses(rest, addresses, allowed), content } as McpCallAnswer;
 }
 
 /** The cards Muse shows (never decides): reply drafts */

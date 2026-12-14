@@ -16,7 +16,43 @@ import { MCP_UPLOAD_BYTES_PER_DAY, reserveDailyAmount } from "../platform/caps";
 import { FILE_FREE_BYTES } from "../capabilities/files/files";
 
 /** What these checks read of the company's apps */
-type MuseApps = Pick<CompanyApps, "hasCode" | "codeTokens">;
+type MuseApps = Pick<CompanyApps, "hasCode" | "codeTokens" | "staticTokens">;
+
+/** One company's secrets for Muse (mcp-apps.ts appDataInDo "codeAddresses"):
+ *  its code apps' addresses and preview tokens, its static apps' preview
+ *  tokens (whose addresses may be shown), and its code folders */
+export interface CompanySecrets {
+  addresses: string[];
+  codeTokens: string[];
+  staticTokens: string[];
+  codeFolders: string[];
+}
+/** Over every company the user reaches (mcp.ts): the preview tokens of
+ *  apps with code, and those of apps without code */
+export interface MuseTokens {
+  code: string[];
+  static: string[];
+}
+/** The one answer for anything that holds a secret preview address: the
+ *  same whatever the text (no answer may tell how close a guess was) */
+export const MUSE_SECRET_REFUSAL = museFilesRefusal("this holds the secret preview address of an app.");
+/** Does this text hold a preview address that isn't a static app's of the
+ *  user's companies, or a token of an app with code (bare too)? */
+export function museSecretIn(text: string, t: MuseTokens): boolean {
+  const low = String(text ?? "").toLowerCase();
+  for (const m of low.matchAll(/--preview-([a-z0-9]+)--/g)) if (!t.static.includes(m[1])) return true;
+  return t.code.some((k) => !!k && low.includes(k));
+}
+/** The tokens a check in the company's object uses: what the worker read
+ *  over all the user's companies, and this company's own as they are now
+ *  (a token that has code now is never a static one) */
+export function museTokensOf(ctx: { apps?: MuseApps; mcp?: { museTokens?: MuseTokens | null } }): MuseTokens {
+  const given = ctx.mcp?.museTokens;
+  const low = (x: string) => String(x).toLowerCase();
+  const code = [...new Set([...(given?.code ?? []), ...(ctx.apps?.codeTokens() ?? [])].map(low))];
+  const stat = [...new Set([...(given?.static ?? []), ...(ctx.apps?.staticTokens() ?? [])].map(low))].filter((t) => !code.includes(t));
+  return { code, static: stat };
+}
 type Sql = { exec: (query: string, ...binds: unknown[]) => Iterable<unknown> };
 
 /** A path as the platform stores it: no leading or trailing "/", no "."
@@ -70,6 +106,16 @@ export function codeFolders(sql: Sql, apps: MuseApps): string[] {
 }
 
 const IN_CODE_APP = "this is a file of an app with code.";
+/** The most of a file Muse's link reads to check it (larger: refused) */
+export const MUSE_SCAN_MAX = 25 * 1024 * 1024;
+/** A file's bytes that hold a secret preview address (read as text) */
+export const museSecretInBytes = (bytes: Uint8Array, t: MuseTokens): boolean => museSecretIn(new TextDecoder("utf-8", { fatal: false }).decode(bytes), t);
+/** A path in one of these code folders (codeFolders) */
+export const inCodeFolder = (path: unknown, folders: string[]): boolean => {
+  const p = normPath(path);
+  return folders.some((f) => inside(p, f));
+};
+
 /** A file or folder read: not in an app with code */
 export function museReadRefusal(sql: Sql, apps: MuseApps, path: unknown): string | null {
   const p = normPath(path);
@@ -139,6 +185,14 @@ export interface MuseChange {
   id?: string;
 }
 
+/** A document by id, else the newest at that path (as readFile and editFile find one) */
+export function documentAt(sql: Sql, ref: unknown): { title: string; content: string } | undefined {
+  if (typeof ref !== "string" || !ref) return undefined;
+  const d = ([...sql.exec("SELECT title, content FROM document WHERE id = ? LIMIT 1", ref)][0] ??
+    [...sql.exec("SELECT title, content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", ref)][0]) as { title: string; content: string } | undefined;
+  return d ? { title: String(d.title), content: String(d.content ?? "") } : undefined;
+}
+
 /** Documents by id or path: their paths */
 export function documentPaths(sql: Sql, refs: unknown[]): string[] {
   const out: string[] = [];
@@ -152,13 +206,21 @@ export function documentPaths(sql: Sql, refs: unknown[]): string[] {
 
 /** What a Muse call of a files tool may not do, or null (mcp-tools.ts;
  *  writeFile and editFile: documents.ts, with their final text) */
-export function museFilesCall(sql: Sql, apps: MuseApps, tool: string, a: Record<string, any>): string | null {
+export function museFilesCall(sql: Sql, apps: MuseApps, tool: string, a: Record<string, any>, tokens: MuseTokens = museTokensOf({ apps })): string | null {
   switch (tool) {
-    case "readFile":
-      return museReadRefusal(sql, apps, documentPaths(sql, [a.id ?? a.title])[0] ?? "");
+    // A document that holds a secret preview address: refused as a whole,
+    // before anything reads or changes its text (one answer for all)
+    case "readFile": {
+      const d = documentAt(sql, a.id ?? a.title);
+      return museReadRefusal(sql, apps, d?.title ?? String(a.id ?? a.title ?? "")) ?? (d && museSecretIn(d.content, tokens) ? MUSE_SECRET_REFUSAL : null);
+    }
     case "writeFile":
-    case "editFile":
-      return [a.id, a.title].map((r) => documentPaths(sql, [r])[0]).filter(Boolean).map((p) => museReadRefusal(sql, apps, p)).find(Boolean) ?? null;
+    case "editFile": {
+      const docs = [a.id !== undefined ? documentAt(sql, a.id) : undefined, a.title !== undefined ? documentAt(sql, a.title) : undefined].filter((d): d is { title: string; content: string } => !!d);
+      const area = [a.id, a.title].map((r) => documentPaths(sql, [r])[0]).filter(Boolean).map((p) => museReadRefusal(sql, apps, p)).find(Boolean);
+      if (area) return area;
+      return docs.some((d) => museSecretIn(d.content, tokens)) || (typeof a.content === "string" && museSecretIn(a.content, tokens)) ? MUSE_SECRET_REFUSAL : null;
+    }
     case "listFiles":
       return museReadRefusal(sql, apps, a.folder ?? "");
     case "fileLink":
@@ -166,10 +228,12 @@ export function museFilesCall(sql: Sql, apps: MuseApps, tool: string, a: Record<
     case "copyFile": {
       const from = normPath(a.from);
       const doc = [...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", from)][0] as { content?: string } | undefined;
-      return museReadRefusal(sql, apps, from) ?? museTokenRefusal(apps, [doc ? String(doc.content ?? "") : ""]) ?? museWriteRefusal(sql, apps, [{ path: a.to, content: doc ? String(doc.content ?? "") : "" }]);
+      return museReadRefusal(sql, apps, from) ?? museTokenRefusal(tokens, [doc ? String(doc.content ?? "") : ""]) ?? museWriteRefusal(sql, apps, [{ path: a.to, content: doc ? String(doc.content ?? "") : "" }]);
     }
-    case "deleteFile":
-      return museWriteRefusal(sql, apps, [{ path: a.path, content: null }]);
+    case "deleteFile": {
+      const at = [...sql.exec("SELECT content FROM document WHERE title = ?", normPath(a.path))] as { content: string }[];
+      return at.some((d) => museSecretIn(String(d.content ?? ""), tokens)) ? MUSE_SECRET_REFUSAL : museWriteRefusal(sql, apps, [{ path: a.path, content: null }]);
+    }
     case "deleteDocuments": {
       // By id: that copy only; by path or folder: every copy there
       const changes: MuseChange[] = [];
@@ -195,7 +259,7 @@ export function museFilesCall(sql: Sql, apps: MuseApps, tool: string, a: Record<
 
 /** A trash entry Muse may restore: a file or documents (no app, repo or
  *  shell command), none of them in an app with code or code */
-export function museTrashRefusal(sql: Sql, apps: MuseApps, row: { id: string; kind: string; data?: string | null }): string | null {
+export function museTrashRefusal(sql: Sql, apps: MuseApps, row: { id: string; kind: string; data?: string | null }, tokens: MuseTokens = museTokensOf({ apps })): string | null {
   let data: Record<string, any> = {};
   try {
     data = JSON.parse(row.data || "{}") || {};
@@ -213,8 +277,8 @@ export function museTrashRefusal(sql: Sql, apps: MuseApps, row: { id: string; ki
       const d = [...sql.exec("SELECT title FROM document WHERE id = ? LIMIT 1", id)][0] as { title?: string } | undefined;
       if (d?.title) added.push({ path: String(d.title), content: null, id: String(id) });
     }
-    const tokens = museTokenRefusal(apps, docs.map((d) => String(d.content ?? "")));
-    if (tokens) return tokens;
+    const secret = museTokenRefusal(tokens, docs.map((d) => String(d.content ?? "")));
+    if (secret) return secret;
     return museWriteRefusal(sql, apps, [...docs.map((d) => ({ path: d.title, content: String(d.content ?? "") })), ...added]);
   }
   return null;
@@ -238,18 +302,16 @@ export async function museWriteBytes(db: D1Database, sql: Sql, companyId: string
 /** The last check of a change of Muse's, right before it is made (no await
  *  in between): the folder as it is now, whatever ran meanwhile. null for
  *  any other connection */
-export function museFinalRefusal(ctx: { sql: Sql; apps?: MuseApps; mcp?: { noMoney?: string | null } }, changes: MuseChange[], texts: string[] = []): string | null {
+export function museFinalRefusal(ctx: { sql: Sql; apps?: MuseApps; mcp?: { noMoney?: string | null; museTokens?: MuseTokens | null } }, changes: MuseChange[], texts: string[] = []): string | null {
   if (ctx.mcp?.noMoney !== "Muse" || !ctx.apps) return null;
-  return museTokenRefusal(ctx.apps, [...texts, ...changes.map((c) => c.content ?? "")]) ?? museWriteRefusal(ctx.sql, ctx.apps, changes);
+  return museTokenRefusal(museTokensOf(ctx), [...texts, ...changes.map((c) => c.content ?? "")]) ?? museWriteRefusal(ctx.sql, ctx.apps, changes);
 }
 
 /** A text that holds the preview token of an app with code (its secret
  *  address, CompanyApps.codeTokens): Muse doesn't edit, copy, move or
  *  publish it (the answers hide it; an edit could take it apart first) */
-export function museTokenRefusal(apps: MuseApps, texts: string[]): string | null {
-  const tokens = apps.codeTokens().map((t) => t.toLowerCase());
-  if (!tokens.length) return null;
-  return texts.some((t) => tokens.some((k) => t.toLowerCase().includes(k))) ? museFilesRefusal("this document holds the secret preview address of an app with code.") : null;
+export function museTokenRefusal(tokens: MuseTokens, texts: string[]): string | null {
+  return texts.some((t) => museSecretIn(t, tokens)) ? MUSE_SECRET_REFUSAL : null;
 }
 
 /** The tools that change files: one at a time per company for Muse, each

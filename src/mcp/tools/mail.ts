@@ -18,9 +18,12 @@ import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
 // Muse: only the cards about email (mcp-no-money.ts)
 import { museCard } from "../mcp-no-money";
+import { MUSE_SECRET_REFUSAL, museSecretIn, museTokensOf } from "../muse-files";
 
 export function mailTools(ctx: ToolContext) {
   const sql = ctx.sql;
+  /** Muse: an email or card that holds a secret preview address is off-limits as a whole (muse-files.ts) */
+  const secret = (item: unknown) => ctx.mcp?.noMoney === "Muse" && museSecretIn(JSON.stringify(item), museTokensOf(ctx));
   const site = () => siteOf(ctx);
   return {
     sendMail: tool({
@@ -84,6 +87,7 @@ export function mailTools(ctx: ToolContext) {
       execute: async ({ id }) => {
         const email = [...sql.exec("SELECT * FROM email WHERE id = ?", id)][0];
         if (!email) return { error: "Email not found" };
+        if (secret(email)) return { error: MUSE_SECRET_REFUSAL };
         // Mail from outside the company: its text inside untrusted markers
         return isTrustedEmail(email, ctx.userEmail) ? email : emailForAI(email);
       }
@@ -100,7 +104,7 @@ export function mailTools(ctx: ToolContext) {
         const rows = needsReply
           ? waitingReplyEmails(sql, limit)
           : [...sql.exec("SELECT * FROM email ORDER BY created_at DESC LIMIT ?", limit)];
-        return { emails: rows.map((e: any) => (isTrustedEmail(e, ctx.userEmail) ? e : emailMeta(e))) };
+        return { emails: rows.map((e: any) => (secret(e) ? { id: e.id, created_at: e.created_at, hidden: MUSE_SECRET_REFUSAL } : isTrustedEmail(e, ctx.userEmail) ? e : emailMeta(e))) };
       }
     }),
 
@@ -217,7 +221,7 @@ export function mailTools(ctx: ToolContext) {
       execute: async () => {
         const fromOf = (c: any) => (c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email");
         return {
-          cards: listCards(sql, site()).filter((c: any) => ctx.mcp?.noMoney !== "Muse" || museCard(c)).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
+          cards: listCards(sql, site()).filter((c: any) => ctx.mcp?.noMoney !== "Muse" || (museCard(c) && !secret(c))).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
             c.origin === "customer_email" || c.origin === "meeting"
               ? {
                   ...c,

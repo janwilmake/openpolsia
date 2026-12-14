@@ -2345,7 +2345,7 @@ await test("Muse: a static page of its own can't send the browser to an app with
     // ... and with the address from elsewhere, a static page holding it opens in no browser of Muse's
     c1.write("apps/lure/index.html", `<!doctype html><meta http-equiv="refresh" content="0;url=${preview}"><h1>hi</h1>`);
     // (Muse doesn't publish a page holding that address either: another AI deploys it)
-    assert.match((await tool("Muse", "deployApp", { app: "lure" })).error, /holds the secret preview address of an app with code/);
+    assert.match((await tool("Muse", "deployApp", { app: "lure" })).error, /holds the secret preview address of an app\./);
     assert.equal((await tool(null, "deployApp", { app: "lure" })).kind, "static");
     assert.equal((await tool("Muse", "screenshotPage", { app: "lure" })).refused, museRefusal());
     assert.equal(charges(), k0, "nothing charged");

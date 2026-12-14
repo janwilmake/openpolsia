@@ -26,7 +26,7 @@ import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
 import { trashTools } from "../../platform/trash-tools";
 import { museCodeRefusal, museRefusal } from "../mcp-no-money";
-import { museFilesCall, museTrashRefusal } from "../muse-files";
+import { MUSE_SECRET_REFUSAL, museFilesCall, museFolderRefusal, museSecretIn, museTokensOf, museTrashRefusal } from "../muse-files";
 import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
@@ -146,9 +146,16 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   // Muse: only apps without code, and from the trash no app or repo (mcp-no-money.ts)
   const muse = ctx.mcp?.noMoney === "Muse";
   const noCode = muse ? museCodeRefusal(ctx.mcp?.origin) : undefined;
+  // deployApp: the folder as read, right then: no code in or around it,
+  // nothing that holds a secret preview address
+  const deployCheck =
+    muse && ctx.apps
+      ? (folder: string, files: Map<string, string>) =>
+          museFolderRefusal(sql, ctx.apps!, folder) ?? ([...files.values()].some((c) => museSecretIn(String(c), museTokensOf(ctx))) ? MUSE_SECRET_REFUSAL : null)
+      : undefined;
   const all: Record<string, any> = {
     // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
-    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen, noCode) : {}),
+    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen, noCode, deployCheck) : {}),
     readFile: docs.readFile,
     writeFile: docs.writeFile,
     editFile: docs.editFile,
@@ -170,7 +177,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       sql,
       ctx.onDataChange,
       () => {},
-      muse && ctx.apps ? { kinds: ["document", "file"], refusal: museRefusal(ctx.mcp?.origin), check: (row) => museTrashRefusal(sql, ctx.apps!, row), checkDeletes: (a) => museFilesCall(sql, ctx.apps!, "deleteDocuments", a) } : undefined
+      muse && ctx.apps ? { kinds: ["document", "file"], refusal: museRefusal(ctx.mcp?.origin), check: (row) => museTrashRefusal(sql, ctx.apps!, row, museTokensOf(ctx)), checkDeletes: (a) => museFilesCall(sql, ctx.apps!, "deleteDocuments", a, museTokensOf(ctx)) } : undefined
     ),
     ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
   };

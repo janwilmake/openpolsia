@@ -86,6 +86,7 @@ import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { linkSite } from "../platform/brand";
 import type { NoMoneyApp } from "./mcp-chatgpt";
 import { MUSE_OVERVIEW_OUT, museCard, museRefusal } from "./mcp-no-money";
+import { codeFolders, museSecretIn, type CompanySecrets, type MuseTokens } from "./muse-files";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
@@ -421,7 +422,7 @@ export interface McpAppStub {
   mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string): Promise<FounderCardAnswer>;
   mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
-  mcpAppData(company: McpAppCompany, what: "codeAddresses", origin?: string): Promise<{ addresses: string[] }>;
+  mcpAppData(company: McpAppCompany, what: "codeAddresses", origin?: string): Promise<CompanySecrets>;
   mcpAccountNote(what: string, actor?: string): Promise<void>;
   mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }>;
 }
@@ -469,10 +470,10 @@ export interface AppLine {
 /** What the DO answers for the apps (company-do.ts mcpAppData): the open
  *  cards, or its part of the overview. The caller loads the own domains
  *  first (addresses) and writes the counted visits (analytics). */
-export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview" | "codeAddresses"): Promise<{ cards: Card[] } | DoOverview | { addresses: string[] }> {
+export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string; site: SiteRef }, what: "cards" | "overview" | "codeAddresses"): Promise<{ cards: Card[] } | DoOverview | CompanySecrets> {
   if (what === "cards") return { cards: listCards(o.sql, o.site).filter(isOpen) };
   // What Muse's answers leave out (mcp.ts, mcp-no-money.ts withoutAddresses)
-  if (what === "codeAddresses") return { addresses: o.apps.codeAddresses(o.slug) };
+  if (what === "codeAddresses") return { addresses: o.apps.codeAddresses(o.slug), codeTokens: o.apps.codeTokens(), staticTokens: o.apps.staticTokens(), codeFolders: codeFolders(o.sql, o.apps) };
   const list = o.apps.list(o.slug).filter((a) => !(/^tool-/.test(a.name) && !a.production));
   if (!list.some((a) => a.main)) list.unshift({ name: "site", main: true } as any);
   const apps = await Promise.all(
@@ -968,6 +969,8 @@ export interface AppToolContext {
   who?: string;
   /** Muse: no cards about money, no revenue (mcp-no-money.ts) */
   noMoney?: NoMoneyApp | null;
+  /** Muse: the preview tokens over the founder's companies (muse-files.ts) */
+  museTokens?: MuseTokens | null;
 }
 
 /** tools/call of an app tool; null: not one of them. */
@@ -985,7 +988,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "pendingApprovals": {
       const all = (await x.stub.mcpAppData(company, "cards", x.origin)).cards;
       // Muse: the cards about email only (mcp-no-money.ts museCard)
-      const cards = x.noMoney === "Muse" ? all.filter(museCard) : all;
+      // (and none that holds a secret preview address: muse-files.ts)
+      const cards = x.noMoney === "Muse" ? all.filter((c) => museCard(c) && !museSecretIn(JSON.stringify(c), x.museTokens ?? { code: [], static: [] })) : all;
       const conn = await connectedChannels(x.env, company.id);
       const views = cards.map((c) => cardView(c, x.origin, conn.channels, conn.labels));
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));

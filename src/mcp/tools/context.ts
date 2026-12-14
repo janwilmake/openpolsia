@@ -12,6 +12,7 @@ import type { SiteRef } from "../../platform/cards";
 import { companyAddress } from "../../platform/hosts";
 import { companyBrand } from "../../platform/brand";
 import type { NoMoneyApp } from "../mcp-chatgpt";
+import type { MuseTokens } from "../muse-files";
 
 export interface ToolContext {
   sql: any;
@@ -60,6 +61,8 @@ export interface ToolContext {
     inSession?: boolean;
     companyArg?: boolean;
     noMoney?: NoMoneyApp | null;
+    /** Muse: the preview tokens over all the user's companies (muse-files.ts) */
+    museTokens?: MuseTokens | null;
     trial?: boolean;
     /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
     build?: boolean;

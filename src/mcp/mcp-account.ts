@@ -196,7 +196,7 @@ export async function defaultCompany(db: D1Database, userId: string): Promise<Mc
 }
 
 /** The companies the user is in (any role): their own first, latest used first */
-async function companiesOf(db: D1Database, userId: string): Promise<McpCompany[]> {
+export async function companiesOf(db: D1Database, userId: string): Promise<McpCompany[]> {
   const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC`;
   const { results } = await withMembers(
     () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<McpCompany>(),

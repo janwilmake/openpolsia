@@ -18,7 +18,8 @@ import sharp from "sharp";
 import { mcpContext, mcpRunTool, mcpToolList, type McpCaller } from "../src/mcp/mcp-tools";
 import { FILES_EXTENSION, OPEN_BYTES, PUT_MS, STATE_TTL, URL_TTL, canonicalJson, handleFileTransfer, saveStagedFiles, sweepFileTransfers } from "../src/mcp/mcp-file-transfer";
 import { receiveUpload } from "../src/mcp/mcp-upload";
-import { MCP_UPLOAD_BYTES_PER_DAY } from "../src/platform/caps";
+import { CHAT_PHOTOS_PER_DAY, MCP_UPLOAD_BYTES_PER_DAY } from "../src/platform/caps";
+import { appDataInDo } from "../src/mcp/mcp-apps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -140,10 +141,10 @@ company("x1", "u3", "Carol Co", "carol-co");
 main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', ?)`).run(nowIso);
 
 const ORIGIN = "https://openpolsia.com";
-function connect(userId: string, origin = ORIGIN): { token: string; grant: string } {
+function connect(userId: string, origin = ORIGIN, client = "Claude"): { token: string; grant: string } {
   const grant = "g_" + userId + "_" + crypto.randomUUID().slice(0, 8);
   const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
-  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`).run(grant, userId, nowIso);
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', ?, ?)`).run(grant, userId, client, nowIso);
   const hash = createHash("sha256").update("mcp:" + token).digest("hex");
   main.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`).run(hash, grant, origin + "/mcp", realNow() + 86400_000, realNow());
   return { token, grant };
@@ -216,8 +217,10 @@ function companyOf(id: string) {
 const depsOf = (id: string) => {
   const row = q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as { slug: string; name: string };
   const co = companyOf(id);
-  return { sql: co.sql, db: DB, env: { DB, FILES: r2, IMAGES: images }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: false, mailDryRun: true } as any;
+  return { sql: co.sql, db: DB, env: { DB, FILES: r2, IMAGES: images }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: depsPaid, mailDryRun: true } as any;
 };
+/** The companies as paying (one check: Muse's free limits on a paying company) */
+let depsPaid = false;
 let saves = 0;
 const COMPANY_DO = {
   idFromName: (n: string) => n,
@@ -226,6 +229,8 @@ const COMPANY_DO = {
     mcpTools: async (caller: McpCaller) => mcpToolList(mcpContext(depsOf(id), caller)),
     mcpAccountNote: async () => {},
     mcpSaveFiles: async (caller: McpCaller, x: any) => (saves++, saveStagedFiles(depsOf(id), caller, structuredClone(x))),
+    // (Muse's connection reads what it may not see, mcp.ts)
+    mcpAppData: async (company: any, what: "cards" | "overview" | "codeAddresses") => appDataInDo({ sql: companyOf(id).sql, apps: companyOf(id).apps, slug: company.slug, site: { slug: company.slug } as any }, what),
     fetch: async () => Response.json({ ok: true })
   })
 };
@@ -797,6 +802,25 @@ await test("a phone's photo of some MB, with its location, by saveFile: taken on
   assert.match(data(v).saved[0].line, /weren't removed/);
   assert.equal(docOf("c1", "apps/site/images/phone.avif"), Buffer.from(avif).toString("base64"));
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+});
+
+await test("Muse's saveFile: the free plan's photos a day, also on a paying company (past them its photo isn't made ready); Claude's as before", async () => {
+  const muse = connect("u1", ORIGIN, "Muse");
+  const noise = Buffer.alloc(3000 * 2250 * 3, 0).map((_, i) => ((i * 2654435761) >>> 24) & 0x7f);
+  const photo = new Uint8Array(await sharp(noise, { raw: { width: 3000, height: 2250, channels: 3 } }).jpeg({ quality: 92 }).toBuffer());
+  const day = new Date().toISOString().slice(0, 10);
+  depsPaid = true;
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'chat_photo:c1', ?)`).run(day, CHAT_PHOTOS_PER_DAY);
+  try {
+    const m = await whole(muse.token, { company: "acme", folder: "apps/site/images", files: [file("m", "muse.jpg", photo)] }, [photo]);
+    // (not made ready, so too large for the site: not saved, and the answer says why)
+    assert.match(JSON.stringify(data(m)), /photos of today/, "Muse: the free plan's photos are used");
+    const c = await whole(ada.token, { company: "acme", folder: "apps/site/images", files: [file("c", "claude.jpg", photo)] }, [photo]);
+    assert.match(String(data(c).saved[0].photo), /^made ready for the web/, "Claude on a paying company: lifted");
+  } finally {
+    depsPaid = false;
+    main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'chat_photo:%' OR kind LIKE 'mcp_upload:%'`).run();
+  }
 });
 
 await test("camera details that stay are said, by saveFile: a .gif for the site, a photo and a video in company folders, also when the file is there already; a .jfif is made ready as .jpg", async () => {

@@ -406,6 +406,8 @@ const handling = new Set<string>();
 /** Check every staged file, and when all are right save them. The URLs can't
  *  write anymore (one write each), and what is checked is what is saved. */
 export async function saveStagedFiles(d: McpDeps, caller: McpCaller, x: StagedFiles): Promise<SavedAnswer> {
+  // Muse: the free plan's limits (photos made ready too), mcp-no-money.ts
+  if (caller.noMoney === "Muse") d = { ...d, paid: false };
   if (handling.has(x.state)) return { used: true };
   handling.add(x.state);
   try {

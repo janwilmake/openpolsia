@@ -4893,7 +4893,7 @@ await test("Muse: changes of files one at a time, each checked again right befor
       const all = JSON.stringify(r);
       check(!all.toLowerCase().includes(token.toLowerCase()), `${name}: no preview token`);
     }
-    check(JSON.stringify(await raw("pendingApprovals")).includes(MUSE_HIDDEN_ADDRESS), "pendingApprovals says an address was left out");
+    check(!JSON.stringify(await raw("pendingApprovals")).includes("p3-reply"), "pendingApprovals leaves out a card that holds a secret preview address");
     assert.ok(JSON.stringify(await as(claude.access_token, "pendingApprovals")).includes(token), "Claude: as it is");
 
     // 4. The free plan's storage for the company's documents
@@ -4907,6 +4907,128 @@ await test("Muse: changes of files one at a time, each checked again right befor
     sql.exec("DELETE FROM document WHERE title LIKE 'apps/r3%' OR title LIKE 'apps/p3%' OR title IN ('notes/huge.md', 'notes/more.md', 'notes/r3-module.js')");
     main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
     for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
+await test("Muse (the fifth review's routes): a document, email or file that holds a secret preview address is off-limits as a whole, with one answer whatever the guess; an allowlist of static apps' previews over all the founder's companies; file links checked when downloaded; deploy checks the folder as read", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: { company: "acme", ...args } } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  const sql = companies.c1.sql;
+  const museCaller = { userId: "u1", grantId: muse.grant, client: "Muse", origin: ORIGIN, noMoney: "Muse" } as McpCaller;
+  const claudeCaller = { ...museCaller, noMoney: null, client: "Claude", grantId: claude.grant } as McpCaller;
+  const inCo = (id: string, who: McpCaller, name: string, args: Record<string, unknown>) => mcpRunTool(mcpContext(depsOf(id), who), name, args).then(js);
+  const CODE = "export default { fetch() { return new Response('code') } }";
+  const SECRET = /^Not available in Muse: this holds the secret preview address of an app\./;
+  const found: string[] = [];
+  const check = (ok: unknown, what: string) => void (ok || found.push(what));
+  const apps = companies.c1.apps as any;
+  const origOwn = apps.ownDomains.bind(apps);
+  try {
+    // A second company of the founder's, with a code app
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c5', 'u1', 'Two', 'musetwo', 'describe', ?)`).run(now);
+    await inCo("c5", claudeCaller, "writeFile", { title: "apps/five/index.js", content: CODE });
+    check((await inCo("c5", claudeCaller, "deployApp", { app: "five" })).kind === "worker", "setup: a code app in the second company");
+    const five = (await inCo("c5", claudeCaller, "listApps", {})).apps.find((a: any) => a.name === "five").previewUrl as string;
+    const fiveToken = /--preview-([a-z0-9]+)--/.exec(five)![1];
+    // ... and a site without code in the first, whose preview may be shown
+    companies.c1.write("apps/r5s/index.html", "<h1>site</h1>");
+    const site = js(await raw("deployApp", { app: "r5s" })).previewUrl as string;
+    check(/--preview-[a-z0-9]+--/.test(site), "setup: Muse sees its own site's preview");
+
+    // B: another company's code preview, in a document of this company: not read, not published
+    companies.c1.write("notes/r5-other.md", `The new page: ${five}`);
+    companies.c1.write("notes/r5-site.md", `Our preview: ${site}`);
+    const other = await raw("readFile", { id: "notes/r5-other.md" });
+    check(SECRET.test(String(js(other).error)), "B: readFile of a document with another company's code preview is refused");
+    check(!JSON.stringify(other).includes(fiveToken), "B: its token is in no answer");
+    check(js(await raw("readFile", { id: "notes/r5-site.md" })).content?.includes(site), "B: a static site's preview of the founder's own stays readable");
+    companies.c1.write("apps/r5p/index.html", `<a href="${five}">new</a>`);
+    check(SECRET.test(String(js(await raw("deployApp", { app: "r5p", goLive: true })).error)), "B: a site holding another company's code preview isn't deployed");
+    // ... nor shown when it comes some other way (an app's last error)
+    sql.exec("UPDATE app SET last_error = ?, last_error_env = 'preview', last_error_at = ? WHERE name = 'r5s'", `fetch ${five} failed`, now);
+    check(!JSON.stringify(await raw("listApps")).includes(fiveToken), "B: listApps hides another company's code preview");
+    check(!JSON.stringify(await raw("overview")).includes(fiveToken), "B: overview hides it");
+
+    // A: one answer whatever is guessed: editFile can't tell a right guess from a wrong one
+    const answers = new Set<string>();
+    for (const c of [..."abcdefghijklmnopqrstuvwxyz0123456789", fiveToken.slice(0, 1), "not-in-it"]) {
+      const r = await raw("editFile", { title: "notes/r5-other.md", edits: [{ oldText: c.length === 1 ? `--preview-${c}` : c, newText: "x" }] });
+      answers.add(String(js(r).error));
+    }
+    check(answers.size === 1 && SECRET.test([...answers][0]), `A: editFile answers the same for every guess (${answers.size} answers)`);
+    check(doc5(sql, "notes/r5-other.md").includes(five), "A: the document is unchanged");
+    for (const [name, args] of [
+      ["writeFile", { title: "notes/r5-other.md", content: "new text" }],
+      ["copyFile", { from: "notes/r5-other.md", to: "notes/r5-copy.md" }],
+      ["deleteFile", { path: "notes/r5-other.md" }]
+    ] as const)
+      check(SECRET.test(String(js(await raw(name, args)).error)), `A: ${name} of it is refused`);
+    // ... a code app's bare token, too
+    companies.c1.write("apps/r5c/index.js", CODE);
+    await inCo("c1", claudeCaller, "deployApp", { app: "r5c" });
+    const bare = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r5c'")] as any[])[0].preview_token as string;
+    companies.c1.write("notes/r5-bare.md", `token ${bare}`);
+    check(SECRET.test(String(js(await raw("readFile", { id: "notes/r5-bare.md" })).error)), "A: a code app's bare token in a document: refused");
+    // ... an email that holds one
+    sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES ('r5-mail', 'Preview', ?, 'jan@example.com', 'acme@openpolsia.app', 'inbound', ?)", `Here: ${five}`, now);
+    check(SECRET.test(String(js(await raw("readMail", { id: "r5-mail" })).error)), "A: readMail of an email with a code preview is refused");
+    const listed = js(await raw("listMail", { limit: 50 }));
+    check(!JSON.stringify(listed).includes(fiveToken) && listed.emails.some((e: any) => e.id === "r5-mail" && SECRET.test(e.hidden)), "A: listMail shows it as hidden");
+
+    // C: a file link is checked when it is downloaded
+    await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "r5s", env: "preview" } }).put("data.txt", new TextEncoder().encode("site data"), { contentType: "text/plain" });
+    const link = js(await raw("fileLink", { path: "apps/r5s/preview/data.txt" })).url as string;
+    check(link, "C: a link to a site's file");
+    companies.c1.write("apps/r5s/index.js", CODE);
+    await inCo("c1", claudeCaller, "deployApp", { app: "r5s" });
+    check((await call(link)).status === 403, "C: once the app has code, the link serves nothing");
+    const company = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+    await company.put("r5/clean.txt", new TextEncoder().encode("nothing secret"), { contentType: "text/plain" });
+    const link2 = js(await raw("fileLink", { path: "r5/clean.txt" })).url as string;
+    check(link2, "C: a link to a clean file");
+    await company.put("r5/clean.txt", new TextEncoder().encode(`now: ${five}`), { contentType: "text/plain" });
+    const got = await call(link2);
+    check(got.status === 403 && !(await got.text()).includes(fiveToken), "C: a file that holds a code preview by the time it is downloaded is refused");
+    check(SECRET.test(String(js(await raw("fileLink", { path: "r5/clean.txt" })).error)), "C: and gets no new link");
+
+    // D: a code app put in the folder while deploy waits doesn't ship as a static file
+    companies.c1.write("apps/r5d/index.html", "<h1>d</h1>");
+    let armed = true;
+    apps.ownDomains = async (...a: unknown[]) => {
+      if (armed) {
+        armed = false;
+        companies.c1.write("apps/r5d/api/index.js", CODE);
+      }
+      return origOwn(...a);
+    };
+    const dep = await inCo("c1", museCaller, "deployApp", { app: "r5d" });
+    apps.ownDomains = origOwn;
+    check(/^Not available in Muse/.test(String(dep.error)), `D: deploy refused once code is in the folder (${JSON.stringify(dep).slice(0, 120)})`);
+    check(!([...sql.exec("SELECT 1 FROM app WHERE name = 'r5d'")] as any[]).length, "D: nothing deployed");
+    assert.equal(found.length, 0, `Not held: ${found.join("; ")}`);
+  } finally {
+    apps.ownDomains = origOwn;
+    for (const app of ["r5s", "r5p", "r5c", "r5d"]) await inCo("c1", claudeCaller, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r5%' OR title LIKE 'notes/r5%'");
+    sql.exec("DELETE FROM email WHERE id = 'r5-mail'");
+    main.prepare(`DELETE FROM "company" WHERE id = 'c5'`).run();
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+  function doc5(s: any, title: string): string {
+    return String(([...s.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", title)] as any[])[0]?.content ?? "");
   }
 });
 
@@ -8827,7 +8949,7 @@ await test("Muse (the fourth review's routes): a test runs the version it checke
     // ... nor when another AI put that document in the site's folder: the deploy is refused
     companies.c1.write("apps/r4s/links.md", `Preview: ${preview}`);
     const dl2 = js(await inDo(museCaller, "deployApp", { app: "r4s", goLive: true }));
-    if (!/secret preview address of an app with code/.test(String(dl2.error))) found.push("R3c: Muse deploys a site whose folder holds a code app's preview URL");
+    if (!/secret preview address of an app\./.test(String(dl2.error))) found.push("R3c: Muse deploys a site whose folder holds a code app's preview URL");
     // R2 by rollback: a site whose earlier live version had code; another AI rolls back to it
     companies.c1.write("apps/r4r-code/index.js", CODE);
     companies.c1.write("apps/r4r-site/index.html", "<h1>site</h1>");

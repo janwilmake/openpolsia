@@ -34,7 +34,7 @@
 // download: never runs as a page).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, type FileInfo, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
 import { addTrash, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
@@ -44,7 +44,10 @@ import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
 import type { ToolContext } from "./tools/context";
-import { museFinalRefusal, museReadRefusal, museWriteBytes } from "./muse-files";
+import { MUSE_SCAN_MAX, MUSE_SECRET_REFUSAL, inCodeFolder, museFinalRefusal, museReadRefusal, museSecretInBytes, museTokensOf, museWriteBytes } from "./muse-files";
+import { isMuseClient, museFilesRefusal } from "./mcp-no-money";
+import { museReach } from "./muse-reach";
+import type { McpAppStub } from "./mcp-apps";
 import type { Env } from "../platform/types";
 
 export const FILE_LINK_PATH = "/mcp/file/";
@@ -221,6 +224,14 @@ export function mcpFileTools(ctx: ToolContext) {
         const res = await filesApi(ctx, "HEAD", apiPath(p));
         if (res.status === 404) return { error: `No file ${p}.` };
         if (!res.ok) return { error: String(((await res.json().catch(() => ({}))) as { error?: string }).error || "Couldn't find the file.") };
+        // Muse: a file that holds a secret preview address (or is too large
+        // to check) gets no link; checked again when it is downloaded
+        if (ctx.mcp?.noMoney === "Muse" && ctx.apps) {
+          const size = Number(res.headers.get("content-length")) || 0;
+          if (size > MUSE_SCAN_MAX) return { error: museFilesRefusal(`a file over ${MUSE_SCAN_MAX / 1024 / 1024} MB gets no link here.`) };
+          const got = await filesApi(ctx, "GET", apiPath(p));
+          if (!got.ok || museSecretInBytes(new Uint8Array(await got.arrayBuffer()), museTokensOf(ctx))) return { error: MUSE_SECRET_REFUSAL };
+        }
         const expires = Date.now() + FILE_LINK_TTL_MS;
         const url = await makeFileLink(ctx.env.BETTER_AUTH_SECRET, ctx.mcp.origin, { c: ctx.companyId, g: ctx.mcp.grantId, p, e: expires });
         return { url, path: p, bytes: Number(res.headers.get("content-length")) || undefined, expiresAt: new Date(expires).toISOString(), note: `At most ${FILE_LINK_USES} downloads. The link reads the file only: it is no page, and stops when this connection is revoked.` };
@@ -441,8 +452,21 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   const billing = await env.DB.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(owner.user_id).first<{ subscription_status: string }>().catch(() => null);
   try {
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: String(d.c), tier: billing?.subscription_status === "active" ? "paid" : "free", scope: t.scope });
-    const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
+    // Muse's link: checked again now, as the files are now (muse-files.ts)
+    const muse = isMuseClient(grant) ? await museReach(env.DB, grant.user_id, (id) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as McpAppStub, url.origin) : null;
+    if (muse && inCodeFolder(String(d.p), muse.folders[String(d.c)] ?? [])) return fail(403, museFilesRefusal("this is a file of an app with code."));
+    let f: (FileInfo & { body?: ReadableStream }) | null = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
     if (!f) return fail(404, "This file doesn't exist (anymore).");
+    if (muse && f.body) {
+      if (f.size > MUSE_SCAN_MAX) {
+        await f.body.cancel().catch(() => {});
+        return fail(403, museFilesRefusal(`a file over ${MUSE_SCAN_MAX / 1024 / 1024} MB isn't sent here.`));
+      }
+      const bytes = new Uint8Array(await new Response(f.body).arrayBuffer());
+      if (museSecretInBytes(bytes, muse.tokens)) return fail(403, MUSE_SECRET_REFUSAL);
+      // (the bytes checked are the bytes sent)
+      f = { ...f, body: new Response(bytes).body! };
+    }
     const res = download(f, { attachment: true });
     res.headers.set("Referrer-Policy", "no-referrer");
     res.headers.set("X-Robots-Tag", "noindex");

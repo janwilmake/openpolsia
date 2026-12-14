@@ -13,7 +13,7 @@ import { editVersion, type KeptVersion } from "../mcp-upload";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
-import { museFinalRefusal, museTokenRefusal, museWriteBytes, museWriteRefusal } from "../muse-files";
+import { museFinalRefusal, museTokenRefusal, museTokensOf, museWriteBytes, museWriteRefusal } from "../muse-files";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
  *  this, or null: code, what sets code up, or any file in a folder that has
@@ -97,7 +97,7 @@ export function documentTools(ctx: ToolContext) {
       const was = id ? old?.title : undefined;
       // (a document moved by id: the older copy at its old path counts then)
       const muse =
-        museTokenRefusal(ctx.apps, [content, String(old?.content ?? "")]) ??
+        museTokenRefusal(museTokensOf(ctx), [content, String(old?.content ?? "")]) ??
         museWriteRefusal(sql, ctx.apps, [{ path: title, content }, ...(was && String(was) !== title ? [{ path: String(was), content: null, id }] : [])]);
       if (muse) return { error: muse };
       // (and the free plan's bytes a day)

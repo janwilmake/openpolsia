@@ -85,6 +85,7 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
 import { pricingUrl, type NoMoneyApp } from "./mcp-chatgpt";
+import { museAfter, museReach, type MuseReach } from "./muse-reach";
 import { MUSE_INSTRUCTIONS, answerWithoutAddresses, hiddenSkill, museAnswer, noMoneyApp, noMoneyRefusal, noMoneyTools } from "./mcp-no-money";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
@@ -614,7 +615,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // Which clients load the skills (mcp-skill-use.ts), off the request's path
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, noMoney, ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
+  // Muse: what it may not see, over all the founder's companies (muse-reach.ts), read for each call
+  let museNow: MuseReach | null = null;
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, noMoney, ...(museNow ? { museTokens: museNow.tokens } : {}), ...(trial ? { trial: true } : {}), ...(isBuildGrant(grant) ? { build: true } : {}) });
   // Without a session: whether a call must name its company (companyChoices)
   const choicesFor = async (inSession: boolean) => (inSession || trial ? null : companyChoices(env.DB, grant));
   const mustChoose = async (inSession: boolean) => !!(await choicesFor(inSession));
@@ -752,6 +755,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // that tool; ChatGPT: also by the name asked, as before)
       const noMoneyHere = noMoneyRefusal(noMoney, name, args, issuer) ?? (noMoney === "ChatGPT" ? noMoneyRefusal(noMoney, asked, args, issuer) : null);
       if (noMoneyHere) return done({ content: [{ type: "text", text: noMoneyHere }], isError: true });
+      if (noMoney === "Muse") {
+        try {
+          museNow = await museReach(env.DB, grant.user_id, (id) => stubOf(id) as unknown as McpAppStub, issuer);
+        } catch (e) {
+          console.error("muse: secrets not read", String((e as Error)?.message || e).slice(0, 160));
+          return done({ content: [{ type: "text", text: JSON.stringify({ error: "Something went wrong on our side. Try again in a minute." }) }], isError: true });
+        }
+      }
       // A company tool's company argument: this call's company (else the request's)
       let named: McpCompany | null = null;
       // For the company's activity (audit.ts): a company tool, and a company
@@ -844,7 +855,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, noMoney }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, noMoney, museTokens: museNow?.tokens }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) answer = app;
@@ -901,13 +912,16 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (noMoney === "Muse") answer = museAnswer(name, answer, issuer);
       // Muse: no address or preview token of an app with code, in any
       // answer (the worker's own tools too); unknown: nothing of it shown
-      const shownFor = worked ?? state.company;
-      if (noMoney === "Muse" && shownFor && !("unknownTool" in answer)) {
+      // (every preview address but a static app's of the founder's
+      // companies; the company it worked on read again: the call may have
+      // made a preview)
+      if (museNow) {
+        const shownFor = worked ?? state.company;
         try {
-          const { addresses } = await (stubOf(shownFor.id) as unknown as McpAppStub).mcpAppData({ id: shownFor.id, slug: shownFor.slug, name: shownFor.name }, "codeAddresses", issuer);
-          answer = answerWithoutAddresses(answer, addresses);
+          const now = shownFor ? await museAfter(museNow, shownFor, (id) => stubOf(id) as unknown as McpAppStub, issuer) : museNow;
+          answer = answerWithoutAddresses(answer, now.addresses, now.tokens.static);
         } catch (e) {
-          console.error("muse: code addresses not read", String((e as Error)?.message || e).slice(0, 160));
+          console.error("muse: secrets not read", String((e as Error)?.message || e).slice(0, 160));
           answer = { content: [{ type: "text", text: JSON.stringify({ error: "Something went wrong on our side. Try again in a minute." }) }], isError: true };
         }
       }

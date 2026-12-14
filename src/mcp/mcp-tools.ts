@@ -27,7 +27,7 @@ import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 import type { NoMoneyApp } from "./mcp-chatgpt";
 import { MUSE_APP_TOOLS, museCanonicalArgs, museCodeRefusal, noMoneyRefusal, withoutAddresses } from "./mcp-no-money";
-import { MUSE_CHANGES, MUSE_STILL_RUNNING, museFilesCall, museFolderRefusal, museOneAtATime } from "./muse-files";
+import { MUSE_CHANGES, MUSE_STILL_RUNNING, museFilesCall, museFolderRefusal, museOneAtATime, museTokensOf, type MuseTokens } from "./muse-files";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -43,6 +43,8 @@ export interface McpCaller {
   /** A ChatGPT or Muse connection (mcp-no-money.ts): plan answers point to the
    *  pricing page, never to billing */
   noMoney?: NoMoneyApp | null;
+  /** Muse: the preview tokens over all the user's companies (mcp.ts) */
+  museTokens?: MuseTokens | null;
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
@@ -149,6 +151,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       inSession: caller.inSession,
       companyArg: caller.companyArg,
       noMoney: caller.noMoney,
+      museTokens: caller.museTokens ?? null,
       trial: caller.trial,
       build: caller.build,
       seen: caller.seen,
@@ -426,7 +429,7 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     if (app !== undefined && muse.hasCode(app)) return text({ error: museCodeRefusal(ctx.mcp?.origin) }, true);
     // deployApp: its folder (or the app's, or apps/<app>) neither in, nor around, code
     const folder = name === "deployApp" ? String(a.folder || muse.folderOf(app!) || `apps/${app}`) : null;
-    const files = (folder !== null ? museFolderRefusal(ctx.sql, muse, folder) : null) ?? museFilesCall(ctx.sql, muse, name, a);
+    const files = (folder !== null ? museFolderRefusal(ctx.sql, muse, folder) : null) ?? museFilesCall(ctx.sql, muse, name, a, museTokensOf(ctx));
     if (files) return text({ error: files }, true);
   }
   try {
@@ -435,7 +438,7 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     const run = () => t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
     let out = muse && MUSE_CHANGES.includes(name) ? ((await museOneAtATime(ctx.companyId, run)) ?? { error: MUSE_STILL_RUNNING }) : await run();
     // Muse: no address of an app with code in the answer
-    if (muse) out = withoutAddresses(out, muse.codeAddresses(ctx.companySlug));
+    if (muse) out = withoutAddresses(out, muse.codeAddresses(ctx.companySlug), museTokensOf(ctx).static);
     // The tools' own way to fail: { error: "..." }
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
     // Seen by every visitor when this answers, or the answer says so
