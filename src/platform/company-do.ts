@@ -958,10 +958,14 @@ export class CompanyDO extends DurableObject<Env> {
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
   }
 
-  /** Social messages a poll or webhook read (social/inbox.ts) */
+  /** Social messages a poll or webhook read, and an account's going (social/inbox.ts) */
   async socialInboxIngest(msgs: unknown[]) {
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
+  }
+  async socialInboxForget(key: string) {
+    await this.ensureInit();
+    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key);
   }
 
   /** The pending post cards for a colleague's accounts (the invite email's
@@ -1160,6 +1164,7 @@ export class CompanyDO extends DurableObject<Env> {
     const emails = all("SELECT * FROM email ORDER BY created_at").map((e) => pick(e, ["id", "subject", "from_addr", "to_addr", "reply_to", "origin", "needs_reply", "created_at"]));
     const cards = all("SELECT * FROM card ORDER BY created_at").map((c) => pick(c, ["id", "kind", "title", "body", "status", "origin", "created_at", "decided_at", "result", "proposed_by", "decided_by", "decided_via"]));
     const tasks = all("SELECT id, title, description, status, created_at FROM task ORDER BY created_at");
+    const socialMessages = all("SELECT id, network, account_key, kind, author_handle, url, received_at, replied_at, edited_at FROM social_message ORDER BY received_at");
     let apps: unknown = [];
     try {
       apps = this.apps.list(await this.storedSlug());
@@ -1178,7 +1183,7 @@ export class CompanyDO extends DurableObject<Env> {
     } catch {}
     const subscribers = Number(all("SELECT COUNT(*) AS n FROM list_subscriber")[0]?.n) || 0;
     // The whole log, oldest first (company-log.ts)
-    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers, log: logExport(sql) };
+    return { documents, emails, socialMessages, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers, log: logExport(sql) };
   }
 
   /** A note in the chat about an account tool's write over MCP

@@ -23,6 +23,11 @@ export const MASTODON_INBOX_NOTE =
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const ACCT = /^[A-Za-z0-9_.-]{1,64}(@[a-z0-9.-]{3,253})?$/;
 const VISIBILITY = ["public", "unlisted", "private", "direct"];
+/** A status's own address as Mastodon makes them (anything else from a server isn't kept) */
+const STATUS_URL = /^https:\/\/[a-z0-9.-]{3,253}\/(@[A-Za-z0-9_.-]{1,64}(@[a-z0-9.-]{3,253})?|users\/[A-Za-z0-9_.-]{1,64}\/statuses)\/[A-Za-z0-9_-]{1,64}$/;
+const statusUrl = (v: unknown) => (typeof v === "string" && STATUS_URL.test(v) ? v : null);
+/** The larger of two ids (numbers as text; a longer one is larger) */
+const later = (a: string, b: string) => (a.length !== b.length ? (a.length > b.length ? a : b) : a > b ? a : b);
 
 /** A status's HTML as plain text: paragraphs and line breaks kept, tags gone, entities read. */
 export function mastodonText(html: unknown): string {
@@ -74,7 +79,7 @@ async function postStatus(env: Env, row: AccountRow, msg: SocialMessage, text: s
     console.log("mastodon answer failed", r.status);
     throw new InboxError(r.status === 422 ? "Mastodon refused the answer (422): check the text." : `Mastodon didn't take the answer (${r.status || "no answer"}): approve again to retry.`);
   }
-  const url = typeof r.json.url === "string" && r.json.url.startsWith("https://") ? r.json.url : undefined;
+  const url = statusUrl(r.json.url) || undefined;
   return { url };
 }
 
@@ -88,7 +93,8 @@ export const mastodonInbox: InboxProvider = {
     const a = await server(env, row);
     const q = new URLSearchParams({ limit: since ? "40" : "20" });
     q.append("types[]", "mention");
-    if (since && ID.test(since)) q.set("since_id", since);
+    // min_id: the 40 right after the cursor (a burst goes on at the next poll); first poll: the newest 20
+    if (since && ID.test(since)) q.set("min_id", since);
     const r = await call(`https://${a.host}/api/v1/notifications?${q}`, { headers: bearer(a.token) });
     if (r.status === 401) {
       await markReconnect(env.DB, row);
@@ -104,6 +110,9 @@ export const mastodonInbox: InboxProvider = {
     }
     await setInboxNote(env, row, null);
     const out: InboxMessage[] = [];
+    // The place read up to: the newest notification read, also one left out
+    let cursor = since && ID.test(since) ? since : "";
+    for (const n of r.json) if (ID.test(String(n?.id || ""))) cursor = cursor ? later(cursor, String(n.id)) : String(n.id);
     // Newest first: read oldest first
     for (const n of [...r.json].reverse()) {
       const st = n?.status;
@@ -128,12 +137,12 @@ export const mastodonInbox: InboxProvider = {
         authorName: typeof author.display_name === "string" ? author.display_name : null,
         authorHandle: acct,
         body: mastodonText(st.content) + (st.spoiler_text ? `\n(content warning: ${mastodonText(st.spoiler_text)})` : ""),
-        url: typeof st.url === "string" ? st.url : null,
+        url: statusUrl(st.url),
         receivedAt: String(st.created_at || n.created_at || ""),
-        meta: { acct, visibility, cursor: nid }
+        meta: { acct, visibility }
       });
     }
-    return out;
+    return { messages: out, cursor: cursor || null };
   },
   async reply(env, row, msg, text) {
     const v = metaOf(msg).visibility;

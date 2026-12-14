@@ -5,13 +5,16 @@
 // when inbox.ts first needs one.
 //
 // - poll(env, account, since): what came in since the cursor, OLDEST
-//   FIRST. The cron (inbox.ts pollSocialInboxes) stores the cursor of the
-//   last message returned: its meta.cursor when the provider pages by its
-//   own id (X's since_id, Mastodon's notification id, Bluesky's two
-//   clocks), else its receivedAt. meta.cursor is never stored with the
-//   message. since is null on the first poll: return only the recent ones
-//   (a day or the network's first page), never the whole history. Reads
-//   count against SOCIAL_READS_PER_DAY (caps.ts), one per poll; the poll
+//   FIRST, as a list or as {messages, cursor}. The cron (inbox.ts
+//   pollSocialInboxes) stores cursor when given (the place read up to,
+//   also when everything read was left out: X's newest_id), else the last
+//   message's meta.cursor, else its receivedAt. meta.cursor is never stored
+//   with the message. A cursor never passes what wasn't read yet (a burst
+//   larger than a poll reads goes on at the next poll). since is null on
+//   the first poll: return only the recent ones (a day or the network's
+//   first page), never the whole history. Only social_account rows the
+//   inbox reads are polled (inbox.ts READ_SQL: never a colleague's). Reads
+//   count against SOCIAL_READS_PER_DAY (inbox-caps.ts), one per poll; the poll
 //   itself checks the network's own costs (X: x_read).
 // - A network that pushes (a webhook: Telegram, Meta) calls
 //   ingestSocialMessages itself; its poll may set the webhook up (once)
@@ -61,6 +64,12 @@ import type { Env } from "../../platform/types";
 import type { AccountRow } from "./social";
 import type { InboxMessage, SocialMessage } from "./inbox";
 
+/** A poll's messages and the place it read up to */
+export interface InboxPoll {
+  messages: InboxMessage[];
+  cursor?: string | null;
+}
+
 /** What a send gets besides the text */
 export interface InboxSendOpts {
   /** The answer's meta (replySocial meta), checked by metaProblem */
@@ -73,7 +82,7 @@ export interface InboxProvider {
   label?: string;
   /** The company's accounts of this network that aren't social_account rows (see the top) */
   accounts?(env: Env, companyId: string): Promise<AccountRow[]>;
-  poll?(env: Env, account: AccountRow, since: string | null): Promise<InboxMessage[]>;
+  poll?(env: Env, account: AccountRow, since: string | null): Promise<InboxMessage[] | InboxPoll>;
   reply(env: Env, account: AccountRow, msg: SocialMessage, text: string, opts?: InboxSendOpts): Promise<{ url?: string }>;
   dm?(env: Env, account: AccountRow, msg: SocialMessage, text: string, opts?: InboxSendOpts): Promise<{ url?: string }>;
   privateReply?(env: Env, account: AccountRow, msg: SocialMessage, text: string, opts?: InboxSendOpts): Promise<{ url?: string }>;

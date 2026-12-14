@@ -4,7 +4,7 @@
 // - What came in: GET /2/users/:id/mentions (owned reads) after the cursor
 //   (since_id; the first poll: the last day), hourly. X bills each post read
 //   (about $0.001) and isn't metered into the company's usage yet: at most
-//   20 a poll, SOCIAL_READS_PER_DAY polls (caps.ts), and every post read
+//   20 a poll, SOCIAL_READS_PER_DAY polls (inbox-caps.ts), and every post read
 //   takes a place of the platform's x_read cap.
 // - Answering: X lets an app reply only to a post that mentions the account
 //   on purpose or quotes it (not the @names a reply carries in front by
@@ -35,7 +35,11 @@ export function mentionsOnPurpose(text: string, handle: string | null, isReply: 
   return new RegExp(`(^|[^A-Za-z0-9_])@${handle}(?![A-Za-z0-9_])`, "i").test(rest);
 }
 
-const mentionsUrl = (id: string, since: string | null, now: number) => {
+/** Pages a poll reads at most (each X_PER_POLL posts). X pages only from
+ *  the newest back: a burst past them (60 mentions within the hour) has its
+ *  oldest skipped, to keep reads billed and capped */
+export const X_PAGES = 3;
+const mentionsUrl = (id: string, since: string | null, now: number, page?: string) => {
   const q = new URLSearchParams({
     max_results: String(X_PER_POLL),
     "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets",
@@ -44,17 +48,18 @@ const mentionsUrl = (id: string, since: string | null, now: number) => {
   });
   if (since && ID.test(since)) q.set("since_id", since);
   else q.set("start_time", new Date(now - 86400_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
+  if (page) q.set("pagination_token", page);
   return `${X_API.tweets.replace(/\/tweets$/, "")}/users/${encodeURIComponent(id)}/mentions?${q}`;
 };
 
-async function readMentions(env: Env, row: AccountRow, since: string | null, retried = false): Promise<any | null> {
+async function readMentions(env: Env, row: AccountRow, since: string | null, page?: string, retried = false): Promise<any | null> {
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") {
     await setInboxNote(env, row, token.error);
     return null;
   }
-  const r = await call(mentionsUrl(row.account_id, since, Date.now()), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
-  if (r.status === 401 && !retried) return readMentions(env, row, since, true);
+  const r = await call(mentionsUrl(row.account_id, since, Date.now(), page), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return readMentions(env, row, since, page, true);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return null;
@@ -70,17 +75,29 @@ export const xInbox: InboxProvider = {
   network: "x",
   pollEveryMs: 60 * 60_000,
   async poll(env, row, since) {
-    if (!ID.test(row.account_id)) return [];
-    // Each post read is billed: the platform's day takes the most a poll reads, the rest given back
+    if (!ID.test(row.account_id)) return { messages: [], cursor: since };
+    // Each post read is billed: the platform's day takes the most a page reads, the rest given back
     const day = capDay();
-    if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) return [];
-    const j = await readMentions(env, row, since);
-    const data: any[] = Array.isArray(j?.data) ? j.data : [];
-    await releaseDailyAmount(env.DB, "x_read", X_PER_POLL - Math.min(data.length, X_PER_POLL), day);
-    if (!j) return [];
-    await setInboxNote(env, row, null);
-    const users = new Map<string, any>((Array.isArray(j.includes?.users) ? j.includes.users : []).map((u: any) => [String(u?.id), u]));
-    const tweets = new Map<string, any>((Array.isArray(j.includes?.tweets) ? j.includes.tweets : []).map((t: any) => [String(t?.id), t]));
+    const data: any[] = [];
+    const users = new Map<string, any>();
+    const tweets = new Map<string, any>();
+    let newest: string | null = null;
+    let page: string | undefined;
+    // Newest first, page after page back to the cursor (a first poll: one page)
+    for (let n = 0; n < (since ? X_PAGES : 1); n++) {
+      if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) break;
+      const j = await readMentions(env, row, since, page);
+      const got: any[] = Array.isArray(j?.data) ? j.data : [];
+      await releaseDailyAmount(env.DB, "x_read", X_PER_POLL - Math.min(got.length, X_PER_POLL), day);
+      if (!j) break;
+      if (n === 0 && ID.test(String(j.meta?.newest_id || ""))) newest = String(j.meta.newest_id);
+      data.push(...got);
+      for (const u of Array.isArray(j.includes?.users) ? j.includes.users : []) users.set(String(u?.id), u);
+      for (const t of Array.isArray(j.includes?.tweets) ? j.includes.tweets : []) tweets.set(String(t?.id), t);
+      page = typeof j.meta?.next_token === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(j.meta.next_token) ? j.meta.next_token : undefined;
+      if (!page) break;
+    }
+    if (newest) await setInboxNote(env, row, null);
     const out: InboxMessage[] = [];
     // Newest first: read oldest first
     for (const t of [...data].reverse()) {
@@ -108,10 +125,11 @@ export const xInbox: InboxProvider = {
         body: t.text,
         url: `https://x.com/${handle || "i"}/status/${id}`,
         receivedAt: String(t.created_at || new Date().toISOString()),
-        meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs, cursor: id }
+        meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs }
       });
     }
-    return out;
+    // The place read up to: X's newest, also when every post read was left out (never read again)
+    return { messages: out, cursor: newest || since };
   },
   canReply(msg: SocialMessage) {
     const m = metaOf(msg);

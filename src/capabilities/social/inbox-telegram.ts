@@ -18,12 +18,12 @@
 //   body read up to 256 KB; always 200 once checked (Telegram retries
 //   otherwise), the messages stored in the background.
 import { open } from "../../platform/secrets";
-import { companyBrand } from "../../platform/brand";
+import { ALL_BRANDS, companyBrand, siteHostsOf } from "../../platform/brand";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { readCapped } from "../../platform/net-guard";
 import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
-import { companyInboxOn, ingestSocialMessages, metaOf, setInboxNote, updateInboxState, type InboxMessage, type SocialMessage } from "./inbox";
+import { companyInboxOn, inboxReads, ingestSocialMessages, metaOf, setInboxNote, updateInboxState, type InboxMessage, type SocialMessage } from "./inbox";
 import { accountByKey, call, markReconnect, type AccountRow } from "./social";
 import { TELEGRAM_TOKEN } from "./social-telegram";
 
@@ -47,7 +47,23 @@ async function botToken(env: Env, row: AccountRow): Promise<string> {
   return token;
 }
 
-/** The bot's webhook to us, once (and again for a new HOOK_VERSION). */
+export const TELEGRAM_ELSEWHERE_NOTE =
+  "This Telegram bot already sends its messages elsewhere (a webhook that isn't ours): we don't take it over. To read them here, remove that webhook (or use a new bot), then connectSocial telegram inbox true again.";
+export const TELEGRAM_TWICE_NOTE = "This Telegram bot's messages are read for another account already: one bot is read for one account. Use a bot of its own here.";
+/** Our own webhook address's id, when url is one (on one of our sites), else null */
+function ourHookId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    const m = /^\/webhooks\/telegram\/([A-Za-z0-9_-]{32})$/.exec(u.pathname);
+    return u.protocol === "https:" && m && ALL_BRANDS.some((b) => siteHostsOf(b).includes(u.hostname)) ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The bot's webhook to us, once (and again for a new HOOK_VERSION). Never
+ *  in place of a webhook that isn't ours, nor of one that reads the bot for
+ *  another account here: the account's note says so instead. */
 async function ensureWebhook(env: Env, row: AccountRow): Promise<void> {
   const state = await env.DB.prepare(`SELECT hook_id, hook_meta FROM social_inbox WHERE company_id = ? AND account_key = ?`)
     .bind(row.company_id, row.account_key)
@@ -56,15 +72,34 @@ async function ensureWebhook(env: Env, row: AccountRow): Promise<void> {
   try {
     meta = JSON.parse(state?.hook_meta || "{}");
   } catch {}
-  if (state?.hook_id && meta?.v === HOOK_VERSION) return;
   const token = await botToken(env, row);
-  const me = await tg(token, "getMe", {});
-  const username = me.json?.result?.username;
-  if (me.status === 401 || me.status === 404) {
+  const info = await tg(token, "getWebhookInfo", {});
+  if (info.status === 401 || info.status === 404) {
     await markReconnect(env.DB, row);
     return;
   }
-  if (me.status !== 200 || me.json?.ok !== true) return;
+  if (info.status !== 200 || info.json?.ok !== true) return;
+  const now = String(info.json.result?.url || "");
+  const theirs = now ? ourHookId(now) : null;
+  if (state?.hook_id && theirs === state.hook_id && meta?.v === HOOK_VERSION) return;
+  if (now && !theirs) {
+    await setInboxNote(env, row, TELEGRAM_ELSEWHERE_NOTE);
+    return;
+  }
+  const me = await tg(token, "getMe", {});
+  const username = me.json?.result?.username;
+  const botId = Number(me.json?.result?.id) || null;
+  if (me.status !== 200 || me.json?.ok !== true || !botId) return;
+  // Ours, but another account's (this bot connected twice), or the bot read for another account
+  const other = await env.DB.prepare(
+    `SELECT 1 FROM social_inbox WHERE network = 'telegram' AND hook_id IS NOT NULL AND NOT (company_id = ? AND account_key = ?) AND (hook_id = ? OR json_extract(hook_meta, '$.botId') = ?) LIMIT 1`
+  )
+    .bind(row.company_id, row.account_key, theirs || "", botId)
+    .first();
+  if (other) {
+    await setInboxNote(env, row, TELEGRAM_TWICE_NOTE);
+    return;
+  }
   const hookId = b64url(crypto.getRandomValues(new Uint8Array(24)));
   const secret = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const brand = await companyBrand(env.DB, row.company_id);
@@ -77,7 +112,7 @@ async function ensureWebhook(env: Env, row: AccountRow): Promise<void> {
   await updateInboxState(env.DB, row.company_id, row.account_key, "telegram", {
     hook_id: hookId,
     hook_secret_hash: await sha256Hex("telegram-hook:" + secret),
-    hook_meta: JSON.stringify({ v: HOOK_VERSION, bot: typeof username === "string" && BOT_NAME.test(username) ? username : null, botId: Number(me.json.result.id) || null }),
+    hook_meta: JSON.stringify({ v: HOOK_VERSION, bot: typeof username === "string" && BOT_NAME.test(username) ? username : null, botId }),
     note: null
   });
 }
@@ -110,7 +145,8 @@ export function telegramUpdate(row: Pick<AccountRow, "account_key" | "account_id
   }
   if (chat.type !== "group" && chat.type !== "supergroup") return null;
   const to = m.reply_to_message;
-  const toChannel = to && (String(to.sender_chat?.id ?? "") === row.account_id || to.is_automatic_forward === true);
+  // A comment: a reply to the channel's own post (its sender is the channel)
+  const toChannel = to && String(to.sender_chat?.id ?? "") === row.account_id;
   const toBot = to && bot.id && to.from?.id === bot.id;
   const named = bot.name && new RegExp(`(^|[^A-Za-z0-9_])@${bot.name}\\b`, "i").test(text);
   if (!toChannel && !toBot && !named) return null;
@@ -145,6 +181,7 @@ async function send(env: Env, row: AccountRow, body: Record<string, unknown>, ch
   }
   if (code === 403) throw new InboxError("Telegram refused (403): they blocked the bot, or it can't write in that chat any more.");
   if (code === 429) throw new InboxError("Telegram is limiting the bot right now (429). Approve again in a minute.");
+  if (code === 0) throw new InboxError("Telegram didn't answer: it may have gone out. Check the chat first, then approve again.");
   throw new InboxError(`Telegram didn't take the answer (${code || "no answer"}): approve again to retry.`);
 }
 
@@ -181,7 +218,7 @@ export async function handleTelegramWebhook(request: Request, env: Env, waitUnti
     drop();
     return new Response("Not found", { status: 404 });
   }
-  let hook: { company_id: string; account_key: string; enabled: number; hook_secret_hash: string | null; hook_meta: string | null } | null = null;
+  let hook: { company_id: string; account_key: string; enabled: number | null; hook_secret_hash: string | null; hook_meta: string | null } | null = null;
   try {
     hook = await env.DB.prepare(`SELECT company_id, account_key, enabled, hook_secret_hash, hook_meta FROM social_inbox WHERE hook_id = ?`).bind(id).first();
   } catch (e) {
@@ -198,13 +235,12 @@ export async function handleTelegramWebhook(request: Request, env: Env, waitUnti
   } catch {
     return ok();
   }
-  if (!hook.enabled) return ok();
   const h = hook;
   waitUntil(
     (async () => {
-      if (!(await companyInboxOn(env.DB, h.company_id))) return;
       const row = await accountByKey(env.DB, h.company_id, h.account_key);
-      if (!row || row.network !== "telegram") return;
+      // Read only while its inbox is on (turned on for Telegram, never a colleague's)
+      if (!row || row.network !== "telegram" || !inboxReads(row, h.enabled, await companyInboxOn(env.DB, h.company_id))) return;
       let meta: any = {};
       try {
         meta = JSON.parse(h.hook_meta || "{}");

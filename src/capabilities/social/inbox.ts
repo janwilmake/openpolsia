@@ -26,17 +26,27 @@
 //   (decideCard, the approvals view), or, for a colleague's own account,
 //   that colleague from their signed approval link (social-team.ts), like a
 //   post card. Approving sends once (the card is claimed first), within
-//   SOCIAL_REPLIES_PER_DAY (caps.ts) per account and network; X also within
+//   SOCIAL_REPLIES_PER_DAY (inbox-caps.ts) per account and network; X also within
 //   the platform's x_post cap (X bills each post).
 // - A DM goes only to someone who messaged that account first, and only
 //   while the network allows an answer (window_ends_at, when it has one):
 //   checked when drafted and again when approved (dmRefusal).
+// - Which accounts are read (READ_SQL): the founder's own; a Telegram bot
+//   only once turned on (connectSocial inbox, its webhook takes the bot's
+//   updates); never a colleague's personal account (phase 1: no consent of
+//   theirs). Disconnecting an account deletes its messages here too.
+// - Messages are kept 180 days (DMs 90). An answer is sent once: one cut
+//   off mid-send (the DO restarted) isn't sent again by approving
+//   (sending_at); drafting it again does. In listCards an answer card is
+//   wrapped as untrusted (its payload holds what they wrote); its title
+//   carries no outside text.
 import { tool } from "ai";
 import { z } from "zod/v4";
 import type { Env } from "../../platform/types";
 import type { ToolContext } from "../../mcp/tools/context";
 import { siteOf } from "../../mcp/tools/context";
-import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit, SOCIAL_READS_PER_DAY, SOCIAL_REPLIES_PER_DAY } from "../../platform/caps";
+import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { SOCIAL_READS_PER_DAY, SOCIAL_REPLIES_PER_DAY } from "./inbox-caps";
 import { createCard, formatCard, wrapUntrusted, type CardActionDone, type CardActionFailed, type CardActions, type SiteRef } from "../../platform/cards";
 import { routineEvent } from "../../mcp/routine-triggers";
 import { emailColleagues } from "./social-team";
@@ -107,6 +117,8 @@ export interface SocialMessage {
   received_at: string;
   replied_at: string | null;
   reply_card_id: string | null;
+  /** An answer is being sent now (or was, when its DO restarted mid-send) */
+  sending_at?: string | null;
   window_ends_at: string | null;
   meta: string | null;
   /** When the network sent it again changed (an edit), or null */
@@ -141,6 +153,7 @@ export const SOCIAL_MESSAGE_SQL = `CREATE TABLE IF NOT EXISTS social_message (
   url TEXT,
   received_at TEXT NOT NULL,
   replied_at TEXT,
+  sending_at TEXT,
   reply_card_id TEXT,
   window_ends_at TEXT,
   meta TEXT,
@@ -151,6 +164,8 @@ export const SOCIAL_MESSAGE_SQL = `CREATE TABLE IF NOT EXISTS social_message (
 export const MAX_STORED_MESSAGES = 5000;
 /** Messages one ingest takes */
 export const MAX_INGEST = 200;
+/** How long messages are kept: DMs 90 days, the rest 180 */
+export const KEEP_DAYS = { dm: 90, other: 180 };
 
 export function ensureInboxTable(sql: any): void {
   sql.exec(SOCIAL_MESSAGE_SQL);
@@ -257,12 +272,22 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
     if (rows.length) added.push({ id: rows[0].id, network: m.network, kind: m.kind, ...(rows[0].edited_at ? { edited: true as const } : {}) });
   }
   if (added.length) {
+    // Old ones go: DMs after 90 days, the rest after 180
+    const ago = (d: number) => new Date(Date.now() - d * 86400_000).toISOString();
+    sql.exec("DELETE FROM social_message WHERE (kind = 'dm' AND received_at < ?) OR received_at < ?", ago(KEEP_DAYS.dm), ago(KEEP_DAYS.other));
     const n = ([...sql.exec("SELECT COUNT(*) AS n FROM social_message")][0] as { n: number }).n;
     if (n > MAX_STORED_MESSAGES) {
       sql.exec("DELETE FROM social_message WHERE id IN (SELECT id FROM social_message ORDER BY received_at ASC LIMIT ?)", n - MAX_STORED_MESSAGES);
     }
   }
   return added;
+}
+
+/** In the company's DO: an account disconnected (or a colleague gone):
+ *  its messages go. How many. */
+export function forgetInboxAccount(sql: any, accountKey: string): number {
+  ensureInboxTable(sql);
+  return [...sql.exec("DELETE FROM social_message WHERE account_key = ? RETURNING id", String(accountKey))].length;
 }
 
 /** What the worker calls on the company's DO (company-do.ts) */
@@ -313,8 +338,20 @@ export interface InboxState {
   hook_meta: string | null;
   updated_at: number;
 }
-/** The company's switch (socialInbox on/off) */
+/** The company's switch (account_key '*', enabled 0: nothing is read) */
 export const COMPANY_SWITCH = "*";
+/** Whether an account (a, with its social_inbox row i) is read: never a
+ *  colleague's personal account (phase 1: no consent of theirs), a
+ *  Telegram bot only once turned on (connectSocial inbox: its webhook takes
+ *  the bot's updates), the founder's others unless turned off; and not when
+ *  the company's switch is off. */
+export const READ_SQL = `a.owner_kind != 'colleague' AND COALESCE(i.enabled, CASE WHEN a.network = 'telegram' THEN 0 ELSE 1 END) = 1
+         AND NOT EXISTS (SELECT 1 FROM social_inbox o WHERE o.company_id = a.company_id AND o.account_key = '*' AND o.enabled = 0)`;
+/** The same for one account in code */
+export function inboxReads(a: Pick<AccountRow, "owner_kind" | "network">, enabled: number | null | undefined, companyOn: boolean): boolean {
+  if (!companyOn || a.owner_kind === "colleague") return false;
+  return enabled === null || enabled === undefined ? a.network !== "telegram" : enabled === 1;
+}
 
 let missingTold = false;
 function tableMissing(e: unknown): void {
@@ -402,8 +439,7 @@ export async function pollSocialInboxes(env: Env, now = Date.now()): Promise<{ p
     const { results } = await env.DB.prepare(
       `SELECT a.*, i.cursor AS inbox_cursor, i.polled_at AS inbox_polled_at FROM social_account a
        LEFT JOIN social_inbox i ON i.company_id = a.company_id AND i.account_key = a.account_key
-       WHERE a.network IN (${nets.map(() => "?").join(", ")}) AND COALESCE(a.last_error, '') != 'reconnect' AND COALESCE(i.enabled, 1) = 1
-         AND NOT EXISTS (SELECT 1 FROM social_inbox o WHERE o.company_id = a.company_id AND o.account_key = '*' AND o.enabled = 0)
+       WHERE a.network IN (${nets.map(() => "?").join(", ")}) AND COALESCE(a.last_error, '') != 'reconnect' AND ${READ_SQL}
        ORDER BY COALESCE(i.polled_at, 0) ASC LIMIT 500`
     )
       .bind(...nets)
@@ -446,9 +482,14 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
   if (!(await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { polled_at: now }))) return -1;
   const reads = SOCIAL_READS_PER_DAY[r.network] ?? 96;
   if (!(await reserveDailyLimit(env.DB, `social_inbox_read:${r.company_id}:${r.network}:${r.account_key}`, reads))) return 0;
-  const msgs = await p.poll(env, account as AccountRow, inbox_cursor || null);
-  if (!msgs.length) return 0;
-  const cursor = cursorAfter(msgs);
+  const got = await p.poll(env, account as AccountRow, inbox_cursor || null);
+  const msgs = Array.isArray(got) ? got : got.messages;
+  // The provider's own cursor (read past what it left out), else the last message's
+  const cursor = (!Array.isArray(got) && typeof got.cursor === "string" && got.cursor ? got.cursor.slice(0, 500) : null) || cursorAfter(msgs);
+  if (!msgs.length) {
+    if (cursor && cursor !== inbox_cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
+    return 0;
+  }
   const added = await ingestSocialMessages(env, r.company_id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
   if (cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
   return added;
@@ -591,21 +632,32 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
     await releaseDailyAmount(env.DB, key, 1, day);
     return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
   }
+  const giveBack = async () => {
+    await releaseDailyAmount(env.DB, key, 1, day);
+    if (account.network === "x") await releaseDailyAmount(env.DB, "x_post", 1, day);
+  };
   const send = mode === "dm" ? p.dm : mode === "private_reply" ? p.privateReply : p.reply;
   if (!send) {
-    await releaseDailyAmount(env.DB, key, 1, day);
+    await giveBack();
     return { error: `${label} takes no ${mode === "dm" ? "DM" : "private reply"} here.`, close: true };
+  }
+  // Once: an answer cut off mid-send (the DO restarted) may have gone out,
+  // so it isn't sent again by approving; drafting it again (replySocial) clears it
+  if (![...sql.exec("UPDATE social_message SET sending_at = ? WHERE id = ? AND sending_at IS NULL RETURNING id", new Date().toISOString(), msg.id)].length) {
+    await giveBack();
+    return { error: `An answer to this message was cut off while it was sent and may have gone out: check ${label} first. To send it anyway, draft it again (replySocial).`, close: true };
   }
   let sent: { url?: string };
   try {
     sent = await send.call(p, env, account, msg, text, meta ? { meta } : undefined);
   } catch (e) {
-    await releaseDailyAmount(env.DB, key, 1, day);
+    sql.exec("UPDATE social_message SET sending_at = NULL WHERE id = ?", msg.id);
+    await giveBack();
     if (e instanceof InboxError) return { error: e.message.slice(0, 500), ...(e.close ? { close: true } : {}) };
     console.log("social reply failed", account.network, String((e as Error)?.name || "error").slice(0, 60));
-    return { error: `${label} didn't take the answer: approve again to retry (check ${label} first: it may have gone out).` };
+    return { error: `${label} didn't take the answer. Check ${label} first (it may have gone out), then approve again to retry.` };
   }
-  sql.exec("UPDATE social_message SET replied_at = ? WHERE id = ?", new Date().toISOString(), msg.id);
+  sql.exec("UPDATE social_message SET replied_at = ?, sending_at = NULL WHERE id = ?", new Date().toISOString(), msg.id);
   const url = sent?.url && /^https:\/\/[^\s]{1,500}$/.test(sent.url) ? sent.url : null;
   return { result: `Sent on ${label}${url ? `: ${url}` : "."}`, status: "done" };
 }
@@ -803,7 +855,8 @@ export function socialInboxTools(ctx: ToolContext) {
           site,
           {
             kind: "social_reply",
-            title: `${how} to ${to} on ${label}`.slice(0, 120),
+            // No outside text in the title: the handle is in the payload (cards are listed to agents)
+            title: `${how} on ${label}`.slice(0, 120),
             body: `${how} from ${acc?.label || label}. Approving sends it at once.`,
             payload: {
               _action: SOCIAL_REPLY_ACTION,
@@ -824,7 +877,7 @@ export function socialInboxTools(ctx: ToolContext) {
         );
         if (!("card" in made)) return made;
         if (old) sql.exec("UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE id = ? AND status = 'pending'", new Date().toISOString(), "Replaced by a newer draft.", old.id);
-        sql.exec("UPDATE social_message SET reply_card_id = ? WHERE id = ?", made.card.id, m.id);
+        sql.exec("UPDATE social_message SET reply_card_id = ?, sending_at = NULL WHERE id = ?", made.card.id, m.id);
         ctx.onDataChange?.("card");
         const out: Record<string, unknown> = {
           card: made.card.id,

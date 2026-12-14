@@ -376,7 +376,7 @@ await test("first sign-in on a server: our app registered there (Firmkit, both b
   assert.deepEqual(form(reg[0]), {
     client_name: "Firmkit",
     redirect_uris: "https://openpolsia.com/connect/mastodon/callback\nhttps://firmkit.ai/connect/mastodon/callback\nhttps://firmkit.cc/connect/mastodon/callback",
-    scopes: "write:statuses write:media read:accounts read:notifications read:statuses",
+    scopes: "write:statuses write:media read:accounts read:notifications",
     website: "https://firmkit.ai"
   });
   const appRow = q("SELECT * FROM social_mastodon_app")[0];
@@ -387,7 +387,7 @@ await test("first sign-in on a server: our app registered there (Firmkit, both b
   assert.equal(to.origin + to.pathname, `${M}/oauth/authorize`);
   assert.equal(to.searchParams.get("client_id"), "ms-client");
   assert.equal(to.searchParams.get("redirect_uri"), "https://openpolsia.com/connect/mastodon/callback");
-  assert.equal(to.searchParams.get("scope"), "write:statuses write:media read:accounts read:notifications read:statuses");
+  assert.equal(to.searchParams.get("scope"), "write:statuses write:media read:accounts read:notifications");
   assert.equal(to.searchParams.get("response_type"), "code");
   assert.equal(to.searchParams.get("code_challenge_method"), "S256");
   st = to.searchParams.get("state")!;

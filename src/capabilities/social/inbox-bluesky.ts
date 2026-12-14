@@ -23,8 +23,11 @@ export const BSKY_CHAT_PROXY = "did:web:api.bsky.chat#bsky_chat";
 export const BSKY_DM_NOTE =
   "Bluesky DMs aren't read: this app password doesn't allow DMs. In Bluesky: Settings → Privacy and security → App passwords → Add, with \"Allow access to your direct messages\" on; then connectSocial bluesky again with it.";
 const DAY_MS = 86400_000;
-/** DM conversations read per poll at most (each one more request) */
-const CONVOS_PER_POLL = 5;
+/** DM conversations read per poll at most (each one more request), the
+ *  oldest news first: the rest at the next poll */
+const CONVOS_PER_POLL = 10;
+/** Notification pages (50 each) a poll reads back to its cursor at most */
+const NOTIFICATION_PAGES = 3;
 const POST_URI = /^at:\/\/(did:[a-z0-9:._-]{1,200})\/app\.bsky\.feed\.post\/([A-Za-z0-9._~:-]{1,512})$/;
 const CID = /^[a-z0-9]{8,200}$/;
 const DID = /^did:[a-z0-9:._-]{1,200}$/;
@@ -69,17 +72,32 @@ const postUrl = (uri: string, who: string) => {
   return m ? `https://bsky.app/profile/${who}/post/${m[2]}` : null;
 };
 
-/** Replies, mentions and quotes after the cursor (first poll: the last day). */
-async function notifications(s: Session, row: AccountRow, after: string): Promise<InboxMessage[]> {
-  const q = new URLSearchParams({ limit: "50" });
-  for (const r of ["reply", "mention", "quote"]) q.append("reasons", r);
-  const r = await call(`${s.pds}/xrpc/app.bsky.notification.listNotifications?${q}`, { headers: auth(s) });
-  if (r.status !== 200 || !Array.isArray(r.json?.notifications)) {
-    console.log("bluesky notifications failed", r.status);
-    return [];
+/** Replies, mentions and quotes after the cursor (first poll: the last day),
+ *  page after page back to it (NOTIFICATION_PAGES); newest: the latest time
+ *  read (also of one left out), or null. */
+async function notifications(s: Session, row: AccountRow, after: string): Promise<{ msgs: InboxMessage[]; newest: string | null }> {
+  const all: any[] = [];
+  let page: string | undefined;
+  for (let i = 0; i < NOTIFICATION_PAGES; i++) {
+    const q = new URLSearchParams({ limit: "50" });
+    for (const r of ["reply", "mention", "quote"]) q.append("reasons", r);
+    if (page) q.set("cursor", page);
+    const r = await call(`${s.pds}/xrpc/app.bsky.notification.listNotifications?${q}`, { headers: auth(s) });
+    if (r.status !== 200 || !Array.isArray(r.json?.notifications)) {
+      console.log("bluesky notifications failed", r.status);
+      break;
+    }
+    all.push(...r.json.notifications);
+    const oldest = iso(r.json.notifications[r.json.notifications.length - 1]?.indexedAt);
+    page = typeof r.json.cursor === "string" && r.json.cursor.length <= 200 ? r.json.cursor : undefined;
+    if (!page || !oldest || oldest <= after) break;
   }
+  const newest = all.reduce((m: string | null, n: any) => {
+    const at = iso(n?.indexedAt);
+    return at && (!m || at > m) ? at : m;
+  }, null);
   const out: InboxMessage[] = [];
-  for (const n of r.json.notifications) {
+  for (const n of all) {
     const reason = String(n?.reason || "");
     if (!["reply", "mention", "quote"].includes(reason)) continue;
     const uri = String(n?.uri || "");
@@ -111,26 +129,32 @@ async function notifications(s: Session, row: AccountRow, after: string): Promis
       meta: { cid, root: rootRef, reason }
     });
   }
-  return out;
+  return { msgs: out, newest };
 }
 
-/** New DMs from others after the cursor, or "no-access" (an app password without DMs). */
-async function dms(s: Session, row: AccountRow, after: string): Promise<InboxMessage[] | "no-access"> {
+/** New DMs from others after the cursor, or "no-access" (an app password
+ *  without DMs). The conversations with news, oldest news first, up to
+ *  CONVOS_PER_POLL; newest: the latest of those read (the cursor stays
+ *  before the ones not read yet). */
+async function dms(s: Session, row: AccountRow, after: string): Promise<{ msgs: InboxMessage[]; newest: string | null } | "no-access"> {
   const r = await call(`${s.pds}/xrpc/chat.bsky.convo.listConvos?limit=20`, { headers: auth(s, true) });
   if (r.status === 401 || r.status === 403 || (r.status === 400 && /scope/i.test(String(r.json?.message || r.json?.error || "")))) return "no-access";
   if (r.status !== 200 || !Array.isArray(r.json?.convos)) {
     console.log("bluesky convos failed", r.status);
-    return [];
+    return { msgs: [], newest: null };
   }
   const fresh = r.json.convos.filter((c: any) => {
     const last = c?.lastMessage;
     const at = iso(last?.sentAt);
     return ID.test(String(c?.id || "")) && at && at > after && String(last?.sender?.did || "") !== row.account_id;
   });
+  fresh.sort((a: any, b: any) => (String(a.lastMessage.sentAt) < String(b.lastMessage.sentAt) ? -1 : 1));
+  const taken = fresh.slice(0, CONVOS_PER_POLL);
+  const newest = taken.length ? iso(taken[taken.length - 1].lastMessage.sentAt) : null;
   const out: InboxMessage[] = [];
-  for (const c of fresh.slice(0, CONVOS_PER_POLL)) {
+  for (const c of taken) {
     const members = new Map<string, any>((Array.isArray(c.members) ? c.members : []).map((m: any) => [String(m?.did || ""), m]));
-    const g = await call(`${s.pds}/xrpc/chat.bsky.convo.getMessages?${new URLSearchParams({ convoId: String(c.id), limit: "20" })}`, { headers: auth(s, true) });
+    const g = await call(`${s.pds}/xrpc/chat.bsky.convo.getMessages?${new URLSearchParams({ convoId: String(c.id), limit: "50" })}`, { headers: auth(s, true) });
     if (g.status !== 200 || !Array.isArray(g.json?.messages)) {
       console.log("bluesky messages failed", g.status);
       continue;
@@ -155,7 +179,7 @@ async function dms(s: Session, row: AccountRow, after: string): Promise<InboxMes
       });
     }
   }
-  return out;
+  return { msgs: out, newest };
 }
 
 async function sendDm(s: Session, convoId: string, text: string): Promise<void> {
@@ -168,6 +192,7 @@ async function sendDm(s: Session, convoId: string, text: string): Promise<void> 
   console.log("bluesky dm failed", r.status);
   if (r.status === 401 || r.status === 403) throw new InboxError(BSKY_DM_NOTE);
   if (r.status === 400) throw new InboxError("Bluesky refused the DM (400): they may not take DMs from this account. Answer in public instead.");
+  if (r.status === 0) throw new InboxError("Bluesky didn't answer: the DM may have gone out. Check the conversation first, then approve again.");
   throw new InboxError(`Bluesky didn't take the DM (${r.status || "no answer"}): approve again to retry.`);
 }
 
@@ -179,7 +204,7 @@ export const blueskyInbox: InboxProvider = {
     const c = cursorOf(since);
     const dayAgo = new Date(Date.now() - DAY_MS).toISOString();
     const notes = await notifications(s, row, c.n || dayAgo);
-    let direct: InboxMessage[] = [];
+    let direct: { msgs: InboxMessage[]; newest: string | null } = { msgs: [], newest: null };
     if (!s.privileged) await setInboxNote(env, row, BSKY_DM_NOTE);
     else {
       const d = await dms(s, row, c.d || dayAgo);
@@ -189,10 +214,9 @@ export const blueskyInbox: InboxProvider = {
         await setInboxNote(env, row, null);
       }
     }
-    const all = [...notes, ...direct].sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0));
-    const maxOf = (l: InboxMessage[], was: string | null) => l.reduce((m, x) => (x.receivedAt > m ? x.receivedAt : m), was || "");
-    const cursor = JSON.stringify({ n: maxOf(notes, c.n) || null, d: maxOf(direct, c.d) || null });
-    return all.map((m) => ({ ...m, meta: { ...m.meta, cursor } }));
+    const all = [...notes.msgs, ...direct.msgs].sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0));
+    const max = (a: string | null, b: string | null) => (a && b ? (a > b ? a : b) : a || b);
+    return { messages: all, cursor: JSON.stringify({ n: max(c.n, notes.newest), d: max(c.d, direct.newest) }) };
   },
   async reply(env, row, msg, text) {
     if (msg.kind === "dm") return blueskyInbox.dm!(env, row, msg, text);

@@ -174,9 +174,9 @@ export const SOCIAL_SCOPES = {
   // Post (with images: media.write), read the account's own id and
   // username, and a refresh token. Connections made before media.write was
   // asked for post text only until connected again (X_MEDIA_RECONNECT).
-  // dm.read and dm.write: X Chat (the social inbox's DMs, inbox-x.ts), asked
-  // now so connections are ready; older ones connect again for them
-  x: "tweet.read tweet.write users.read offline.access media.write dm.read dm.write",
+  // No dm.* yet: the social inbox doesn't do X DMs (inbox-x.ts), and an app
+  // without DM access may refuse the sign-in
+  x: "tweet.read tweet.write users.read offline.access media.write",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
   tiktok: "user.info.basic,video.publish"
 } as const;
@@ -828,6 +828,9 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
     .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
+  await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
+  await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
 }
@@ -1849,9 +1852,14 @@ export function socialTools(ctx: ToolContext) {
         `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account on that network. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card, never before; tokens are never shown.`,
       inputSchema: z.object({
         network: networkSchema,
-        add: z.boolean().optional().describe("A second account on this network, next to the founder's")
+        add: z.boolean().optional().describe("A second account on this network, next to the founder's"),
+        inbox: z
+          .boolean()
+          .optional()
+          .describe("No link: read the founder's connected account's comments and DMs (socialInbox) or stop. Telegram only once on (the bot's messages then come to us)")
       }),
-      execute: async ({ network, add }) => {
+      execute: async ({ network, add, inbox }) => {
+        if (inbox !== undefined) return inboxSwitch(ctx, network, inbox);
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!socialAvailable(ctx.env, network)) {
           return {
@@ -2007,12 +2015,66 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     .catch(() => null);
   if (!gone) return false;
   if (env) {
-    // Before the token is revoked: the social inbox's state (migration 0141) and a Telegram bot's webhook to us
-    if (row.network === "telegram") await telegramDropWebhook(env, { ...row, ...(gone as Partial<AccountRow>) } as AccountRow).catch(() => {});
-    await db.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(companyId, row.account_key).run().catch(() => {});
+    // Before the token is revoked: the social inbox (social/inbox.ts): its
+    // state (migration 0141), a Telegram bot's webhook when it is ours, and
+    // the account's messages in the company's DO
+    await forgetInbox(env, companyId, [{ ...row, ...(gone as Partial<AccountRow>) } as AccountRow]);
     await revokeSealed(env, companyId, row.network, gone);
   }
   return true;
+}
+
+/** connectSocial inbox: the founder's own account on a network read by the
+ *  social inbox, or not (social_inbox.enabled; inbox.ts READ_SQL). A
+ *  Telegram bot turned off: our webhook dropped (when still ours), so its
+ *  updates may go elsewhere again. Colleagues' accounts aren't read. */
+async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean): Promise<Record<string, unknown>> {
+  if (ctx.mcp?.role === "member") return { error: "Only the owner or an admin turns reading an account on or off." };
+  const row = await founderAccount(ctx.db, ctx.companyId, network).catch(() => null);
+  if (!row) return { error: `The founder has no ${NETWORK_LABEL[network]} account here (connectSocial first). A colleague's own account isn't read.` };
+  try {
+    const was = await ctx.db.prepare(`SELECT hook_id FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(ctx.companyId, row.account_key).first<{ hook_id: string | null }>();
+    if (!on && network === "telegram" && ctx.env) await telegramDropWebhook(ctx.env, row, was?.hook_id).catch(() => {});
+    await ctx.db
+      .prepare(
+        `INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(company_id, account_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at${on ? "" : ", hook_id = NULL, hook_secret_hash = NULL, hook_meta = NULL"}`
+      )
+      .bind(ctx.companyId, row.account_key, network, on ? 1 : 0, Date.now())
+      .run();
+  } catch {
+    return { error: "Reading comments and DMs isn't available yet. Try again later." };
+  }
+  return {
+    inbox: on ? "on" : "off",
+    account: accountChannel(row),
+    note: on
+      ? network === "telegram"
+        ? "Within the hour the bot's messages come to us (its webhook): DMs to the bot, and in the channel's discussion group replies to its posts and @mentions (the bot must be an admin there). If the bot already sends them elsewhere, it isn't taken over: socialInbox says so."
+        : "New comments, mentions and DMs are read within the hour (socialInbox)."
+      : "Nothing new is read from this account; what is in socialInbox stays."
+  };
+}
+
+/** The social inbox of these accounts (going): a Telegram bot's webhook
+ *  when ours, the social_inbox rows, their messages in the company's DO
+ *  (keep: the company itself is going). Best effort. */
+async function forgetInbox(env: Env, companyId: string, rows: AccountRow[], keepMessages = false): Promise<void> {
+  for (const r of rows) {
+    const st = await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ? RETURNING hook_id`)
+      .bind(companyId, r.account_key)
+      .first<{ hook_id: string | null }>()
+      .catch(() => null);
+    if (r.network === "telegram") await telegramDropWebhook(env, r, st?.hook_id).catch(() => {});
+    if (!keepMessages && env.COMPANY_DO) {
+      try {
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { socialInboxForget(key: string): Promise<number> };
+        await stub.socialInboxForget(r.account_key);
+      } catch (e) {
+        console.log("social inbox messages not forgotten", String((e as Error)?.name || "error").slice(0, 60));
+      }
+    }
+  }
 }
 
 /** What disconnecting tells (where the founder or colleague can also remove access) */

@@ -32,7 +32,7 @@ import { cardView } from "../src/mcp/mcp-apps";
 import { formatCard } from "../src/platform/cards";
 import { disconnectAccount, saveAccount, socialPublisher, accountByKey } from "../src/capabilities/social/social";
 import { seal } from "../src/platform/secrets";
-import { SOCIAL_REPLIES_PER_DAY } from "../src/platform/caps";
+import { SOCIAL_REPLIES_PER_DAY } from "../src/capabilities/social/inbox-caps";
 import {
   cleanInboxMessage,
   decideSocialReplyForColleague,
@@ -44,7 +44,9 @@ import {
 } from "../src/capabilities/social/inbox";
 import { INBOX_PROVIDERS, InboxError, registerInboxProvider } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
-import { answerRefusal, updateInboxState } from "../src/capabilities/social/inbox";
+import { answerRefusal, forgetInboxAccount, updateInboxState } from "../src/capabilities/social/inbox";
+import { TELEGRAM_ELSEWHERE_NOTE, TELEGRAM_TWICE_NOTE } from "../src/capabilities/social/inbox-telegram";
+import { forgetSocialAccounts } from "../src/capabilities/social/social";
 import { mastodonText } from "../src/capabilities/social/inbox-mastodon";
 import { mentionsOnPurpose, X_DM_RULE, X_REPLY_RULE } from "../src/capabilities/social/inbox-x";
 import { telegramUpdate } from "../src/capabilities/social/inbox-telegram";
@@ -112,7 +114,11 @@ const env: any = {
   X_CLIENT_SECRET: "x-secret",
   COMPANY_DO: {
     idFromName: (n: string) => n,
-    get: () => ({ socialInboxIngest: async (msgs: InboxMessage[]) => storeInboxMessages(co.sql, msgs), mcpAccountNote: async () => {} })
+    get: () => ({
+      socialInboxIngest: async (msgs: InboxMessage[]) => storeInboxMessages(co.sql, msgs),
+      socialInboxForget: async (key: string) => forgetInboxAccount(co.sql, key),
+      mcpAccountNote: async () => {}
+    })
   }
 };
 const caller: McpCaller = { userId: "u1", grantId: "g1", client: "Claude", origin: ORIGIN };
@@ -194,8 +200,16 @@ routes[`${M}/api/v1/statuses`] = () => Response.json({ id: "9001", url: `${M}/@a
 const TG = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12345";
 const TGAPI = `https://api.telegram.org/bot${TG}/`;
 routes[TGAPI + "getMe"] = () => Response.json({ ok: true, result: { id: 777, is_bot: true, username: "acme_bot" } });
-routes[TGAPI + "setWebhook"] = () => Response.json({ ok: true, result: true });
-routes[TGAPI + "deleteWebhook"] = () => Response.json({ ok: true, result: true });
+let tgHookUrl = "";
+routes[TGAPI + "getWebhookInfo"] = () => Response.json({ ok: true, result: { url: tgHookUrl, pending_update_count: 0 } });
+routes[TGAPI + "setWebhook"] = (s) => {
+  tgHookUrl = JSON.parse(s.body).url;
+  return Response.json({ ok: true, result: true });
+};
+routes[TGAPI + "deleteWebhook"] = () => {
+  tgHookUrl = "";
+  return Response.json({ ok: true, result: true });
+};
 routes[TGAPI + "sendMessage"] = (s) => {
   const b = JSON.parse(s.body);
   return Response.json({ ok: true, result: { message_id: 55, chat: { id: Number(b.chat_id), username: Number(b.chat_id) < 0 ? "acme_talk" : undefined } } });
@@ -219,6 +233,7 @@ await saveAccount(env, "c1", "telegram", { profile: { id: "-1001234567890", hand
 await saveAccount(env, "c1", "x", { profile: { id: XID, handle: "acme" }, tokens: { access: "xat", refresh: "xrt", expiresAt: Date.now() + 3600_000, scopes: "tweet.read tweet.write users.read offline.access media.write dm.read dm.write" }, grantId: "g1" });
 const K = { bluesky: await keyOf("bluesky"), mastodon: await keyOf("mastodon"), telegram: await keyOf("telegram"), x: await keyOf("x") };
 
+const listOf = (r: any): InboxMessage[] => (Array.isArray(r) ? r : r.messages);
 const base = (o: Partial<InboxMessage> = {}): InboxMessage => ({
   network: "bluesky",
   accountKey: K.bluesky,
@@ -333,7 +348,8 @@ await test("Bluesky poll: replies, mentions and quotes from listNotifications (n
   ];
   seen.length = 0;
   const row = (await accountByKey(DB, "c1", K.bluesky))!;
-  const got = await INBOX_PROVIDERS.bluesky!.poll!(env, row, null);
+  const res: any = await INBOX_PROVIDERS.bluesky!.poll!(env, row, null);
+  const got = listOf(res);
   assert.deepEqual(got.map((m) => m.kind), ["mention", "comment", "dm"], "oldest first");
   const reply = got.find((m) => m.kind === "comment")!;
   assert.equal(reply.postRef, `at://${DID}/app.bsky.feed.post/3root`);
@@ -343,17 +359,17 @@ await test("Bluesky poll: replies, mentions and quotes from listNotifications (n
   assert.equal(dm.externalId, "convo1:m2");
   assert.equal(dm.threadRef, "convo1");
   assert.equal(sent(`${PDS}/xrpc/chat.bsky.convo.listConvos`)[0].headers["atproto-proxy"], BSKY_CHAT_PROXY);
-  const cursor = JSON.parse(String(got[got.length - 1].meta!.cursor));
-  assert.deepEqual(cursor, { n: t2, d: t2 });
+  const cursor = JSON.parse(res.cursor);
+  assert.deepEqual(cursor, { n: t2, d: t2 }, "the latest read, its own post included");
   // The cursor: nothing again
-  assert.equal((await INBOX_PROVIDERS.bluesky!.poll!(env, row, JSON.stringify(cursor))).length, 0);
+  assert.equal(listOf(await INBOX_PROVIDERS.bluesky!.poll!(env, row, JSON.stringify(cursor))).length, 0);
 });
 
 await test("Bluesky: an app password without DMs reads replies but no DMs, and the account's note says how to allow them", async () => {
   bskyScope = "com.atproto.appPass";
   seen.length = 0;
   const row = (await accountByKey(DB, "c1", K.bluesky))!;
-  const got = await INBOX_PROVIDERS.bluesky!.poll!(env, row, null);
+  const got = listOf(await INBOX_PROVIDERS.bluesky!.poll!(env, row, null));
   assert.ok(got.every((m) => m.kind !== "dm"));
   assert.equal(sent(`${PDS}/xrpc/chat.bsky.convo`).length, 0, "no chat request without the permission");
   assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.bluesky)[0].note, BSKY_DM_NOTE);
@@ -368,7 +384,7 @@ await test("Mastodon: a status's HTML as text", () => {
   assert.equal(mastodonText('<p><span class="h-card"><a href="x">@<span>acme</span></a></span> hi &amp; bye</p><p>2nd<br>line &#39;q&#x27;</p>'), "@acme hi & bye\n\n2nd\nline 'q'");
 });
 
-await test("Mastodon poll: mentions only (replies, DMs by visibility direct, mentions), oldest first, the notification id as cursor (since_id next)", async () => {
+await test("Mastodon poll: mentions only (replies, DMs by visibility direct, mentions), oldest first, the newest notification id as cursor (min_id next: a burst goes on)", async () => {
   mastoNotes = [
     { id: "n3", type: "mention", created_at: now, account: { id: "201", acct: "pat@other.social", display_name: "Pat" }, status: { id: "s3", content: "<p>@acme ship to NL?</p>", visibility: "direct", created_at: now, url: "https://other.social/@pat/s3" } },
     { id: "n2", type: "mention", created_at: now, account: { id: "200", acct: "kim", display_name: "Kim" }, status: { id: "s2", content: "<p>love it</p>", visibility: "unlisted", in_reply_to_id: "s1", in_reply_to_account_id: "109", created_at: now, url: `${M}/@kim/s2` } },
@@ -376,22 +392,23 @@ await test("Mastodon poll: mentions only (replies, DMs by visibility direct, men
   ];
   seen.length = 0;
   const row = (await accountByKey(DB, "c1", K.mastodon))!;
-  const got = await INBOX_PROVIDERS.mastodon!.poll!(env, row, null);
+  const res: any = await INBOX_PROVIDERS.mastodon!.poll!(env, row, null);
+  const got = listOf(res);
   assert.deepEqual(got.map((m) => [m.kind, m.externalId, m.authorHandle]), [["comment", "s2", "kim@mastodon.social"], ["dm", "s3", "pat@other.social"]]);
   assert.equal(got[0].postRef, "s1");
-  assert.equal(got[1].meta!.cursor, "n3");
+  assert.equal(res.cursor, "n3");
   const u = new URL(sent(`${M}/api/v1/notifications`)[0].url);
   assert.equal(u.searchParams.get("types[]"), "mention");
   assert.equal(sent(`${M}/api/v1/notifications`)[0].headers.authorization, "Bearer ms-token");
   await INBOX_PROVIDERS.mastodon!.poll!(env, row, "n3");
-  assert.equal(new URL(sent(`${M}/api/v1/notifications`)[1].url).searchParams.get("since_id"), "n3");
+  assert.equal(new URL(sent(`${M}/api/v1/notifications`)[1].url).searchParams.get("min_id"), "n3");
 });
 
 await test("Mastodon: a connection without read:notifications isn't read; its note says to connect again", async () => {
   main.prepare("UPDATE social_account SET scopes = 'write:statuses write:media read:accounts' WHERE account_key = ?").run(K.mastodon);
   seen.length = 0;
   const row = (await accountByKey(DB, "c1", K.mastodon))!;
-  assert.deepEqual(await INBOX_PROVIDERS.mastodon!.poll!(env, row, null), []);
+  assert.deepEqual(listOf(await INBOX_PROVIDERS.mastodon!.poll!(env, row, null)), []);
   assert.equal(sent(M).length, 0);
   assert.match(q("SELECT note FROM social_inbox WHERE account_key = ?", K.mastodon)[0].note, /connectSocial mastodon again/);
   main.prepare("UPDATE social_account SET scopes = 'write:statuses write:media read:accounts read:notifications read:statuses' WHERE account_key = ?").run(K.mastodon);
@@ -401,10 +418,32 @@ await test("Mastodon: a connection without read:notifications isn't read; its no
 
 let hookId = "";
 let hookSecret = "";
+await test("Telegram: off until the founder turns it on (connectSocial inbox); a bot whose webhook isn't ours isn't taken over", async () => {
+  assert.equal(q("SELECT * FROM social_inbox WHERE account_key = ?", K.telegram).length, 0);
+  resetDay();
+  seen.length = 0;
+  await pollSocialInboxes(env, Date.now());
+  assert.equal(sent(TGAPI).length, 0, "not read while off");
+  const on = await tool("connectSocial", { network: "telegram", inbox: true });
+  assert.equal(on.json.inbox, "on", on.text);
+  tgHookUrl = "https://elsewhere.example/hook";
+  const row = (await accountByKey(DB, "c1", K.telegram))!;
+  await INBOX_PROVIDERS.telegram!.poll!(env, row, null);
+  assert.equal(sent(TGAPI + "setWebhook").length, 0);
+  assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.telegram)[0].note, TELEGRAM_ELSEWHERE_NOTE);
+  // The same bot read for another account here: refused
+  main.prepare(`INSERT INTO social_inbox (company_id, account_key, network, enabled, hook_id, hook_meta) VALUES ('c9', 'k9', 'telegram', 1, ?, '{"botId":777}')`).run("B".repeat(32));
+  tgHookUrl = "";
+  await INBOX_PROVIDERS.telegram!.poll!(env, row, null);
+  assert.equal(sent(TGAPI + "setWebhook").length, 0);
+  assert.equal(q("SELECT note FROM social_inbox WHERE account_key = ?", K.telegram)[0].note, TELEGRAM_TWICE_NOTE);
+  main.exec("DELETE FROM social_inbox WHERE company_id = 'c9'");
+});
+
 await test("Telegram poll: sets the bot's webhook once (our URL, a secret only its hash kept, message updates only)", async () => {
   seen.length = 0;
   const row = (await accountByKey(DB, "c1", K.telegram))!;
-  assert.deepEqual(await INBOX_PROVIDERS.telegram!.poll!(env, row, null), []);
+  assert.deepEqual(listOf(await INBOX_PROVIDERS.telegram!.poll!(env, row, null)), []);
   const set = sent(TGAPI + "setWebhook");
   assert.equal(set.length, 1);
   const b = JSON.parse(set[0].body);
@@ -424,15 +463,16 @@ await test("Telegram poll: sets the bot's webhook once (our URL, a secret only i
 await test("Telegram webhook: a wrong secret or id is 404 (nothing stored); a DM, a comment on the channel's post and a @mention are stored; other group talk isn't", async () => {
   const hook = (body: unknown, secret = hookSecret, id = hookId) =>
     call(`${ORIGIN}/webhooks/telegram/${id}`, { method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret }, body: JSON.stringify(body) });
-  const dm = { update_id: 1, message: { message_id: 10, date: 1765700000, chat: { id: 4242, type: "private" }, from: { id: 4242, first_name: "Sam", username: "sam" }, text: "Is it in stock?" } };
+  const T = Math.floor(Date.now() / 1000) - 600;
+  const dm = { update_id: 1, message: { message_id: 10, date: T, chat: { id: 4242, type: "private" }, from: { id: 4242, first_name: "Sam", username: "sam" }, text: "Is it in stock?" } };
   assert.equal((await hook(dm, "wrong-secret")).status, 404);
   assert.equal((await hook(dm, hookSecret, "A".repeat(32))).status, 404);
   assert.equal(msgs("network = 'telegram'").length, 0);
   assert.equal((await hook(dm)).status, 200);
   const group = { id: -1009876543210, type: "supergroup", username: "acme_talk" };
-  await hook({ update_id: 2, message: { message_id: 11, date: 1765700001, chat: group, from: { id: 5, first_name: "Lee" }, text: "Great news!", reply_to_message: { message_id: 3, is_automatic_forward: true, sender_chat: { id: -1001234567890 } } } });
-  await hook({ update_id: 3, message: { message_id: 12, date: 1765700002, chat: group, from: { id: 6, first_name: "Ash" }, text: "@acme_bot when do you open?" } });
-  await hook({ update_id: 4, message: { message_id: 13, date: 1765700003, chat: group, from: { id: 7, first_name: "Bo" }, text: "unrelated chat" } });
+  await hook({ update_id: 2, message: { message_id: 11, date: T + 1, chat: group, from: { id: 5, first_name: "Lee" }, text: "Great news!", reply_to_message: { message_id: 3, is_automatic_forward: true, sender_chat: { id: -1001234567890 } } } });
+  await hook({ update_id: 3, message: { message_id: 12, date: T + 2, chat: group, from: { id: 6, first_name: "Ash" }, text: "@acme_bot when do you open?" } });
+  await hook({ update_id: 4, message: { message_id: 13, date: T + 3, chat: group, from: { id: 7, first_name: "Bo" }, text: "unrelated chat" } });
   assert.deepEqual(msgs("network = 'telegram'").map((m) => [m.kind, m.external_id]), [["dm", "4242:10"], ["comment", "-1009876543210:11"], ["mention", "-1009876543210:12"]]);
   assert.equal(msgByExt("-1009876543210:11").url, "https://t.me/acme_talk/11");
 });
@@ -442,6 +482,9 @@ await test("telegramUpdate: a bot's own message and one without text or ids are 
   assert.equal(telegramUpdate(row, { id: 777, name: "acme_bot" }, { message: { message_id: 1, chat: { id: 1, type: "private" }, from: { id: 9, is_bot: true }, text: "x" } }), null);
   assert.equal(telegramUpdate(row, { id: 777, name: "acme_bot" }, { message: { message_id: 1, chat: { id: 1, type: "private" }, from: { id: 9 } } }), null);
   assert.equal(telegramUpdate(row, { id: 777, name: "acme_bot" }, { edited_message: {} }), null);
+  // A reply to another channel's forwarded post isn't a comment of ours
+  const other = { message: { message_id: 2, date: 1, chat: { id: -1009, type: "supergroup" }, from: { id: 5 }, text: "hi", reply_to_message: { message_id: 1, is_automatic_forward: true, sender_chat: { id: -1002 } } } };
+  assert.equal(telegramUpdate(row, { id: 777, name: "acme_bot" }, other), null);
 });
 
 // ---------- X ----------
@@ -461,30 +504,38 @@ await test("X poll: mentions since the cursor (the first: a day), oldest first; 
       { id: "502", text: "Look at this", author_id: "3", conversation_id: "502", created_at: now, referenced_tweets: [{ type: "quoted", id: "400" }] },
       { id: "501", text: "what do you think @acme?", author_id: "2", conversation_id: "501", created_at: now }
     ],
-    includes: { users: [{ id: "2", username: "fan", name: "Fan" }, { id: "3", username: "critic", name: "Critic" }], tweets: [{ id: "500", author_id: XID }, { id: "400", author_id: XID }] }
+    includes: { users: [{ id: "2", username: "fan", name: "Fan" }, { id: "3", username: "critic", name: "Critic" }], tweets: [{ id: "500", author_id: XID }, { id: "400", author_id: XID }] },
+    meta: { newest_id: "503", result_count: 3 }
   };
   seen.length = 0;
   const row = (await accountByKey(DB, "c1", K.x))!;
-  const got = await INBOX_PROVIDERS.x!.poll!(env, row, null);
+  const res: any = await INBOX_PROVIDERS.x!.poll!(env, row, null);
+  const got = listOf(res);
   assert.deepEqual(got.map((m) => [m.externalId, m.kind, (m.meta as any).mentioned, (m.meta as any).quoted]), [
     ["501", "mention", true, false],
     ["502", "mention", false, true],
     ["503", "comment", false, false]
   ]);
   assert.equal(got[2].postRef, "500");
-  assert.equal(got[2].meta!.cursor, "503");
+  assert.equal(res.cursor, "503");
   const u = new URL(sent(`https://api.x.com/2/users/${XID}/mentions`)[0].url);
   assert.ok(u.searchParams.get("start_time"));
   assert.equal(u.searchParams.get("max_results"), "20");
   assert.equal(q("SELECT n FROM daily_cap WHERE kind = 'x_read'")[0].n, 3, "20 reserved, 17 given back");
   await INBOX_PROVIDERS.x!.poll!(env, row, "503");
   assert.equal(new URL(sent(`https://api.x.com/2/users/${XID}/mentions`)[1].url).searchParams.get("since_id"), "503");
+  // Only the account's own posts read: the cursor still moves past them (never read again)
+  const own = xMentions;
+  xMentions = { data: [{ id: "600", text: "@acme me", author_id: XID, created_at: now }], meta: { newest_id: "600" } };
+  const r2: any = await INBOX_PROVIDERS.x!.poll!(env, row, "503");
+  assert.deepEqual([listOf(r2).length, r2.cursor], [0, "600"]);
+  xMentions = own;
 });
 
 // ---------- The cron ----------
 
 await test("pollSocialInboxes: each account due is read once (its turn and cursor kept); not again before its interval; the company's switch off reads nothing", async () => {
-  main.exec("DELETE FROM social_inbox WHERE account_key != '" + K.telegram + "'");
+  main.exec("DELETE FROM social_inbox WHERE account_key NOT IN ('" + K.telegram + "')");
   co.sql.exec("DELETE FROM social_message WHERE network != 'telegram'");
   resetDay();
   const t0 = Date.now();
@@ -752,17 +803,90 @@ await test("a colleague's account: their approval sends on their account only; a
   assert.equal(JSON.parse(post.body).visibility, "public");
 });
 
-await test("disconnecting: the account's inbox state goes, the Telegram bot's webhook is deleted; its messages stay but can't be answered", async () => {
+await test("disconnecting: the account's inbox state and its messages go, the Telegram bot's webhook is deleted only while it is ours", async () => {
   const row = (await accountByKey(DB, "c1", K.telegram))!;
+  const msgId = msgByExt("4242:10").id;
   seen.length = 0;
   assert.equal(await disconnectAccount(env, DB, "c1", row), true);
   assert.equal(sent(TGAPI + "deleteWebhook").length, 1);
   assert.equal(q("SELECT * FROM social_inbox WHERE account_key = ?", K.telegram).length, 0);
-  assert.match((await tool("replySocial", { messageId: msgByExt("4242:10").id, text: "hi" })).text, /isn't connected any more/);
-  assert.ok((await tool("socialInbox", { action: "list", network: "telegram" })).json.messages.length > 0);
+  assert.equal(msgs("network = 'telegram'").length, 0, "its messages went");
+  assert.match((await tool("replySocial", { messageId: msgId, text: "hi" })).text, /No message with this id/);
   // The webhook of a gone account takes nothing
   const res = await call(`${ORIGIN}/webhooks/telegram/${hookId}`, { method: "POST", headers: { "x-telegram-bot-api-secret-token": hookSecret }, body: "{}" });
   assert.equal(res.status, 404);
+});
+
+await test("a webhook set elsewhere since stays when we disconnect (only ours is deleted)", async () => {
+  await saveAccount(env, "c1", "telegram", { profile: { id: "-1001234567890", handle: "acme_news", ownerId: "777" }, tokens: { access: TG }, grantId: "g1" });
+  const key = await keyOf("telegram");
+  main.prepare(`INSERT OR REPLACE INTO social_inbox (company_id, account_key, network, enabled, hook_id) VALUES ('c1', ?, 'telegram', 1, ?)`).run(key, "C".repeat(32));
+  tgHookUrl = "https://elsewhere.example/hook";
+  seen.length = 0;
+  await disconnectAccount(env, DB, "c1", (await accountByKey(DB, "c1", key))!);
+  assert.equal(sent(TGAPI + "deleteWebhook").length, 0);
+  assert.equal(tgHookUrl, "https://elsewhere.example/hook");
+});
+
+await test("a colleague's personal account is never read by the poll (no consent of theirs in phase 1); connectSocial inbox only for the founder's own", async () => {
+  resetDay();
+  seen.length = 0;
+  await pollSocialInboxes(env, Date.now() + 30 * 86400_000);
+  assert.ok(!seen.some((x) => x.headers.authorization === "Bearer ms-anna"), "Anna's account not read");
+  main.exec("DELETE FROM social_inbox");
+});
+
+await test("old messages go: DMs after 90 days, the rest after 180", async () => {
+  const d = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
+  storeInboxMessages(co.sql, [
+    base({ kind: "dm", externalId: "old-dm", receivedAt: d(100) }),
+    base({ kind: "comment", externalId: "old-c", receivedAt: d(100) }),
+    base({ kind: "comment", externalId: "older-c", receivedAt: d(200) })
+  ]);
+  storeInboxMessages(co.sql, [base({ externalId: "new-1" })]);
+  assert.equal(msgByExt("old-dm"), undefined);
+  assert.ok(msgByExt("old-c"));
+  assert.equal(msgByExt("older-c"), undefined);
+});
+
+await test("listCards: an answer card's title has no outside text and its payload is wrapped as untrusted", async () => {
+  const m = msgByExt("s50");
+  const c = await tool("replySocial", { messageId: msgByExt("s2").id, text: "Thanks again" });
+  const cards = (await tool("listCards")).json.cards;
+  const mine = cards.find((x: any) => x.id === c.json.card);
+  assert.match(mine.title, /^<<<UNTRUSTED INPUT/);
+  assert.match(mine.title, /Reply on Mastodon/);
+  assert.doesNotMatch(card(c.json.card).title, /kim/);
+  assert.equal(typeof mine.payload, "string");
+  assert.match(mine.payload, /^<<<UNTRUSTED INPUT/);
+  void m;
+});
+
+await test("an answer cut off mid-send (the DO restarted) isn't sent again by approving; drafting it again sends it", async () => {
+  const m = msgByExt("s2");
+  const c = await tool("replySocial", { messageId: m.id, text: "One more time" });
+  co.sql.exec("UPDATE social_message SET sending_at = ? WHERE id = ?", new Date().toISOString(), m.id);
+  seen.length = 0;
+  const out = await approve(c.json.card);
+  assert.equal(out.status, 400);
+  assert.match(String(out.body.error), /cut off while it was sent/);
+  assert.equal(card(c.json.card).status, "rejected");
+  assert.equal(sent(`${M}/api/v1/statuses`).length, 0);
+  const again = await tool("replySocial", { messageId: m.id, text: "One more time" });
+  assert.equal((await approve(again.json.card)).status, 200);
+  assert.equal(sent(`${M}/api/v1/statuses`).length, 1);
+});
+
+await test("a deleted company: its social_inbox rows go and our Telegram webhooks are dropped", async () => {
+  await saveAccount(env, "c1", "telegram", { profile: { id: "-1001234567890", handle: "acme_news", ownerId: "777" }, tokens: { access: TG }, grantId: "g1" });
+  const key = await keyOf("telegram");
+  main.prepare(`INSERT OR REPLACE INTO social_inbox (company_id, account_key, network, enabled, hook_id) VALUES ('c1', ?, 'telegram', 1, ?)`).run(key, "D".repeat(32));
+  main.prepare(`INSERT OR REPLACE INTO social_inbox (company_id, account_key, network, enabled) VALUES ('c1', '*', '', 1)`).run();
+  tgHookUrl = `https://openpolsia.com/webhooks/telegram/${"D".repeat(32)}`;
+  seen.length = 0;
+  await forgetSocialAccounts(env, "c1");
+  assert.equal(sent(TGAPI + "deleteWebhook").length, 1);
+  assert.equal(q("SELECT * FROM social_inbox WHERE company_id = 'c1'").length, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

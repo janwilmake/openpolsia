@@ -48,12 +48,12 @@ import { resolveMedia, tierOf, type DocLookup, type MediaItem } from "./social-m
 import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 
-/** read:notifications and read:statuses: the social inbox (inbox-mastodon.ts,
+/** read:notifications: the social inbox (inbox-mastodon.ts,
  *  from December 2026). Our apps registered before with fewer scopes stay
  *  for their accounts' tokens (revoking), but new sign-ins use an app
  *  registered with these (appOf: the scopes kept with its redirect URIs);
  *  accounts connected before connect again for the inbox (its note says so). */
-export const MASTODON_SCOPES = "write:statuses write:media read:accounts read:notifications read:statuses";
+export const MASTODON_SCOPES = "write:statuses write:media read:accounts read:notifications";
 export const MASTODON_CLIENT_NAME = "Firmkit";
 export const MASTODON_WEBSITE = `https://${BRANDS.firmkit.siteDomain}`;
 /** New servers a company may register our app on per UTC day, and sign-ins it may start */

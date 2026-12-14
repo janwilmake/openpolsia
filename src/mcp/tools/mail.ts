@@ -210,8 +210,9 @@ export function mailTools(ctx: ToolContext) {
       execute: async () => {
         const fromOf = (c: any) => (c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email");
         return {
-          cards: listCards(sql, site()).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
-            c.origin === "customer_email" || c.origin === "meeting"
+          // An answer to a social message (social/inbox.ts) holds what they wrote and their handle
+          cards: listCards(sql, site()).map((c: any, _i: number, _a: any[], from = c.kind === "social_reply" ? "an answer card to a social message from outside" : fromOf(c)) =>
+            c.origin === "customer_email" || c.origin === "meeting" || c.kind === "social_reply"
               ? {
                   ...c,
                   title: wrapUntrusted(`title of ${from}`, String(c.title ?? "")),

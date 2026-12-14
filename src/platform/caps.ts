@@ -80,17 +80,6 @@ export const DAILY_CAPS = {
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 
-/** The social inbox (inbox.ts), per account and UTC day: polls that read
- *  a network (one each; the cron polls every 15 minutes, X hourly, Bluesky
- *  every 30 minutes: these leave room). X bills each post read (about
- *  $0.001, owned reads) and isn't metered into a company's usage yet, so
- *  its polls are few and each post read also takes a place of x_read. */
-export const SOCIAL_READS_PER_DAY: Partial<Record<string, number>> = { x: 24, bluesky: 60, mastodon: 100, telegram: 100 };
-/** Answers (replies and DMs) one account sends a day (inbox.ts, on
- *  approval). X bills each one (about $0.015) and isn't metered yet: few,
- *  and each also takes a place of x_post. */
-export const SOCIAL_REPLIES_PER_DAY: Partial<Record<string, number>> = { x: 10, bluesky: 50, mastodon: 50, telegram: 100 };
-
 /** Per company and UTC day: the bytes outside agents may upload over MCP
  *  (uploadLink, mcp-upload.ts; the unpacked files counted, with
  *  reserveDailyAmount under the key mcp_upload:<companyId>). One upload
