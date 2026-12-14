@@ -221,6 +221,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
 
   // Social accounts (social.ts): only a link; the founder connects at the network
   connectSocial: write("Connect Social Account", false, true),
+  // The location picked after a Google sign-in (social-connect.ts): stores the connection
+  pickSocialAccount: write("Pick Social Account", false, true),
   // A link for a colleague: they connect their own account at the network
   inviteSocial: write("Invite Colleague to Social", false, true),
   listSocialAccounts: read("List Social Accounts"),

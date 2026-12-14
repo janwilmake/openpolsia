@@ -355,7 +355,7 @@ export const SURFACE: readonly Listed[] = [
     title: "Connect Social Accounts",
     intro: "Connect a social media account (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, or disconnect one.",
     first: "connect",
-    acts: { connect: { tool: "connectSocial" }, invite: { tool: "inviteSocial" }, disconnect: { tool: "disconnectSocial" } },
+    acts: { connect: { tool: "connectSocial" }, pick: { tool: "pickSocialAccount" }, invite: { tool: "inviteSocial" }, disconnect: { tool: "disconnectSocial" } },
     args: {
       network: "linkedin: the founder's profile; linkedin_page: a company page; instagram: a professional account; facebook: a Page. disconnect: the founder's own account there"
     }

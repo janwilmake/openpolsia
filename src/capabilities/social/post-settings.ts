@@ -17,7 +17,8 @@
 // - Pinterest: an image (the card's first media) on the board picked when
 //   connecting, the card's link on the Pin.
 // - Telegram and Discord need nothing more than the text (and one image or
-//   video when the card has media).
+//   video when the card has media); Google Business Profile the text and at
+//   most one photo (social-gbp.ts).
 
 export const YOUTUBE_PRIVACY = ["public", "unlisted", "private"] as const;
 export type YouTubePrivacy = (typeof YOUTUBE_PRIVACY)[number];
@@ -32,7 +33,7 @@ export interface RedditSettings {
   kind?: "link" | "self";
 }
 /** The networks only posted to when the card names them */
-export const NAMED_ONLY = ["youtube", "pinterest", "telegram", "discord"];
+export const NAMED_ONLY = ["youtube", "pinterest", "telegram", "discord", "gbp"];
 /** The payload keys of these settings (decideCard takes them too) */
 export const MORE_SETTING_KEYS = ["youtube", "reddit"] as const;
 

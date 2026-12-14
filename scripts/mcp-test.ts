@@ -696,7 +696,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // The weekly review's email to the founder (weekly-review.ts)
       "sendWeeklyUpdate",
       // The founder's social accounts (social.ts): posts only on their approval
-      "connectSocial", "inviteSocial", "listSocialAccounts", "disconnectSocial",
+      "connectSocial", "pickSocialAccount", "inviteSocial", "listSocialAccounts", "disconnectSocial",
       // The posts that went out (social-posts.ts)
       "listPosts", "deletePost", "reschedulePost",
       // Comments, mentions and DMs; an answer is only a card (social/inbox.ts)

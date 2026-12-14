@@ -67,7 +67,7 @@ export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
  *  replySocial (social/inbox.ts); never proposeCard */
 export type CardKind = (typeof CARD_KINDS)[number] | "newsletter" | "social_reply";
 const CODE_KINDS: string[] = ["newsletter", "social_reply"];
-export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon", "youtube", "pinterest", "telegram", "discord"] as const;
+export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon", "youtube", "pinterest", "telegram", "discord", "gbp"] as const;
 /** Images and videos a post card may carry (payload.media: company files
  *  or image documents; Meta's networks, Mastodon, and images on X, Bluesky
  *  and LinkedIn post them: social-meta.ts, social-mastodon.ts,
@@ -81,7 +81,7 @@ export const MAX_THREAD_PARTS = 10;
 type Channel = (typeof POST_CHANNELS)[number];
 /** A post without channels goes to these: TikTok only when named (it
  *  needs a video and the founder's TikTok settings), so are YouTube,
- *  Pinterest, Telegram and Discord (post-settings.ts NAMED_ONLY); Instagram
+ *  Pinterest, Telegram, Discord and Google Business Profile (post-settings.ts NAMED_ONLY); Instagram
  *  only with media (normalizePayload) */
 const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok" && !NAMED_ONLY.includes(c));
 
@@ -597,7 +597,7 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
     } else if (channel === "threads") {
       out.push({ channel, label: "Threads", url: `https://www.threads.com/intent/post?text=${enc(full)}` });
     } else {
-      // YouTube, Pinterest, Telegram (post-settings.ts); Discord has none
+      // YouTube, Pinterest, Telegram, Google Business Profile (post-settings.ts); Discord has none
       const l = moreShareLink(channel, full, link);
       if (l) out.push({ channel, ...l });
     }

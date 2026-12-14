@@ -29,6 +29,7 @@ import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
 import { teamTools } from "../../capabilities/social/social-team";
+import { gbpPickTools } from "../../capabilities/social/social-connect";
 import { socialInboxTools } from "../../capabilities/social/inbox";
 import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
@@ -120,6 +121,7 @@ export const MCP_TOOL_NAMES = [
   "testRoutineTrigger",
   "sendWeeklyUpdate",
   "connectSocial",
+  "pickSocialAccount",
   "inviteSocial",
   "listSocialAccounts",
   "disconnectSocial",
@@ -217,6 +219,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...socialTools(ctx),
     // A colleague's own accounts: their invite link (social-team.ts)
     ...teamTools(ctx),
+    // Google Business Profile: the location the founder picks in their chat (social-connect.ts)
+    ...gbpPickTools(ctx),
     // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
     ...socialPostTools(ctx),
     // Comments, mentions and DMs to those accounts; answers only on approval (inbox.ts)
