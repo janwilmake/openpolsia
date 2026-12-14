@@ -227,7 +227,7 @@ const STATE_WORDS: Record<string, string> = {
 /** Records the platform keeps (or Cloudflare does): needed for an app or the
  *  company's email, read-only at Cloudflare, a certificate's validation
  *  (_acme-challenge, _cf-custom-hostname) or made by us (our comment).
- *  Folded away; each keeps the action it has (needed or read-only: none). */
+ *  Folded away and read-only on this page (no Delete). */
 const isManaged = (r: ShownRecord) =>
   !!r.neededFor ||
   !!r.meta?.read_only ||
@@ -242,11 +242,12 @@ const shortName = (name: string, domain: string) => {
   return n === domain ? "@" : n.endsWith("." + domain) ? name.slice(0, -(domain.length + 1)) : name;
 };
 
-function recordRow(base: string, domain: string, r: ShownRecord): string {
+/** `kept`: a record in the managed fold: read-only here (no Delete) */
+function recordRow(base: string, domain: string, r: ShownRecord, kept = false): string {
   const prio = r.priority !== undefined && r.type === "MX" ? ` ${e(r.priority)}` : "";
   const action = r.neededFor
     ? `<span class="muted" title="${e(r.neededFor)}">needed</span>`
-    : r.meta?.read_only
+    : kept || r.meta?.read_only
       ? ""
       : `<form method="POST" action="${base}/dns"><input type="hidden" name="op" value="delete"><input type="hidden" name="id" value="${e(r.id)}"><button class="small" type="submit">Delete</button></form>`;
   return `<li class="rec"><span class="ty"${prio ? ` title="priority${prio}"` : ""}>${e(r.type)}${prio}</span><span class="nm" title="${e(r.name)}">${e(shortName(r.name, domain))}</span><span class="val" tabindex="0" title="${e(r.content)}">${e(r.content)}</span><span class="x">${action}</span></li>`;
@@ -257,13 +258,13 @@ function dnsSection(base: string, domain: string, brandName: string, dns: RegIte
   if ("error" in dns) return `<p class="rg-line">DNS: ${e(dns.error)}</p>`;
   const own = dns.records.filter((r) => !isManaged(r));
   const kept = dns.records.filter(isManaged);
-  const list = (rs: ShownRecord[]) => `<ul class="recs">${rs.map((r) => recordRow(base, domain, r)).join("")}</ul>`;
+  const list = (rs: ShownRecord[], managed = false) => `<ul class="recs">${rs.map((r) => recordRow(base, domain, r, managed)).join("")}</ul>`;
   const add = `<details><summary>Add a record</summary><form method="POST" action="${base}/dns" class="rg-add"><input type="hidden" name="op" value="add">
 <label style="flex:0 1 90px">Type<select name="type"><option>TXT</option><option>CNAME</option><option>A</option><option>AAAA</option><option>MX</option></select></label>
 <label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
 <label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="ol" type="submit" style="flex:0 0 auto">Add</button></form></details>`;
   return `<div class="rg-dns"><h3>DNS records</h3>${own.length ? list(own) : `<p class="muted" style="font-size:13.5px">${kept.length ? "None of your own" : "No records"}</p>`}${
-    kept.length ? `<details><summary>${kept.length} record${kept.length > 1 ? "s" : ""} managed by ${e(brandName)}</summary>${list(kept)}</details>` : ""
+    kept.length ? `<details><summary>${kept.length} record${kept.length > 1 ? "s" : ""} managed by ${e(brandName)}</summary>${list(kept, true)}</details>` : ""
   }${add}</div>`;
 }
 
