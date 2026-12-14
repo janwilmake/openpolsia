@@ -63,7 +63,7 @@ const TESTS = {
   "mail-domain": ["mail-domain-test", "platform-mail-test"], // platform-mail-test: our own mail through Cloudflare, Resend as the fallback
   meetings: ["meetings-test"], // the add-meetings skill's app template, deployed and run
   meet: ["meet-test"], // calls in apps: env.MEET (a proxy to RealtimeKit, faked), its webhooks, metering, files, notes, delivery to apps
-  mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test", "social-inbox-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
+  mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test", "social-inbox-test", "social-meta-inbox-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "delete-company": ["delete-company-test"], // deleting a company with a bought domain or a phone number (delete-keeps.ts): the choice, the move before it (also the move tool's kind "phone"), failures, retries, calls during a move, money, two clicks (Twilio, Cloudflare and Resend faked)
   "move-company": ["company-move-test"], // the move tool (mcp-move.ts): an app between two fake companies of one owner (data, KV, files, secrets, crons, the freeze, a failure), the domain kind in domain-sales, the repo kind in repos
@@ -78,8 +78,9 @@ const TESTS = {
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)
   sites: ["sites-domain-test"],
   "social-inbox": ["social-inbox-test"], // the social inbox (social/inbox.ts): ingest and dedup, Bluesky, Mastodon, Telegram (its webhook) and X read and answered (mocked), socialInbox and replySocial, DM windows, caps, the approval card, a colleague's approval, the cron; also in social and mcp
+  "social-inbox-meta": ["social-meta-inbox-test"], // the social inbox on Instagram, Facebook and Threads (social-meta-inbox.ts): the webhook (verification, signature, mapping, dedup), DMs in the 24 hours, private replies once, replies, subscribe on connect, migration 0142 missing; also in social and mcp
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
-  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test", "social-inbox-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
+  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test", "social-inbox-test", "social-meta-inbox-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
   "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked

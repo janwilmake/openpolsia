@@ -99,6 +99,7 @@ import {
   type MetaNetwork
 } from "./social-meta";
 import { mastodonPostProblem, mastodonProfileOf, mastodonReply, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
+import { metaInboxHint } from "./social-meta-inbox";
 import {
   MORE_ASK,
   MORE_CONNECT_HOW,
@@ -1934,6 +1935,7 @@ export function socialTools(ctx: ToolContext) {
                 : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
+              ...(status === "connected" && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
               postsToday: await used(accountPostsKey(ctx.companyId, row)),
               postsPerDay: POSTS_PER_DAY[network]
             });

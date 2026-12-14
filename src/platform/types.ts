@@ -270,6 +270,14 @@ export interface Env {
   THREADS_APP_SECRET?: string;
   INSTAGRAM_APP_ID?: string;
   INSTAGRAM_APP_SECRET?: string;
+  /** "1": the social inbox on Meta's networks (social-meta-inbox.ts): the
+   *  inbox permissions are asked at sign-in, accounts are subscribed to the
+   *  webhook, and /connect/meta/webhook answers. Off: none of that (the
+   *  permissions under App Review stay as they are). */
+  META_INBOX?: string;
+  /** The Verify Token typed in Meta's webhook settings (any long random
+   *  string): Meta's GET to the webhook must carry it. */
+  META_WEBHOOK_VERIFY_TOKEN?: string;
   /** TikTok's app (Login Kit for Web, Content Posting API). Its only
    *  redirect URI is https://firmkit.cc/connect/tiktok/callback: TikTok's
    *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
