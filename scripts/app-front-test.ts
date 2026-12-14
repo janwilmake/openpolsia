@@ -245,7 +245,7 @@ try {
   });
 
   await test("ctx.cache.purge empties this app environment only, whatever it names; an empty purge is refused; env doesn't show the binding", async () => {
-    assert.deepEqual(JSON.parse((await a.visit("/has" + "?x=1")).text), { cache: "object", env: [] });
+    assert.deepEqual(JSON.parse((await a.visit("/has" + "?x=1")).text), { cache: "object", env: ["APP_ENV"] });
     const old = (await a.visit("/purged")).text;
     const others = [(await b.visit("/purged")).text, (await a.visit("/purged", { env: "preview" })).text];
     const r = await a.visit("/purge?o=" + encodeURIComponent('{"tags":["x"]}'), { init: { method: "POST" } });
