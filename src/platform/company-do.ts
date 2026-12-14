@@ -2252,8 +2252,9 @@ export class CompanyDO extends DurableObject<Env> {
     if (want !== null) await this.ctx.storage.setAlarm(want);
   }
 
-  /** One step of a bulk import (import-jobs.ts), then the alarm for the
-   *  next; its errors end in the job's row, never in the alarm. */
+  /** One step of a bulk import (import-jobs.ts) and of a background move
+   *  (app-move-job.ts), then the alarm for the next; their errors end in
+   *  the job's row, never in the alarm. */
   private async importJobStep(): Promise<void> {
     if (!this.hasApps()) return;
     try {
@@ -2261,14 +2262,16 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("import job step failed", String(e).slice(0, 200));
     }
+    if (this.apps.moveOut?.jobNextAt() != null) await late().then((l) => l.moveJobOf(this.env, this.ctx, this)).catch((e) => console.error("move job step failed", String(e).slice(0, 200)));
     const job = earlierAlarm(await this.ctx.storage.getAlarm(), this.importJobAt());
     if (job !== null) await this.ctx.storage.setAlarm(Math.max(job, Date.now() + 1000));
   }
 
-  /** When a running bulk import has its next step (ms), or null. */
+  /** When a running bulk import or background move has its next step (ms), or null. */
   private importJobAt(): number | null {
     try {
-      return this.hasApps() ? this.apps.importJobNextAt() : null;
+      const at = this.hasApps() ? Math.min(this.apps.importJobNextAt() ?? Infinity, this.apps.moveOut.jobNextAt() ?? Infinity) : Infinity;
+      return at < Infinity ? at : null;
     } catch {
       return null;
     }

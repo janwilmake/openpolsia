@@ -31,6 +31,7 @@ import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
 import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { moveJobEstimate, type MoveJobParams } from "../capabilities/hosting/app-move-job";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../platform/slugs";
 import { TRASH_DAYS } from "../platform/trash";
 import { chargeBeforeMove, finishPhoneMove, planPhoneMove, switchPhone } from "../capabilities/phone/phone-move";
@@ -49,6 +50,7 @@ export const MOVE_TOOL: McpToolDef = {
     'domain: the target\'s app must serve there already; not while the company\'s email or "*" runs on it. app: one with own domains needs withDomains: true; its users sign in again there. ' +
     "withPayments (app): the source's own Stripe account goes along as it is (no app staying there may use it; the target must have none: two can't merge). " +
     'phone: not to a company that has a phone already. ' +
+    "A big app (over 200 Durable Objects or 200 MB of data, or 2,000 files) moves in the background: the answer comes at once with a job id; it serves from the old company meanwhile and is read-only only for the last check; the same call again (or job) shows how far it is, goes on after an error, cancel: true stops it. " +
     "What moves with each kind: readSkill start-my-business account-and-team.md.",
   inputSchema: {
     type: "object",
@@ -61,7 +63,9 @@ export const MOVE_TOOL: McpToolDef = {
       as: { type: "string", description: 'app or repo: its name there ("site": the website)' },
       withDomains: { type: "boolean", description: "app: its own domains move with it" },
       withPayments: { type: "boolean", description: "app: the source company's own Stripe account (test and live) moves with it" },
-      dryRun: { type: "boolean", description: "Only say what would move and stay" }
+      dryRun: { type: "boolean", description: "Only say what would move and stay" },
+      job: { type: "string", description: "app: a background move's id (its progress)" },
+      cancel: { type: "boolean", description: "app: stop its background move" }
     },
     required: ["kind", "name", "from", "to"],
     additionalProperties: false
@@ -98,9 +102,15 @@ interface Ctx {
   withPayments?: boolean;
   /** What went along with it, for the record ("with payments (live acct_…)") */
   also?: string;
+  /** app: its background move (app-move-job.ts), and whether to stop it */
+  job?: string;
+  cancel?: boolean;
 }
 
 /** Recorded in both companies' activity and chats (not for a dry run). */
+export async function recordMove(c: Pick<Ctx, "env" | "state" | "from" | "to" | "name" | "as" | "dryRun">, kind: Kind, ok: boolean, what: string) {
+  return record(c as Ctx, kind, ok, what);
+}
 async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
   if (c.dryRun) return;
   const db = c.env.DB;
@@ -132,8 +142,17 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   if (a.withDomains !== undefined && kind !== "app") return fail('withDomains is for kind "app" only.');
   if (a.withPayments !== undefined && kind !== "app") return fail('withPayments is for kind "app" only.');
   if (a.as !== undefined && ((kind !== "app" && kind !== "repo") || typeof a.as !== "string")) return fail('as is for kinds "app" and "repo" only (its new name).');
+  if ((a.job !== undefined || a.cancel !== undefined) && kind !== "app") return fail('job and cancel are for kind "app" only (its background move).');
   const [from, to] = await Promise.all([findCompany(env.DB, userId, a.from), findCompany(env.DB, userId, a.to)]);
   if (!from) return notFound(a.from);
+  // A background move's progress or its cancel needs only the old company
+  // (the target may be gone, or not the founder's anymore)
+  if (kind === "app" && (a.cancel === true || a.job) && from.role === "owner" && (!to || to.role !== "owner")) {
+    const there = { id: String(a.to), slug: String(a.to), name: String(a.to) } as McpCompany;
+    const c: Ctx = { env, state, from, to: there, name: a.name.trim(), dryRun: a.dryRun === true, ...(typeof a.job === "string" && a.job ? { job: a.job.trim() } : {}), ...(a.cancel === true ? { cancel: true } : {}) };
+    // (Never going on: that needs the target to be the founder's)
+    return (await jobCall(c, false, true)) ?? fail(`No background move of ${c.name} in ${from.slug}.`);
+  }
   if (!to) return notFound(a.to);
   for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
   const as = (kind === "app" || kind === "repo") && a.as ? String(a.as).trim().toLowerCase() : "";
@@ -152,10 +171,25 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
     );
   }
   if (a.withPayments === true && from.id === to.id) return fail("withPayments is for a move to another company: inside one company the payments stay where they are.");
-  const c: Ctx = { env, state, from, to, name: a.name.trim(), ...(renamed ? { as } : {}), dryRun: a.dryRun === true, holder: o.lock?.holder, withPayments: a.withPayments === true };
+  const c: Ctx = {
+    env,
+    state,
+    from,
+    to,
+    name: a.name.trim(),
+    ...(renamed ? { as } : {}),
+    dryRun: a.dryRun === true,
+    holder: o.lock?.holder,
+    withPayments: a.withPayments === true,
+    ...(typeof a.job === "string" && a.job ? { job: a.job.trim() } : {}),
+    ...(a.cancel === true ? { cancel: true } : {})
+  };
   const locks: CompanyLock[] = [];
-  let out: { ok: boolean; answer: McpCallAnswer; what: string };
+  let out: { ok: boolean; answer: McpCallAnswer; what: string; later?: true };
   try {
+    // A background move's progress, resume or cancel: its own steps (the job takes the locks)
+    const job = kind === "app" ? await jobCall(c, a.withDomains === true) : null;
+    if (job) return job;
     for (const co of c.dryRun ? [] : new Set([...(o.lock ? [] : [from.id]), to.id])) {
       const l = await lockCompany(env.DB, co, "move");
       if ("busy" in l) return fail(`${(co === to.id ? to : from).name} is being deleted: nothing moved.`);
@@ -168,7 +202,8 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   } finally {
     for (const l of locks) await l.release();
   }
-  await record(c, kind, out.ok, out.what);
+  // A background move is recorded when it ends (app-move-job.ts)
+  if (!out.later) await record(c, kind, out.ok, out.what);
   return out.answer;
 }
 
@@ -405,7 +440,7 @@ export const MOVE_SWITCH: { waitMs: number | null } = { waitMs: null };
 /** also: something that switches in the same moment (the phone it answers) */
 type Also = Record<"go" | "back", () => Promise<{ ok: true } | { ok: false; error: string }>>;
 
-async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
+async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{ ok: boolean; answer: McpCallAnswer; what: string; later?: true }> {
   const src = stepsOf(c.env, c.from.id);
   const dst = stepsOf(c.env, c.to.id);
   const name = c.name.toLowerCase();
@@ -419,10 +454,24 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   const as: MoveAs = { name: there, folder, tag: Date.now().toString(36) };
   const tied = await tiedTo(c, name);
   if (tied) return { ok: false, answer: fail(tied), what };
-  if (plan.objectBytes > MOVE_LIMITS.objectBytes) {
-    return { ok: false, answer: fail(`${name}'s data is ${Math.ceil(plan.objectBytes / 1048576)} MB; a move takes at most ${MOVE_LIMITS.objectBytes / 1048576} MB. Write to support to move it.`), what };
-  }
   const files = await src("filesSize", { name });
+  // Big: in the background (app-move-job.ts), up to a limit
+  const fileCount = Number(files?.files) || 0;
+  const fileBytes = Number(files?.bytes) || 0;
+  const background = plan.objects.length > MOVE_LIMITS.objects || plan.objectBytes > MOVE_LIMITS.objectBytes || fileCount > MOVE_LIMITS.files;
+  if (background) {
+    const size = `${(plan.objectBytes / 1048576).toFixed(0)} MB in ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"}${fileCount ? `, ${fileCount} files (${(fileBytes / 1048576).toFixed(0)} MB)` : ""}`;
+    if (plan.objects.length > MOVE_LIMITS.jobObjects || plan.objectBytes + fileBytes > MOVE_LIMITS.jobBytes) {
+      return {
+        ok: false,
+        what,
+        answer: fail(`${name}'s data is ${size}; a move takes at most ${MOVE_LIMITS.jobObjects.toLocaleString("en-US")} Durable Objects and ${MOVE_LIMITS.jobBytes / 1073741824} GB in all. Write to support to move it.`)
+      };
+    }
+    if (also || c.numbers) return { ok: false, what, answer: fail(`${name} is too big to move with the phone in one step (${size}). Write to support to move it.`) };
+    const refused = await src("jobCheck", { name }).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
+    if (isErr(refused)) return { ok: false, what, answer: fail(refused.error) };
+  }
   // Its own domains: move with it (withDomains), else the exact next calls
   const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {
     hostname: string;
@@ -471,6 +520,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     });
     if (isErr(p)) return { ok: false, answer: fail(p.error), what };
     pay = p;
+    // (Its account switches with the app in the move in one call: not yet in the background)
+    if (background) return { ok: false, what, answer: fail(`withPayments isn't for an app this big yet (it moves in the background). Move it without withPayments: payments then run on ${c.to.slug}'s Stripe setup; or write to support to move both.`) };
   }
   const payText = pay ? paymentsMoveText(pay) : null;
   // Without it: the source's own account stays (said, with the way to take it along)
@@ -520,11 +571,71 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(payText?.after ?? []),
     ...(plan.email && !same ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
   ];
+  const bg = background
+    ? {
+        background: {
+          objects: plan.objects.length,
+          dataMB: Math.round(plan.objectBytes / 104857.6) / 10,
+          files: fileCount,
+          filesMB: Math.round(fileBytes / 104857.6) / 10,
+          minutes: moveJobEstimate({ objects: plan.objects.length, bytes: plan.objectBytes, files: fileCount }),
+          how: `It copies in the background while ${name} keeps serving from ${c.from.slug} (deploys wait until it is done); read-only only for the last check before the switch.`
+        }
+      }
+    : {};
   if (c.dryRun) {
     return {
       ok: true,
       what,
-      answer: answer({ dryRun: true, kind: "app", app: there, from: c.from.slug, to: c.to.slug, moves, ...(stays.length ? { stays } : {}), ...(after.length ? { after } : {}), ...paymentsField(pay), next: "Call again without dryRun to move it." })
+      answer: answer({
+        dryRun: true,
+        kind: "app",
+        app: there,
+        from: c.from.slug,
+        to: c.to.slug,
+        moves,
+        ...(stays.length ? { stays } : {}),
+        ...(after.length ? { after } : {}),
+        ...paymentsField(pay),
+        ...bg,
+        next: background ? "Call again without dryRun: it starts in the background and answers at once with its job." : "Call again without dryRun to move it."
+      })
+    };
+  }
+  if (background) {
+    const params: MoveJobParams = {
+      name,
+      as,
+      renamed: same,
+      withDomains,
+      userId: c.state.grant.user_id,
+      client: c.state.grant.client_name ?? null,
+      targetIncarnation: new Date().toISOString(),
+      off: plan.off,
+      secrets: plan.secrets,
+      moves,
+      stays,
+      after
+    };
+    const started = await src("jobStart", { name, incarnation: plan.incarnation, to: c.to.id, params, files: fileCount });
+    if (isErr(started)) return { ok: false, what, answer: fail(`Not moved: ${started.error}`) };
+    return {
+      ok: true,
+      later: true,
+      what,
+      answer: answer({
+        started: true,
+        job: started.job,
+        kind: "app",
+        app: there,
+        from: c.from.slug,
+        to: c.to.slug,
+        moves,
+        ...(stays.length ? { stays } : {}),
+        ...(after.length ? { after } : {}),
+        ...bg,
+        next: `The same call again (or with job "${started.job}") says how far it is; listApps in ${c.from.slug} shows it too. cancel: true stops it. Tell the founder in one line it runs, and about how long.`
+      })
     };
   }
 
@@ -788,6 +899,57 @@ function chain(list: (Also | undefined)[]): Also | undefined {
   };
 }
 
+/** An app's background move (app-move-job.ts) in from: its progress; goes
+ *  on after it stopped (paused), unless a dry run; cancel stops it. null:
+ *  none of it here, the move goes on as a new one. */
+async function jobCall(c: Ctx, withDomains: boolean, statusOnly = false): Promise<McpCallAnswer | null> {
+  const src = stepsOf(c.env, c.from.id);
+  const j = await src("jobStatus", { name: c.name.toLowerCase(), ...(c.job ? { job: c.job } : {}) }).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }));
+  // (A company on the platform's version from before these: none there)
+  if (isErr(j)) return c.job || c.cancel ? fail(j.error) : null;
+  if (!j) return c.job ? fail(`No background move ${c.job} in ${c.from.slug}.`) : c.cancel ? fail(`No background move of ${c.name} in ${c.from.slug}.`) : null;
+  const holds = j.status === "running" || j.status === "paused";
+  // An earlier one, ended: a new move, unless it was asked for or it moved the app away
+  if (!holds && !c.job) {
+    if (c.cancel) return fail(`The background move of ${c.name} ${j.status === "done" ? "is done" : j.status === "half" ? "is half done (see the same call without cancel)" : "was cancelled"} already.`);
+    if (j.status === "cancelled") return null;
+    // Done: its result, unless the app is back here; half: its state while the old app is here
+    const here = !!(await src("appsState", { names: [c.name.toLowerCase()] }))?.[c.name.toLowerCase()];
+    if (j.status === "half" ? !here : here) return null;
+  }
+  const base = { job: j.job, kind: "app", app: j.there, from: c.from.slug, to: j.to === c.to.id ? c.to.slug : j.to };
+  if (c.cancel) {
+    if (c.dryRun) return answer({ dryRun: true, ...base, status: j.status, next: "Call again without dryRun to stop it: the copy in the target goes, the app writes as before." });
+    const r = await src("jobCancel", { job: j.job });
+    if (isErr(r)) return fail(r.error, base);
+    return answer({ ...base, status: "cancelling", note: `It stops within a minute: the copy in the target goes, ${j.app} in ${c.from.slug} runs as before. Tell the founder in one line.` });
+  }
+  if (j.status === "paused" && !c.dryRun && !statusOnly) {
+    if (c.withPayments) return fail("withPayments isn't for a move in the background: call again without it to go on (payments then run on the target's Stripe setup), or cancel: true.", base);
+    const r = await src("jobResume", { job: j.job, withDomains });
+    if (isErr(r)) return fail(r.error, base);
+    return answer({ ...base, status: "running", resumed: true, progress: j.progress, stoppedOn: j.lastError, note: "It goes on where it stopped. The same call again says how far it is." });
+  }
+  if (j.status === "done" && j.result) return answer(j.result);
+  return answer({
+    ...base,
+    status: j.status,
+    step: j.step,
+    progress: j.progress,
+    ...(j.minutesLeft ? { minutesLeft: j.minutesLeft } : {}),
+    ...(j.readOnlySince ? { readOnlySince: j.readOnlySince } : {}),
+    ...(j.lastError ? { lastError: j.lastError } : {}),
+    next:
+      j.status === "paused"
+        ? "It stopped on the error above; the app runs as before in the old company. The same call again (not dryRun) goes on where it stopped; cancel: true takes the copy away."
+        : j.status === "cancelled"
+          ? "Cancelled: nothing moved."
+          : j.status === "half"
+            ? "Half moved (lastError says what to do): nothing more happens by itself. Tell the founder."
+            : "The same call again later says how far it is."
+  });
+}
+
 /** A name to offer where its own is taken. */
 function freeName(slug: string, name: string): string {
   const n = `${slug}-${name}`;
@@ -848,7 +1010,7 @@ async function copyObject(c: Ctx, app: { name: string; there: string; incarnatio
 
 /** Where the target's counts differ from the source's (rows and bytes per
  *  table, keys), or null. */
-function countsDiffer(a: { tables: Record<string, { rows: number; bytes: number }>; kv: number }, b: { tables: Record<string, { rows: number; bytes: number }>; kv: number }): string | null {
+export function countsDiffer(a: { tables: Record<string, { rows: number; bytes: number }>; kv: number }, b: { tables: Record<string, { rows: number; bytes: number }>; kv: number }): string | null {
   const names = new Set([...Object.keys(a.tables || {}), ...Object.keys(b.tables || {})]);
   for (const t of names) {
     const x = a.tables?.[t];

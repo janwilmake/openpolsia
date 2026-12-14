@@ -5,6 +5,8 @@ import type { Env } from "./types";
 import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix, copyAppFilesPage } from "../capabilities/files/files";
+import { MoveInSteps, MoveOutSteps } from "../capabilities/hosting/app-move-steps";
+import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
 export interface MoveStepDeps {
   apps: CompanyApps;
@@ -18,8 +20,16 @@ export interface MoveStepDeps {
  *  (apps, repos), for the DO to refresh its dashboards. */
 export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<string, any>): Promise<{ out: unknown; changed: boolean }> {
   const apps = d.apps;
+  // Each company's own steps (app-move-steps.ts)
+  const out = new MoveOutSteps(apps.moveOut);
+  const inn = new MoveInSteps(apps.moveIn);
+  // A background move's steps here name its copy: never another app of the name
+  const into = intoError(apps.moveIn, step, a);
+  if (into) return { out: into, changed: false };
   const s = (v: unknown) => String(v ?? "");
   const objectOf = (o: any) => ({ env: o?.env === "preview" ? ("preview" as const) : ("production" as const), cls: s(o?.cls), name: s(o?.name) });
+  const objectsOf = (v: unknown) => (Array.isArray(v) ? v.slice(0, 200).map(objectOf) : []);
+
   // The app's name and folder where it goes (app-move.ts MoveAs); a worker
   // from before it says nothing (during a deploy): the same as here
   const as = { name: s(a.as?.name || a.name), folder: s(a.as?.folder), tag: s(a.as?.tag || "0") };
@@ -28,51 +38,107 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
   switch (step) {
     // An app leaves (app-move.ts MoveOut)
     case "outPlan":
-      return read(apps.moveOut.plan(s(a.name)));
+      return read(out.plan(s(a.name)));
     case "outRows":
-      return read(apps.moveOut.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null, as));
+      return read(out.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null, as));
     case "outSecrets":
-      return read(await apps.moveOut.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to), s(a.name), as.name));
+      return read(await out.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to), s(a.name), as.name));
     case "outHold":
-      return read(apps.moveOut.hold(s(a.name), s(a.incarnation), s(a.fingerprint)));
+      return read(out.hold(s(a.name), s(a.incarnation), s(a.fingerprint)));
     case "outFreeze":
-      return read(await apps.moveOut.freeze(s(a.name), s(a.incarnation), s(a.fingerprint)));
+      return read(await out.freeze(s(a.name), s(a.incarnation), s(a.fingerprint)));
     case "outUnfreeze":
       await apps.moveOut.unfreeze(s(a.name));
       return read({ ok: true });
     case "outObject":
-      return read(await apps.moveOut.objectOp(s(a.name), s(a.incarnation), objectOf(a.object), a.op === "counts" ? "counts" : "export", a.cursor ?? null));
+      // A background move's: its alarm, its write watch (app-move-job.ts)
+      if (a.op === "alarm" || a.op === "watch" || a.op === "written" || a.op === "unmark")
+        return read(await objectWatch(apps.moveOut, s(a.name), s(a.incarnation), objectOf(a.object), a.op, s(a.cursor), { prior: a.prior ?? null, ...(a.schema ? { schema: s(a.schema) } : {}), ...(a.gone ? { gone: s(a.gone) } : {}) }));
+      return read(await out.objectOp(s(a.name), s(a.incarnation), objectOf(a.object), a.op === "counts" ? "counts" : "export", a.cursor ?? null));
     case "outFinish":
-      return wrote(await apps.moveOut.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0, s(a.fingerprint), a.renamed === true ? as : undefined));
+      return wrote(
+        await out.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0, s(a.fingerprint), a.renamed === true ? as : undefined, a.frozenAlready === true)
+      );
+    // A half moved app's old copy, turned off (the founder may turn it on or delete it)
+    case "outOff": {
+      if (!apps.moveOut.has(s(a.name), s(a.incarnation))) return read({ error: `${s(a.name)} isn't here.` });
+      const r = apps.setDisabled(s(a.name), true, s(a.reason));
+      if (!("error" in r)) apps.moveOut.p.sql.exec("UPDATE app SET disabled_by = 'founder' WHERE name = ?", s(a.name));
+      return wrote(r);
+    }
+    // Whether a background move may start (also asked for its dry run)
+    case "jobCheck": {
+      const plan = out.plan(s(a.name));
+      return read("error" in plan ? plan : { error: (await jobRefusal(apps, plan.name, plan.objects.length)) ?? undefined });
+    }
+    // A background move (app-move-job.ts): its freeze in batches, and the job itself
+    case "outFreezeSome":
+      return read(await freezeSome(apps.moveOut, s(a.name), s(a.incarnation), objectsOf(a.objects), Math.min(Math.max(Number(a.ms) || 0, 1000), 15 * 60_000)));
+    case "outThawSome":
+      return read(await thawSome(apps.moveOut, s(a.name), objectsOf(a.objects), a.last === true));
+    // A background move (app-move-job.ts) starts, goes on or stops: then the alarm runs its steps
+    case "jobStart": {
+      const plan = out.plan(s(a.name));
+      if ("error" in plan) return read(plan);
+      if (plan.incarnation !== s(a.incarnation)) return read({ error: `${s(a.name)} changed meanwhile: try again.` });
+      const why = await jobRefusal(apps, plan.name, plan.objects.length);
+      if (why) return read({ error: why });
+      apps.moveOut.jobs = true;
+      const started = startMoveJob(apps.moveOut.p.sql, { name: plan.name, incarnation: plan.incarnation, to: s(a.to), params: a.params, objects: plan.objects, files: Number(a.files) || 0 }, (n) => apps.moveOut.isMoving(n));
+      apps.moveOut.p.wake?.();
+      return wrote(started);
+    }
+    case "jobStatus":
+      return read(moveJobStatus(apps.moveOut.p.sql, { job: a.job ? s(a.job) : undefined, name: s(a.name) }));
+    case "jobResume":
+    case "jobCancel": {
+      const done = controlMoveJob(apps.moveOut.p.sql, s(a.job), step === "jobResume" ? "resume" : "cancel", { withDomains: a.withDomains === true });
+      apps.moveOut.p.wake?.();
+      return wrote(done);
+    }
     // An app comes in (app-move.ts MoveIn)
     case "inCheck":
-      return read(await apps.moveIn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : [], a.renamed === true));
+      return read(await inn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : [], a.renamed === true));
     case "inBegin":
-      return wrote(await apps.moveIn.begin(a.app, s(a.incarnation)));
+      return wrote(await inn.begin(a.app, s(a.incarnation)));
     case "inRows":
-      return read(apps.moveIn.rows(s(a.name), s(a.text), a.late === true));
+      return read(inn.rows(s(a.name), s(a.text), a.late === true));
     case "inSecrets":
-      return read(await apps.moveIn.secrets(Array.isArray(a.sealed) ? a.sealed : [], s(a.name)));
+      return read(await inn.secrets(Array.isArray(a.sealed) ? a.sealed : [], s(a.name)));
     case "inObject":
-      return read(await apps.moveIn.objectOp(s(a.name), objectOf(a.object), a.body && typeof a.body === "object" ? a.body : {}));
+      return read(await inn.objectOp(s(a.name), objectOf(a.object), a.body && typeof a.body === "object" ? a.body : {}));
     case "inAlarm":
-      return read(await apps.moveIn.alarm(s(a.name), objectOf(a.object), Number(a.at)));
+      return read(await inn.alarm(s(a.name), objectOf(a.object), Number(a.at)));
     case "inEnable":
       return wrote(
-        await apps.moveIn.enable(
+        await inn.enable(
           s(a.name),
           a.off === true,
           (Array.isArray(a.alarms) ? a.alarms : []).map((x: any) => ({ ...objectOf(x), at: Number(x?.at) })).filter((x: { at: number }) => Number.isFinite(x.at)),
-          { company: s(a.from), app: s(a.fromApp), incarnation: s(a.source) }
+          { company: s(a.from), app: s(a.fromApp), incarnation: s(a.source) },
+          a.restarted === true
         )
       );
+    case "inKeep":
+      return read(keepCopy(apps.moveIn, s(a.name), s(a.incarnation)));
+    case "inRestart":
+      return read(await restartCopy(apps.moveIn, s(a.name), objectsOf(a.objects)));
+    case "inUndoSwitch":
+      return wrote(undoSwitch(apps.moveIn, s(a.name), s(a.incarnation), a.tail && typeof a.tail === "object" ? { lo: Number(a.tail.lo) || 0, ...(a.tail.hi !== undefined ? { hi: Number(a.tail.hi) || 0 } : {}) } : null));
+    case "inSignupsMax":
+      return read(signupsMax(apps.moveIn, s(a.name)));
+    // Files its old copy deleted meanwhile, deleted here too (a page)
+    case "filesPrune":
+      // Only for a background move's own copy (deletes files): never without into
+      if (typeof a.into !== "string") return read({ error: "filesPrune is for a background move's copy (into)." });
+      return read(await pruneFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, limit: Math.min(Math.max(Number(a.limit) || 25, 1), 100) }));
     case "inDone":
       return wrote(apps.moveIn.done(s(a.name)));
     // Whether an app is still here (MoveIn.waits, asked by the company it went to)
     case "outHas":
       return read({ here: apps.moveOut.has(s(a.name), s(a.incarnation)) });
     case "inAbort": {
-      const out = apps.moveIn.abort(s(a.name), {
+      const out = inn.abort(s(a.name), {
         incarnation: a.incarnation ? s(a.incarnation) : undefined,
         documents: Array.isArray(a.documents) ? a.documents.map(s) : [],
         secrets: Array.isArray(a.secrets) ? a.secrets.map(s) : []
@@ -85,7 +151,17 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "filesSize":
       return read(await appFilesSize(d.env, d.companyId, s(a.name)));
     case "filesPage":
-      return read(await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, onlyChanged: a.onlyChanged === true }));
+      return read(
+        await copyAppFilesPage(d.env, {
+          from: s(a.from),
+          fromApp: s(a.fromApp || a.name),
+          to: d.companyId,
+          app: s(a.name),
+          cursor: a.cursor ? s(a.cursor) : null,
+          onlyChanged: a.onlyChanged === true,
+          ...(Number(a.limit) > 0 ? { limit: Number(a.limit) } : {})
+        })
+      );
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));
@@ -137,4 +213,18 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     default:
       return read({ error: `Unknown move step ${step.slice(0, 40)}.` });
   }
+}
+
+/** Why a background move of the app can't start here now, or null: an
+ *  import into it runs (its data would change past the move's marks), or
+ *  the company is on the free plan (its objects besides the main one are
+ *  read-only there: their copies' checks would never pass). */
+async function jobRefusal(apps: CompanyApps, name: string, objects: number): Promise<string | null> {
+  if ((apps as any).doImportBusy?.has(name)) return `An import into ${name} is running: move it once that is done.`;
+  try {
+    if ([...apps.moveOut.p.sql.exec("SELECT 1 FROM app_import_job WHERE app = ? AND status IN ('running', 'paused') LIMIT 1", name)].length)
+      return `A bulk import into ${name} is running or stopped half-way (importAppData): finish or cancel it first, then move.`;
+  } catch {}
+  if (objects > 1 && (await apps.tier()) !== "paid") return `${name}'s Durable Objects besides its main one are read-only on the free plan, so they can't be copied in the background. Add the card with a monthly top-up or auto-recharge first (whoami autoCharge says how), then move.`;
+  return null;
 }

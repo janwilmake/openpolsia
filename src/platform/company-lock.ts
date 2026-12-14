@@ -51,6 +51,30 @@ export async function lockCompany(db: D1Database, companyId: string, what: LockF
   };
 }
 
+/** A lock that outlives one call (a background move, app-move-job.ts:
+ *  its steps run seconds apart): renewed by its holder at each step, else
+ *  taken anew. The holder, or null when the company is being deleted. */
+export async function holdCompany(db: D1Database, companyId: string, holder?: string | null): Promise<string | null> {
+  const day = `lock:${companyId}`;
+  const now = Date.now();
+  if (holder && (await db.prepare(`UPDATE daily_cap SET n = ? WHERE day = ? AND kind = ?`).bind(now, day, holder).run()).meta?.changes) return holder;
+  const next = `move ${crypto.randomUUID()}`;
+  const [, got] = await db.batch([
+    db.prepare(`DELETE FROM daily_cap WHERE day = ? AND n < ?`).bind(day, now - LOCK_MS),
+    db.prepare(`INSERT INTO daily_cap (day, kind, n) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM daily_cap WHERE day = ?1 AND ${ANY_DELETE})`).bind(day, next, now)
+  ]);
+  return got?.meta?.changes ? next : null;
+}
+
+/** ... and let go. */
+export async function releaseCompany(db: D1Database, companyId: string, holder: string): Promise<void> {
+  await db
+    .prepare(`DELETE FROM daily_cap WHERE day = ? AND kind = ?`)
+    .bind(`lock:${companyId}`, holder)
+    .run()
+    .catch((e) => console.log("company lock not released", String(e).slice(0, 120)));
+}
+
 /** The companies that are being deleted now (ids). */
 export async function beingDeleted(db: D1Database): Promise<Set<string>> {
   const { results } = await db.prepare(`SELECT substr(day, 6) AS id FROM daily_cap WHERE day >= 'lock:' AND day < 'lock;' AND ${ANY_DELETE} AND n > ?`).bind(Date.now() - LOCK_MS).all<{ id: string }>();

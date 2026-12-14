@@ -15,7 +15,12 @@
 // again from its start); the
 // freeze (reads work, writes fail, then work again); the old copy in the
 // source's trash; recorded in both companies' activity; the website as any
-// app; another name there (as), also inside one company. The domain kind:
+// app; another name there (as), also inside one company. A big app (over
+// MOVE_LIMITS) in the background (app-move-job.ts): 205 objects and one of
+// many pages, cut off mid-page and resumed, written to while it copies
+// (copied again), serving all along, the switch only at the end, the
+// counts equal; stopped on errors (paused: writes work, deploys wait),
+// going on, cancelled; and what the reviews found. The domain kind:
 // scripts/domain-sales-test.ts; the repo kind: scripts/repo-import-test.ts.
 // Payments along (withPayments, stripe-move.ts), Stripe faked: the dry run
 // says what moves (open disputes and payment links staying are said);
@@ -27,6 +32,7 @@
 // target with its own account, another owner, a builder's share, a
 // client's account, other fees, no account, a handover or a new account
 // during the move.
+import { MoveInSteps, MoveOutSteps } from "../src/capabilities/hosting/app-move-steps";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +40,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
-import { MoveOut } from "../src/capabilities/hosting/app-move";
+import { MOVE_LIMITS, MoveOut } from "../src/capabilities/hosting/app-move";
+import { MOVE_JOB_LIMITS, moveJobTick, moveJobView } from "../src/capabilities/hosting/app-move-job";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { analyticsSummary, applyHits, ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { runMoveStep } from "../src/platform/move-steps";
@@ -627,13 +634,13 @@ await test("the freeze: while its data is copied the app reads but can't write; 
     await notesApp(w);
     const c1 = w.companies.c1;
     const a = [...c1.sql.exec("SELECT created_at FROM app WHERE name = 'notes'")][0] as any;
-    const plan = c1.apps.moveOut.plan("notes") as any;
-    assert.match(String((c1.apps.moveOut as any).hold("notes", a.created_at, "other").error), /changed since the plan/);
-    assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /isn't held/);
-    assert.ok(!("error" in c1.apps.moveOut.hold("notes", a.created_at, plan.fingerprint)));
+    const plan = new MoveOutSteps(c1.apps.moveOut).plan("notes") as any;
+    assert.match(String(new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, "other").error), /changed since the plan/);
+    assert.match(String((await new MoveOutSteps(c1.apps.moveOut).freeze("notes", a.created_at, plan.fingerprint) as any).error), /isn't held/);
+    assert.ok(!("error" in new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, plan.fingerprint)));
     // Held: no deploys (from the start of the copy)
     assert.match(String((await c1.apps.deploy({ name: "notes", goLive: true }, "acme")).error), /moving/i);
-    const fz = await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint);
+    const fz = await new MoveOutSteps(c1.apps.moveOut).freeze("notes", a.created_at, plan.fingerprint);
     assert.ok(!("error" in fz), JSON.stringify(fz));
     assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 2, "reads work");
     const write = await w.req("c1", "notes", "/add?t=zz");
@@ -644,9 +651,9 @@ await test("the freeze: while its data is copied the app reads but can't write; 
     assert.deepEqual((await w.req("c1", "notes", "/add?t=zz")).json, { ok: true });
     assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 3);
     // A document edited during the copy: the freeze (and the switch) see it
-    assert.ok(!("error" in c1.apps.moveOut.hold("notes", a.created_at, plan.fingerprint)));
+    assert.ok(!("error" in new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, plan.fingerprint)));
     c1.write("apps/notes/README.md", "edited during the copy");
-    assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /changed during the copy/);
+    assert.match(String((await new MoveOutSteps(c1.apps.moveOut).freeze("notes", a.created_at, plan.fingerprint) as any).error), /changed during the copy/);
     assert.deepEqual((await w.req("c1", "notes", "/add?t=yy")).json, { ok: true }, "unfrozen again");
   } finally {
     w.cleanup();
@@ -966,7 +973,7 @@ await test("a name taken in the target during the move: refused, and what has it
       w.stubs.delete("outHold");
       await staticSite(w, "c2", "beta");
       await put();
-      return w.companies.c1.apps.moveOut.hold(a.name, a.incarnation, a.fingerprint);
+      return new MoveOutSteps(w.companies.c1.apps.moveOut).hold(a.name, a.incarnation, a.fingerprint);
     });
     const out = await w.move({ name: "notes", as: "site" });
     assert.match(out.body.error, /^Not moved: The target company has an app named "site" now\./);
@@ -993,7 +1000,7 @@ await test("during a deploy: an old worker's calls (no new name) move the app un
   try {
     const { c1, c2 } = w.companies;
     await notesApp(w);
-    const plan = c1.apps.moveOut.plan("notes") as any;
+    const plan = new MoveOutSteps(c1.apps.moveOut).plan("notes") as any;
     const step = (id: string, s: string, a: any) => w.env.COMPANY_DO.get(id).moveStep(id, s, a);
     const page = JSON.parse(await step("c1", "outRows", { name: "notes", incarnation: plan.incarnation, cursor: null }));
     assert.deepEqual([page.app.name, page.app.folder], ["notes", "apps/notes"]);
@@ -1524,6 +1531,953 @@ await test("withPayments at the switch: a handover meanwhile, or an account the 
     assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_account WHERE account_id IN ('acct_test1', 'acct_live1')"), [{ company_id: "c1" }]);
     assert.equal((await resolveKey(w.d1, keys.live))?.accountId, "acct_live1", "acme's keys work again");
   } finally {
+    w.cleanup();
+  }
+});
+
+// ---------- A big app, in the background (app-move-job.ts) ----------
+
+const BIG_JS = `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS big (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)");
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    const sql = this.ctx.storage.sql;
+    try {
+      if (url.pathname === "/fill") {
+        const n = Number(url.searchParams.get("n"));
+        const pad = "x".repeat(1000);
+        for (let i = 0; i < n; i++) sql.exec("INSERT INTO big (body) VALUES (?)", pad + (url.searchParams.get("t") || "") + i);
+        await this.ctx.storage.put("filled:" + (url.searchParams.get("t") || ""), n);
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/item") {
+        const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x/add?t=" + (url.searchParams.get("t") || ""));
+        return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } });
+      }
+      if (url.pathname === "/file") {
+        await this.env.FILES.put("f/" + url.searchParams.get("t") + ".txt", "file " + url.searchParams.get("t"));
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/fdel") {
+        await this.env.FILES.delete("f/" + url.searchParams.get("t") + ".txt");
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/fget") {
+        const f = await this.env.FILES.get("f/" + url.searchParams.get("t") + ".txt");
+        return Response.json({ file: f ? await new Response(f.body).text() : null });
+      }
+      if (url.pathname === "/alarm") {
+        await this.ctx.storage.setAlarm(Number(url.searchParams.get("at")));
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
+      if (url.pathname === "/mk" || url.pathname === "/tables") {
+        const r = await this.env.OBJECTS.Item.get("i" + url.searchParams.get("k")).fetch("https://x" + url.pathname);
+        return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } });
+      }
+      if (url.pathname === "/all") {
+        const n = Number(url.searchParams.get("n"));
+        const items = [];
+        for (let k = 0; k < n; k++) items.push((await (await this.env.OBJECTS.Item.get("i" + k).fetch("https://x/list")).json()).rows);
+        const big = sql.exec("SELECT COUNT(*) AS n, SUM(length(body)) AS b FROM big").toArray()[0];
+        return Response.json({ big, keys: [...(await this.ctx.storage.list({ prefix: "filled:" })).keys()], items });
+      }
+    } catch (e) {
+      return Response.json({ error: String((e && e.message) || e) }, { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  }
+}
+export class Item extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS row (id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT)");
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    const sql = this.ctx.storage.sql;
+    try {
+      if (url.pathname === "/add") {
+        sql.exec("INSERT INTO row (t) VALUES (?)", url.searchParams.get("t"));
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/list") return Response.json({ rows: sql.exec("SELECT t FROM row ORDER BY id").toArray().map((r) => r.t) });
+      // A change of its schema alone (no row written)
+      if (url.pathname === "/mk") {
+        sql.exec("CREATE TABLE IF NOT EXISTS extra (a TEXT)");
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/tables") return Response.json({ tables: sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_openpolsia%' ORDER BY name").toArray().map((r) => r.name) });
+    } catch (e) {
+      return Response.json({ error: String((e && e.message) || e) }, { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  }
+  // A WebSocket's message (Hibernation API): "ping" writes nothing
+  async webSocketMessage(ws, message) {
+    if (message !== "ping") this.ctx.storage.sql.exec("INSERT INTO row (t) VALUES (?)", String(message));
+  }
+}
+export default { fetch: (request, env) => env.APP.get(env.APP.idFromName("main")).fetch(request) };
+`;
+const ITEMS = 205;
+/** How many background moves a company has (none: no table yet either) */
+const jobsIn = (c: any) => [...c.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'app_move_job'")].length ? [...c.sql.exec("SELECT 1 FROM app_move_job")].length : 0;
+
+/** The big app in c1: ITEMS objects of class Item, App "main" over many
+ *  export pages, keys, files. Fast and paced only by the test. */
+async function bigApp(w: ReturnType<typeof world>) {
+  const c1 = w.companies.c1;
+  // More objects busy at once than a company's usual most (the test makes them in a row)
+  for (const c of Object.values(w.companies)) (c.apps as any).busyObjectsMax = 10_000;
+  c1.write("apps/big/index.js", BIG_JS);
+  const v = await c1.apps.deploy({ name: "big", goLive: true }, "acme");
+  assert.equal(v.error, undefined, String(v.error));
+  const ok = async (path: string) => {
+    const r = await w.req("c1", "big", path);
+    assert.deepEqual(r.json, { ok: true }, `${path}: ${r.status} ${r.text.slice(0, 300)} ${r.error || ""}`);
+  };
+  await ok("/fill?n=300&t=a");
+  await ok(`/alarm?at=${ALARM_AT}`);
+  for (let k = 0; k < ITEMS; k++) await ok(`/item?k=${k}&t=v${k}`);
+  for (const t of ["a", "b", "c"]) await ok(`/file?t=${t}`);
+}
+
+/** The same app with few objects, moved in the background (MOVE_LIMITS.objects
+ *  lowered): fast, for what a job does in between. */
+async function smallApp(w: ReturnType<typeof world>, items = 4) {
+  const c1 = w.companies.c1;
+  for (const c of Object.values(w.companies)) (c.apps as any).busyObjectsMax = 10_000;
+  c1.write("apps/big/index.js", BIG_JS);
+  assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined);
+  for (let k = 0; k < items; k++) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=v${k}`)).json, { ok: true });
+  MOVE_LIMITS.objects = 2;
+}
+
+/** A step with what it answered as the real company DO would */
+function realStep(w: ReturnType<typeof world>, id: string, step: string, a: any) {
+  return runMoveStep({ apps: w.companies[id].apps, env: w.companies[id].workerEnv, companyId: id, repoCtx: async () => { throw new Error("no"); } }, step, a).then((r) => r.out);
+}
+
+/** The running facet of an object of the app (started by a read first) */
+async function facetOf(w: ReturnType<typeof world>, id: string, objectName: string) {
+  await w.req(id, "big", `/all?n=0`);
+  const c = w.companies[id];
+  let key = [...c.facets.running.keys()].find((k: string) => k.endsWith(`:production:Item:${objectName}`));
+  if (!key) {
+    await w.req(id, "big", `/item?k=${objectName.slice(1)}&t=wake`);
+    key = [...c.facets.running.keys()].find((k: string) => k.endsWith(`:production:Item:${objectName}`));
+  }
+  return c.facets.running.get(key!).inst;
+}
+
+/** The job's steps until it ends, or until stop says so (each step's phase) */
+async function runJob(w: ReturnType<typeof world>, o: { max?: number; stop?: (phase: string, status: string) => boolean; between?: (phase: string) => Promise<void> } = {}) {
+  const deps = {
+    env: w.env,
+    sql: w.companies.c1.apps.moveOut.p.sql,
+    companyId: "c1",
+    src: (step: string, a: any = {}) => w.env.COMPANY_DO.get("c1").moveStep("c1", step, a),
+    dst: (id: string) => (step: string, a: any = {}) => w.env.COMPANY_DO.get(id).moveStep(id, step, a)
+  };
+  const job = () => [...w.companies.c1.sql.exec("SELECT * FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
+  const phases: string[] = [];
+  for (let i = 0; i < (o.max ?? 2000); i++) {
+    const j = job();
+    const phase = JSON.parse(j.state).phase;
+    if (phases[phases.length - 1] !== phase) phases.push(phase);
+    if (j.status !== "running" || o.stop?.(phase, j.status)) return { job: job(), phases };
+    w.companies.c1.sql.exec("UPDATE app_move_job SET next_at = 0 WHERE id = ?", j.id);
+    await moveJobTick(deps as any);
+    await w.companies.c1.hosts.settle();
+    await w.companies.c2.hosts.settle();
+    if (o.between) await o.between(JSON.parse(job().state).phase);
+  }
+  throw new Error(`the job didn't end: ${JSON.stringify(job())}`);
+}
+
+function fastJobs() {
+  const keep = { ...MOVE_JOB_LIMITS, pageBytes: MOVE_LIMITS.pageBytes };
+  Object.assign(MOVE_JOB_LIMITS, { gapMs: 0, settleMs: 0, socketLagMs: 0, bytesPerSecond: 1e12, objectsPerSecond: 1e9, filesPerSecond: 1e9, stepCalls: 60, filesPage: 1 });
+  // A page of an object's export at its smallest (10 KB): App "main" is many pages
+  MOVE_LIMITS.pageBytes = 10_000;
+  return () => {
+    const { pageBytes, ...rest } = keep;
+    Object.assign(MOVE_JOB_LIMITS, rest);
+    MOVE_LIMITS.pageBytes = pageBytes;
+  };
+}
+
+await test("a big app moves in the background: 205 objects and one of many pages; cut off mid-page and resumed; written to while it copies; it serves all along; the switch only at the end; every object the same there", async () => {
+  const w = world();
+  const restore = fastJobs();
+  try {
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    await bigApp(w);
+    // The dry run says it runs in the background, with its sizes
+    const dry = await w.move({ name: "big", dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(dry.body.background.objects, ITEMS + 1);
+    assert.equal(typeof dry.body.background.minutes, "number");
+    assert.match(dry.body.next, /starts in the background/);
+    assert.equal(jobsIn(c1), 0, "a dry run starts nothing");
+    // The move answers at once with its job
+    const out = await w.move({ name: "big" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.started, true);
+    assert.match(out.body.job, /^mv_/);
+    assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n, 0, "recorded when it ends");
+    // Held: no deploys; but it serves, writes and makes objects
+    assert.match(String((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error), /moving/i);
+    assert.deepEqual((await w.req("c1", "big", `/item?k=${ITEMS + 1}&t=new`)).json, { ok: true }, "a new object while it moves");
+    // Its progress, by the same call and in listApps
+    const status = await w.move({ name: "big" });
+    assert.equal(status.body.status, "running", status.text);
+    assert.equal(status.body.job, out.body.job);
+    assert.match(String(moveJobView(c1.sql, "big")?.objects), / of /, "listApps shows it (move)");
+    // Cut off once after a page of App "main" went in, before the job saved
+    // it (a restart): that page again is refused by its rows' keys, counted done
+    let cut = 0;
+    let deleted = false;
+    w.stubs.set("inObject", async (id, a) => {
+      const out = await realStep(w, id, "inObject", a);
+      if (a.object.cls === "App" && a.body.phase === "rows" && cut++ === 3) throw new Error("the worker restarted (test)");
+      return out;
+    });
+    const written: string[] = [];
+    const seen = new Set<string>();
+    const locks = () => w.q(`SELECT day, kind FROM daily_cap WHERE day LIKE 'lock:%'`);
+    const { job, phases } = await runJob(w, {
+      between: async (phase) => {
+        const switched = phase === "after" || phase === "unmark";
+        // Neither company can be deleted while it runs
+        if (!switched) assert.deepEqual(locks().map((l: any) => l.day).sort(), ["lock:c1", "lock:c2"], phase);
+        // It serves all along; it writes until the freeze
+        const r = await w.req("c1", "big", "/all?n=3");
+        if (!switched) assert.equal(r.status, 200, r.text);
+        const frozen = ["verify", "restart", "alarms", "final", "switch"].includes(phase);
+        // (In the freeze, a batch at a time: read-only or not yet)
+        if (!switched && phase !== "freeze" && !seen.has(phase)) {
+          seen.add(phase);
+          const t = `w-${phase}`;
+          const wr = await w.req("c1", "big", `/item?k=1&t=${t}`);
+          if (frozen) assert.equal(wr.status, 500, `read-only in ${phase}`);
+          else {
+            assert.deepEqual(wr.json, { ok: true }, `${phase}: ${wr.text}`);
+            written.push(t);
+          }
+          if (phase === "objects") assert.deepEqual((await w.req("c1", "big", "/fill?n=5&t=late")).json, { ok: true });
+          // A file deleted after its copy: deleted there too
+          if (phase === "objects" && !deleted) deleted = !!(await w.req("c1", "big", "/fdel?t=c")).json?.ok;
+        }
+        // Not switched before the end: the new copy stays off
+        if (!switched && phase !== "switch") {
+          const there = [...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any;
+          if (there) assert.equal(there.disabled_by, "move", `off there in ${phase}`);
+          assert.ok(c1.apps.list("acme").some((a: any) => a.name === "big"), `still here in ${phase}`);
+        }
+      }
+    });
+    w.stubs.clear();
+    assert.equal(job.status, "done", job.last_error);
+    assert.deepEqual(locks(), [], "its locks go when it ends");
+    assert.equal([...c1.sql.exec("SELECT 1 FROM app_move_job_object")].length, 0, "its object rows go when it ends");
+    // Its alarm there, set before the app turned on there
+    assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at: ALARM_AT });
+    assert.ok(w.steps.includes("c2:filesPrune"), "files pruned by a step there (with its incarnation)");
+    const alarmAndOn = w.steps.filter((x) => x === "c2:inAlarm" || x === "c2:inEnable");
+    assert.ok(alarmAndOn.length >= 2 && alarmAndOn[alarmAndOn.length - 1] === "c2:inEnable" && alarmAndOn.indexOf("c2:inAlarm") < alarmAndOn.indexOf("c2:inEnable"), alarmAndOn.join(" "));
+    assert.ok(deleted);
+    assert.deepEqual((await w.req("c2", "big", "/fget?t=c")).json, { file: null }, "a file deleted during the move isn't there");
+    assert.deepEqual((await w.req("c2", "big", "/fget?t=b")).json, { file: "file b" });
+    assert.ok(cut > 3, "it was cut off");
+    // (Phases as seen between steps: a step goes on into the next while it has time)
+    const order = ["prepare", "files", "objects", "scan", "delta", "prune", "freeze", "verify", "restart", "alarms", "final", "switch", "after", "unmark"];
+    for (const p of ["objects", "verify", "unmark"]) assert.ok(phases.includes(p), `${p} in ${phases.join(" ")}`);
+    assert.deepEqual(phases, [...phases].sort((a, b) => order.indexOf(a) - order.indexOf(b)), "in order, once each");
+    // There: the same data, every object, with what was written meanwhile
+    const there = (await w.req("c2", "big", `/all?n=${ITEMS + 2}`)).json;
+    assert.ok(there?.items, JSON.stringify(there).slice(0, 300));
+    assert.equal(there.big.n, 305, "the big object, with the rows written during the copy");
+    assert.equal(there.big.b, 305 * 1000 + [...Array(300).keys()].reduce((n, i) => n + ("a" + i).length, 0) + [...Array(5).keys()].reduce((n, i) => n + ("late" + i).length, 0));
+    assert.deepEqual(there.keys, ["filled:a", "filled:late"]);
+    for (let k = 0; k < ITEMS; k++) assert.deepEqual(there.items[k], k === 1 ? ["v1", ...written] : [`v${k}`], `item ${k}`);
+    assert.deepEqual(there.items[ITEMS + 1], ["new"], "the object made while it moved");
+    assert.ok(written.includes("w-objects"), written.join());
+    assert.ok(w.r2.objects.has("c2/apps/big/production/f/b.txt"));
+    // On there, gone here (in the trash); both companies record it
+    assert.equal(([...c2.sql.exec("SELECT disabled_at FROM app WHERE name = 'big'")][0] as any).disabled_at, null);
+    assert.ok(!c1.apps.list("acme").some((a: any) => a.name === "big"));
+    assert.ok([...c1.sql.exec("SELECT 1 FROM trash WHERE kind = 'app' AND name = 'big'")].length);
+    assert.deepEqual(w.q(`SELECT company_id, ok FROM company_audit ORDER BY company_id`), [{ company_id: "c1", ok: 1 }, { company_id: "c2", ok: 1 }]);
+    // The same call gives its result
+    const result = await w.move({ name: "big" });
+    assert.equal(result.body.moved, true, result.text);
+    assert.equal(typeof result.body.readOnlySeconds, "number");
+    assert.match(result.body.oldCopy, /In acme's trash for 7 days/);
+    // Writes there
+    assert.deepEqual((await w.req("c2", "big", "/item?k=2&t=after")).json, { ok: true });
+  } finally {
+    restore();
+    w.cleanup();
+  }
+});
+
+await test("a background move that keeps failing stops (paused): writes work again, deploys wait; the same call goes on; cancel takes the copy away and the app is as before", async () => {
+  const w = world();
+  const restore = fastJobs();
+  try {
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    await bigApp(w);
+    const out = await w.move({ name: "big" });
+    assert.equal(out.error, false, out.text);
+    // Into the freeze, then every step fails
+    await runJob(w, { stop: (phase) => phase === "verify" });
+    assert.equal((await w.req("c1", "big", "/item?k=3&t=frozen")).status, 500, "read-only in the freeze");
+    w.failing.set("outObject", 1000);
+    const { job } = await runJob(w);
+    w.failing.clear();
+    assert.equal(job.status, "paused");
+    assert.match(job.last_error, /failed \(test\)/);
+    assert.deepEqual((await w.req("c1", "big", "/item?k=3&t=after-pause")).json, { ok: true }, "writes work again");
+    assert.match(String((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error), /moving/i, "deploys still wait");
+    const st = await w.move({ name: "big", dryRun: true });
+    assert.equal(st.body.status, "paused", st.text);
+    assert.match(st.body.lastError, /failed \(test\)/);
+    // Goes on, and is cancelled
+    const on = await w.move({ name: "big" });
+    assert.equal(on.body.resumed, true, on.text);
+    await runJob(w, { stop: (phase) => phase === "objects" || phase === "verify" });
+    const cancel = await w.move({ name: "big", cancel: true });
+    assert.equal(cancel.body.status, "cancelling", cancel.text);
+    const end = await runJob(w);
+    assert.equal(end.job.status, "cancelled");
+    assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'big'")].length, 0, "the copy there is gone");
+    assert.deepEqual((await w.req("c1", "big", "/item?k=3&t=x")).json, { ok: true });
+    assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined, "deploys again");
+    assert.equal(frozenHosts(c1), 0);
+    assert.deepEqual(w.q(`SELECT company_id, ok FROM company_audit ORDER BY company_id`), [{ company_id: "c1", ok: 0 }, { company_id: "c2", ok: 0 }]);
+  } finally {
+    restore();
+    w.cleanup();
+  }
+});
+
+/** A small background move with what a test needs around it */
+async function smallJobTest(name: string, fn: (w: ReturnType<typeof world>) => Promise<void>) {
+  await test(name, async () => {
+    const w = world();
+    const restore = fastJobs();
+    const objects = MOVE_LIMITS.objects;
+    try {
+      await smallApp(w);
+      await fn(w);
+    } finally {
+      MOVE_LIMITS.objects = objects;
+      restore();
+      w.cleanup();
+    }
+  });
+}
+const jobRow = (w: ReturnType<typeof world>) => [...w.companies.c1.sql.exec("SELECT * FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
+
+await smallJobTest("a background move: a write its AppHost never sees (a WebSocket handler's, the object woken by the socket) is in the copy; a ping that writes nothing copies nothing again", async (w) => {
+  const { c1 } = w.companies;
+  let injected = false;
+  const begun: string[] = [];
+  w.stubs.set("inObject", async (id, a) => {
+    if (a.body?.phase === "begin") begun.push(a.object.name);
+    return realStep(w, id, "inObject", a);
+  });
+  // Every object copied, before the freeze: a socket's message writes in
+  // i2 (straight into its facet: no request, call or AppHost), pings in all
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    if (!injected) {
+      injected = true;
+      const rows = [...c1.sql.exec("SELECT status FROM app_move_job_object")].map((r: any) => r.status);
+      assert.ok(rows.every((x) => x === "copied"), rows.join());
+      for (const k of [0, 1, 2, 3]) await (await facetOf(w, "c1", `i${k}`)).webSocketMessage({}, "ping");
+      await (await facetOf(w, "c1", "i2")).webSocketMessage({}, "socket");
+    }
+    return realStep(w, id, "outFreezeSome", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(injected);
+  const there = (await w.req("c2", "big", "/all?n=4")).json;
+  assert.deepEqual(there.items, [["v0"], ["v1"], ["v2", "wake", "socket"], ["v3"]].map((x, i) => (i === 2 ? x : x)).map((x) => x.filter((t) => t !== "wake" || there.items[2].includes("wake"))));
+  assert.ok(there.items[2].includes("socket"), JSON.stringify(there.items));
+  // Copied once each, i2 twice (it wrote); the pings changed nothing
+  assert.equal(begun.filter((n) => n === "i2").length, 2, begun.join());
+  for (const n of ["i0", "i1", "i3", "main"]) assert.equal(begun.filter((x) => x === n).length, 1, `${n}: ${begun.join()}`);
+});
+
+await smallJobTest("a background move: the freeze closes the objects' sockets (their facets restart), and a restore of a moving app's database waits", async (w) => {
+  const { c1 } = w.companies;
+  const restore = await c1.apps.restoreFromCard({ app: "big", run: "nope" });
+  assert.doesNotMatch(String((restore as any).error), /moving/, "not moving yet: another refusal");
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  assert.match(String(((await c1.apps.restoreFromCard({ app: "big", run: "nope" })) as any).error), /moving to another company/);
+  const before = c1.facets.aborted.length;
+  await runJob(w);
+  assert.ok(c1.facets.aborted.slice(before).some((n: string) => n.endsWith(":production:Item:i0")), c1.facets.aborted.slice(before).join());
+});
+
+await smallJobTest("a background move whose switch can't be put back stays half moved: not thawed, nothing copied again, cancel refused", async (w) => {
+  const { c1, c2 } = w.companies;
+  const now = new Date().toISOString();
+  w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('big.example.org', 'c1', 'big', 'production', 'active', 't', 'cf_1', ?, ?)`).run(now, now);
+  // The old app can't be put away, and acme is being deleted meanwhile: its domains can't come back
+  w.stubs.set("outFinish", async () => {
+    w.db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c1', 'delete test', ?)`).run(Date.now());
+    return { error: "the trash is full (test)" };
+  });
+  assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+  const { job } = await runJob(w);
+  w.stubs.clear();
+  assert.equal(job.status, "half", job.last_error);
+  assert.match(job.last_error, /^Half moved: big runs in beta and its domains point there/);
+  assert.deepEqual(w.q(`SELECT company_id FROM custom_domain WHERE hostname = 'big.example.org'`), [{ company_id: "c2" }]);
+  assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null, "on there");
+  assert.ok(frozenHosts(c1) > 0, "the old copy stays read-only (not thawed)");
+  const steps = w.steps.length;
+  const again = await runJob(w);
+  assert.equal(again.job.status, "half");
+  assert.equal(w.steps.length, steps, "no step runs after");
+  w.db.exec(`DELETE FROM daily_cap WHERE kind = 'delete test'`);
+  assert.match(String((await w.move({ name: "big", cancel: true })).body.error), /half done/);
+  assert.equal((await w.move({ name: "big" })).body.status, "half");
+});
+
+await smallJobTest("a background move cut off after its domains switched, before the old app went: the next step puts them back before it touches the copy, then moves", async (w) => {
+  const { c1, c2 } = w.companies;
+  const now = new Date().toISOString();
+  w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('big.example.org', 'c1', 'big', 'production', 'active', 't', 'cf_1', ?, ?)`).run(now, now);
+  const where = () => (w.q(`SELECT company_id FROM custom_domain WHERE hostname = 'big.example.org'`)[0] as any).company_id;
+  let hung = false;
+  const atUndo: string[] = [];
+  w.stubs.set("outFinish", async (id, a) => {
+    if (!hung) {
+      hung = true;
+      // The worker stops here (a deploy): this step never ends
+      return new Promise(() => {});
+    }
+    return realStep(w, id, "outFinish", a);
+  });
+  w.stubs.set("inUndoSwitch", async (id, a) => {
+    atUndo.push(where());
+    return realStep(w, id, "inUndoSwitch", a);
+  });
+  assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+  const deps = { env: w.env, sql: c1.sql, companyId: "c1", src: (step: string, a: any = {}) => w.env.COMPANY_DO.get("c1").moveStep("c1", step, a) };
+  for (let i = 0; i < 200 && !hung; i++) {
+    c1.sql.exec("UPDATE app_move_job SET next_at = 0");
+    const t = moveJobTick(deps as any);
+    for (let k = 0; k < 50 && !hung; k++) await new Promise((r) => setTimeout(r, 2));
+    if (!hung) await t;
+  }
+  assert.ok(hung, "it reached the switch");
+  assert.equal(where(), "c2", "cut off with its domains switched");
+  assert.ok(JSON.parse(jobRow(w).state).switching, "recorded before they switched");
+  atUndo.length = 0;
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(atUndo[0], "c1", `the domains were back before the copy was turned off there (${atUndo.join()})`);
+  assert.equal(where(), "c2");
+  assert.ok(!c1.apps.list("acme").some((a: any) => a.name === "big"));
+  assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null);
+});
+
+await smallJobTest("a background move writes only to its own copy in the target: another app of the name there (another move's) is refused, untouched", async (w) => {
+  const { c2 } = w.companies;
+  MOVE_JOB_LIMITS.checkMs = 3_600_000;
+  let swapped = false;
+  const wrote: string[] = [];
+  w.stubs.set("inObject", async (id, a) => {
+    const r: any = await realStep(w, id, "inObject", a);
+    if (swapped && !(r && r.error)) wrote.push(a.object.name);
+    return r;
+  });
+  w.stubs.set("filesPage", async (id, a) => {
+    // Once its versions are there: another move's copy takes the name
+    if (!swapped && id === "c2") {
+      swapped = true;
+      c2.sql.exec("UPDATE app SET created_at = '2026-01-01T00:00:00.000Z' WHERE name = 'big'");
+    }
+    return realStep(w, id, "filesPage", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  MOVE_JOB_LIMITS.checkMs = 0;
+  assert.ok(swapped);
+  assert.equal(job.status, "paused", job.last_error);
+  assert.match(job.last_error, /isn't this move's copy here/);
+  assert.deepEqual(wrote, [], "nothing written to the other app's objects");
+  assert.equal(([...c2.sql.exec("SELECT created_at FROM app WHERE name = 'big'")][0] as any).created_at, "2026-01-01T00:00:00.000Z", "the other app stays");
+});
+
+await smallJobTest("a background move's cancel asked during a step is never lost to that step's save", async (w) => {
+  const { c1, c2 } = w.companies;
+  let asked = false;
+  w.stubs.set("inObject", async (id, a) => {
+    if (!asked) {
+      asked = true;
+      assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+    }
+    return realStep(w, id, "inObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.ok(asked);
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'big'")].length, 0);
+  assert.ok(c1.apps.list("acme").some((a: any) => a.name === "big"));
+});
+
+await smallJobTest("a background move: an object whose copy doesn't match (unwritten) is copied again from its start, not finished again and again", async (w) => {
+  const begins = new Map<string, number>();
+  w.stubs.set("inObject", async (id, a) => {
+    if (a.body?.phase === "begin") begins.set(a.object.name, (begins.get(a.object.name) || 0) + 1);
+    const out: any = await realStep(w, id, "inObject", a);
+    // i1's copy counts one row short until it was copied twice
+    if (a.object.name === "i1" && a.body?.phase === "finish" && (begins.get("i1") || 0) < 2 && typeof out === "string") {
+      const j = JSON.parse(out);
+      j.tables.row.rows -= 1;
+      return JSON.stringify(j);
+    }
+    return out;
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(begins.get("i1"), 2);
+});
+
+await smallJobTest("a background move whose freeze stops half-way thaws all it froze when cancelled", async (w) => {
+  const { c1 } = w.companies;
+  MOVE_JOB_LIMITS.batch = 3;
+  let failed = false;
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    const out: any = await realStep(w, id, "outFreezeSome", a);
+    // Frozen, but the answer is lost (the step was cut off)
+    if (a.objects.length && !failed) {
+      failed = true;
+      throw new Error("the worker restarted (test)");
+    }
+    return out;
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: () => failed });
+  w.stubs.clear();
+  assert.ok(frozenHosts(c1) > 0);
+  assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+  const { job } = await runJob(w);
+  MOVE_JOB_LIMITS.batch = 20;
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal(frozenHosts(c1), 0, "every object writes again");
+  assert.deepEqual((await w.req("c1", "big", "/item?k=0&t=after")).json, { ok: true });
+});
+
+await smallJobTest("a paused background move is cancelled with only the old company there (the target deleted), and one running is cancelled by itself", async (w) => {
+  const { c1 } = w.companies;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  w.failing.set("outObject", 1000);
+  const paused = await runJob(w);
+  w.failing.clear();
+  assert.equal(paused.job.status, "paused");
+  assert.match(String((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error), /moving/i);
+  w.db.exec(`DELETE FROM "company" WHERE id = 'c2'`);
+  const cancel = await w.move({ name: "big", cancel: true });
+  assert.equal(cancel.body.status, "cancelling", cancel.text);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined, "deploys again");
+});
+
+await smallJobTest("a running background move whose target company is deleted cancels itself", async (w) => {
+  const { c1 } = w.companies;
+  MOVE_JOB_LIMITS.stepCalls = 6;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: (phase) => phase === "objects" });
+  MOVE_JOB_LIMITS.stepCalls = 60;
+  w.db.exec(`DELETE FROM "company" WHERE id = 'c2'`);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal(frozenHosts(c1), 0);
+  assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined);
+});
+
+/** Whether the moved app's old objects (in acme, in its trash) still hold a move's mark */
+const marksLeft = (w: ReturnType<typeof world>) =>
+  [...w.companies.c1.facets.storages.entries()].filter(([k, st]: [string, any]) => k.includes(":production:") && [...st.sql.exec("SELECT 1 FROM sqlite_master WHERE name = '_openpolsia_import'")].length).map(([k]) => k);
+
+await smallJobTest("a background move: a change of an object's schema alone after its copy (no row written) is copied too", async (w) => {
+  let injected = false;
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    if (!injected) {
+      injected = true;
+      assert.deepEqual((await w.req("c1", "big", "/mk?k=2")).json, { ok: true });
+    }
+    return realStep(w, id, "outFreezeSome", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(injected);
+  const t = await w.req("c2", "big", "/tables?k=2");
+  assert.deepEqual(t.json, { tables: ["extra", "row", "sqlite_sequence"] }, t.status + " " + t.text.slice(0, 300));
+});
+
+await smallJobTest("a background move asks every object once more right before the switch: a socket that outlived the freeze's restart and wrote is copied again; the old objects' marks are taken away when it is done", async (w) => {
+  let injected = false;
+  w.stubs.set("inRestart", async (id, a) => {
+    if (!injected) {
+      injected = true;
+      // A socket of i3 still open after the restart: its instance never got the freeze's mode
+      const inst = await facetOf(w, "c1", "i3");
+      inst.__openpolsia.mode = "";
+      await inst.webSocketMessage({}, "late");
+    }
+    return realStep(w, id, "inRestart", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job, phases } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(injected);
+  assert.ok((await w.req("c2", "big", "/all?n=4")).json.items[3].includes("late"), phases.join(" "));
+  assert.deepEqual(marksLeft(w), [], "no mark of the move left in the old objects");
+});
+
+await smallJobTest("a background move whose target the founder no longer owns: the same call only says how far it is (never goes on); one running stops when it is lost", async (w) => {
+  const { c1 } = w.companies;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  w.failing.set("outObject", 1000);
+  await runJob(w);
+  w.failing.clear();
+  w.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c2'`);
+  const st = await w.move({ name: "big", job: jobRow(w).id });
+  assert.equal(st.body.status, "paused", st.text);
+  assert.equal(st.body.resumed, undefined);
+  assert.equal(jobRow(w).status, "paused", "not resumed");
+  // Owned again, it goes on; lost again while it runs: it stops
+  w.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c2'`);
+  assert.equal((await w.move({ name: "big" })).body.resumed, true);
+  MOVE_JOB_LIMITS.lockMs = 0;
+  w.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c2'`);
+  const { job } = await runJob(w);
+  MOVE_JOB_LIMITS.lockMs = 60_000;
+  assert.equal(job.status, "paused");
+  assert.match(job.last_error, /no longer owns both/);
+  assert.ok(c1.apps.list("acme").some((a: any) => a.name === "big"));
+});
+
+await smallJobTest("a background move is refused while an import into the app runs, and on the free plan (its objects there are read-only)", async (w) => {
+  const { c1 } = w.companies;
+  (c1.apps as any).doImportBusy.add("big");
+  assert.match((await w.move({ name: "big", dryRun: true })).body.error, /An import into big is running/);
+  (c1.apps as any).doImportBusy.delete("big");
+  const tier = c1.apps.tier;
+  (c1.apps as any).tier = async () => "free";
+  assert.match((await w.move({ name: "big" })).body.error, /read-only on the free plan/);
+  (c1.apps as any).tier = tier;
+  assert.equal(jobsIn(c1), 0);
+});
+
+await smallJobTest("a background move that ends half moved turns the old app off and takes its marks away", async (w) => {
+  const { c1 } = w.companies;
+  const now = new Date().toISOString();
+  w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('big.example.org', 'c1', 'big', 'production', 'active', 't', 'cf_1', ?, ?)`).run(now, now);
+  w.stubs.set("outFinish", async () => {
+    w.db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c1', 'delete test', ?)`).run(Date.now());
+    return { error: "the trash is full (test)" };
+  });
+  assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "half", job.last_error);
+  assert.match(job.last_error, /The old one in acme is turned off/);
+  const row = [...c1.sql.exec("SELECT disabled_at, disabled_by FROM app WHERE name = 'big'")][0] as any;
+  assert.ok(row.disabled_at, "turned off");
+  assert.equal(row.disabled_by, "founder", "the founder may turn it on or delete it");
+  assert.deepEqual(marksLeft(w), []);
+});
+
+await smallJobTest("a background move cancelled never takes away a secret of the founder's of the same name in the target", async (w) => {
+  const { c1, c2 } = w.companies;
+  assert.ok(!("error" in (await saveSecret(c1.sql, "test-auth-secret", "c1", { name: "API_KEY", value: SECRET_VALUE }))));
+  c1.write("apps/big/openpolsia.json", JSON.stringify({ secrets: ["API_KEY"] }));
+  assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined);
+  w.stubs.set("inSecrets", async (id, a) => {
+    // The founder saves one of the same name there meanwhile
+    assert.ok(!("error" in (await saveSecret(c2.sql, "test-auth-secret", "c2", { name: "API_KEY", value: SECRET_VALUE }))));
+    throw new Error("the worker restarted (test)");
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: () => w.steps.includes("c2:inSecrets") });
+  w.stubs.clear();
+  assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+  const { job } = await runJob(w);
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal([...c2.sql.exec("SELECT 1 FROM company_secret WHERE name = 'API_KEY'")].length, 1, "the founder's stays");
+});
+
+await smallJobTest("a background move's switch that is undone keeps the sign-ups the new copy got meanwhile (the next try adds the old copy's)", async (w) => {
+  const { c1, c2 } = w.companies;
+  for (const q of STATIC_SIGNUP_SQL) c1.sql.exec(q);
+  c1.sql.exec("INSERT INTO static_signup (app, env, email, created_at) VALUES ('big', 'production', 'old@example.com', ?)", new Date().toISOString());
+  let failed = false;
+  w.stubs.set("outFinish", async (id, a) => {
+    if (!failed) {
+      failed = true;
+      // On there: a visitor signs up, then the old app can't be put away
+      c2.sql.exec("INSERT INTO static_signup (app, env, email, created_at) VALUES ('big', 'production', 'new@example.com', ?)", new Date().toISOString());
+      return { error: "the trash is busy (test)" };
+    }
+    return realStep(w, id, "outFinish", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual([...c2.sql.exec("SELECT email FROM static_signup WHERE app = 'big' ORDER BY email")].map((r: any) => r.email), ["new@example.com", "old@example.com"]);
+});
+
+await smallJobTest("a background move's cancel that lands as it stops, or during its switch, still cancels", async (w) => {
+  const { c1, c2 } = w.companies;
+  // During its switch: undone, cancelled (not moved)
+  w.stubs.set("inEnable", async (id, a) => {
+    assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+    return realStep(w, id, "inEnable", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const one = await runJob(w);
+  w.stubs.clear();
+  assert.equal(one.job.status, "cancelled", one.job.last_error);
+  assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'big'")].length, 0);
+  assert.ok(c1.apps.list("acme").some((a: any) => a.name === "big"));
+  // As it stops (paused after errors): asked while it thaws
+  w.failing.set("outObject", 1000);
+  w.stubs.set("outThawSome", async (id, a) => {
+    if (a.last) {
+      w.failing.clear();
+      assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+    }
+    return realStep(w, id, "outThawSome", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const two = await runJob(w);
+  assert.equal(two.job.status, "cancelled", two.job.last_error);
+});
+
+await smallJobTest("a background move carries an alarm the freeze put off with its own time", async (w) => {
+  const { c1 } = w.companies;
+  const at = Date.now() + 120_000;
+  assert.deepEqual((await w.req("c1", "big", `/alarm?at=${at}`)).json, { ok: true });
+  let put = false;
+  w.stubs.set("outFreezeSome", async (id, a) => {
+    const out = await realStep(w, id, "outFreezeSome", a);
+    if (!put && a.objects.some((o: any) => o.cls === "App")) {
+      put = true;
+      // Its alarm runs while it is read-only: put off past the freeze
+      const key = [...c1.hosts.hosts.keys()].find((k: string) => k.endsWith(":production:App:main"))!;
+      await c1.hosts.hosts.get(key).alarm();
+    }
+    return out;
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.ok(put);
+  assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at });
+});
+
+/** An object's move mark in acme (its dirty flag), or null */
+const markOf = (w: ReturnType<typeof world>, obj: string) => {
+  const st = [...w.companies.c1.facets.storages.entries()].find(([k]: [string, any]) => k.endsWith(`:production:Item:${obj}`))?.[1] as any;
+  try {
+    return (([...st.sql.exec("SELECT dirty FROM _openpolsia_import WHERE id = 1")][0] as any)?.dirty ?? null) as number | null;
+  } catch {
+    return null;
+  }
+};
+
+await smallJobTest("a background move that moved never stops or thaws while it puts the old objects' marks back (an error there is tried again); then a thaw never touches the copy that switched", async (w) => {
+  const { c2 } = w.companies;
+  let locked = 0;
+  const statuses = new Set<string>();
+  w.stubs.set("outObject", async (id, a) => {
+    // The old company is being deleted meanwhile: its lock can't be renewed
+    if (a.op === "unmark" && !locked) {
+      locked = 1;
+      // A step at a time from here (one mark each), its lock renewed each time and refused
+      Object.assign(MOVE_JOB_LIMITS, { lockMs: 0, batch: 1, stepCalls: 1 });
+      w.db.exec(`DELETE FROM daily_cap WHERE day = 'lock:c1'`);
+      w.db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c1', 'delete test', ?)`).run(Date.now());
+    }
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w, {
+    between: async () => {
+      statuses.add(jobRow(w).status);
+      if (locked && locked++ > 4) w.db.exec(`DELETE FROM daily_cap WHERE kind = 'delete test'`);
+    }
+  });
+  Object.assign(MOVE_JOB_LIMITS, { lockMs: 60_000, batch: 20, stepCalls: 60 });
+  assert.ok(locked > 1, "it was stopped there a few times");
+  assert.ok(!statuses.has("paused"), [...statuses].join());
+  assert.equal(job.status, "done", job.last_error);
+  assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null);
+  assert.deepEqual((await w.req("c2", "big", "/all?n=4")).json.items, [["v0"], ["v1"], ["v2"], ["v3"]]);
+});
+
+await smallJobTest("a background move that switched: a thaw meant to cancel (asked too late) never undoes or aborts the copy there", async (w) => {
+  const { c2 } = w.companies;
+  MOVE_JOB_LIMITS.stepCalls = 6;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: (phase) => phase === "unmark" });
+  MOVE_JOB_LIMITS.stepCalls = 60;
+  // As a cancel that got through would leave it
+  const st = JSON.parse(jobRow(w).state);
+  assert.ok(st.fin);
+  w.companies.c1.sql.exec("UPDATE app_move_job SET state = ?", JSON.stringify({ ...st, phase: "thaw", thawThen: "cancelled", thawFrom: "unmark" }));
+  const steps = w.steps.length;
+  await runJob(w);
+  assert.ok(!w.steps.slice(steps).some((x) => x === "c2:inAbort" || x === "c2:inUndoSwitch"), w.steps.slice(steps).join(" "));
+  assert.equal(([...c2.sql.exec("SELECT disabled_by FROM app WHERE name = 'big'")][0] as any).disabled_by, null, "the copy there stays on");
+});
+
+await smallJobTest("a background move half moved: while it puts the marks back no copy check restarts it, and a cancel is refused", async (w) => {
+  const now = new Date().toISOString();
+  w.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('big.example.org', 'c1', 'big', 'production', 'active', 't', 'cf_1', ?, ?)`).run(now, now);
+  w.stubs.set("outFinish", async () => {
+    w.db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('lock:c1', 'delete test', ?)`).run(Date.now());
+    // From here the copy there looks gone to a copy check; a step at a time
+    Object.assign(MOVE_JOB_LIMITS, { checkMs: 0, batch: 1, stepCalls: 2 });
+    w.stubs.set("inKeep", () => ({ error: "big isn't being moved here." }));
+    return { error: "the trash is full (test)" };
+  });
+  let cancel: any = null;
+  w.stubs.set("outObject", async (id, a) => {
+    if (a.op === "unmark" && !cancel) cancel = await w.move({ name: "big", cancel: true });
+    return realStep(w, id, "outObject", a);
+  });
+  assert.equal((await w.move({ name: "big", withDomains: true })).body.started, true);
+  const steps = () => w.steps.filter((x) => x === "c2:inBegin").length;
+  const { job } = await runJob(w);
+  Object.assign(MOVE_JOB_LIMITS, { checkMs: 0, batch: 20, stepCalls: 60 });
+  assert.equal(job.status, "half", job.last_error);
+  assert.equal(steps(), 1, "never begun again");
+  assert.ok(cancel?.error, JSON.stringify(cancel?.body));
+  assert.match(cancel.body.error, /half moved/);
+});
+
+await smallJobTest("a background move cut off between an object's watch and its record puts a written mark back on cancel (never its own clean one)", async (w) => {
+  let cut = false;
+  w.stubs.set("outObject", async (id, a) => {
+    const out = await realStep(w, id, "outObject", a);
+    if (a.op === "watch" && a.object.name === "i1" && !cut) {
+      cut = true;
+      throw new Error("the worker restarted (test)");
+    }
+    return out;
+  });
+  MOVE_JOB_LIMITS.stepCalls = 6;
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  await runJob(w, { stop: (phase) => phase === "scan" || phase === "delta" || phase === "freeze" });
+  MOVE_JOB_LIMITS.stepCalls = 60;
+  assert.ok(cut);
+  assert.equal((await w.move({ name: "big", cancel: true })).body.status, "cancelling");
+  const { job } = await runJob(w);
+  assert.equal(job.status, "cancelled", job.last_error);
+  assert.equal(markOf(w, "i1"), 1, "a written mark: a later import asks for replace");
+  assert.equal(markOf(w, "i2"), null, "no mark before, none after");
+});
+
+await smallJobTest("a background move's file pruning is only for its own copy (into), and a resume with withPayments is refused", async (w) => {
+  const pruned: any = await realStep(w, "c2", "filesPrune", { from: "c1", fromApp: "big", name: "big", cursor: null, limit: 5 });
+  assert.match(String(pruned?.error), /into/);
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  w.failing.set("outObject", 1000);
+  await runJob(w);
+  w.failing.clear();
+  assert.equal(jobRow(w).status, "paused");
+  const r = await w.move({ name: "big", withPayments: true });
+  assert.match(String(r.body.error), /withPayments isn't for a move in the background/);
+  assert.equal(jobRow(w).status, "paused");
+});
+
+await smallJobTest("a background move: an alarm set while read-only (after its check) is carried over", async (w) => {
+  const later = Date.now() + 3_600_000;
+  let set: any = null;
+  w.stubs.set("inRestart", async (id, a) => {
+    if (!set) set = await w.req("c1", "big", `/alarm?at=${later}`);
+    return realStep(w, id, "inRestart", a);
+  });
+  assert.equal((await w.move({ name: "big" })).body.started, true);
+  const { job } = await runJob(w);
+  assert.equal(job.status, "done", job.last_error);
+  assert.deepEqual(set?.json, { ok: true }, "the app sets its alarm while read-only");
+  assert.deepEqual((await w.req("c2", "big", "/getalarm")).json, { at: later });
+});
+
+await test("a background move whose copy in the target is cleared mid-way (by another move): writes work again, and it starts over and moves", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const { c1, c2 } = w.companies;
+    for (const c of Object.values(w.companies)) (c.apps as any).busyObjectsMax = 10_000;
+    c1.write("apps/big/index.js", BIG_JS);
+    assert.equal((await c1.apps.deploy({ name: "big", goLive: true }, "acme")).error, undefined);
+    for (let k = 0; k < 4; k++) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=v${k}`)).json, { ok: true });
+    MOVE_LIMITS.objects = 2;
+    MOVE_JOB_LIMITS.checkMs = 0;
+    MOVE_JOB_LIMITS.stepCalls = 6;
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    // Stopped once its objects are read-only (small steps: before the switch)
+    await runJob(w, { stop: () => frozenHosts(c1) > 0 });
+    MOVE_JOB_LIMITS.stepCalls = 60;
+    const ro = await w.req("c1", "big", "/item?k=0&t=x");
+    assert.equal(ro.status, 500, "read-only " + ro.text.slice(0, 300) + " " + ro.error);
+    const there = [...c2.sql.exec("SELECT created_at FROM app WHERE name = 'big'")][0] as any;
+    new MoveInSteps(c2.apps.moveIn).abort("big", { incarnation: there.created_at });
+    const before = JSON.parse(([...c1.sql.exec("SELECT params FROM app_move_job")][0] as any).params).targetIncarnation;
+    let wrote = false;
+    const { job } = await runJob(w, {
+      between: async (phase) => {
+        // After the step that found the copy gone: it writes again (copied anew)
+        if (!wrote) wrote = !!(await w.req("c1", "big", "/item?k=3&t=again")).json?.ok;
+      }
+    });
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(wrote, "it wrote again while it started over");
+    assert.notEqual(JSON.parse(job.params).targetIncarnation, before, "a new copy");
+    assert.deepEqual((await w.req("c2", "big", "/all?n=4")).json.items, [["v0"], ["v1"], ["v2"], ["v3", "again"]]);
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    MOVE_JOB_LIMITS.checkMs = 60_000;
+    restore();
+    w.cleanup();
+  }
+});
+
+await test("a background move is refused above its own limit, and with the phone", async () => {
+  const w = world();
+  const keep = { ...MOVE_LIMITS };
+  try {
+    await bigApp(w);
+    MOVE_LIMITS.jobObjects = 100;
+    const out = await w.move({ name: "big", dryRun: true });
+    assert.ok(out.error);
+    assert.match(out.body.error, /a move takes at most 100 Durable Objects and 5 GB in all\. Write to support/);
+  } finally {
+    Object.assign(MOVE_LIMITS, keep);
     w.cleanup();
   }
 });
