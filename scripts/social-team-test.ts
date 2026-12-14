@@ -121,6 +121,13 @@ await test("migration 0060: the old rows stay (the founder's, a key each), a net
   main.prepare("DELETE FROM social_account WHERE company_id = 'c9'").run();
 });
 
+await test("migration 0135: the old copy dropped, the new table as it was", async () => {
+  const before = q("SELECT COUNT(*) AS n FROM social_account")[0].n;
+  migrate("0135_drop_v1_tables");
+  assert.equal(q("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('social_account_v1', 'social_account_owner')")[0].n, 0);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account")[0].n, before);
+});
+
 // ---------- The company, its DO's side, the worker ----------
 
 const co = fakeCompany({ companyId: "c1" });
@@ -878,7 +885,6 @@ await test("a deleted company: every account (the founder's and the colleagues')
   await forgetSocialAccounts(env, "c1");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c1'")[0].n, 0);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_invite WHERE company_id = 'c1'")[0].n, 0);
-  assert.equal(q("SELECT COUNT(*) AS n FROM social_account_v1 WHERE company_id = 'c1'")[0].n, 0, "the kept copy's rows too");
   assert.ok(q("SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c2'")[0].n > 0, "another company's stay");
 });
 
