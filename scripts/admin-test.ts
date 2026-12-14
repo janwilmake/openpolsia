@@ -28,8 +28,8 @@ import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
 import { grantForAccessToken } from "../src/mcp/mcp-oauth";
-import { signupSources, sourceGroup } from "../src/platform/signup-source";
-import { countrySection, retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
+import { NONE, campaignReport, recordSignupSource, signupSources, sourceGroup } from "../src/platform/signup-source";
+import { campaignSection, countrySection, retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
 import { countryOf, countryReport, recordCountry } from "../src/platform/founder-country";
 import { isDoingTool, maskEmail, retentionReport, rollupFounderActivity } from "../src/platform/retention";
 import { funnelEmailHTML, wafEmailHTML } from "../src/platform/monitor";
@@ -101,6 +101,7 @@ function mainDb() {
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8"));
   // The funnel per source: grants, the call log, brands, live charges
   for (const m of ["0028_stripe_revenue", "0038_mcp", "0042_mcp_sessions", "0047_brand", "0050_mcp_grant_ref"]) {
     db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
@@ -433,6 +434,44 @@ async function main() {
     const html = signupSourcesSection({ ...r, bySource: [{ source: "<b>x</b>", signups: 1 }] });
     ok(html.includes("Sign-ups by source") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: escaped");
     ok(signupSourcesSection(null).includes("migration 0046"), "the metrics section without the table says so");
+  }
+
+  // ---------- Campaigns and ?ref= links (signup-source.ts campaignReport) ----------
+  console.log("campaigns and ?ref= links");
+  {
+    const now = Date.now();
+    const day = (ago: number) => new Date(now - ago * 86400_000).toISOString();
+    const user = main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)`);
+    const grant = main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, NULL, 'full', 'c', 'Claude', ?, ?)`);
+    const touch = (o: Record<string, string>) => `op_src=${Buffer.from(JSON.stringify(o)).toString("base64url")}`;
+    // c1, c2 this week from the bio link; c3 the week before; c4 by ?ref= only; c5 by the AI's ?ref=; the owner left out
+    const people: [string, number, Record<string, string> | null, string | null][] = [
+      ["c1", 0, { uc: "bio", us: "x" }, "start"],
+      ["c2", 1, { uc: "bio", rf: "x-bio" }, null],
+      ["c3", 9, { uc: "bio" }, "start"],
+      ["c4", 2, { rf: "x-bio" }, "start"],
+      ["c5", 3, null, "poke"],
+      ["c6", 0, { uc: "bio" }, "start"]
+    ];
+    for (const [id, ago, t, ref] of people) {
+      user.run(id, id, id === "c6" ? "owner@example.com" : `${id}@example.com`, day(ago), day(ago));
+      if (t) await recordSignupSource(DB, id, touch(t));
+      if (ref) grant.run(`g-${id}`, id, day(ago), ref);
+    }
+    ok((main.prepare(`SELECT ref FROM signup_source WHERE user_id = 'c2'`).get() as any).ref === "x-bio", "?ref= stored with the sign-up");
+    const r = await campaignReport(DB, 7, now, ["owner@example.com"]);
+    const row = (rows: any[], name: string) => rows.find((x) => x.name === name);
+    ok(JSON.stringify(row(r.byCampaign, "bio")) === JSON.stringify({ name: "bio", signups: 2, connected: 1, signupsBefore: 1, connectedBefore: 1 }), "by utm_campaign: this week, connected, the week before; the owner left out", r.byCampaign);
+    ok(row(r.byRef, "x-bio")?.signups === 2 && row(r.byRef, "x-bio")?.connected === 1, "by ?ref=: the landing address's first", r.byRef);
+    ok(row(r.byRef, "poke")?.signups === 1 && row(r.byRef, "start")?.signups === 1, "else the AI connection's ?ref=", r.byRef);
+    ok(r.byCampaign[r.byCampaign.length - 1].name === NONE, "none last", r.byCampaign);
+    ok(!JSON.stringify(r).includes("@"), "counts only");
+    const html = campaignSection({ ...r, byCampaign: [{ name: "<b>x</b>", signups: 1, connected: 0, signupsBefore: 0, connectedBefore: 0 }] });
+    ok(html.includes("utm_campaign") && html.includes("?ref=") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: both tables, escaped");
+    ok(campaignSection(null).includes("0138"), "the metrics section without the column says so");
+    // (gone again: the funnel per source counts first connections)
+    const ids = people.map(([id]) => `'${id}'`).join(", ");
+    main.exec(`DELETE FROM mcp_grant WHERE user_id IN (${ids}); DELETE FROM signup_source WHERE user_id IN (${ids}); DELETE FROM "user" WHERE id IN (${ids})`);
   }
 
   // ---------- The funnel per source (source-funnel.ts) ----------

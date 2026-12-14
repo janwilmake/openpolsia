@@ -19,7 +19,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { BUILT_TOOLS, readStartCookie, startFunnel } from "../src/platform/start-flow";
+import { BUILT_TOOLS, deviceOf, readStartCookie, startFunnel } from "../src/platform/start-flow";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
@@ -104,6 +104,8 @@ main.exec(`CREATE TABLE funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL,
 const MIGRATION = readFileSync(join(ROOT, "migrations/0118_start_flow.sql"), "utf8");
 main.exec(MIGRATION);
 main.exec(readFileSync(join(ROOT, "migrations/0119_start_flow_company.sql"), "utf8"));
+const DEVICES = readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8");
+main.exec(DEVICES);
 main.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL)`);
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
@@ -1061,7 +1063,7 @@ await test("strings: every language has English's keys and {names}, nothing empt
 });
 
 await test("counted: people's steps, not bots, prefetches or our own links; the numbers per day and per AI", async () => {
-  main.exec("DELETE FROM start_count; DELETE FROM start_flow; DELETE FROM funnel_event; DELETE FROM mcp_grant");
+  main.exec("DELETE FROM start_count; DELETE FROM start_device; DELETE FROM start_flow; DELETE FROM funnel_event; DELETE FROM mcp_grant");
   const p = new Browser();
   await p.get("/");
   await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)").get("/");
@@ -1095,6 +1097,9 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
     { ai: "ChatGPT", chosen: 1, install: 0, connected: 0, firstCall: 0, built: 0 }
   ]);
   assert.ok(!JSON.stringify(r).includes("tea@") && !JSON.stringify(q("SELECT * FROM start_count")).includes("203.0.113"));
+  // The same steps per kind of browser: no address, no user agent kept
+  assert.deepEqual(r.byDevice, [{ device: "computer", seen: 1, start: 1, choice: 1, in: 1, ai: 2 }]);
+  assert.ok(!/203\.0\.113|Mozilla/.test(JSON.stringify(q("SELECT * FROM start_device"))));
   // Asked, then built: one that failed doesn't count
   const call = main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, ok, ms) VALUES (?, '', ?, 'Claude', ?, ?, 5)`);
   call.run(new Date().toISOString(), g, "deployApp", 0);
@@ -1136,8 +1141,60 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
 });
 
+await test("the kind of browser, by its user agent: the apps' own browsers, phones and computers (for the counts only)", () => {
+  const of = (ua: string, headers: Record<string, string> = {}) => deviceOf(new Request("https://openpolsia.com/start", { headers: { "user-agent": ua, ...headers } }));
+  const ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22F76";
+  const android = "Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A.240905.015; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.7499.34 Mobile Safari/537.36";
+  const cases: [string, string][] = [
+    [`${ios} Twitter for iPhone/11.20`, "x"],
+    [`${android} TwitterAndroid`, "x"],
+    [`${ios} Instagram 410.0.0.28.71 (iPhone16,2; iOS 18_5; en_US; en; scale=3.00; 1290x2796; 829365402)`, "instagram"],
+    [`${android} Instagram 410.0.0.53.71 Android (35/15; 480dpi; 1080x2340; samsung; SM-S921B; e1s; s5e9945; en_US; 830240012)`, "instagram"],
+    [`${ios} [FBAN/FBIOS;FBAV/530.0.0.41.106;FBBV/770521510;FBDV/iPhone16,2;FBMD/iPhone;FBSN/iOS;FBSV/18.5;FBSS/3;FBCR/;FBID/phone;FBLC/en_US;FBOP/80]`, "facebook"],
+    [`${android} [FB_IAB/FB4A;FBAV/530.0.0.48.74;]`, "facebook"],
+    [`${ios} LinkedInApp/9.31.2170`, "linkedin"],
+    [`${android} LinkedInApp`, "linkedin"],
+    [`${ios} musical_ly_41.2.0 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/en Region/US ByteFullLocale/en`, "tiktok"],
+    [`${android} trill_410205 JsSdk/1.0 NetType/WIFI Channel/googleplay AppName/musical_ly app_version/41.2.5 ByteLocale/en BytedanceWebview/d8a21c6`, "tiktok"],
+    [`${ios} Barcelona 403.0.0.24.86 (iPhone16,2; iOS 18_5; en_US; en; scale=3.00; 1290x2796; 820468155) NW/3`, "threads"],
+    [`${android} Barcelona 403.0.0.30.79 Android (35/15; 480dpi; 1080x2340; samsung; SM-S921B; e1s; s5e9945; en_US; 820468193)`, "threads"],
+    [`${ios} Snapchat/13.48.0.44 (like Safari/8621.2.5.10.8, panda)`, "snapchat"],
+    [ios, "app"],
+    [android, "app"],
+    [IPHONE, "phone"],
+    [ANDROID, "phone"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.92 Mobile/15E148 Safari/604.1", "phone"],
+    [CHROME, "computer"]
+  ];
+  assert.deepEqual(cases.map(([ua]) => of(ua)), cases.map(([, d]) => d));
+  assert.equal(of(CHROME, { "sec-ch-ua-mobile": "?1" }), "phone");
+});
+
 await test("ways in: an invite counts new people only, at the furthest step they reached; straight from the AI only without Get started or an invite; each brand apart; the kind of site a view came from", async () => {
   assert.deepEqual([sourceName("www.google.nl"), sourceName("t.co"), sourceName("github.com"), sourceName("news.ycombinator.com"), sourceName("claude.ai"), sourceName("example.org"), sourceName("", "twitter"), sourceName(null)], ["Google", "X", "GitHub", "Hacker News", "AI chat", "Other sites", "X", "Typed in or not sent"]);
+  // Each network and engine by name, also by its apps' link hosts
+  const named: [string, string][] = [
+    ["vm.tiktok.com", "TikTok"],
+    ["l.instagram.com", "Instagram"],
+    ["lm.facebook.com", "Facebook"],
+    ["m.facebook.com", "Facebook"],
+    ["www.threads.net", "Threads"],
+    ["threads.com", "Threads"],
+    ["bsky.app", "Bluesky"],
+    ["m.youtube.com", "YouTube"],
+    ["youtu.be", "YouTube"],
+    ["old.reddit.com", "Reddit"],
+    ["www.producthunt.com", "Product Hunt"],
+    ["news.ycombinator.com", "Hacker News"],
+    ["www.bing.com", "Bing"],
+    ["duckduckgo.com", "DuckDuckGo"],
+    ["search.yahoo.com", "Other search"],
+    ["chatgpt.com", "ChatGPT"],
+    ["www.perplexity.ai", "Perplexity"],
+    ["gemini.google.com", "AI chat"]
+  ];
+  assert.deepEqual(named.map(([h]) => sourceName(h)), named.map(([, s]) => s));
+  assert.deepEqual(["chatgpt.com", "ig", "TikTok", "producthunt", "bsky", "newsletter"].map((u) => sourceName(null, u)), ["ChatGPT", "Instagram", "TikTok", "Product Hunt", "Bluesky", "Other sites"]);
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT, brand TEXT);
     CREATE TABLE company (id TEXT PRIMARY KEY, brand TEXT);
@@ -1277,7 +1334,7 @@ await test("connecting an AI first (/oauth/authorize): the same question, only f
 });
 
 await test("without its tables (the migration not applied yet) the flow still runs", async () => {
-  main.exec("DROP TABLE start_flow; DROP TABLE start_count");
+  main.exec("DROP TABLE start_flow; DROP TABLE start_count; DROP TABLE start_device");
   const b = new Browser();
   assert.equal((await b.get("/")).status, 200);
   assert.equal((await b.get("/start")).status, 200);
@@ -1286,6 +1343,7 @@ await test("without its tables (the migration not applied yet) the flow still ru
   assert.equal((await b.followed(await b.post("/start/ai", { ai: "claude" }))).path, "/start/connect/claude");
   assert.equal((await pendingOnboarding(DB, userId("raf@example.com")))?.text, "Rafts");
   main.exec(MIGRATION);
+  main.exec(DEVICES.replace(/ALTER TABLE[^;]*;/, ""));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -12,9 +12,9 @@ import { feeFlatFrom, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from
 import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics } from "../../mcp/mcp-trial";
 import { BRANDS, type PerBrand } from "../brand";
-import { signupSources, type SignupSourceReport } from "../signup-source";
+import { NONE, campaignReport, signupSources, type CampaignReport, type CampaignRow, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
-import { START_STEPS, startFunnel, type FunnelStepName, type StartFunnelReport, type StartStepName } from "../start-flow";
+import { DEVICE_STEPS, START_STEPS, startFunnel, type DeviceStep, type FunnelStepName, type StartDevice, type StartFunnelReport, type StartStepName } from "../start-flow";
 import { brandReport, waysIn, type BrandReport, type Way, type WayStep } from "../ways-in";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
 import { startBuilds, type StartBuild } from "../start-build";
@@ -308,6 +308,21 @@ export function brandSection(r: BrandReport | null, days = PERIOD): string {
 <div class="box"><table><thead><tr><th></th>${views}${signups}</tr><tr><th>From, last ${days} days</th>${brandHeads.repeat(2)}</tr></thead><tbody>${sources || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
 }
 
+/** Sign-ups and connected founders by utm_campaign and by ?ref=
+ *  (signup-source.ts campaignReport), the period next to the one before. */
+export function campaignSection(r: CampaignReport | null): string {
+  const head = `<h2>Campaigns and ?ref= links</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0138 not applied, or the query failed: see the logs).</p>';
+  const table = (first: string, rows: CampaignRow[]) =>
+    `<div class="box"><table><thead><tr><th>${first}</th><th>Sign-ups</th><th title="Of those sign-ups, with an AI connected by now">Connected</th><th>Sign-ups, ${r.days} days before</th><th>Connected</th></tr></thead><tbody>${
+      rows.map((c) => `<tr><td>${c.name === NONE ? "<small>none</small>" : esc(c.name)}</td><td>${c.signups}</td><td>${c.connected}</td><td>${c.signupsBefore}</td><td>${c.connectedBefore}</td></tr>`).join("") || '<tr><td colspan="5">None yet</td></tr>'
+    }</tbody></table></div>`;
+  return `${head}
+<p class="note">New accounts of the last ${r.days} days, without us. ?ref=: the landing address's, else the one of their first AI connection.</p>
+${table("utm_campaign", r.byCampaign)}
+${table("?ref=", r.byRef)}`;
+}
+
 /** What came in and what it cost, per week (from Monday, UTC): wallets and
  *  the sales fee, and the old plan's payments while they last. */
 export interface MoneyWeek {
@@ -380,7 +395,7 @@ export function moneySection(rows: MoneyWeek[] | null, oldPlan: number | null): 
 /** The start flow, landing page to first tool call (start-flow.ts): in all
  *  and per day, then per AI. */
 export function startFunnelSection(r: StartFunnelReport | null): string {
-  const head = `<h2>Start flow per day and AI (last ${r ? r.days : PERIOD} days)</h2>`;
+  const head = `<h2>Start flow per day, AI and browser (last ${r ? r.days : PERIOD} days)</h2>`;
   if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
   const ths = START_STEPS.map((s) => `<th title="${esc(START_WORDS[s][1])}">${START_WORDS[s][0]}</th>`).join("");
   const all = START_STEPS.map((s, i) => {
@@ -389,11 +404,35 @@ export function startFunnelSection(r: StartFunnelReport | null): string {
   }).join("");
   const days = r.perDay.map((d) => `<tr><td>${esc(d.day)}</td>${START_STEPS.map((s) => `<td>${d[s]}</td>`).join("")}</tr>`).join("");
   const ais = r.byAi.map((a) => `<tr><td>${esc(a.ai)}</td><td>${a.chosen}</td><td>${a.install}</td><td>${a.connected}</td><td>${a.firstCall}</td><td>${a.built}</td></tr>`).join("");
+  const devices = r.byDevice
+    .map((d) => `<tr><td>${DEVICE_WORDS[d.device]}</td>${DEVICE_STEPS.map((s, i) => `<td>${d[s]}${i && d[DEVICE_STEPS[i - 1]] ? ` <small>${Math.round((100 * d[s]) / d[DEVICE_STEPS[i - 1]])}%</small>` : ""}</td>`).join("")}</tr>`)
+    .join("");
   return `${head}
 <p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No choices yet"}.${r.langs.length ? ` Seen → signed up per language: ${r.langs.map((l) => `${esc(l.lang)} ${l.seen} → ${l.signedUp}`).join(" · ")}.` : ""} JSON: /admin/api/start-funnel</p>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody><tr><td><strong>All</strong></td>${all}</tr>${days}</tbody></table></div>
-<div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>Asked</th><th>Built</th></tr></thead><tbody>${ais || '<tr><td colspan="6">None yet</td></tr>'}</tbody></table></div>`;
+<div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>Asked</th><th>Built</th></tr></thead><tbody>${ais || '<tr><td colspan="6">None yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Browser</th>${DEVICE_STEPS.map((s) => `<th title="${esc(DEVICE_STEP_WORDS[s][1])}">${DEVICE_STEP_WORDS[s][0]}</th>`).join("")}</tr></thead><tbody>${devices || `<tr><td colspan="${DEVICE_STEPS.length + 1}">None yet (counted since migration 0138)</td></tr>`}</tbody></table></div>`;
 }
+
+const DEVICE_WORDS: Record<StartDevice, string> = {
+  computer: "Computer",
+  phone: "Phone",
+  x: "In X",
+  instagram: "In Instagram",
+  facebook: "In Facebook",
+  linkedin: "In LinkedIn",
+  tiktok: "In TikTok",
+  threads: "In Threads",
+  snapchat: "In Snapchat",
+  app: "In another app"
+};
+const DEVICE_STEP_WORDS: Record<DeviceStep, [name: string, title: string]> = {
+  seen: ["Page seen", "The landing page opened, not from one of our own pages"],
+  start: ["Get started", "A browser's first time on /start"],
+  choice: ["Form filled in", "New company, surprise me or grow mine"],
+  in: ["Signed in", "The first page of the flow signed in"],
+  ai: ["AI chosen", "Clicks, not people"]
+};
 
 /** "Jan builds your first version" (start-build.ts): the companies Jan is in,
  *  the ones waiting first; nothing while there are none. */
@@ -537,12 +576,13 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       return null;
     });
   const flatFrom = await feeFlatFrom(env);
-  const [start, startBefore, ways, waysBefore, brands, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+  const [start, startBefore, ways, waysBefore, brands, campaigns, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
     read("start funnel", startFunnel(db, PERIOD, Date.now(), adminEmails(env))),
     read("start funnel before", startFunnel(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
     read("ways in", waysIn(db, PERIOD, Date.now(), adminEmails(env))),
     read("ways in before", waysIn(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
     read("brand report", brandReport(db, PERIOD, Date.now(), adminEmails(env))),
+    read("campaign report", campaignReport(db, PERIOD, Date.now(), adminEmails(env))),
     read("money per week", moneyByWeek(db)),
     read("stripe stats", subscriptionStats(env)),
     read("retention report", retentionReport(env)),
@@ -610,11 +650,12 @@ ${feeOverRateWarningsHTML(overRate ?? [])}
 ${funnelSection(start, startBefore)}
 ${waysSection(ways, waysBefore)}
 ${brandSection(brands)}
+${campaignSection(campaigns)}
 ${startBuildsSection(builds ?? [])}
 ${moneySection(money, subs ? subs.paying + subs.pastDue + subs.unpaid : null)}
 ${retentionSection(retention)}
 ${ideasFunnelSection(ideas)}
-${more("Start flow per day and AI", startFunnelSection(start))}
+${more("Start flow per day, AI and browser", startFunnelSection(start))}
 ${more("Where founders come from", signupSourcesSection(sources) + sourceFunnelSection(funnelBySource) + countrySection(countries))}
 ${more("Gaps founders hit", gapSection(gaps))}
 <p class="note"><a href="/admin/context">Company context</a>: every company's one line, stage, KPIs and momentum.</p>

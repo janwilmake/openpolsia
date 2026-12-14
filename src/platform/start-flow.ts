@@ -35,7 +35,9 @@
 // Counted (startFunnel, /admin/metrics): before sign-in, totals per day
 // only (start_count); after it, once per person (start_flow, funnel_event,
 // mcp_grant, mcp_call: the AI's first call is "asked", the first one that
-// makes or changes something, "built"). Bots are left out (humanPage).
+// makes or changes something, "built"). Bots are left out (humanPage). The
+// steps up to the choice of the AI also per kind of browser (start_device,
+// migration 0138: a computer, a phone, or the browser inside an app).
 import { late } from "../late";
 import type { Auth } from "./auth";
 import type { Env } from "./types";
@@ -205,8 +207,44 @@ export function humanPage(request: Request): boolean {
 }
 const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
 
-/** One more of a step today. Never throws. */
-export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin", o: { detail?: string; brand: Brand; lang?: Lang }): Promise<void> {
+/** The browser inside an app, by what it says of itself (current user
+ *  agents; Threads is Instagram's code, so it goes first). For the counts
+ *  only: no page changes by it. */
+const APPS: [device: StartDevice, ua: RegExp][] = [
+  ["threads", /\bBarcelona\b/],
+  ["instagram", /\bInstagram\b/],
+  ["facebook", /\bFBA[NV]\/|\bFB_IAB\b|\bFBIOS\b|\[FB/],
+  ["x", /Twitter for i(?:Phone|Pad)|TwitterAndroid/],
+  ["linkedin", /\bLinkedInApp\b/],
+  ["tiktok", /musical_ly|BytedanceWebview|\bTikTok\b|\btrill_/],
+  ["snapchat", /\bSnapchat\b/],
+  // Any other app: Android's WebView says "; wv)", an iPhone's says no Safari
+  ["app", /; wv\)|\bMicroMessenger\b|\bLine\/|\bPinterest\b|^(?=.*\b(?:iPhone|iPad)\b)(?!.*\bSafari\/).*\bMobile\//]
+];
+export const START_DEVICES = ["computer", "phone", "x", "instagram", "facebook", "linkedin", "tiktok", "threads", "snapchat", "app"] as const;
+export type StartDevice = (typeof START_DEVICES)[number];
+export const deviceOf = (request: Request): StartDevice => {
+  const ua = agentOf(request);
+  return APPS.find(([, re]) => re.test(ua))?.[0] ?? (isPhone(request) ? "phone" : "computer");
+};
+/** The steps counted per kind of browser: up to the choice of the AI. in:
+ *  the first page of the flow signed in */
+export type DeviceStep = "seen" | "start" | "choice" | "in" | "ai";
+export const DEVICE_STEPS: DeviceStep[] = ["seen", "start", "choice", "in", "ai"];
+
+/** One more of a step today, for this kind of browser. Never throws. */
+export async function countDevice(db: D1Database, step: DeviceStep, request: Request, brand: Brand): Promise<void> {
+  await db
+    .prepare(`INSERT INTO start_device (day, step, device, brand, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT(day, step, device, brand) DO UPDATE SET n = n + 1`)
+    .bind(new Date().toISOString().slice(0, 10), step, deviceOf(request), brand.id)
+    .run()
+    .catch((e) => console.error("start device not counted", String(e).slice(0, 120)));
+}
+
+/** One more of a step today (with request: also per kind of browser).
+ *  Never throws. */
+export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
+  if (o.request && step !== "signin") await countDevice(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)
@@ -228,7 +266,7 @@ export function countLanding(request: Request, env: Env, ctx: Pick<ExecutionCont
   if (!humanPage(request)) return;
   const from = request.headers.get("referer");
   if (from && URL.canParse(from) && new URL(from).host === url.host) return;
-  ctx.waitUntil(countStart(env.DB, "seen", { detail: sourceOfView(request, url), brand: brandOfHost(url.hostname), lang }));
+  ctx.waitUntil(countStart(env.DB, "seen", { detail: sourceOfView(request, url), brand: brandOfHost(url.hostname), lang, request }));
 }
 
 // ---------- The routes ----------
@@ -278,6 +316,8 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const step = m![1] || (m![2] ? "connect" : "");
   const brand = brandOfHost(url.hostname);
   let flow = session ? await startFlowOf(env.DB, session.user.id) : null;
+  // The first page of the flow signed in (no row yet): by browser
+  if (session && !flow && humanAgent(request)) ctx.waitUntil(countDevice(env.DB, "in", request, brand));
   const lang = visitorLang(request, flow?.lang);
   const nonce = enc(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
   const cookie = readStartCookie(request, url);
@@ -318,11 +358,11 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     if (form) {
       if (!given) return see(START_PATH);
       if ("error" in given) return askAgain(given.error, given.text);
-      if (!cookie?.answer && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "choice", { detail: given.answer.method, brand, lang }));
+      if (!cookie?.answer && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "choice", { detail: given.answer.method, brand, lang, request }));
       return see(`/sign-in?next=${START_PATH}`, [startCookie(url, given.answer, undefined, build)]);
     }
     // A browser's first time here: "Get started"
-    if (!cookie && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang }));
+    if (!cookie && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang, request }));
     return withFirstTouch(request, url, ask(cookie?.answer ?? null, cookie ? undefined : startCookie(url, null)));
   }
 
@@ -334,7 +374,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (given && "error" in given) return askAgain(given.error, given.text);
   if (askWho && noCompany) return step === "new" || step === "grow" ? ask(old) : see(askWho);
   if (carried && noCompany) {
-    if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
+    if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang, request }));
     await saveOnboarding(env.DB, user.id, carried);
     // A line left in this browser from before they accepted an invite doesn't undo it
     const joined = flow?.method === INVITED && flow.company_id ? ((await whyOfMember(env.DB, flow.company_id, user.id))?.joinedAt ?? 0) : 0;
@@ -356,7 +396,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     }
     const c = await startCompany(env, user, carried, brand);
     if (!c) return askAgain("many", carried.text ?? "", carried.method === "existing");
-    if (given) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang }));
+    if (given) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang, request }));
     await noteFlow(env.DB, user.id, { method: carried.method, companyId: c, lang, brand });
     return see((await liveGrants(env.DB, user.id)).length ? "/start/done" : "/start/ai", drop);
   }
@@ -370,6 +410,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     if (!ai || ai.unproven) return see("/start/ai");
     await noteFlow(env.DB, user.id, { ai: ai.ref, lang, brand });
     await recordFunnel(env.DB, user.id, "start_ai", { feature: ai.ref });
+    if (humanAgent(request)) ctx.waitUntil(countDevice(env.DB, "ai", request, brand));
     return see(`/start/connect/${ai.ref}`);
   }
   if (form) return see(START_PATH, drop);
@@ -597,6 +638,9 @@ export interface StartFunnelReport {
   langs: { lang: string; seen: number; signedUp: number }[];
   /** What was chosen, and how people signed in */
   details: { step: string; detail: string; n: number }[];
+  /** The steps up to the choice of the AI per kind of browser (counted
+   *  since migration 0138), most seen first */
+  byDevice: ({ device: StartDevice } & Record<DeviceStep, number>)[];
 }
 
 /** The last `days` whole UTC days, the one of `now` included: two periods in
@@ -695,6 +739,12 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
   }
   // The routine's first run by itself: nothing tells us before that that it was made
   for (const r of await all<{ user_id: string }>(`SELECT DISTINCT r.user_id FROM ideas_run r JOIN start_flow f ON f.user_id = r.user_id WHERE f.started_at >= ?1 AND r.at < ?2 AND r.asked = 0`, since, until).catch(() => [])) reach(r.user_id, "routine");
+  const devices = new Map<StartDevice, Record<DeviceStep, number>>();
+  for (const d of await all<{ step: DeviceStep; device: StartDevice; n: number }>(`SELECT step, device, SUM(n) AS n FROM start_device WHERE day >= ? AND day < ? GROUP BY step, device`, since.slice(0, 10), until.slice(0, 10)).catch(() => [])) {
+    if (!DEVICE_STEPS.includes(d.step) || !START_DEVICES.includes(d.device)) continue;
+    const row = devices.get(d.device) ?? devices.set(d.device, { seen: 0, start: 0, choice: 0, in: 0, ai: 0 }).get(d.device)!;
+    row[d.step] += Number(d.n);
+  }
   const people = [...reached.values()];
   return {
     days,
@@ -709,6 +759,7 @@ export async function startFunnel(db: D1Database, days = 30, now = Date.now(), l
     perDay: [...perDay].map(([day, c]) => ({ day, ...c })).sort((a, b) => b.day.localeCompare(a.day)),
     byAi: [...byAi].map(([ai, s]) => ({ ai, chosen: s.chosen.size, install: s.install.size, connected: s.connected.size, firstCall: s.firstCall.size, built: s.built.size })).sort((a, b) => b.chosen - a.chosen || b.connected - a.connected || a.ai.localeCompare(b.ai)),
     langs: [...langs].map(([lang, c]) => ({ lang, ...c })).sort((a, b) => b.seen - a.seen || a.lang.localeCompare(b.lang)),
-    details: [...details].map(([k, n]) => ({ step: k.split("\n")[0], detail: k.split("\n")[1], n })).sort((a, b) => a.step.localeCompare(b.step) || b.n - a.n)
+    details: [...details].map(([k, n]) => ({ step: k.split("\n")[0], detail: k.split("\n")[1], n })).sort((a, b) => a.step.localeCompare(b.step) || b.n - a.n),
+    byDevice: [...devices].map(([device, c]) => ({ device, ...c })).sort((a, b) => b.seen - a.seen || b.start - a.start || START_DEVICES.indexOf(a.device) - START_DEVICES.indexOf(b.device))
   };
 }
