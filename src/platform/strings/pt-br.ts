@@ -147,6 +147,7 @@ export const ptBr: Strings = {
   },
   ideas: {
     turnOnMessage: "Ative minhas ideias do dia do {brand}.",
+    changeMessage: "Quero alterar ou parar minhas ideias do dia do {brand}.",
     turnOn: "Ativar as ideias do dia",
     everyDay: "Receber todo dia",
     active: "Última atividade: {when}",

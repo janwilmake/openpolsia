@@ -42,7 +42,7 @@ import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
-import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
+import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
@@ -656,6 +656,11 @@ function siteFooter(brand: Brand): string {
 const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
+/** The dashboard's Add to ▾: Claude (the connector link), Grok (its guide)
+ *  and every other AI (/agents); a menu like Turn on daily ideas' */
+const addTo = (brand: Brand) =>
+  `<details class="rt"><summary class="cta">Add to${CHEVRON}</summary><div class="menu"><a class="it" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok">Grok</a><a class="it" href="/agents">Other</a></div></details>`;
+
 /** An empty dashboard's way out for a founder who signed in with another
  *  address than the one their companies are on: Log out, then the sign-in
  *  page (with Google's account chooser). The same words for everyone: it
@@ -674,11 +679,11 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const body = n
-    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addToClaude(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${i.routines ? ROUTINES_LINE : ""}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n && i.routines ? ROUTINES_SCRIPT : ""] });
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""] });
 }
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and

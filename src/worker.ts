@@ -21,7 +21,7 @@ import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSee
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
-import { ideasStatus } from "./platform/ideas/state";
+import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
@@ -902,16 +902,17 @@ const worker = {
         }
         return html(companyPageHTML({ ...page, company, secrets, team, pay, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas] = await Promise.all([
+      const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
           console.error("connected clients not read", String(e).slice(0, 120));
           return null;
         }),
-        ideasStatus(env.DB, session.user.id).catch(() => null)
+        ideasStatus(env.DB, session.user.id).catch(() => null),
+        lastIdeas(env.DB, session.user.id).catch(() => null)
       ]);
-      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, ideas, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

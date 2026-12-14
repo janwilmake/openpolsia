@@ -147,6 +147,7 @@ export const nl: Strings = {
   },
   ideas: {
     turnOnMessage: "Zet mijn dagelijkse ideeën van {brand} aan.",
+    changeMessage: "Ik wil mijn dagelijkse ideeën van {brand} wijzigen of stoppen.",
     turnOn: "Dagelijkse ideeën aanzetten",
     everyDay: "Elke dag ontvangen",
     active: "Laatst actief: {when}",

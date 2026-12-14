@@ -152,6 +152,8 @@ export const en = {
   ideas: {
     // turnOnMessage: what the button hands to the founder's AI, theirs to edit
     turnOnMessage: "Turn on my daily ideas from {brand}.",
+    // changeMessage: the dashboard's "change or stop", the same way
+    changeMessage: "I want to change or stop my daily ideas from {brand}.",
     turnOn: "Turn on daily ideas",
     everyDay: "Get this every day",
     active: "Last active {when}",

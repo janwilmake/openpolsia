@@ -1,7 +1,10 @@
 // "Turn on daily ideas" on the dashboard: opens the founder's own AI with a
 // message that sets up the one scheduled task (the setup-routines skill does
 // the rest). The message is in the founder's language and theirs to change
-// before they send it. Once the task is on (ideas/state.ts): one quiet line.
+// before they send it. Once the task is on (ideas/state.ts): one quiet line
+// that says what the last run did ("3 ideas emailed today", a menu of the
+// last email's ideas, each opening the AI like the email's button), and
+// "change or stop", a message to the AI the routine runs in.
 //
 // One connected AI: the button opens it (and names it, where there is room). Several: a small menu of them.
 // None: the start flow's "Which AI do you use?".
@@ -21,8 +24,8 @@
 // by the name a client gave itself.
 import type { AppRef, NamedClient } from "../../mcp/mcp-clients";
 import type { Brand } from "../brand";
-import { fill, stringsOf, type Lang } from "../strings";
-import { daysToEmail, justOn, type IdeasStatus } from "../ideas/state";
+import { fill, isLang, stringsOf, type Lang } from "../strings";
+import { daysToEmail, justOn, type IdeasStatus, type LastIdeas } from "../ideas/state";
 import { escapeHtml } from "../types";
 
 export const turnOnMessage = (brand: Brand, lang: Lang): string => fill(stringsOf(lang).ideas.turnOnMessage, { brand: brand.name });
@@ -34,6 +37,9 @@ export const LINKS: Partial<Record<AppRef, { href: (message: string) => string; 
   "claude-code": { href: (m) => `claude-cli://open?q=${encodeURIComponent(m)}`, copy: true, computer: true },
   cursor: { href: (m) => `https://cursor.com/link/prompt?text=${encodeURIComponent(m)}`, computer: true }
 };
+
+/** What to call an app in a sentence (also ideas/links.ts) */
+export const AI_NAME: Partial<Record<AppRef, string>> = { claude: "Claude", chatgpt: "ChatGPT", "claude-code": "Claude Code", cursor: "Cursor", perplexity: "Perplexity", pally: "Pally", poke: "Poke" };
 
 /** One link that turns it on, for an email or a page without our script: the
  *  app itself where a link is sure to fill the message in, else the
@@ -47,6 +53,8 @@ export interface RoutinesButton {
   clients: NamedClient[];
   /** null: not known */
   ideas?: IdeasStatus | null;
+  /** The last ideas email, null: none (or not known) */
+  last?: LastIdeas | null;
   lang: Lang;
   phone: boolean;
   /** Where the founder is, null: not known */
@@ -59,6 +67,32 @@ const LABEL = "Turn on daily ideas";
 function lastRun(at: string, now: number): string {
   const days = Math.round((Date.parse(new Date(now).toISOString().slice(0, 10)) - Date.parse(at.slice(0, 10))) / 86400_000);
   return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-days, "day");
+}
+
+/** "12 Dec", where the founder is */
+const dayOf = (at: string, timeZone: string | null | undefined): string => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: timeZone || "UTC" });
+
+/** An app the ideas were written in, by the name we give it; null: not one we know */
+const aiOf = (app: string | null | undefined): NamedClient | null => (app && AI_NAME[app as AppRef] ? { ref: app as AppRef, name: AI_NAME[app as AppRef]!, host: "" } : null);
+const YOUR_AI: NamedClient = { ref: null, name: "your AI", host: "" };
+
+export const CHEVRON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>`;
+
+/** On: "Daily ideas: 3 ideas emailed today ▾" (or "nothing new today ▾",
+ *  then the menu says when the last ones went out) · change or stop */
+function onLine(b: RoutinesButton, brand: Brand, ran: string, now: number): string {
+  const last = b.last;
+  const when = lastRun(ran, now);
+  const sent = last && last.at.slice(0, 10) === ran.slice(0, 10) ? last.ideas.length : 0;
+  const what = sent ? `${sent} idea${sent === 1 ? "" : "s"} emailed ${when}` : `nothing new ${when}`;
+  const idea = (i: LastIdeas["ideas"][number]) =>
+    opener(aiOf(i.app) ?? YOUR_AI, b, fill(stringsOf(isLang(i.lang) ? i.lang : "en").ideas.message, { brand: brand.name, title: i.title, code: i.code }), "it", `<span>${escapeHtml(i.title)}</span><small>${escapeHtml(i.company)}</small>`);
+  const shown = last
+    ? `<details class="rt"><summary>${what}${CHEVRON}</summary><div class="menu">${sent ? "" : `<small class="hd">Emailed ${dayOf(last.at, b.timeZone)}</small>`}${last.ideas.map(idea).join("")}</div></details>`
+    : `<span>${what}</span>`;
+  // In the AI the routine runs in (the app of its last ideas), else the one used last
+  const runsIn = aiOf(last?.ideas[0]?.app) ?? b.clients[0] ?? YOUR_AI;
+  return `<div class="ideas-on">Daily ideas: ${shown}${opener(runsIn, b, fill(stringsOf(b.lang).ideas.changeMessage, { brand: brand.name }), "chg", "change or stop")}</div>`;
 }
 
 /** A link that fills the message in, or a button that copies it */
@@ -79,13 +113,13 @@ export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()
     const days = daysToEmail(s.nextFrom, b.timeZone ?? null, now);
     return `<span class="ideas-on">Daily ideas start ${new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(days, "day")}</span>`;
   }
-  if (s?.lastRun && s.state === "on") return `<span class="ideas-on">Daily ideas on<small>last run ${lastRun(s.lastRun, now)}</small></span>`;
+  if (s?.lastRun && s.state === "on") return onLine(b, brand, s.lastRun, now);
   if (!b.clients.length) return `<a class="cta sec" href="/start/ai">${LABEL}</a>`;
   const message = turnOnMessage(brand, b.lang);
   const [only] = b.clients;
   if (b.clients.length === 1) return opener(only, b, message, "cta sec", only.ref ? `${LABEL}<span class="in"> in ${escapeHtml(only.name)}</span>` : LABEL);
   const item = (c: NamedClient) => opener(c, b, message, "it", `<span>${escapeHtml(c.name || "Other")}</span>${c.host ? `<small>${escapeHtml(c.host)}</small>` : ""}`);
-  return `<details class="rt"><summary class="cta sec">${LABEL}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="menu">${b.clients.map(item).join("")}</div></details>`;
+  return `<details class="rt"><summary class="cta sec">${LABEL}${CHEVRON}</summary><div class="menu">${b.clients.map(item).join("")}</div></details>`;
 }
 
 /** Where "Copied" is said, under the page's head (its own line, hidden until then) */
@@ -96,16 +130,21 @@ export const ROUTINES_CSS = `
 .cta.sec{background:transparent;color:var(--ink);border:1px solid var(--rule);padding:8px 17px;cursor:pointer;font:600 14px var(--sans)}
 .cta.sec:hover{border-color:var(--muted)}
 .ideas-on{font-size:14px;color:var(--muted)}
-.ideas-on small{margin-left:8px;font-size:12.5px}
+div.ideas-on{display:flex;align-items:center;gap:6px}
+.ideas-on summary{display:inline-flex;align-items:center;gap:2px;color:var(--ink);cursor:pointer;text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}
+.ideas-on summary svg{width:14px;height:14px}
+.ideas-on .chg{margin-left:4px;padding:0;border:0;background:none;font:12.5px var(--sans);color:var(--muted);text-decoration:underline;cursor:pointer}
+.ideas-on .chg:hover,.ideas-on summary:hover{color:var(--ink);text-decoration-color:currentColor}
+.rt .hd{display:block;padding:4px 12px 2px;font-size:12px;color:var(--muted)}
 .rt{position:relative}
-.rt summary{list-style:none}
+.rt summary{list-style:none;cursor:pointer}
 .rt summary::-webkit-details-marker{display:none}
 .rt .menu{position:absolute;left:0;top:calc(100% + 6px);z-index:6;display:grid;width:max-content;min-width:100%;max-width:min(340px,calc(100vw - 36px));padding:5px;background:var(--card);border:1px solid var(--rule);border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
 .rt .it{display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 12px;border:0;border-radius:8px;font:600 14px var(--sans);color:var(--ink);text-align:left;text-decoration:none;white-space:nowrap}
 .rt .it:hover{background:var(--leaf)}
 .rt .it span,.rt .it small{overflow:hidden;text-overflow:ellipsis}
 .rt .it small{flex:none;max-width:60%;font-weight:400;font-size:12.5px;color:var(--muted)}
-:is(.cta,.it):focus-visible{outline:2px solid var(--forest);outline-offset:2px}
+:is(.cta,.it,.chg,.rt summary):focus-visible{outline:2px solid var(--forest);outline-offset:2px}
 [hidden]{display:none!important}
 @media (min-width:641px){.rt .menu{left:auto;right:0}}
 .cta .in{margin-left:-4px}
@@ -113,19 +152,22 @@ export const ROUTINES_CSS = `
 
 // Copies on the click, then the link opens by itself. The names and the
 // message come from the page's own attributes and go in as text. Without
-// clipboard access the message is shown, to copy by hand.
+// clipboard access the message is shown, to copy by hand. Every menu
+// (details.rt, also Add to ▾) closes on a click outside it, on its items
+// and on Escape.
 export const ROUTINES_SCRIPT = `(function () {
-  var line = document.getElementById('copied'), menu = document.querySelector('.rt');
+  var line = document.getElementById('copied'), menus = document.querySelectorAll('.rt');
   document.querySelectorAll('[data-copy]').forEach(function (el) {
     el.addEventListener('click', function () {
       var text = el.getAttribute('data-copy');
-      function say(t) { line.textContent = t; line.hidden = false; }
+      function say(t) { if (line) { line.textContent = t; line.hidden = false; } }
       function copied() { say('Copied. Paste it in ' + el.getAttribute('data-ai') + '.'); }
       function shown() { say(text); }
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(copied, shown); else shown();
     });
   });
-  if (!menu) return;
-  document.addEventListener('click', function (e) { if (!menu.contains(e.target) || e.target.closest('.it')) menu.open = false; });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') menu.open = false; });
+  document.addEventListener('click', function (e) { menus.forEach(function (m) { if (!m.contains(e.target) || e.target.closest('.it')) m.open = false; }); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') menus.forEach(function (m) { if (m.open && m.contains(document.activeElement)) m.querySelector('summary').focus(); m.open = false; });
+  });
 })();`;

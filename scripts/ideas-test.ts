@@ -40,7 +40,7 @@ import { forgetCompanyIdeas } from "../src/platform/ideas/forget";
 import { mailText } from "../src/platform/ideas/mime";
 import { FORWARDS_PER_DAY, ideasMailLeft } from "../src/platform/ideas/mail-limit";
 import { ideasFunnel } from "../src/platform/ideas/funnel";
-import { daysToEmail, ideasForAnswer, ideasStatus, nextMorning } from "../src/platform/ideas/state";
+import { daysToEmail, ideasForAnswer, ideasStatus, lastIdeas, nextMorning } from "../src/platform/ideas/state";
 import { ideasFunnelSection } from "../src/platform/pages/admin-metrics";
 import { newText } from "../src/platform/ideas/replies";
 import { isStop } from "../src/platform/ideas/stop-words";
@@ -1229,6 +1229,27 @@ await test("an email in the last 20 hours: the run sends none and says from when
   assert.equal(days(null, "Europe/Amsterdam", "2026-12-14T06:00:00Z"), 0);
   assert.equal(days("2026-12-14T20:00:00Z", "America/Los_Angeles", "2026-12-14T02:00:00Z"), 2, "still the 13th there");
   assert.equal(days(null, null, "2026-12-14T09:00:00Z"), 1);
+});
+
+await test("the dashboard's line: the last email's ideas, in their order, with the AI and language they were written in; never another founder's, nor one of a company that went", async () => {
+  reset();
+  company("line1", "ann", "Gamma");
+  assert.equal(await lastIdeas(DB, "ann"), null);
+  await send("ann", [idea("a1", { title: "Yesterday's" })], T0 - DAY);
+  const sent = await send("ann", [idea("a1", { title: "One" }), idea("line1", { title: "Two" })], T0 + 2 * HOUR, { lang: "nl" });
+  assert.equal(sent.isError, false, sent.text);
+  await send("bob", [idea("b1", { title: "Bob's" })], T0 + 3 * HOUR);
+  const last = (await lastIdeas(DB, "ann"))!;
+  assert.equal(last.at, iso(T0 + 2 * HOUR));
+  assert.deepEqual(last.ideas.map((i) => [i.title, i.company, i.app, i.lang]), [["One", "Acme 24", "claude", "nl"], ["Two", "Gamma", "claude", "nl"]]);
+  assert.deepEqual(last.ideas.map((i) => i.code), q(`SELECT code FROM idea WHERE user_id = 'ann' AND title IN ('One', 'Two') ORDER BY title`).map((r) => r.code));
+  // A company handed over: its ideas aren't the old owner's any more
+  run(`UPDATE company SET user_id = 'bob' WHERE id = 'line1'`);
+  assert.deepEqual((await lastIdeas(DB, "ann"))!.ideas.map((i) => i.title), ["One"]);
+  run(`UPDATE company SET user_id = 'bob' WHERE id = 'a1'`);
+  assert.equal(await lastIdeas(DB, "ann"), null, "all its companies gone: no line to open");
+  run(`UPDATE company SET user_id = 'ann' WHERE id = 'a1'`);
+  run(`DELETE FROM company WHERE id = 'line1'`);
 });
 
 await test("sendIdeas: a when that isn't one of ours is refused, nothing goes out or is planned", async () => {
