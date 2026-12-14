@@ -1,12 +1,12 @@
 -- Unipile (src/capabilities/social/unipile.ts): a founder connects their own
 -- LinkedIn, Instagram, WhatsApp or Telegram account through Unipile's hosted
 -- sign-in (their own login, unofficial), opt-in per account after a risk
--- warning they tick. One row per account, apart from social_account (the
+-- warning they accept in the chat (connectUnipile). One row per account, apart from social_account (the
 -- official connections), so the two never mix.
 --
 -- account_key: 10 hex characters, never one social_account has: the post
--- card channel "<network>:<account_key>" (LinkedIn), "unipile:<account_key>"
--- in the inbox; Unipile knows the account by the name "fk-<account_key>".
+-- card channel "<network>:<account_key>" (LinkedIn); in the inbox its own key
+-- on the network "unipile_<network>"; Unipile knows it as "fk-<account_key>".
 -- unipile_id: Unipile's own id, set when its sign-in ends (notify URL).
 -- status: pending (sent to Unipile's sign-in), activating, connected, reconnect (Unipile
 -- said its login stopped), unpaid (the month couldn't be charged: sending
