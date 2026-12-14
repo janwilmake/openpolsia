@@ -144,7 +144,7 @@ const COMPANY_DO = {
     mcpCall: async (caller: McpCaller, name: string, args: unknown) => mcpRunTool(toolCtx(id, caller), name, args),
     mcpTools: async (caller: McpCaller) => mcpToolList(toolCtx(id, caller)),
     mcpAccountNote: async () => {},
-    secretsCard: async () => ({ secrets: [], apps: [], owner: true, accountOn: false, shared: false }),
+    secretsCard: async () => ({ secrets: [], owner: true, accountOn: false, shared: false }),
     // The repo pages' routes (company-do.ts: /repos-host/*)
     fetch: async (req: Request) => {
       const url = new URL(req.url);

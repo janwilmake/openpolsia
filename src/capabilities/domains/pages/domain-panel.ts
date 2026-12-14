@@ -2,7 +2,8 @@
 // domain-page.ts): "Your address" (production: www with the bare domain,
 // or for a domain bought here the bare domain with www) and "Preview address (optional)" (e.g. preview.example.com, the
 // latest preview version). The dashboard's app card only shows one line per
-// domain (apps-card.ts) and links here.
+// domain (apps-card.ts) and links here. Its styles use the dashboard's
+// tokens (account-pages.ts DASHBOARD_CSS: --ink, --forest, --rule...).
 //
 // domainPanelHTML() renders a container with the data the browser needs;
 // DOMAIN_PANEL_SCRIPT (with DOMAIN_PANEL_CSS) renders every .domain-panel on
@@ -72,6 +73,8 @@ export interface CatchallRowView {
   app: string | null;
   live: boolean;
   problem?: string;
+  /** A domain bought here: "renews 2027-03-01" or "ends 2027-03-01" */
+  renews?: string;
 }
 
 /** "All subdomains": one row per domain bought or moved here, *.zone to
@@ -85,56 +88,80 @@ export function catchallPanelHTML(opts: { companyId: string; app: string; rows: 
       const to = r.app === null ? "" : here ? "this app" : r.app;
       const pill = r.app === null ? "" : `<span class="dp-pill dp-pill-${r.live ? "live" : "setting_up"}">${r.live ? "Live" : "Setting up"}</span>`;
       const button = here
-        ? `<button type="button" class="dp-link" data-ca="remove" data-zone="${e(r.zone)}">Remove</button>`
-        : `<button type="button" class="dp-link" data-ca="set" data-zone="${e(r.zone)}">${r.app === null ? "Send here" : "Send here instead"}</button>`;
-      return `<div class="dp-head ca-row"><span class="dp-host">*.${e(r.zone)}</span>${to ? `<span class="dp-muted">→ ${e(to)}</span>` : ""}${pill}${button}${!r.live && r.problem && r.app !== null ? `<div class="dp-err">${e(r.problem)}</div>` : ""}</div>`;
+        ? `<button type="button" class="dp-b" data-ca="remove" data-zone="${e(r.zone)}">Remove</button>`
+        : `<button type="button" class="dp-b" data-ca="set" data-zone="${e(r.zone)}">${r.app === null ? "Send here" : "Send here instead"}</button>`;
+      return `<div class="dp-head ca-row"><span class="dp-host">*.${e(r.zone)}</span>${to ? `<span class="dp-muted">→ ${e(to)}</span>` : ""}${pill}${r.renews ? `<span class="dp-muted">${e(r.renews)}</span>` : ""}${button}${!r.live && r.problem && r.app !== null ? `<div class="dp-err">${e(r.problem)}</div>` : ""}</div>`;
     })
     .join("");
   return `<div class="domain-panel catchall-panel" data-dp-bound="1" data-company="${e(opts.companyId)}" data-app="${e(opts.app)}">${rows}<div class="dp-err ca-msg"></div></div>`;
 }
 
 export const DOMAIN_PANEL_CSS = `
-    .domain-panel { font-size: 14px; line-height: 1.5; }
-    .domain-panel .dp-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 4px; }
-    .domain-panel .dp-host { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
-    .domain-panel .dp-host a { color: inherit; }
+    .domain-panel { font-size: 14px; line-height: 1.5; min-width: 0; }
+    .domain-panel .dp-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-bottom: 2px; min-width: 0; }
+    .domain-panel .dp-host { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; min-width: 0; }
+    .domain-panel .dp-host a { color: inherit; text-decoration: none; }
+    .domain-panel .dp-host a:hover { text-decoration: underline; }
     .domain-panel .dp-muted { color: var(--muted); font-size: 13px; }
-    .domain-panel .dp-err { color: var(--bad); font-size: 13px; margin-top: 4px; }
+    .domain-panel .dp-err { color: var(--bad); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
     .domain-panel .dp-ok { color: var(--ok); }
-    .domain-panel .dp-line { margin: 4px 0; }
-    .domain-panel .dp-problem { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--warn-line); background: var(--warn); border-radius: 0 4px 4px 0; overflow-wrap: anywhere; }
-    .domain-panel .dp-link { font-size: 13px; color: inherit; cursor: pointer; text-decoration: underline; background: none; border: 0; padding: 2px 0; font-family: inherit; margin-right: 14px; }
+    .domain-panel .dp-line { margin: 4px 0; overflow-wrap: anywhere; }
+    .domain-panel .dp-problem { margin: 8px 0; padding: 7px 12px; border: 1px solid var(--warn-line); background: var(--warn); border-radius: 10px; overflow-wrap: anywhere; }
+    .domain-panel .dp-link { font-size: 13px; color: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; background: none; border: 0; border-radius: 0; padding: 2px 0; font-family: inherit; font-weight: 400; margin-right: 14px; white-space: normal; }
     .domain-panel .dp-link:disabled { opacity: 0.5; cursor: default; }
-    .domain-panel .dp-box { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; overflow-wrap: anywhere; }
+    .domain-panel .dp-b { font: 600 13px var(--sans); border-radius: 999px; padding: 5px 12px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; }
+    .domain-panel .dp-b:hover { border-color: var(--muted); }
+    .domain-panel .dp-b:disabled { opacity: 0.5; cursor: default; }
+    .domain-panel .dp-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; overflow-wrap: anywhere; }
     .domain-panel .dp-box.dp-warn { border-color: var(--warn-line); background: var(--warn); }
     .domain-panel .dp-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 8px; }
-    .domain-panel ol { margin: 8px 0 6px 20px; padding: 0; }
-    .domain-panel li { margin: 6px 0; }
+    .domain-panel ol { margin: 10px 0 6px 20px; padding: 0; }
+    .domain-panel li { margin: 6px 0; overflow-wrap: anywhere; }
     .domain-panel ul { margin: 4px 0 4px 18px; }
-    .domain-panel .dp-table-wrap { overflow-x: auto; margin: 6px 0; border: 1px solid var(--line); border-radius: 6px; }
-    .domain-panel .dp-table { border-collapse: collapse; width: 100%; font-size: 13px; }
-    .domain-panel .dp-table th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-    .domain-panel .dp-table td { padding: 5px 8px; border-top: 1px solid var(--line-soft); vertical-align: top; }
+    .domain-panel .dp-table-wrap { margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .domain-panel .dp-table { border-collapse: collapse; width: 100%; font-size: 13px; table-layout: auto; }
+    .domain-panel .dp-table th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    .domain-panel .dp-table td { padding: 6px 10px; border-top: 1px solid var(--line-soft); vertical-align: top; }
     .domain-panel .dp-table tr:first-child td { border-top: 0; }
     .domain-panel .dp-table code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; word-break: break-all; }
     .domain-panel .dp-table .dp-note-row td { color: var(--muted); font-size: 12px; border-top: 0; padding-top: 0; }
-    .domain-panel .dp-copy { margin-left: 6px; font-size: 11px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-family: inherit; }
-    .domain-panel .dp-form { display: flex; gap: 6px; }
-    .domain-panel .dp-input { flex: 1; min-width: 0; padding: 8px 10px; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font-family: inherit; }
-    .domain-panel .dp-btn { display: inline-block; padding: 8px 14px; font-size: 14px; border: 0; border-radius: 6px; background: var(--fg); color: var(--bg); cursor: pointer; font-family: inherit; text-decoration: none; }
+    .domain-panel .dp-cell { display: flex; align-items: flex-start; gap: 6px; }
+    .domain-panel .dp-cell code { flex: 0 1 auto; min-width: 0; }
+    .domain-panel .dp-table td[data-l]:first-child { white-space: nowrap; }
+    .domain-panel .dp-copy { flex: none; font: 600 11.5px var(--sans); padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; white-space: nowrap; }
+    .domain-panel .dp-copy:hover { border-color: var(--muted); }
+    .domain-panel .dp-form { display: flex; gap: 8px; }
+    .domain-panel .dp-input { flex: 1; min-width: 0; padding: 8px 12px; font-size: 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: inherit; font-family: inherit; }
+    .domain-panel .dp-btn { display: inline-block; max-width: 100%; padding: 8px 16px; font: 600 14px var(--sans); border: 0; border-radius: 999px; background: var(--fg); color: var(--bg); cursor: pointer; text-decoration: none; overflow-wrap: anywhere; }
+    .domain-panel .dp-form .dp-btn { white-space: nowrap; }
     .domain-panel .dp-btn:disabled { opacity: 0.5; cursor: default; }
     .domain-panel .dp-btn-cf { background: #f38020; color: #fff; }
     .domain-panel .dp-btn-ghost { background: transparent; color: inherit; border: 1px solid var(--line); }
-    .domain-panel .dp-pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; white-space: nowrap; }
-    .dp-pill-live { background: var(--pill-live-bg); color: var(--pill-live-fg); }
-    .dp-pill-setting_up { background: var(--pill-setup-bg); color: var(--pill-setup-fg); }
-    .dp-pill-action { background: var(--pill-action-bg); color: var(--pill-action-fg); }
-    .domain-panel .dp-foot { margin-top: 10px; }
+    .domain-panel .dp-pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; letter-spacing: .2px; white-space: nowrap; }
+    .dp-pill-live { background: var(--forest); color: var(--paper); }
+    .dp-pill-setting_up { background: var(--rule); color: var(--ink); }
+    .dp-pill-action { background: var(--amber); color: var(--paper); }
+    .domain-panel .dp-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
     .domain-panel .dp-ticks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
     .domain-panel .dp-ticks label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; overflow-wrap: anywhere; }
-    .wildcard-panel .wc-one { margin-bottom: 12px; }
-    .catchall-panel .ca-row { margin-bottom: 6px; }
+    .wildcard-panel .wc-one + .wc-one { margin-top: 14px; }
+    .catchall-panel .ca-row { padding: 8px 0; margin: 0; border-top: 1px solid var(--line); }
+    .catchall-panel .ca-row:first-child { border-top: 0; padding-top: 0; }
+    .catchall-panel .ca-row .dp-b { margin-left: auto; }
     .catchall-panel .ca-row .dp-err { flex-basis: 100%; margin-top: 0; }
+    @media (max-width: 560px) {
+      .domain-panel ol { margin-left: 18px; }
+      .domain-panel .dp-table thead { display: none; }
+      .domain-panel .dp-table, .domain-panel .dp-table tbody, .domain-panel .dp-table tr, .domain-panel .dp-table td { display: block; width: 100%; }
+      .domain-panel .dp-table tr { padding: 6px 10px; border-top: 1px solid var(--line); }
+      .domain-panel .dp-table tr:first-child, .domain-panel .dp-table tr.dp-note-row { border-top: 0; }
+      .domain-panel .dp-table tr.dp-note-row { padding-top: 0; }
+      .domain-panel .dp-table td, .domain-panel .dp-table .dp-note-row td { padding: 2px 0; border: 0; }
+      .domain-panel .dp-table td[data-l] { display: flex; gap: 8px; align-items: baseline; }
+      .domain-panel .dp-table td[data-l]::before { content: attr(data-l); flex: none; width: 64px; color: var(--muted); font-size: 12px; }
+      .domain-panel .dp-table td[data-l] .dp-cell { flex: 1 1 auto; min-width: 0; }
+      .domain-panel .dp-copy { padding: 3px 10px; }
+    }
 `;
 
 /** Browser script: renderDomainPanel(state) and its wiring. Plain ES5 inside
@@ -199,14 +226,19 @@ export const DOMAIN_PANEL_SCRIPT = `
     return '<button type="button" class="dp-copy" data-dp-copy="' + e(id) + '">Copy</button>';
   }
 
+  /** One cell of a record: its label (shown on a phone, where the table
+   *  stacks), the value and its Copy button */
+  function cell(p, label, value) {
+    return '<td data-l="' + e(label) + '"><span class="dp-cell"><code>' + e(value) + '</code>' + copyBtn(p, value) + '</span></td>';
+  }
   /** The records to add, in one small table (Type / Name / Target / Proxy) */
   function recordTable(p, g) {
     var rows = g.table || g.records || [];
     var cols = g.proxy ? 4 : 3;
     var head = '<tr><th>' + e(g.labels.type) + '</th><th>' + e(g.labels.name) + '</th><th>' + e(g.labels.value) + '</th>' + (g.proxy ? '<th>Proxy</th>' : '') + '</tr>';
     var body = rows.map(function(r) {
-      return '<tr><td>' + e(r.type) + '</td><td><code>' + e(r.name) + '</code>' + copyBtn(p, r.name) + '</td><td><code>' + e(r.value) + '</code>' + copyBtn(p, r.value) + '</td>'
-        + (g.proxy ? '<td>DNS only</td>' : '') + '</tr>'
+      return '<tr><td data-l="' + e(g.labels.type) + '">' + e(r.type) + '</td>' + cell(p, g.labels.name, r.name) + cell(p, g.labels.value, r.value)
+        + (g.proxy ? '<td data-l="Proxy">DNS only</td>' : '') + '</tr>'
         + (r.note ? '<tr class="dp-note-row"><td colspan="' + cols + '">' + e(r.note) + '</td></tr>' : '');
     }).join('');
     return '<div class="dp-table-wrap"><table class="dp-table"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
@@ -228,8 +260,8 @@ export const DOMAIN_PANEL_SCRIPT = `
     var tbl = function(rows, seenCol) {
       return '<div class="dp-table-wrap"><table class="dp-table"><thead><tr><th>' + e(lab.type) + '</th><th>' + e(lab.name) + '</th><th>' + e(lab.value) + '</th>' + (g.proxy ? '<th>Proxy</th>' : '') + (seenCol ? '<th></th>' : '') + '</tr></thead><tbody>'
         + rows.map(function(r) {
-          return '<tr><td>' + e(r.type) + '</td><td><code>' + e(r.name) + '</code>' + copyBtn(p, r.name) + '</td><td><code>' + e(r.value) + '</code>' + copyBtn(p, r.value) + '</td>'
-            + (g.proxy ? '<td>DNS only</td>' : '') + (seenCol ? '<td>' + (r.seen ? '<span class="dp-ok">Seen ✓</span>' : '<span class="dp-muted">Not seen</span>') + '</td>' : '') + '</tr>';
+          return '<tr><td data-l="' + e(lab.type) + '">' + e(r.type) + '</td>' + cell(p, lab.name, r.name) + cell(p, lab.value, r.value)
+            + (g.proxy ? '<td data-l="Proxy">DNS only</td>' : '') + (seenCol ? '<td data-l="DNS">' + (r.seen ? '<span class="dp-ok">Seen ✓</span>' : '<span class="dp-muted">Not seen</span>') + '</td>' : '') + '</tr>';
         }).join('') + '</tbody></table></div>';
     };
     var one = m.step === 'records';
@@ -400,8 +432,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     html += '<div class="dp-head"><span class="dp-host">' + (d.live ? '<a href="https://' + e(d.hostname) + '" target="_blank" rel="noopener">' + e(d.hostname) + '</a>' : e(d.hostname)) + '</span>' + pill(d.badge || (d.live ? 'live' : 'action')) + '</div>';
     var stepsShown = false;
     if (!d.live) {
-      html += '<div class="dp-line">' + e(d.stageLabel) + ' <span class="dp-muted">' + (d.checkedAt ? 'Checked at ' + e(when(d.checkedAt)) + '. ' : '') + '</span>'
-        + '<button type="button" class="dp-link" data-dp="check"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Checking…' : 'Check now') + '</button></div>';
+      html += '<div class="dp-line">' + e(d.stageLabel) + (d.checkedAt ? ' <span class="dp-muted">Checked at ' + e(when(d.checkedAt)) + '.</span>' : '') + '</div>';
       html += problems(d);
       if (d.releaseAt) html += '<div class="dp-problem">Not connected by ' + e(new Date(d.releaseAt).toLocaleDateString()) + '? Then we remove it (you can add it again).</div>';
       var cfHere = p.cf && d.provider && d.provider.key === 'cloudflare' && d.stage === 'record' && !d.inMain;
@@ -428,18 +459,19 @@ export const DOMAIN_PANEL_SCRIPT = `
     }
     html += bareLine(p, d, stepsShown);
 
+    if (!d.live && p.share) {
+      p.copy['share-url'] = p.share.url; p.copy['share-text'] = p.share.text;
+      html += '<div class="dp-box"><div>For whoever manages your domain: only the steps for ' + e(d.hostname) + '.</div>'
+        + '<div class="dp-line"><code style="word-break:break-all">' + e(p.share.url) + '</code></div>'
+        + '<div class="dp-actions"><button type="button" class="dp-copy" data-dp-copy="share-url">Copy link</button>'
+        + '<button type="button" class="dp-copy" data-dp-copy="share-text">Copy the steps as text</button></div></div>';
+    }
     html += '<div class="dp-foot">';
     if (!d.live) {
-      if (p.share) {
-        p.copy['share-url'] = p.share.url; p.copy['share-text'] = p.share.text;
-        html += '<div class="dp-box"><div>Send this link to whoever manages your domain. It shows only the steps for ' + e(d.hostname) + '.</div>'
-          + '<div class="dp-line"><code style="word-break:break-all">' + e(p.share.url) + '</code> <button type="button" class="dp-copy" data-dp-copy="share-url">Copy link</button>'
-          + ' <button type="button" class="dp-copy" data-dp-copy="share-text">Copy the steps as text</button></div></div>';
-      } else {
-        html += '<button type="button" class="dp-link" data-dp="share">Send these steps to someone</button>';
-      }
+      html += '<button type="button" class="dp-b" data-dp="check"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Checking…' : 'Check now') + '</button>';
+      if (!p.share) html += '<button type="button" class="dp-b" data-dp="share">Send the steps to someone</button>';
     }
-    html += '<button type="button" class="dp-link" data-dp="remove">Remove</button></div>';
+    html += '<button type="button" class="dp-b" data-dp="remove">Remove</button></div>';
     return html + msg(p);
   }
 
@@ -680,10 +712,10 @@ export const DOMAIN_PANEL_SCRIPT = `
         if (w.cf && s.provider && s.provider.key === 'cloudflare') {
           out += '<div class="dp-actions" style="margin-top:4px"><a class="dp-btn dp-btn-cf" href="' + e('/api/domains/cloudflare/start?company=' + encodeURIComponent(w.company) + '&app=' + encodeURIComponent(w.app) + '&env=production&zone=' + encodeURIComponent(s.zone)) + '">Connect with Cloudflare</a></div>';
         }
-        out += recordTable(w, { table: s.records, labels: s.labels, proxy: s.proxy })
-          + '<button type="button" class="dp-link" data-wc="check" data-zone="' + e(s.zone) + '"' + (w.busy ? ' disabled' : '') + '>' + (w.busy ? 'Checking…' : 'Check now') + '</button>';
+        out += recordTable(w, { table: s.records, labels: s.labels, proxy: s.proxy });
       }
-      return out + '<button type="button" class="dp-link" data-wc="remove" data-zone="' + e(s.zone) + '">Remove</button></div>';
+      return out + '<div class="dp-foot">' + (!s.live && !wcInMain(w, s) ? '<button type="button" class="dp-b" data-wc="check" data-zone="' + e(s.zone) + '"' + (w.busy ? ' disabled' : '') + '>' + (w.busy ? 'Checking…' : 'Check now') + '</button>' : '')
+        + '<button type="button" class="dp-b" data-wc="remove" data-zone="' + e(s.zone) + '">Remove</button></div></div>';
     }).join('');
     html += (w.offer || []).filter(function(z) { return !(w.status || []).some(function(s) { return s.zone === z; }); }).map(function(z) {
       return '<div class="dp-ticks"><label><input type="checkbox" data-wc="add" data-zone="' + e(z) + '"' + (w.busy ? ' disabled' : '') + '> <span>*.' + e(z) + ' (any subdomain, for new apps)</span></label></div>';

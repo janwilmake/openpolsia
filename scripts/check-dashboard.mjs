@@ -32,7 +32,9 @@
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
 //   again" notices; DNS text and Cloudflare's words are escaped; its inline
-//   script parses.
+//   script parses. The dashboard's cards, the AI way in one line, other
+//   addresses as rows, renewals of domains bought here, record cells
+//   labelled for a phone, a pending address's actions as one row of buttons.
 // - The docs page (/docs, public/docs.html): short; connect, links to
 //   /capabilities, /security and /agents, support, the anchors other places
 //   link to, relative links to our own pages; every public page's footer
@@ -606,7 +608,38 @@ check(
   pageHtml.includes('href="/dashboard/c1"') &&
     pageHtml.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') &&
     pageHtml.includes('data-env="preview"') &&
-    pageHtml.includes("prefers-color-scheme: dark")
+    /prefers-color-scheme:\s*dark/.test(pageHtml)
+);
+{
+  // The dashboard's look: a card per section, no intro paragraph; other
+  // addresses as rows (never a panel the script takes for a form); a
+  // domain bought here with when it renews
+  const full = m.domainPageHTML({
+    company: { id: "c1", name: "Acme" }, app: "hub", cloudflare: false, production: atCf, preview: null, showPreview: false,
+    others: [{ hostname: "hub.example", env: "production", live: true }, { hostname: EVIL + ".example", env: "preview", live: false }],
+    catchall: [{ zone: "hub.example", app: null, live: false }],
+    registered: [{ domain: "hub.example", ends: "2027-10-02", renews: true }]
+  });
+  check(
+    "domain page: the dashboard's cards and crumb, the AI way in one line, no paragraph of explanation",
+    full.includes('<div class="card"><h2>Address</h2>') && full.includes('<p class="crumb"><a href="/dashboard">Companies</a> / <a href="/dashboard/c1">Acme</a> /</p>') &&
+      full.includes('<p class="hint ai">Or ask your AI:') && (full.match(/<p[ >]/g) || []).length === 2 && !full.includes("Once the domain is live")
+  );
+  check(
+    "domain page: other addresses as rows with a pill, escaped, not a .domain-panel",
+    full.includes('<li><span class="name"><a href="https://hub.example" target="_blank" rel="noopener">hub.example</a></span><span class="end"><span class="pill">Live</span></span></li>') &&
+      full.includes('<span class="end">preview <span class="pill off">Setting up</span>') && !full.includes("<script>alert") && (full.match(/class="domain-panel"/g) || []).length === 1
+  );
+  check("domain page: a domain bought here says when it renews", full.includes('<span class="dp-muted">renews 2027-10-02</span>'));
+}
+check(
+  "domain panel: each record cell labelled for a phone (the table stacks), Copy next to every name and value",
+  byHand.includes('<td data-l="Type">CNAME</td>') && /<td data-l="[^"]+"><span class="dp-cell"><code>www<\/code><button type="button" class="dp-copy"/.test(byHand) && /@media \(max-width: 560px\)[\s\S]*td\[data-l\]::before/.test(pageHtml)
+);
+check(
+  "domain panel: a pending address's actions as buttons in one row (Check now, Send the steps, Remove); a live one only Remove",
+  /<div class="dp-foot"><button type="button" class="dp-b" data-dp="check">Check now<\/button><button type="button" class="dp-b" data-dp="share">Send the steps to someone<\/button><button type="button" class="dp-b" data-dp="remove">Remove<\/button><\/div>/.test(godaddy) &&
+    panels.live.includes('<div class="dp-foot"><button type="button" class="dp-b" data-dp="remove">Remove</button></div>')
 );
 check("domain page without a preview: no preview section", !m.domainPageHTML({ company: { id: "c1", name: "A" }, app: "site", eligible: true, inactive: false, cloudflare: false, production: null, preview: null, showPreview: false }).includes('data-env="preview"'));
 

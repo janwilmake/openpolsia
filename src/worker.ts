@@ -668,11 +668,11 @@ const worker = {
     const domainRes = await handleDomainRoutes(request, env, url, auth);
     if (domainRes) return auditPage(request, env, url, auth, ctx, domainRes);
 
-    // --- The company page's Secrets card (account-pages.ts): Move to… and
-    // the owner's account secrets here; names and levels only, never a
-    // value. Admins and the owner (members.ts); the account level: the owner
-    // (the DO checks: CompanyDO.secretsCardAction). Same origin only (above) ---
-    const secretsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/secrets\/(move|account)$/);
+    // --- The company page's Secrets card (account-pages.ts): the owner's
+    // account secrets here, on or off; never a value. Admins and the owner
+    // (members.ts); the switch: the owner (the DO checks:
+    // CompanyDO.secretsCardAction). Same origin only (above) ---
+    const secretsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/secrets\/(account)$/);
     if (secretsMatch && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
