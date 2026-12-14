@@ -735,6 +735,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM outreach_first WHERE user_id = ?`,
     `DELETE FROM social_oauth_state WHERE user_id = ?`,
     `DELETE FROM social_page_choice WHERE user_id = ?`,
+    // Their social links (social-link.ts): a dead grant stops them already
+    `DELETE FROM social_link WHERE user_id = ?`,
     `DELETE FROM domain_oauth_state WHERE user_id = ?`,
     `DELETE FROM ad_oauth_state WHERE user_id = ?`,
     `DELETE FROM wallet WHERE user_id = ?`,

@@ -225,6 +225,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   pickSocialAccount: write("Pick Social Account", false, true),
   // A link for a colleague: they connect their own account at the network
   inviteSocial: write("Invite Colleague to Social", false, true),
+  // One page for whoever sets up the founder's social accounts: they only connect
+  socialLink: write("Social Link for a Freelancer", false, true),
   listSocialAccounts: read("List Social Accounts"),
   // Deletes the tokens and revokes them at the network
   disconnectSocial: destructive("Disconnect Social Account", true, true),

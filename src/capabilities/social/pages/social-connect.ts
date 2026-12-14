@@ -24,6 +24,8 @@ export interface ConnectView {
   companyName: string;
   /** A colleague connecting through an invite (social-team.ts) */
   colleague?: boolean;
+  /** Someone connecting the company's account through a social link (social-link.ts) */
+  contributor?: boolean;
   minutesLeft: number;
   /** The handle typed before an error (never the password) */
   handle?: string;
@@ -36,7 +38,7 @@ export function connectFormHTML(v: ConnectView): string {
   return page(
     `Connect ${v.label} to ${v.companyName}`,
     `${connectHead(v.label, v.companyName)}
-<p class="muted">Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
+<p class="muted">Posts go out only when ${v.contributor ? "the company owner approves them" : v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="handle" aria-label="Bluesky handle" placeholder="you.bsky.social" value="${escapeHtml(v.handle || "")}" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
@@ -53,7 +55,7 @@ export function mastodonFormHTML(v: Omit<ConnectView, "handle"> & { instance?: s
   return page(
     `Connect ${v.label} to ${v.companyName}`,
     `${connectHead(v.label, v.companyName)}
-<p class="muted">Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
+<p class="muted">Posts go out only when ${v.contributor ? "the company owner approves them" : v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="instance" aria-label="Mastodon server" placeholder="mastodon.social" value="${escapeHtml(v.instance || "")}" autocomplete="url" autocapitalize="off" spellcheck="false" required autofocus>
