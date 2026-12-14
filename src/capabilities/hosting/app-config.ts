@@ -14,6 +14,8 @@
 //   it with setupDomain needs no redirect worker.
 // - "block" (openpolsia.json only): traffic rules, requests that get a 403
 //   before the app runs (app-traffic.ts).
+// - "redirects" (openpolsia.json only): 301s by path before the app runs,
+//   [{"from": "/old", "to": "/new"}] (app-seo.ts).
 //
 // - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
 //   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per
@@ -54,6 +56,7 @@ import { wranglerCrons, type CronSpec } from "./app-crons";
 import { QUEUE_LIMITS } from "./runtime-api";
 import { APP_CPU_MAX_MS, APP_LIMITS } from "./app-serve";
 import { parseBlock, type BlockRule } from "./app-traffic";
+import { parseRedirects, type RedirectRule } from "./app-seo";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -71,6 +74,8 @@ export interface AppConfig {
   redirect?: string;
   /** Traffic rules: a request that matches one gets a 403 (app-traffic.ts) */
   block?: BlockRule[];
+  /** Redirects by path: a 301 before the app runs (app-seo.ts) */
+  redirects?: RedirectRule[];
   /** The assets folder's .assetsignore lines (never served, as on Cloudflare) */
   ignore?: string[];
   /** KV namespaces: their env names (one Durable Object of class KV_CLASS each) */
@@ -630,6 +635,11 @@ export function appConfigOf(
       if ("error" in b) return b;
       if (b.value.length) config.block = b.value;
     }
+    if (settings.redirects !== undefined) {
+      const r = parseRedirects(settings.redirects, sf);
+      if ("error" in r) return r;
+      if (r.value.length) config.redirects = r.value;
+    }
   }
   if (config.objects && !Object.keys(config.objects).length) delete config.objects;
   if (config.vars && !Object.keys(config.vars).length) delete config.vars;
@@ -655,6 +665,7 @@ export function storedConfig(text: string | null | undefined): AppConfig | null 
     if (!isPlainObject(c)) return null;
     // Traffic rules that aren't a list are none (they never stop the app)
     if (c.block !== undefined && !Array.isArray(c.block)) delete c.block;
+    if (c.redirects !== undefined && !Array.isArray(c.redirects)) delete c.redirects;
     return c as AppConfig;
   } catch {
     return null;

@@ -187,7 +187,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     getAnalytics: tool({
       description:
-        'How the website or an app is doing: visitors, page views, forms sent, sources, top pages, AI assistants, errors (5xx are the real ones), for 7 or 30 days with the period before; the website also its email. Scanner probes are never visitors. Never invent or estimate numbers; no traffic: say so. The sign-ups themselves: queryAppDb.',
+        'How the website or an app is doing: visitors, page views, forms sent, sources, top pages, missing pages (404s, where people came from), AI assistants and crawlers, errors (5xx are the real ones), for 7 or 30 days with the period before; the website also its email. Scanner probes are never visitors. Never invent or estimate numbers; no traffic: say so. The sign-ups themselves: queryAppDb.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the website'),
         range: z.enum(["7d", "30d"]).default("7d"),
@@ -229,6 +229,12 @@ export function companyInfoTools(ctx: ToolContext) {
           daily: s.series.map((d) => ({ day: d.day, visitors: d.visitors, pageViews: d.views })),
           countries: s.countries.map((r) => ({ country: r.key, count: r.n })),
           aiCrawlers: s.ai.map((a) => ({ name: a.name, what: a.what, requests: a.n })),
+          ...(s.ai.length
+            ? {
+                aiCrawlersNote:
+                  "Requests per AI crawler (never visitors). *-User (ChatGPT-User, Claude-User, Perplexity-User): opened for a person asking an AI now; *-SearchBot and PerplexityBot: AI search indexes; GPTBot, ClaudeBot, CCBot, Bytespider, Google-Extended, Applebot-Extended, Amazonbot, meta-externalagent: training. aiCrawlerPages: what each read most. Every app has /llms.txt (its pages for AIs) unless it ships its own."
+              }
+            : {}),
           searchEngines: s.search.map((a) => ({ name: a.name, what: a.what, requests: a.n })),
           sources: list("traffic sources", s.sources),
           pages: list("top pages", s.pages),
@@ -236,6 +242,13 @@ export function companyInfoTools(ctx: ToolContext) {
           apiCalls: list("API calls per method and path", s.apiCalls),
           aiCrawlerPages: block("pages AI crawlers read", s.ai.flatMap((a) => a.pages.map((p) => `${a.name} ${cut(p.path)}: ${p.n}`))),
           errors: list("errors visitors got, status and path", s.errors.map((e) => ({ key: `${e.status ?? ""} ${e.path}`.trim(), n: e.n }))),
+          missingPages: block("pages people asked for that don't exist (404), with where most came from", s.notFound.map((r) => `${cut(r.path)}: ${r.n} (from ${cut(r.from)}${r.fromN && r.fromN < r.n ? `: ${r.fromN}` : ""})`)),
+          ...(s.notFound.length
+            ? {
+                missingPagesHint:
+                  'People (not bots) who got a 404, per path; "from" is another site, a path of this app (a broken link on that page: fix it) or (direct). A page that moved or was renamed: add a redirect, "redirects": [{"from": "/old", "to": "/new"}] in the app\'s openpolsia.json ("/old/*" to "/new/*" moves a folder; 301, query kept), then deployApp and promoteApp. Counts stay for the days already counted.'
+              }
+            : {}),
           appCrashes: list("paths where the app crashed", s.exceptions),
           scannerProbes: list("paths scanners probed", s.probes),
           otherBots: list("other bot names", s.bots),

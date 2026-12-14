@@ -21,7 +21,7 @@ import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
 import { CACHES_MODULE, CACHE_BINDING, LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, TIMING_HEADER, isPrivateFile } from "./runtime-api";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
-import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
+import { seoFile, robotsResponse, sitemapResponse, llmsResponse, redirectResponse as redirectsResponse, type RedirectRule, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
 import type { AppFrontProps } from "./app-front";
 import { payLifts } from "../../platform/paid-limits";
@@ -534,6 +534,8 @@ export interface RecordVersion extends SandboxCpu {
   redirect?: string;
   /** openpolsia.json "block": traffic rules, checked before anything runs (app-traffic.ts) */
   block?: BlockRule[];
+  /** openpolsia.json "redirects": 301s by path, before the app runs (app-seo.ts) */
+  redirects?: RedirectRule[];
   /** cache.enabled: the cache in front answers first (app-front.ts). gen:
    *  how often it was purged; crossVersion: a deploy keeps it */
   cache?: { gen: number; crossVersion?: true };
@@ -978,7 +980,7 @@ function defaultFavicon(method: string): Response {
  *  static app, a worker app's images, a worker app without the plan (the
  *  website's files stay readable), or the app's sandbox. An app error is
  *  the 500 page; its text is returned (the caller masks it). robots.txt,
- *  sitemap.xml and the IndexNow key file are made when the app has none
+ *  sitemap.xml, llms.txt and the IndexNow key file are made when the app has none
  *  (app-seo.ts); `seo` says for which address (default: the request's;
  *  noindex for a preview or an app turned off). */
 export async function serveRecord(rec: AppRecord, request: Request, deps: ServeDeps, seo?: SeoContext): Promise<ServeOutcome> {
@@ -996,6 +998,17 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   // An app that only redirects (openpolsia.json "redirect"): every request
   // on to that address, path and query kept
   if (v.redirect) return { response: redirectResponse(v.redirect, request), kind: "static", lines };
+  // Its redirects by path (openpolsia.json "redirects", app-seo.ts): before
+  // its files and code; rules that can't be read never stop the app
+  if (v.redirects?.length) {
+    let moved: Response | null = null;
+    try {
+      moved = redirectsResponse(v.redirects, request);
+    } catch (e) {
+      console.error("app serve: redirects not read", String(e).slice(0, 200));
+    }
+    if (moved) return { response: moved, kind: "static", lines };
+  }
   // Search engines (app-seo.ts): a noindex app's robots.txt says no, even
   // over its own; the key file; robots.txt and sitemap.xml when the app
   // has none (no such file; for a running worker, its answer is a 404)
@@ -1008,13 +1021,20 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
       return { response: new Response(request.method === "HEAD" ? null : key, { headers: { "Content-Type": "text/plain;charset=utf-8", "Cache-Control": "public, max-age=3600" } }), kind: v.kind, lines };
     }
   }
-  const ownFile = want === "robots" ? "robots.txt" : want === "sitemap" ? "sitemap.xml" : null;
-  const made = (): Response | null => (want === "robots" ? robotsResponse(ctx, request.method) : want === "sitemap" && !ctx.noindex ? sitemapResponse(ctx, v, request.method) : null);
+  const ownFile = want === "robots" ? "robots.txt" : want === "sitemap" ? "sitemap.xml" : want === "llms" ? "llms.txt" : null;
+  const made = async (): Promise<Response | null> =>
+    want === "robots"
+      ? robotsResponse(ctx, request.method)
+      : want === "sitemap" && !ctx.noindex
+        ? sitemapResponse(ctx, v, request.method)
+        : want === "llms" && !ctx.noindex
+          ? llmsResponse(ctx, v, (file) => deps.file(v, file), request.method)
+          : null;
   // Served from files (a static app, or the website without the plan) and
   // the version has no such file
   const fromFiles = v.kind === "static" || (rec.tier !== "paid" && rec.main && v.files.includes("index.html"));
   if (ownFile && fromFiles && !hasOwnFile(v, ownFile)) {
-    const mine = made();
+    const mine = await made();
     if (mine) return { response: mine, kind: "static", lines };
   }
   // No favicon of its own: ours, so the tab has an icon and the browser's
@@ -1069,7 +1089,7 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     }
     // The app has no robots.txt or sitemap.xml of its own: ours
     if (ownFile && response.status === 404 && !rec.budget) {
-      const mine = made();
+      const mine = await made();
       if (mine) {
         response.body?.cancel().catch(() => {});
         return { response: mine, kind: "worker", lines };

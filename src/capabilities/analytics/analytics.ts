@@ -29,8 +29,11 @@
 //               (search), other bots (bot), form posts and POST /signup
 //               per source (fsrc: the ?ref= of the page they came from), human errors (err, "<status>
 //               <path>"), human requests that crashed the app (exc), probed
-//               paths (probe). At most
-//               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
+//               paths (probe), pages people asked for that don't exist (nf:
+//               a person's page load answered 404) and where they came from
+//               (nfref, "<path> <from>": another site, one of the app's own
+//               pages, or DIRECT). At most MAX_KEYS_PER_DAY keys per app,
+//               env, day and kind (KIND_CAP: fewer for some); the rest is
 //               counted under OTHER.
 //   an_seen     today's anonymous visitor hashes (see visitorHash below:
 //               salted with the day, so they can't be linked across days),
@@ -56,6 +59,12 @@ export const MAX_VISITORS_PER_DAY = 20_000;
 export const MAX_HITS_PER_BATCH = 2_000;
 /** Where keys beyond MAX_KEYS_PER_DAY are counted */
 export const OTHER = "(other)";
+/** Missing pages (404) kept per app, env and day; the rest is OTHER */
+export const MAX_404_PATHS_PER_DAY = 50;
+/** Kinds with fewer keys a day than MAX_KEYS_PER_DAY */
+const KIND_CAP: Record<string, number> = { nf: MAX_404_PATHS_PER_DAY };
+/** A missing page's visitor came with no referrer (an old bookmark, typed, an app) */
+export const DIRECT = "(direct)";
 
 /** AI crawlers and assistants, and the search engines whose index feeds AI
  *  answers: named in analytics (the "who reads my site" signal). kind
@@ -144,6 +153,8 @@ export interface Hit {
   form?: boolean;
   /** An API call: a person's other POST/PUT/PATCH/DELETE answered 2xx/3xx */
   api?: boolean;
+  /** A person's page load answered 404 (source: where they came from) */
+  notFound?: boolean;
   /** When (ms) */
   at: number;
 }
@@ -226,6 +237,20 @@ export function referrerHost(request: Request): string | null {
   }
 }
 
+/** Where a person who got a 404 came from: the source (a ?ref= tag or
+ *  another site), else the page of the same site that links to it (its
+ *  path: a broken link there), else null (direct). */
+export function notFoundFrom(request: Request): string | null {
+  const src = referrerHost(request);
+  if (src) return src;
+  try {
+    const ref = new URL(request.headers.get("referer") || "");
+    const host = (h: string) => h.toLowerCase().replace(/^www\./, "");
+    if (host(ref.hostname) === host(new URL(request.url).hostname)) return cleanPath(ref.pathname);
+  } catch {}
+  return null;
+}
+
 /** The ?ref= (or utm_source) tag of a form post: on its own address, else
  *  on the page it was sent from (the Referer, same site only), so a sign-up
  *  on the page a post linked to counts for that network (an_dim "fsrc"). */
@@ -257,7 +282,10 @@ export function refTagOf(request: Request): string | null {
  *   dashboard preview frame), not opened from the OpenPolsia dashboard; a
  *   form submission is a POST with a form body (urlencoded or multipart)
  *   answered 2xx/3xx; other POST/PUT/PATCH/DELETE answered 2xx/3xx are API
- *   calls; 4xx and 5xx are errors (per path); anything else isn't counted;
+ *   calls; 4xx and 5xx are errors (per path); a page load (a GET loaded as
+ *   a document, or of a page-like path) answered 404 is also a missing page,
+ *   with where the person came from (notFoundFrom); anything else isn't
+ *   counted;
  * - AI crawlers, search engines and other bots: GET and HEAD are counted
  *   per name (never as visitors); their errors only as one number;
  * - scanners (probeRequest: /.env, /wp-admin, ...; any method, any status,
@@ -320,6 +348,14 @@ export function hitFrom(
       const country = String(opts.country ?? (((request as any).cf?.country as string) || "")).toUpperCase();
       if (/^[A-Z0-9]{2}$/.test(country)) hit.country = country;
       return hit;
+    }
+  }
+  if (method === "GET" && status === 404) {
+    const dest = h.get("sec-fetch-dest");
+    if (dest === "document" || (!dest && pageLike(path))) {
+      hit.notFound = true;
+      const from = notFoundFrom(request);
+      if (from) hit.source = from;
     }
   }
   return status >= 400 || exception ? hit : null;
@@ -448,6 +484,7 @@ function sanitize(raw: any, now: number): Hit | null {
     exception: raw.exception === true,
     form: human && raw.form === true,
     api: human && raw.api === true,
+    notFound: human && raw.notFound === true && status === 404,
     at
   };
 }
@@ -516,6 +553,11 @@ export class AnalyticsBuffer {
       c[h.status >= 500 ? "e5" : "e4"]++;
       dim("err", `${h.status} ${h.path}`);
     }
+    if (h.notFound) {
+      dim("nf", h.path);
+      // A path has no spaces (it is a URL's); the source none either
+      dim("nfref", `${h.path} ${(h.source || DIRECT).replace(/\s+/g, "")}`);
+    }
     if (h.exception) dim("exc", h.path);
     return true;
   }
@@ -567,7 +609,7 @@ export class AnalyticsBuffer {
       for (const [kind, key, add] of list) {
         let keys = m.get(kind);
         if (!keys) m.set(kind, (keys = new Map()));
-        const at = keys.has(key) || keys.size < MAX_KEYS_PER_DAY ? key : OTHER;
+        const at = keys.has(key) || keys.size < (KIND_CAP[kind] ?? MAX_KEYS_PER_DAY) ? key : OTHER;
         keys.set(at, (keys.get(at) || 0) + add);
       }
       sql.exec(
@@ -709,6 +751,10 @@ export interface AnalyticsSummary {
   probes: { key: string; n: number }[];
   /** Paths where a person's request crashed the app */
   exceptions: { key: string; n: number }[];
+  /** Pages people asked for that answered 404 (bots and scanners never),
+   *  most first, with where most of them came from (notFoundFrom; DIRECT:
+   *  no referrer) and how many came from there */
+  notFound: { path: string; n: number; from: string; fromN: number }[];
 }
 
 /** Numbers of one app environment for the last `days` days (UTC, today included). */
@@ -766,8 +812,38 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
       .filter((e) => !probeRequest(e.path, e.status ?? 400))
       .slice(0, limit),
     exceptions: top("exc", limit),
-    probes: top("probe", limit)
+    probes: top("probe", limit),
+    notFound: notFoundOf(top("nf", limit + 1), top("nfref", 1000)).slice(0, limit)
   };
+}
+
+/** Missing pages with their top source, from the nf and nfref keys (most first). */
+function notFoundOf(paths: { key: string; n: number }[], refs: { key: string; n: number }[]): AnalyticsSummary["notFound"] {
+  const best = new Map<string, { from: string; n: number }>();
+  for (const r of refs) {
+    const i = r.key.indexOf(" ");
+    if (i === -1) continue;
+    const path = r.key.slice(0, i);
+    if (!best.has(path)) best.set(path, { from: r.key.slice(i + 1), n: r.n });
+  }
+  return paths.filter((p) => p.key !== OTHER).map((p) => ({ path: p.key, n: p.n, from: best.get(p.key)?.from || DIRECT, fromN: best.get(p.key)?.n || 0 }));
+}
+
+/** The live app's missing pages (404s people got) over the last `days`
+ *  days, most first: what testApp and promoteApp check redirects against.
+ *  Empty when nothing was counted (or the tables aren't there yet). */
+export function notFoundPaths(sql: Sql, app: string, days: number, now = Date.now(), limit = 200): { path: string; n: number }[] {
+  try {
+    return (
+      sql
+        .exec("SELECT key, SUM(n) AS n FROM an_dim_all WHERE app = ? AND env = 'production' AND kind = 'nf' AND day >= ? GROUP BY key ORDER BY n DESC, key ASC LIMIT ?", app, dayBefore(now, days - 1), limit)
+        .toArray() as any[]
+    )
+      .filter((r) => r.key !== OTHER)
+      .map((r) => ({ path: String(r.key), n: Number(r.n) || 0 }));
+  } catch {
+    return [];
+  }
 }
 
 /** Totals per app and environment for the admin API (7 and 30 days). */
