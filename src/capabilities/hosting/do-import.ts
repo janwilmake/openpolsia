@@ -53,6 +53,7 @@
 // listed (wiped) for the activity.
 import { cfJson, CF_API, ImportError, HEX32 } from "./app-import";
 import { isOpenPolsiaHost } from "../../platform/hosts";
+import { FTS5_TABLE } from "./runtime-api";
 import { MOVE_KIT_COPY, MOVE_KIT_D1_MINOR, MOVE_KIT_INSTALL, MOVE_KIT_MAJOR, MOVE_KIT_V15_MINOR, MOVE_KIT_VERSION_HEADER, moveKitVersionError } from "./move-kit";
 
 export const DO_IMPORT_LIMITS = {
@@ -190,8 +191,9 @@ const KINDS: Record<string, RegExp> = {
 
 /** A full-text table (kit 1.5): copied by its rows into a table made with
  *  the same statement, which indexes them again (its shadow tables stay
- *  behind there and are made here; workerd refuses writes to them) */
-export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|`[^`]*`|\[[^\]]*\]|[^\s("'`[]+)\s+USING\s+fts5\s*\(/i;
+ *  behind there and are made here; workerd refuses writes to them). The
+ *  same pattern the wrapper's moves and restore points use (runtime-api.ts). */
+export { FTS5_TABLE };
 
 export interface ExportSchema {
   tables: { name: string; sql: string; cols: string[]; rowid: boolean; rows: number; bytes: number }[];

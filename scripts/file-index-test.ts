@@ -20,7 +20,8 @@
 // D1 and the object's SQLite are Node's SQLite; R2 is in memory.
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, runFilesCleanup, appFilesSize, usedBytes, fileTrashHandler } from "../src/capabilities/files/files";
+import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, runFilesCleanup, appFilesSize, usedBytes } from "../src/capabilities/files/files";
+import { fileTrashHandler } from "../src/capabilities/files/files-api";
 import { reconcileFileUsage, copyAppFilesPage } from "../src/capabilities/files/files-cron";
 import { FileIndexObject, fileIndex, type FileIndexOp } from "../src/capabilities/files/file-index";
 import * as move from "../src/capabilities/files/file-index-move";

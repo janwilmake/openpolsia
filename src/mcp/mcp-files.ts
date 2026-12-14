@@ -34,7 +34,8 @@
 // download: never runs as a page).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { handleFilesApi } from "../capabilities/files/files-api";
 import { addTrash, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";

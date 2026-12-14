@@ -16,7 +16,7 @@
 // - a worker app: env.FILES (AppFiles in app-files.ts), its own
 //   <app>/<env>/ folder only, through ScopedFiles below
 // - an agent over MCP: listFiles, fileLink and deleteFile (mcp-files.ts)
-//   call handleFilesApi in the company DO (/api/files/<path> and
+//   call handleFilesApi (files-api.ts) in the company DO (/api/files/<path> and
 //   /api/files/apps/<app>/<env>/<path>; 401 from the internet)
 // - the founder: fileLink (a signed download link, mcp-files.ts); the
 //   dashboard's own files route went in step 9 of research/mcp-only.md
@@ -48,11 +48,9 @@
 import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { d1FileIndex, fileIndex, type FileIndex, type Reservation } from "./file-index";
-import { readCapped } from "../../platform/net-guard";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
-import type { TrashHandler } from "../../platform/trash";
 
-const MB = 1024 * 1024;
+export const MB = 1024 * 1024;
 
 export const FILES_API_PATH = "/api/files";
 /** One file. (Cloudflare's own request limit is also 100 MB per upload.) */
@@ -119,7 +117,7 @@ const MAX_SEGMENT = 255;
 const MAX_DEPTH = 12;
 export const MAX_LIST = 1000;
 /** R2 keys: prefix and path together, in UTF-8 (R2 allows 1024 bytes) */
-const MAX_KEY_BYTES = 850;
+export const MAX_KEY_BYTES = 850;
 
 /** "1 GB", "100 MB" (for messages) */
 export function sizeLabel(n: number): string {
@@ -252,7 +250,7 @@ export function guessContentType(path: string): string {
 const CONTENT_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(\s*;\s*[a-z0-9_.-]+=("[^"\r\n]*"|[a-z0-9_.-]+))*$/i;
 
 /** A given content type if it is a sane one, else the guess from the name. */
-function contentTypeFor(path: string, given: unknown, strict: boolean): string {
+export function contentTypeFor(path: string, given: unknown, strict: boolean): string {
   if (given === undefined || given === null || given === "") return guessContentType(path);
   const t = String(given).trim();
   if (t.length <= 150 && CONTENT_TYPE.test(t)) return t;
@@ -286,7 +284,7 @@ async function rollbackObject(index: FileIndex, r: Reservation): Promise<void> {
 }
 
 /** The keys are gone: their rows too (only one caller gets a row back). */
-async function forgetObjects(index: FileIndex, keys: string[]): Promise<number> {
+export async function forgetObjects(index: FileIndex, keys: string[]): Promise<number> {
   try {
     return await index.forget(keys);
   } catch (e) {
@@ -785,64 +783,16 @@ export function parseFilesTarget(rest: string): FilesTarget | { error: string } 
   return { scope, path, folder };
 }
 
-const json = (status: number, data: Record<string, unknown>) =>
+export const json = (status: number, data: Record<string, unknown>) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 
-const errorResponse = (e: unknown): Response => {
+export const errorResponse = (e: unknown): Response => {
   if (e instanceof FilesError) return json(e.status, { error: e.message });
   console.error("files: failed", String((e as Error)?.stack || e).slice(0, 300));
   return json(500, { error: "Something went wrong with the files. Try again." });
 };
 
-const infoJson = (f: FileInfo) => ({ path: f.path, size: f.size, contentType: f.contentType, uploaded: new Date(f.uploaded).toISOString() });
-
-/** Who calls the files API from bash: one company, decided by the run. */
-export interface FilesCaller {
-  companyId: string;
-  tier: FilesTier;
-  /** Only existing apps get files; what is stored under another name can be
-   *  listed, read and deleted (a move there refuses until it is gone) */
-  hasApp?: (name: string) => boolean;
-  /** Company files changed (the dashboard refreshes) */
-  onChange?: () => void;
-  /** The files' size changed by this many bytes (ScopedFilesOptions.onSize) */
-  onSize?: (delta: number) => void;
-  /** DELETE moves the file to the trash, and this records it (trash.ts);
-   *  without it a DELETE is immediate */
-  trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
-}
-
-function scoped(env: FilesBindings, caller: Pick<FilesCaller, "companyId" | "tier" | "onSize" | "hasApp">, scope: FileScope): ScopedFiles {
-  if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize, appGone: () => scope.kind === "app" && !!caller.hasApp && !caller.hasApp(scope.app) });
-}
-
-/** A request body as one file: the body itself, or the first file of a
- *  multipart form (curl -F file=@x.pdf). */
-async function uploadBody(request: Request, path: string): Promise<{ bytes: Uint8Array; contentType: string }> {
-  const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > MAX_FILE_BYTES + 64 * 1024) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-  const tooLarge = new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-  const raw = await readCapped(request, MAX_FILE_BYTES + 64 * 1024, () => tooLarge);
-  const type = (request.headers.get("content-type") || "").toLowerCase();
-  if (type.startsWith("multipart/form-data")) {
-    let form: FormData;
-    try {
-      form = await new Response(raw, { headers: { "content-type": request.headers.get("content-type") || "" } }).formData();
-    } catch {
-      throw new FilesError(400, "Couldn't read the form. Upload the file as the body: curl -sS -T /tmp/x.pdf <url>.");
-    }
-    const file = [...form.values()].find((v): v is File => typeof v === "object" && v !== null && "arrayBuffer" in (v as any));
-    if (!file) throw new FilesError(400, "The form has no file. Use curl -sS -T /tmp/x.pdf <url>.");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.byteLength > MAX_FILE_BYTES) throw tooLarge;
-    return { bytes, contentType: contentTypeFor(path, file.type, false) };
-  }
-  if (raw.byteLength > MAX_FILE_BYTES) throw tooLarge;
-  // curl -d sends form encoding; that's never the file's own type
-  const own = type && !type.startsWith("application/x-www-form-urlencoded") ? request.headers.get("content-type") : null;
-  return { bytes: raw, contentType: contentTypeFor(path, own, false) };
-}
+export const infoJson = (f: FileInfo) => ({ path: f.path, size: f.size, contentType: f.contentType, uploaded: new Date(f.uploaded).toISOString() });
 
 /** RFC 5987 value: also ( ) ' * ! encoded */
 const rfc5987 = (s: string) => encodeURIComponent(s).replace(/['()*!]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
@@ -867,88 +817,6 @@ export function download(f: FileInfo & { body?: ReadableStream }, opts: { attach
     headers.set("Cross-Origin-Resource-Policy", "same-origin");
   }
   return new Response(f.body ?? null, { headers });
-}
-
-/**
- * The files API, answered in-process for one company (mcp-files.ts calls
- * it in the company DO; the company AI's bash called it with curl):
- *   GET    /api/files/<path>            download
- *   GET    /api/files/<folder>/         the folder as JSON (?all=1: every file below it)
- *   PUT    /api/files/<path>            upload (the body, or a multipart file)
- *   PUT    /api/files/<path> + X-Copy-From: <path or apps/<app>/<env>/<path>>   copy on the server
- *   DELETE /api/files/<path>
- * and the same under /api/files/apps/<app>/<env>/.
- */
-export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  if (url.pathname !== FILES_API_PATH && !url.pathname.startsWith(FILES_API_PATH + "/")) return json(404, { error: "Not found." });
-  const t = parseFilesTarget(url.pathname.slice(FILES_API_PATH.length) || "/");
-  if ("error" in t) return json(400, { error: t.error });
-  const appMissing = (s: FileScope) => s.kind === "app" && caller.hasApp && !caller.hasApp(s.app);
-  const method = request.method.toUpperCase();
-  try {
-    if (t.scope.kind === "app" && appMissing(t.scope) && (method === "PUT" || method === "POST" || !(await appFilesSize(env, caller.companyId, t.scope.app)).files)) return json(404, { error: `No app named "${t.scope.app}".` });
-    const files = scoped(env, caller, t.scope);
-    if (method === "GET" || method === "HEAD") {
-      if (t.folder) {
-        const all = url.searchParams.get("all") === "1";
-        const out = await files.list({ prefix: t.path, cursor: url.searchParams.get("cursor") || undefined, limit: Number(url.searchParams.get("limit")) || undefined, folders: !all });
-        return json(200, {
-          folder: (t.scope.kind === "app" ? `apps/${t.scope.app}/${t.scope.env}/` : "") + t.path,
-          files: out.files.map(infoJson),
-          ...(out.folders ? { folders: out.folders } : {}),
-          truncated: out.truncated,
-          ...(out.cursor ? { cursor: out.cursor, next: `?cursor=${encodeURIComponent(out.cursor)}${all ? "&all=1" : ""}` } : {})
-        });
-      }
-      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
-      if (!f) return json(404, { error: `No file ${t.path}.` });
-      return download(f, {});
-    }
-    if (method === "PUT" || method === "POST") {
-      if (t.folder) return json(400, { error: "Give a file name to upload to (the path ends with a folder)." });
-      const copy = request.headers.get("x-copy-from");
-      let saved: FileInfo;
-      if (copy) {
-        request.body?.cancel().catch(() => {});
-        const src = parseFilesTarget("/" + copy.trim().replace(/^\/+/, ""));
-        if ("error" in src) return json(400, { error: `X-Copy-From: ${src.error}` });
-        if (src.folder) return json(400, { error: "X-Copy-From must be a file, not a folder." });
-        if (appMissing(src.scope)) return json(404, { error: `No app named "${(src.scope as { app: string }).app}".` });
-        saved = await files.copyFrom(scoped(env, caller, src.scope), src.path, t.path);
-      } else {
-        const { bytes, contentType } = await uploadBody(request, t.path);
-        saved = await files.put(t.path, bytes, { contentType });
-      }
-      if (t.scope.kind === "company") caller.onChange?.();
-      return json(200, {
-        saved: infoJson(saved),
-        ...(t.scope.kind === "company" ? { note: "Saved in company files: the founder sees it on their dashboard (Documents, Files). Point them there; don't send a public link." } : {})
-      });
-    }
-    if (method === "DELETE") {
-      if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
-      if (caller.trash) {
-        if (!(await files.head(t.path))) return json(404, { error: `No file ${t.path}.` });
-        const moved = await files.trash(t.path, crypto.randomUUID());
-        if (!moved) return json(404, { error: `No file ${t.path}.` });
-        const item = caller.trash(moved);
-        if (t.scope.kind === "company") caller.onChange?.();
-        return json(200, {
-          deleted: trashedFileName(moved),
-          trashed: [{ id: item.id, line: item.line }],
-          note: `In the trash until ${item.purgeAt.slice(0, 10)} (it still counts toward the company's files, and their storage, until then); restoreFromTrash {id: "${item.id}"} puts it back.`
-        });
-      }
-      const deleted = await files.delete(t.path);
-      if (!deleted) return json(404, { error: `No file ${t.path}.` });
-      if (t.scope.kind === "company") caller.onChange?.();
-      return json(200, { deleted: t.path });
-    }
-    return json(405, { error: "Use GET (download, or list a folder ending in /), PUT (upload: curl -T file), or DELETE." });
-  } catch (e) {
-    return errorResponse(e);
-  }
 }
 
 /** From the public internet: refused (the API is answered in-process only). */
@@ -1017,81 +885,6 @@ export async function moveObject(env: FilesBindings, from: string, to: string, o
   }
   await env.FILES.delete(from);
   return stored;
-}
-
-/** The trash's handler for files (trash.ts). Every key it touches is this
- *  company's: the entry's own trash key, and a path in a scope of this
- *  company. `appHere`: the app exists, or is in the trash itself (its
- *  file stays in the trash until the app is back: stored now, it would
- *  outlive the app). */
-export function fileTrashHandler(env: FilesBindings, companyId: string, appHere: (name: string) => boolean | "trashed"): TrashHandler {
-  const entry = (row: { id: string; data: string }) => {
-    let d: any = {};
-    try {
-      d = JSON.parse(row.data || "{}");
-    } catch {}
-    const key = trashFileKey(companyId, row.id);
-    if (d.key !== key) throw new FilesError(400, "This trash entry isn't a file of this company.");
-    const scope = d.scope as FileScope;
-    const prefix = scopePrefix(companyId, scope);
-    const path = String(d.path || "");
-    const bad = filePathError(path);
-    if (bad) throw new FilesError(400, bad);
-    return { key, scope, prefix, path };
-  };
-  return {
-    async restore(row) {
-      if (!env.FILES) return { error: "Files aren't available right now." };
-      let e;
-      try {
-        e = entry(row);
-      } catch (err) {
-        return { error: String((err as Error)?.message || err) };
-      }
-      const { scope } = e;
-      const refused = () => {
-        const here = scope.kind !== "app" || appHere(scope.app);
-        if (scope.kind !== "app" || here === true) return null;
-        return { error: here ? `The app ${scope.app} is in the trash: restore the app first, then this file.` : `The app ${scope.app} doesn't exist anymore, so its file can't come back.` };
-      };
-      const no = refused();
-      if (no) return no;
-      if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
-      // Its path, or "name (2).ext" when a file took it meanwhile (also
-      // between the look and the write: the write is conditional)
-      const slash = e.path.lastIndexOf("/");
-      const file = e.path.slice(slash + 1);
-      const dot = file.lastIndexOf(".");
-      const [base, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ""];
-      for (let n = 1; n <= 20; n++) {
-        const path = n === 1 ? e.path : `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
-        // With " (2)" it may pass a limit: then nobody could open or delete it
-        if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
-        if (await env.FILES.head(e.prefix + path)) continue;
-        // (deleted since the start of this restore?)
-        const gone = refused();
-        if (gone) return gone;
-        const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
-        if (moved === "taken") continue;
-        if (!moved) return { error: "The file isn't in the trash anymore." };
-        const name = trashedFileName({ scope: e.scope, path });
-        return { restored: `file ${name}`, path: name, ...(path !== e.path ? { note: `A newer file has the old name, so it came back as ${name}.` } : {}) };
-      }
-      return { error: "There are already many files with this name: rename or delete one first." };
-    },
-    async purge(row) {
-      if (!env.FILES) throw new Error("Files aren't available right now.");
-      let key: string;
-      try {
-        key = entry(row).key;
-      } catch {
-        // Not a file of this company: nothing of ours to delete
-        return;
-      }
-      await env.FILES.delete(key);
-      await forgetObjects(fileIndex(env, companyId), [key]);
-    }
-  };
 }
 
 // ---------- Cleanup ----------

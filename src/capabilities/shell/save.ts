@@ -19,7 +19,8 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { MCP_DOC_SOURCE, documentSource, type NotSaved } from "../../platform/doc-store";
 import { STILL_RUNNING, oneAtATime } from "./queue";
 import { addTrash, inTrash, newTrashId, trashData, trashRow, type RestoreResult, type TrashHandler, type Trashed } from "../../platform/trash";
-import { FilesError, ScopedFiles, fileTrashHandler, moveObject, scopePrefix, trashFileKey, type FileScope } from "../files/files";
+import { FilesError, ScopedFiles, moveObject, scopePrefix, trashFileKey, type FileScope } from "../files/files";
+import { fileTrashHandler } from "../files/files-api";
 import { fileIndex } from "../files/file-index";
 
 /** What saving needs of the tools' context */
