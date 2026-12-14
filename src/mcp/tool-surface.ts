@@ -379,24 +379,28 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "phoneStatus",
     title: "Phone Status and Numbers for Sale",
-    intro: "See the company's phone numbers and what its phone costs, which business phone numbers are for sale, and which documents a country asks for.",
+    intro: "See the company's phone numbers and what its phone costs, which business phone numbers are for sale, which documents a country asks for, and its WhatsApp Business number and templates.",
     first: "status",
     acts: {
       status: { tool: "phone", set: { action: "status" }, only: [], reads: true },
       search: { tool: "phoneNumber", set: { action: "search" }, only: ["country", "type", "areaCode", "contains"], reads: true },
       requirements: { tool: "phoneCompliance", set: { action: "requirements" }, only: ["country", "type"], reads: true },
-      paperwork: { tool: "phoneCompliance", set: { action: "status" }, only: [], part: "status", reads: true }
+      paperwork: { tool: "phoneCompliance", set: { action: "status" }, only: [], part: "status", reads: true },
+      whatsapp: { tool: "phone", set: { action: "whatsapp" }, only: [], reads: true },
+      templates: { tool: "phone", set: { action: "templates" }, only: [], reads: true }
     },
     args: { country: "Two letters, e.g. NL (search: default US)", type: "The kind of number (search: default local; national: requirements only)" }
   },
   {
     name: "setupPhone",
     title: "Set Up the Phone",
-    intro: "Turn on a business phone for the company, choose which app takes its calls and texts, cap what it spends a day, and file the paperwork a number needs.",
+    intro: "Turn on a business phone for the company, choose which app takes its calls and texts, cap what it spends a day, file the paperwork a number needs, and make WhatsApp message templates.",
     acts: {
       on: { tool: "phone", set: { action: "on" }, only: [] },
       cap: { tool: "phone", set: { action: "cap" }, only: ["dailyCapUsd"], needs: ["dailyCapUsd"] },
       rotate: { tool: "phone", set: { action: "rotate" }, only: [] },
+      whatsapp: { tool: "phone", set: { action: "whatsappRegister" }, only: [], part: "whatsappRegister" },
+      template: { tool: "phone", set: { action: "template" }, only: ["template"], needs: ["template"] },
       assign: { tool: "phoneNumber", set: { action: "assign" }, only: ["number", "app"], needs: ["number"] },
       ...Object.fromEntries(["address", "document", "bundle", "profile", "shaken", "a2p", "campaign", "submit", "remove"].map((action) => [action, { tool: "phoneCompliance", set: { action } }]))
     },
@@ -406,11 +410,12 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "buyPhoneNumber",
     title: "Buy or Release a Phone Number",
-    intro: "Get a business phone number for the company, give one back, or close its phone for good.",
+    intro: "Get a business phone number for the company, give one back, take WhatsApp off it, or close its phone for good.",
     acts: {
       buy: { tool: "phoneNumber", set: { action: "buy" }, only: ["number", "country", "type", "app", "addressSid", "bundleSid"], needs: ["number"] },
       release: { tool: "phoneNumber", set: { action: "release" }, only: ["number"], needs: ["number"] },
-      close: { tool: "phone", set: { action: "close" }, only: ["confirm"], needs: ["confirm"] }
+      close: { tool: "phone", set: { action: "close" }, only: ["confirm"], needs: ["confirm"] },
+      closeWhatsApp: { tool: "phone", set: { action: "whatsappOff" }, only: ["confirm"], needs: ["confirm"], part: "whatsappOff" }
     },
     args: { number: "The number, like +14155550123 (phoneStatus search lists what is for sale)" }
   },

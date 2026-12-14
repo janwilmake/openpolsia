@@ -5,6 +5,8 @@
 //   /api/phone/<company>/<app>/<live|preview>/<path>   forwarded to the app's /<path>
 //   /api/phone/<company>/_none/live/<voice|sms|fallback>   a number without an app
 //   /api/phone/<company>/_trigger                       the daily spend cap's trigger
+//   /api/phone/<company>/_whatsapp/live/<inbound|status> the company's WhatsApp sender
+//                                                       (whatsapp.ts: into the inbox)
 //
 // Twilio signs each request with the subaccount's auth token
 // (X-Twilio-Signature). Apps never get that token (it is the account's
@@ -24,6 +26,7 @@ import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { validTwilioRequest } from "./twilio";
+import { WA_HOOK_APP, captureSignupCode, whatsappInbound, whatsappStatus } from "./whatsapp";
 
 export const PHONE_HOOK_PREFIX = "/api/phone/";
 const MAX_BODY = 64 * 1024;
@@ -104,6 +107,17 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const app = parts[1] || "";
   const envPart = parts[2] || "";
   const rest = parts.slice(3).join("/");
+  const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
+  // The company's WhatsApp sender (whatsapp.ts): its messages and statuses
+  if (app === WA_HOOK_APP) {
+    if (!form || envPart !== "live") return new Response("Not found", { status: 404 });
+    if (rest === "inbound") return whatsappInbound(env, row, form);
+    if (rest === "status") return whatsappStatus(env, row, form);
+    return new Response("Not found", { status: 404 });
+  }
+  // Meta's code to the number during a WhatsApp sign-up: kept for the
+  // founder's sign-up page; the text goes on as usual
+  if (form) await captureSignupCode(env, companyId, form).catch(() => false);
   if (app === "_none") {
     if (rest === "sms") return twiml("");
     return twiml('<Say>Sorry, this number is not taking calls right now. Goodbye.</Say><Hangup/>');

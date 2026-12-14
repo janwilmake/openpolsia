@@ -14,10 +14,11 @@ import { xInbox } from "./inbox-x";
 import { gbpInbox } from "./inbox-gbp";
 // The founder's own accounts through Unipile (unipile.ts): unipile_linkedin, unipile_instagram, ...
 import { unipileInboxProviders } from "./inbox-unipile";
+import { whatsappInbox } from "./inbox-whatsapp";
 
 let loaded = false;
 export function loadInboxProviders(): void {
   if (loaded) return;
   loaded = true;
-  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox, gbpInbox, instagramInbox, facebookInbox, threadsInbox, ...unipileInboxProviders()]) registerInboxProvider(p);
+  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox, gbpInbox, instagramInbox, facebookInbox, threadsInbox, whatsappInbox, ...unipileInboxProviders()]) registerInboxProvider(p);
 }

@@ -177,6 +177,22 @@ export interface Env {
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */
   TWILIO_PRIMARY_PROFILE_SID?: string;
+  /** WhatsApp per company (whatsapp.ts, docs/whatsapp-tech-provider.md),
+   *  through Twilio's WhatsApp Tech Provider program: our Meta app's id
+   *  (the one with the WhatsApp use case and App Review for
+   *  whatsapp_business_messaging and whatsapp_business_management), its
+   *  Embedded Signup configuration (Facebook Login for Business, login
+   *  variation WhatsApp Embedded Signup), and the Partner Solution id
+   *  Meta shows once we accepted Twilio's request. Not secrets. Any unset:
+   *  WhatsApp answers "Not available yet: WhatsApp onboarding pending". */
+  META_WA_APP_ID?: string;
+  META_WA_CONFIG_ID?: string;
+  TWILIO_WA_PARTNER_SOLUTION_ID?: string;
+  /** Secret: the same Meta app's secret. With it, the sign-up's code is
+   *  exchanged and Meta's debug_token must list the WABA id the page posted
+   *  among the whatsapp_business_management targets; without it, a WABA id
+   *  already on another owner's company is refused. */
+  META_WA_APP_SECRET?: string;
   /** First-party ads (src/capabilities/ads/, research/ads-build.md). ADS:
    *  "1", or a comma-separated list of company ids or slugs: who may use
    *  the ads tools to launch (draft and propose too); unset: nobody.

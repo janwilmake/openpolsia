@@ -50,6 +50,15 @@ SELECT kind, from_number, to_number, status, transcript, datetime(at_ms / 1000, 
 - Texting US numbers: after the approved profile, "a2p", then once the brand is approved "campaign" (what the texts are for, how people opt in, two to five sample texts).
 - "bundle" sends the address and documents together for review. With draft: true a bundle, profile or shaken is made and checked but not sent; "submit" (sid) sends a draft for review later. "remove" (sid) deletes one record. The error of a step names the facts it misses.
 
+## WhatsApp
+
+The company's number can also be its WhatsApp Business number (Meta's and Twilio's per-message fees + 10%, in the phone's daily usage).
+
+1. `phoneStatus` action "whatsapp" gives the founder's sign-up link. They open it signed in (a computer is easiest), pick the number and the display name (their business's own name), and in Meta's popup pick or create their own Meta business and WhatsApp account. Meta texts a code to the number: it shows on our page. The popup allows 60 minutes.
+2. `phoneStatus` action "whatsapp" again: "registering" turns "on" within minutes. A failed registration: `setupPhone` action "whatsapp" tries again.
+3. Messages arrive in the social inbox; answers go through it with the founder's approval. Free-form only within 24 hours of the customer's last message. Outside it, an approved template: `setupPhone` action "template" (name, body with {{1}}, category UTILITY or MARKETING, an example per variable), Meta approves in minutes to a day (`phoneStatus` action "templates"); the answer then carries the template's ID and its values as meta.
+4. Until Meta verifies the business, 250 new conversations a day. A marketing template goes only to someone who wrote to the company's WhatsApp before.
+
 ## Later
 
 An AI receptionist that answers, takes a message or books a time (Twilio speech or a voice AI on the app) is planned, not in this template yet.
