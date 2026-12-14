@@ -262,6 +262,8 @@ export function companyInfoTools(ctx: ToolContext) {
           scannerProbes: list("paths scanners probed", s.probes),
           otherBots: list("other bot names", s.bots),
           ...(app === MAIN_APP && env === "production" && ctx.db ? { email: mailNumbersForAi(await mailNumbers(ctx.db, ctx.companyId)) } : {}),
+          // The live home page on a phone (PageSpeed Insights, after promoteApp)
+          ...(env === "production" && ctx.apps?.pageSpeedOf(app) ? { pageSpeed: ctx.apps.pageSpeedOf(app) } : {}),
           ...(env === "production" ? await searchSection(ctx, app) : {})
         };
       }

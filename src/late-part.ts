@@ -35,3 +35,7 @@ export { badImports, buildApp, missingImports, moduleGraph, scriptSource } from 
 
 // Stripe's library: a recharge of the wallet, the monthly top-up
 export { createOrGetCustomer, getStripe } from "./capabilities/payments/stripe";
+
+// Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
+export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
+export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";

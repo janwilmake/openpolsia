@@ -46,6 +46,7 @@ const TESTS = {
   "app-mail": ["app-mail-test", "outreach-test", "mail-record-test"], // mail-record-test: how well each company's email arrives, its copy in D1, the steps; outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
+  "app-places": ["app-places-test"], // Google for apps (mocked): Places API (New) with the placeholder key (app-places.ts, app-places-api.ts): only its own app, only Places, the SKU from the field mask, the day, the budget's hold at Google's price + 10%, the card, the minute, the key never leaked; PageSpeed Insights after promoteApp (app-pagespeed.ts), once a day, in testApp, promoteApp and getAnalytics
   "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds
   "app-scripts": ["app-scripts-test"],
   "secret-levels": ["secret-levels-test"], // secrets on the account, the company or one app (secrets.ts): precedence, who the account level reaches, a handover, moveSecret, masking, an app's move, the page's card
