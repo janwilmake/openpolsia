@@ -29,7 +29,9 @@ import {
 import { platformAppUrl, websiteAddress } from "../src/capabilities/hosting/app-address";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, brandMail, brandSiteHost, formerSiteBrandOf, siteBrandOf } from "../src/platform/brand";
 import { parseAppHost, outboundBlockReason } from "../src/capabilities/hosting/apps";
-import { CLIENT_GUIDES, GUIDE_PAGES } from "../src/platform/pages/guides";
+import { CLIENT_GUIDES, GUIDE_PAGES, SITE_PATHS, sitemapXml } from "../src/platform/pages/guides";
+import { SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH } from "../src/platform/site-seo";
+import { refreshSitePages, sitePageDays } from "../src/platform/site-pages";
 import { connectDomain, isPlatformHost, normalizeHostname } from "../src/capabilities/domains/domains";
 import { assignSubdomain, zoneOf } from "../src/capabilities/domains/domain-wildcard";
 import { hostBlockReason } from "../src/platform/net-guard";
@@ -79,6 +81,11 @@ function fakeDb(companies: { id: string; slug: string; brand?: string | null; in
   });
   return { queries, db: { prepare: (sql: string) => stmt(sql), batch: async () => [] } };
 }
+
+/** A page without its addresses for search engines, which name openpolsia.com
+ *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
+ *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
+const withoutSeoTags = (html: string) => html.replace(/<link rel="canonical" href="https:\/\/openpolsia\.com[^"]*" \/>|<link rel="alternate" hreflang="[^"]+" href="https:\/\/openpolsia\.com[^"]*" \/>|<meta property="og:url" content="https:\/\/openpolsia\.com[^"]*" \/>|"(?:url|@id|item|mainEntityOfPage)":"https:\/\/openpolsia\.com[^"]*"/g, "");
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
 function envWith(db: ReturnType<typeof fakeDb>) {
@@ -462,7 +469,9 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   assert.equal(r.status, 200);
   const home = await r.text();
   assert.match(home, /<a class="cta" href="\/start">Get started<\/a>/);
-  assert.doesNotMatch(home, /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
+  // openpolsia.com only in its addresses for search engines (site-seo.ts)
+  assert.doesNotMatch(withoutSeoTags(home), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
+  assert.ok(home.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
   r = await get(env, "https://firmkit.ai/pricing");
   assert.equal(r.status, 200);
   const pricing = await r.text();
@@ -569,38 +578,160 @@ await test("the guides (/agents, /claude, ..., /vs/polsia, /vs/diy) on both bran
     assert.equal(r.status, 200, path);
     const html = await r.text();
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/, path);
-    // Email stays on openpolsia.app for every brand (brand.ts)
-    assert.doesNotMatch(html, /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/, path);
+    // Email stays on openpolsia.app for every brand (brand.ts); openpolsia.com
+    // only in the addresses for search engines (site-seo.ts)
+    assert.doesNotMatch(withoutSeoTags(html), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/, path);
   }
   for (const g of CLIENT_GUIDES) {
     const html = await (await get(env, `https://firmkit.ai${g.path}`)).text();
     assert.ok(html.includes(`https://firmkit.ai/mcp?ref=${g.ref}`) || html.includes(`https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3D${g.ref}`), g.path);
-    // Canonical, og:url and JSON-LD on the brand's own host
-    assert.ok(html.includes(`<link rel="canonical" href="https://firmkit.ai${g.path}" />`), g.path);
-    assert.ok(html.includes(`<meta property="og:url" content="https://firmkit.ai${g.path}" />`), g.path);
+    // Canonical, og:url and JSON-LD on openpolsia.com (SEO_HOME), the name Firmkit's
+    assert.ok(html.includes(`<link rel="canonical" href="https://openpolsia.com${g.path}" />`), g.path);
+    assert.ok(html.includes(`<meta property="og:url" content="https://openpolsia.com${g.path}" />`), g.path);
+    assert.ok(html.includes(`"url":"https://openpolsia.com${g.path}"`), g.path);
     assert.match(html, /"name":"Firmkit"/, g.path);
   }
 });
 
-await test("the brand sites' robots.txt and sitemap.xml: each on its own host, every guide listed", async () => {
+await test("search engines: every public page on every brand host names its openpolsia.com address (canonical, og:url, JSON-LD), without query", async () => {
   const env = envWith(fakeDb([]));
-  for (const [site, other] of [
-    ["openpolsia.com", "firmkit.ai"],
-    ["firmkit.ai", "openpolsia.com"]
+  const html = { headers: { Accept: "text/html" } };
+  for (const host of ["openpolsia.com", "firmkit.ai"]) {
+    for (const path of SITE_PATHS) {
+      const r = await get(env, `https://${host}${path}?ref=claude&utm_source=x`, html);
+      assert.equal(r.status, 200, `${host}${path}`);
+      assert.equal(r.headers.get("x-robots-tag"), null, `${host}${path}: indexable`);
+      const page = await r.text();
+      const canon = [...page.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map((x) => x[1]);
+      assert.deepEqual(canon, [`https://openpolsia.com${path}`], `${host}${path}`);
+      const og = page.match(/<meta property="og:url" content="([^"]+)"/)?.[1];
+      if (og) assert.equal(og, canon[0], `${host}${path}: og:url`);
+      for (const [, u] of page.matchAll(/"(?:url|@id|item|mainEntityOfPage)":"(https:\/\/(?:openpolsia\.com|firmkit\.(?:ai|cc))[^"]*)"/g)) assert.ok(u.startsWith("https://openpolsia.com/"), `${host}${path}: ${u}`);
+    }
+    // /mcp for a browser, with a store's or a guide's ?ref: the landing page, canonical / (not noindex: that would contradict it)
+    const r = await get(env, `https://${host}/mcp?ref=claude`, html);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("x-robots-tag"), null);
+    assert.ok((await r.text()).includes('<link rel="canonical" href="https://openpolsia.com/" />'), host);
+  }
+});
+
+await test("search engines: one address per page (/pricing/, /pricing.html, /index.html redirect), a missing page is a real 404 with noindex", async () => {
+  const env = envWith(fakeDb([]));
+  const html = { headers: { Accept: "text/html" } };
+  for (const [from, to] of [
+    ["/pricing/", "/pricing"],
+    ["/claude/?x=1", "/claude?x=1"],
+    ["/pricing.html", "/pricing"],
+    ["/index.html", "/"],
+    ["/vs/polsia/", "/vs/polsia"]
   ]) {
+    const r = await get(env, `https://firmkit.ai${from}`, html);
+    assert.equal(r.status, 301, from);
+    assert.equal(r.headers.get("location"), `https://firmkit.ai${to}`, from);
+  }
+  for (const path of ["/no-such-page", "/claude/extra", "/blog/no-such-post"]) {
+    const r = await get(env, `https://openpolsia.com${path}`, html);
+    assert.equal(r.status, 404, path);
+  }
+});
+
+await test("search engines: the signed-in and private pages say noindex (dashboard, account, admin, sign-in, OAuth, /start)", async () => {
+  const env = envWith(fakeDb([]));
+  const html = { headers: { Accept: "text/html" } };
+  let seen = 0;
+  for (const host of ["openpolsia.com", "firmkit.ai"]) {
+    for (const path of ["/dashboard", "/account", "/admin", "/sign-in", "/oauth/authorize?client_id=x&redirect_uri=https://x.test/cb&response_type=code", "/start", "/status"]) {
+      const r = await get(env, `https://${host}${path}`, html).catch(() => null);
+      if (!r || !/text\/html/.test(r.headers.get("content-type") || "")) continue;
+      seen++;
+      assert.match(r.headers.get("x-robots-tag") || "", /noindex/, `${host}${path} (${r.status})`);
+    }
+  }
+  assert.ok(seen >= 6, `HTML pages checked: ${seen}`);
+});
+
+await test("search engines: the IndexNow key file on every brand host; robots.txt and sitemap.xml name openpolsia.com", async () => {
+  const env = envWith(fakeDb([]));
+  for (const host of ["openpolsia.com", "firmkit.ai"]) {
+    const r = await get(env, `https://${host}${SITE_INDEXNOW_PATH}`);
+    assert.equal(r.status, 200, host);
+    assert.equal(await r.text(), SITE_INDEXNOW_KEY);
+    assert.match(r.headers.get("content-type") || "", /text\/plain/);
+  }
+});
+
+await test("site pages (site-pages.ts): the changed pages get today as lastmod and go to IndexNow once, on openpolsia.com only; nothing changed, nothing sent", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(readFileSync("migrations/0137_site_page.sql", "utf8"));
+  const d1 = {
+    prepare: (sql: string) => {
+      const s = (args: unknown[]) => ({
+        bind: (...a: unknown[]) => s(a),
+        all: async () => ({ results: sqlite.prepare(sql).all(...(args as any[])) }),
+        run: async () => sqlite.prepare(sql).run(...(args as any[]))
+      });
+      return s([]);
+    },
+    batch: async (list: { run: () => Promise<unknown> }[]) => {
+      for (const x of list) await x.run();
+      return [];
+    }
+  } as any;
+  const env = envWith(fakeDb([]));
+  const serve = (request: Request) => worker.fetch(request, env, ctx);
+  const posts: any[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    posts.push({ url, body: JSON.parse(String(init.body)) });
+    return new Response(null, { status: 202 });
+  }) as any;
+  // First run: every page is new
+  let sent = await refreshSitePages({ DB: d1 }, serve, { today: "2026-12-14", fetch });
+  assert.equal(sent.length, SITE_PATHS.length);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "https://api.indexnow.org/indexnow");
+  assert.equal(posts[0].body.host, "openpolsia.com");
+  assert.equal(posts[0].body.key, SITE_INDEXNOW_KEY);
+  assert.equal(posts[0].body.keyLocation, `https://openpolsia.com${SITE_INDEXNOW_PATH}`);
+  assert.ok(posts[0].body.urlList.every((u: string) => u.startsWith("https://openpolsia.com/")));
+  let days = await sitePageDays(d1);
+  assert.equal(days["/claude"], "2026-12-14");
+  // The next day, nothing changed: nothing sent, lastmod kept
+  sent = await refreshSitePages({ DB: d1 }, serve, { today: "2026-12-15", fetch });
+  assert.deepEqual(sent, []);
+  assert.equal(posts.length, 1);
+  // One page changed, one gone from the sitemap: those two, once
+  sqlite.prepare(`UPDATE site_page SET hash = 'old' WHERE path = '/pricing'`).run();
+  sqlite.prepare(`INSERT INTO site_page (path, hash, lastmod) VALUES ('/gone', 'x', '2026-12-01')`).run();
+  sent = await refreshSitePages({ DB: d1 }, serve, { today: "2026-12-16", fetch });
+  assert.deepEqual(sent.sort(), ["/gone", "/pricing"]);
+  assert.deepEqual(posts[1].body.urlList.sort(), ["https://openpolsia.com/gone", "https://openpolsia.com/pricing"]);
+  days = await sitePageDays(d1);
+  assert.equal(days["/pricing"], "2026-12-16");
+  assert.equal(days["/claude"], "2026-12-14");
+  assert.equal(days["/gone"], undefined);
+  // The sitemap carries them
+  const xml = sitemapXml(days);
+  assert.ok(xml.includes("<loc>https://openpolsia.com/pricing</loc><lastmod>2026-12-16</lastmod>"));
+});
+
+await test("the brand sites' robots.txt and sitemap.xml: the same on every host, every page on openpolsia.com (SEO_HOME)", async () => {
+  const env = envWith(fakeDb([]));
+  for (const site of ["openpolsia.com", "firmkit.ai"]) {
     let r = await get(env, `https://${site}/robots.txt`);
     assert.equal(r.status, 200, site);
     assert.match(r.headers.get("content-type") || "", /text\/plain/);
     const robots = await r.text();
-    assert.ok(robots.includes(`Sitemap: https://${site}/sitemap.xml`), robots);
-    assert.ok(!robots.includes(other), robots);
+    assert.ok(robots.includes("Sitemap: https://openpolsia.com/sitemap.xml"), robots);
+    assert.ok(!robots.includes("firmkit"), robots);
     r = await get(env, `https://${site}/sitemap.xml`);
     assert.equal(r.status, 200, site);
     assert.match(r.headers.get("content-type") || "", /application\/xml/);
     const xml = await r.text();
     const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((x) => x[1]);
-    for (const p of ["/", "/pricing", "/docs", "/terms", "/privacy", ...Object.keys(GUIDE_PAGES)]) assert.ok(locs.includes(`https://${site}${p}`), `${site}${p}`);
-    assert.ok(locs.every((l) => l.startsWith(`https://${site}/`)), site);
+    for (const p of ["/", "/pricing", "/docs", "/terms", "/privacy", ...Object.keys(GUIDE_PAGES)]) assert.ok(locs.includes(`https://openpolsia.com${p}`), `${site}${p}`);
+    assert.ok(locs.every((l) => l.startsWith("https://openpolsia.com/")), site);
+    assert.equal(locs.length, SITE_PATHS.length);
   }
 });
 

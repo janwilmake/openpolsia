@@ -5,7 +5,8 @@
 // written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
 
-import { brandOfHost, brandText } from "../brand";
+import { brandOfHost } from "../brand";
+import { sitePage } from "../site-seo";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
@@ -68,6 +69,7 @@ export function landingServer(page: string): (request: Request, url: URL, lang: 
     if (!pages.has(lang)) pages.set(lang, landingHTML(page, lang));
     const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "private, no-cache", Vary: "Accept, Accept-Language, Cookie" });
     if (lang !== DEFAULT_LANG && url.pathname === landingPath(lang) && chosenLang(request) !== lang) headers.append("Set-Cookie", langCookie(lang, url));
-    return new Response(brandText(pages.get(lang)!, brandOfHost(url.hostname)), { headers });
+    // Its addresses for search engines on SEO_HOME (site-seo.ts), also at /mcp?ref=...
+    return new Response(sitePage(pages.get(lang)!, brandOfHost(url.hostname), landingPath(lang)), { headers });
   };
 }

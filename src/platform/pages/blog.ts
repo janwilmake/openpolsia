@@ -5,18 +5,18 @@
 // its menu, footer, paper and ink, light or dark). No JavaScript of their
 // own, no fonts or files from elsewhere.
 //
-// Posts name Firmkit and their canonical address is on firmkit.ai on both
-// brands (one address for links and search engines); the page around them
+// Posts name Firmkit; like every public page, their canonical address is
+// on SEO_HOME on both brands (site-seo.ts sitePage); the page around them
 // is in the host's brand (brandText in worker.ts), like every page.
 
-import { page, esc } from "./site-kit";
+import { SITE, page, esc } from "./site-kit";
 import { FOOTER } from "./guides";
 import { renderMarkdown, type Rendered } from "./blog-md";
 import { CAROUSEL_JS, diagram, DIAGRAM_CSS } from "./blog-diagrams";
 import { POSTS, type Post } from "./blog-posts";
 
-/** Where the posts' canonical addresses are */
-export const BLOG_ORIGIN = "https://firmkit.ai";
+/** The feed's ids (an Atom id never changes, so it stays on firmkit.ai) */
+export const FEED_ID_ORIGIN = "https://firmkit.ai";
 /** The blog's name and one line, for the index, the feed and meta tags */
 export const BLOG_TITLE = "Firmkit blog";
 export const BLOG_LINE = "How we build Firmkit: a platform for businesses run by their founders' AI, on Cloudflare.";
@@ -150,7 +150,7 @@ const authorPhoto = (p: Post) => (/^\/[a-z0-9-]+\.png$/.test(p.meta.author_photo
 /** Minutes to read a post */
 export const readingMinutes = (p: Post) => Math.max(1, Math.round(renderOf(p).words / WPM));
 
-/** The tags in <head> of a blog page (ours: the canonical is on firmkit.ai) */
+/** The tags in <head> of a blog page (ours; the worker puts the canonical on SEO_HOME) */
 function headTags(o: { title: string; description: string; url: string; type: "website" | "article"; date?: string; author?: string }): string {
   return [
     `<title>${esc(o.title)}</title>`,
@@ -162,7 +162,7 @@ function headTags(o: { title: string; description: string; url: string; type: "w
     `<meta property="og:title" content="${esc(o.title)}" />`,
     `<meta property="og:description" content="${esc(o.description)}" />`,
     `<meta property="og:url" content="${o.url}" />`,
-    `<meta property="og:image" content="${BLOG_ORIGIN}/logo-1024.png" />`,
+    `<meta property="og:image" content="${SITE}/logo-1024.png" />`,
     o.date ? `<meta property="article:published_time" content="${o.date}T00:00:00Z" />` : "",
     o.author ? `<meta name="author" content="${esc(o.author)}" />` : "",
     `<meta name="twitter:card" content="summary" />`,
@@ -186,7 +186,7 @@ export function blogIndexHtml(): string {
     path: "/blog",
     title: BLOG_TITLE,
     description: BLOG_LINE,
-    head: headTags({ title: BLOG_TITLE, description: BLOG_LINE, url: `${BLOG_ORIGIN}/blog`, type: "website" }),
+    head: headTags({ title: BLOG_TITLE, description: BLOG_LINE, url: `${SITE}/blog`, type: "website" }),
     body,
     footer: FOOTER,
     css: CSS
@@ -198,7 +198,7 @@ export function blogPostHtml(slug: string): string | null {
   const p = POSTS.find((x) => x.slug === slug);
   if (!p) return null;
   const r = renderOf(p);
-  const url = `${BLOG_ORIGIN}/blog/${p.slug}`;
+  const url = `${SITE}/blog/${p.slug}`;
   const toc = r.sections.length >= 4 ? `<nav class="toc" aria-label="On this page"><b>On this page</b><ol>${r.sections.map((s) => `<li><a href="#${s.id}">${esc(s.text)}</a></li>`).join("")}</ol></nav>` : "";
   const body = `<div class="wrap blog-wrap">
   <header class="blog-head">
@@ -218,7 +218,7 @@ ${r.html}
     description: p.meta.summary,
     datePublished: p.meta.date,
     author: { "@type": "Person", name: p.meta.author, ...(authorUrl(p) ? { url: authorUrl(p) } : {}), ...(p.meta.author_role ? { jobTitle: p.meta.author_role } : {}), ...(p.meta.author_org ? { worksFor: { "@type": "Organization", name: p.meta.author_org, ...(p.meta.author_org_url ? { url: p.meta.author_org_url } : {}) } } : {}) },
-    publisher: { "@type": "Organization", name: "Firmkit", url: BLOG_ORIGIN },
+    publisher: { "@type": "Organization", name: "Firmkit", url: SITE },
     mainEntityOfPage: url,
     url
   };
@@ -244,7 +244,7 @@ export function blogFeedXml(origin: string): string {
     (p) => `  <entry>
     <title>${xml(p.meta.title)}</title>
     <link rel="alternate" type="text/html" href="${origin}/blog/${p.slug}"/>
-    <id>${BLOG_ORIGIN}/blog/${p.slug}</id>
+    <id>${FEED_ID_ORIGIN}/blog/${p.slug}</id>
     <published>${p.meta.date}T00:00:00Z</published>
     <updated>${p.meta.date}T00:00:00Z</updated>
     <author><name>${xml(p.meta.author)}</name></author>
@@ -257,7 +257,7 @@ export function blogFeedXml(origin: string): string {
   <subtitle>${xml(BLOG_LINE)}</subtitle>
   <link rel="self" type="application/atom+xml" href="${origin}/blog/feed.xml"/>
   <link rel="alternate" type="text/html" href="${origin}/blog"/>
-  <id>${BLOG_ORIGIN}/blog</id>
+  <id>${FEED_ID_ORIGIN}/blog</id>
   <updated>${updated}</updated>
 ${entries}
 </feed>

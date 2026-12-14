@@ -110,6 +110,11 @@ const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as an
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
+/** A page without its addresses for search engines, which name openpolsia.com
+ *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
+ *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
+const withoutSeoTags = (html: string) =>
+  html.replace(/<link rel="canonical" href="https:\/\/openpolsia\.com[^"]*" \/>|<link rel="alternate" hreflang="[^"]+" href="https:\/\/openpolsia\.com[^"]*" \/>|<meta property="og:url" content="https:\/\/openpolsia\.com[^"]*" \/>|"(?:url|@id|item|mainEntityOfPage)":"https:\/\/openpolsia\.com[^"]*"/g, "");
 const FIRMKIT = "https://firmkit.ai";
 const inits: any[] = [];
 /** Every get() of a company's object: whose, and with which options */
@@ -244,8 +249,9 @@ await test("landing: one promise, one button to /start, Sign in; canonical and s
   assert.doesNotMatch(html, /\{\{|\{brand\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
   assert.doesNotMatch(fk, /\{\{|\{brand\}/);
-  assert.doesNotMatch(fk.replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
-  assert.ok(fk.includes('<link rel="canonical" href="https://firmkit.ai/" />'));
+  assert.doesNotMatch(withoutSeoTags(fk).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  // Its canonical on openpolsia.com, like every host's (site-seo.ts)
+  assert.ok(fk.includes('<link rel="canonical" href="https://openpolsia.com/" />') && fk.includes('<meta property="og:url" content="https://openpolsia.com/" />'));
 });
 
 // ---------- Before sign-in ----------
@@ -892,8 +898,9 @@ await test("landing: an address per language with canonical and hreflang; the ro
   const nl = await new Browser(CHROME, FIRMKIT, "nl-NL,nl;q=0.9").get("/");
   assert.equal(nl.status, 200);
   const html = await nl.text();
-  assert.ok(html.includes(LANGS.nl.landing.cta) && html.includes('canonical" href="https://firmkit.ai/nl"'));
-  assert.doesNotMatch(html.replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  assert.ok(html.includes(LANGS.nl.landing.cta) && html.includes('canonical" href="https://openpolsia.com/nl"'));
+  for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `firmkit.ai > ${l}`);
+  assert.doesNotMatch(withoutSeoTags(html).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
   const bot = await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ORIGIN, "nl").get("/");
   assert.equal(bot.status, 200);
   assert.ok((await bot.text()).includes('<html lang="en">'));

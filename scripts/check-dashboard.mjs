@@ -73,6 +73,10 @@ writeFileSync(
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt, llmsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
+    `export { SEO_HOME, SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH, homeUrl, sitePage } from ${JSON.stringify(join(root, "src/platform/site-seo.ts"))};`,
+    `export { default as mcpPageHTML } from ${JSON.stringify(join(root, "public/mcp.html"))};`,
+    `export { default as pricingPageHTML } from ${JSON.stringify(join(root, "public/pricing.html"))};`,
+    `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
     `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
@@ -1006,13 +1010,55 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // The sitemap and robots.txt of the brand sites
   const all = ["/", "/pricing", "/docs", "/terms", "/privacy", ...paths];
   check("sitemap: the landing page, pricing, docs, terms, privacy and every guide", all.every((p) => m.SITE_PATHS.includes(p)) && new Set(m.SITE_PATHS).size === m.SITE_PATHS.length, all.filter((p) => !m.SITE_PATHS.includes(p)).join(", "));
-  const xml = m.sitemapXml("https://firmkit.cc");
+  const xml = m.sitemapXml({ "/claude": "2026-12-14" });
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((x) => x[1]);
-  check("sitemap.xml: a <loc> per page, all on the brand's own host", xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>') && locs.length === m.SITE_PATHS.length && locs.every((l) => l.startsWith("https://firmkit.cc/")) && locs.includes("https://firmkit.cc/claude"));
+  check(
+    "sitemap.xml: a <loc> per page, all on openpolsia.com (SEO_HOME, on every host), no query, no trailing slash",
+    m.SEO_HOME === "https://openpolsia.com" &&
+      xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>') &&
+      locs.length === m.SITE_PATHS.length &&
+      locs.every((l) => l.startsWith("https://openpolsia.com/") && !/[?#]/.test(l) && (l === "https://openpolsia.com/" || !l.endsWith("/"))) &&
+      locs.includes("https://openpolsia.com/claude") &&
+      !xml.includes("firmkit")
+  );
+  check("sitemap.xml: <lastmod> where known, a post's date before that", xml.includes("<loc>https://openpolsia.com/claude</loc><lastmod>2026-12-14</lastmod>") && /<loc>https:\/\/openpolsia\.com\/blog\/[^<]+<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(xml));
+  check("sitemap: no address that redirects or is noindex (/mcp, /start, /dashboard, ?ref=)", !m.SITE_PATHS.some((p) => /^\/(mcp|start|dashboard|account|admin|sign-in|oauth|connect)(\/|$)|[?#]/.test(p)));
   const llms = ["openpolsia.com", "firmkit.ai"].map((h) => [h, m.llmsTxt(`https://${h}`)]);
-  check("llms.txt: the brand's own MCP address and name, no other brand's", llms.every(([h, t]) => t.includes(`MCP server: https://${h}/mcp\n`)) && llms[1][1].startsWith("# Firmkit\n") && !llms[1][1].includes("https://openpolsia.com"));
-  const robots = m.robotsTxt("https://openpolsia.com");
-  check("robots.txt: allows the site, keeps out dashboard and API, names the sitemap", /^User-agent: \*$/m.test(robots) && robots.includes("Disallow: /dashboard") && robots.includes("Disallow: /api/") && robots.includes("Disallow: /start") && robots.includes("Sitemap: https://openpolsia.com/sitemap.xml") && !/^Disallow: \/$/m.test(robots));
+  check(
+    "llms.txt: the brand's own MCP address and name; the pages on openpolsia.com (SEO_HOME)",
+    llms.every(([h, t]) => t.includes(`MCP server: https://${h}/mcp\n`) && t.includes("- Prices: https://openpolsia.com/pricing\n") && t.includes("- Steps for each AI: https://openpolsia.com/agents\n")) &&
+      llms[1][1].startsWith("# Firmkit\n") &&
+      !/Open ?Polsia\b/.test(llms[1][1].replace(/github\.com\/[\w-]+\/openpolsia/, ""))
+  );
+  const robots = m.robotsTxt();
+  check("robots.txt (one for every host): allows the site, keeps out dashboard and API, names the sitemap on openpolsia.com", /^User-agent: \*$/m.test(robots) && robots.includes("Disallow: /dashboard") && robots.includes("Disallow: /api/") && robots.includes("Disallow: /start") && robots.includes("Sitemap: https://openpolsia.com/sitemap.xml") && !/^Disallow: \/$/m.test(robots));
+
+  // Every public page served on firmkit.ai (sitePage): in Firmkit's words, its addresses for search engines on openpolsia.com
+  const fk = m.brandOfHost("firmkit.ai");
+  for (const [path, raw] of [...Object.entries(m.GUIDE_PAGES), ["/", m.landingHTML(m.mcpPageHTML)], ["/pricing", m.pricingPageHTML], ["/docs", m.docsPageHTML]]) {
+    const html = m.sitePage(raw, fk, path);
+    const canon = [...html.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map((x) => x[1]);
+    const ogUrl = html.match(/<meta property="og:url" content="([^"]+)"/)?.[1];
+    const ld = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((x) => x[1]).join("");
+    const ldUrls = [...ld.matchAll(/"(?:url|@id|item|mainEntityOfPage)":"(https:\/\/[^"]+)"/g)].map((x) => x[1]).filter((u) => /openpolsia\.com|firmkit\./.test(u));
+    check(
+      `firmkit.ai${path}: canonical, og:url and JSON-LD urls on https://openpolsia.com${path}; the text says Firmkit`,
+      canon.length === 1 &&
+        canon[0] === `https://openpolsia.com${path}` &&
+        (ogUrl === undefined || ogUrl === canon[0]) &&
+        ldUrls.every((u) => u.startsWith("https://openpolsia.com/")) &&
+        !/<title>[^<]*Open ?Polsia/.test(html) &&
+        /<title>[^<]*Firmkit/.test(html),
+      `${canon.join(" ")} | ${ogUrl} | ${ldUrls.filter((u) => !u.startsWith("https://openpolsia.com/")).join(" ")}`
+    );
+  }
+  // The landing page's languages: hreflang alternates on openpolsia.com too
+  const fkLanding = m.sitePage(m.landingHTML(m.mcpPageHTML), fk, "/");
+  check("firmkit.ai landing page: hreflang alternates on openpolsia.com", [...fkLanding.matchAll(/<link rel="alternate" hreflang="[^"]+" href="([^"]+)"/g)].every((x) => x[1].startsWith("https://openpolsia.com/")) && fkLanding.includes('hreflang="x-default" href="https://openpolsia.com/"'));
+  // A canonical never carries a query: /mcp?ref=claude is the landing page (/)
+  check("homeUrl: a brand site's URL on openpolsia.com, without query or fragment; others as they are", m.homeUrl("https://firmkit.ai/mcp?ref=claude") === "https://openpolsia.com/mcp" && m.homeUrl("https://firmkit.cc") === "https://openpolsia.com/" && m.homeUrl("https://openpolsia.com/claude#x") === "https://openpolsia.com/claude" && m.homeUrl("https://github.com/a?b") === "https://github.com/a?b" && m.homeUrl("https://acme.firmkit.cloud/") === "https://acme.firmkit.cloud/");
+  // The one switch: SEO_HOME
+  check("IndexNow key: 32 hex characters, served at /<key>.txt", /^[0-9a-f]{32}$/.test(m.SITE_INDEXNOW_KEY) && m.SITE_INDEXNOW_PATH === `/${m.SITE_INDEXNOW_KEY}.txt`);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
