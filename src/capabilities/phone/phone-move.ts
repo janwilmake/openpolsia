@@ -1,5 +1,5 @@
 // A company's phone to another company of the same owner (the move tool's
-// kind "phone", mcp-move.ts; the delete page, mcp/delete-keeps.ts). A
+// kind "phone", mcp-move.ts; deleteCompany's move, mcp/delete-keeps.ts). A
 // company has one phone account at Twilio (phone_account: company_id is its
 // key), so it moves whole: the account with its key and daily cap, every
 // number with what is paid, its usage per day and its compliance records.

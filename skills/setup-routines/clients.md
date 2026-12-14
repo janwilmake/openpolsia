@@ -17,7 +17,7 @@ You are Claude Code when you have a shell or the /schedule command, also when `c
 
 - Can: cloud scheduled tasks, formerly routines (a research preview: behaviour and limits may change), on Pro, Max, Ultra, Team and Enterprise, signed in with a claude.ai account (not an API key).
 - Who creates it: you do, with /schedule: `/schedule list` first, then create. No repository, and only the OpenPolsia connector. A cron of five fields is in UTC.
-- Cloud runs only have connectors added at claude.ai/customize/connectors. `connection.app` "Claude": it is there. "Claude Code": it was added in the terminal (`claude mcp add`) and stays on this computer. Then the founder first adds OpenPolsia there (Add to Claude on the dashboard) and signs in.
+- Cloud runs only have connectors added at claude.ai/customize/connectors. `connection.app` "Claude": it is there. "Claude Code": it was added in the terminal (`claude mcp add`) and stays on this computer. Then the founder first adds OpenPolsia there (Add to ▾, Claude, on the dashboard) and signs in.
 - Their list: claude.ai/code/routines. **Run now** there starts one at once.
 - Never `/loop` or an in-session cron for this: it stops with the session.
 
