@@ -26,7 +26,8 @@ import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { adminContextResponse } from "./pages/admin-context";
-import { allContexts } from "./company-context";
+import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
+import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
@@ -192,6 +193,10 @@ async function takeChallenge(env: Env, id: string, userId: string, kind: string)
     .first<{ challenge: string }>();
   await env.DB.prepare(`DELETE FROM admin_challenge WHERE id = ?`).bind(id).run();
   return row?.challenge ?? null;
+}
+
+async function emailOfUser(env: Env, userId: string): Promise<string | null> {
+  return (await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<string>("email").catch(() => null)) || null;
 }
 
 async function companyStub(env: Env, id: string) {
@@ -453,6 +458,47 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const rows = await allContexts(env.DB);
     return rows ? json({ companies: rows }) : json({ error: "Not available (migration 0134 not applied, or the query failed)." }, 503);
+  }
+  // The one-time context pass (context-pass.ts): the companies a page at a
+  // time (?limit=1..200&after=<id>), one company's material, and the write
+  if (path === "/admin/api/context/companies" && method === "GET") {
+    await audit(env, actor, request);
+    const stubOf = (id: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as PassStub;
+    try {
+      return json(await passCompanies(env.DB, stubOf, { limit: Number(url.searchParams.get("limit")) || undefined, after: url.searchParams.get("after") || undefined }));
+    } catch (e) {
+      return json({ error: `Not available (migration 0134 not applied, or the query failed): ${String((e as Error)?.message || e).slice(0, 120)}` }, 503);
+    }
+  }
+  const passMatch = path.match(/^\/admin\/api\/context\/company\/([^/]+)$/);
+  if (passMatch && (method === "GET" || method === "POST")) {
+    const found = await companyStub(env, decodeURIComponent(passMatch[1]));
+    if (!found) return json({ error: "No such company" }, 404);
+    await audit(env, actor, request, found.company.id);
+    const stub = found.stub as unknown as PassStub;
+    const c = found.company;
+    if (method === "GET") {
+      const [material, numbers, team, parent] = await Promise.all([
+        stub.passMaterial(),
+        last30(env.DB, c.id),
+        teamOf(env.DB, c.id),
+        env.DB.prepare(`SELECT parent_id FROM company_parent WHERE user_id = ? AND company_id = ?`).bind(c.user_id, c.id).first<string>("parent_id").catch(() => null)
+      ]);
+      const ctxRow = await env.DB.prepare(`SELECT ${CONTEXT_COLUMNS} FROM "company" WHERE id = ?`).bind(c.id).first<Record<string, any>>().catch(() => null);
+      return json({
+        company: { id: c.id, slug: c.slug, name: c.name, description: c.description ?? null, ownerId: c.user_id, parent: parent ?? null, created: c.created_at },
+        context: contextOf(ctxRow),
+        team,
+        numbers,
+        ...material
+      });
+    }
+    const raw = await request.text();
+    if (raw.length > 64_000) return json({ error: "The body is too large (64 KB at most)." }, 413);
+    const body = passBody(jsonObject(raw));
+    if ("error" in body) return json(body, 400);
+    const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });
+    return json(out.body, out.status);
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {

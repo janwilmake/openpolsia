@@ -714,12 +714,13 @@ async function issueBoundToken(db: D1Database, o: { userId: string; companyId: s
 export const BUILD_CLIENT_ID = "jan-builds";
 export const BUILD_TOKEN_TTL_MS = 3 * 86400_000;
 export const isBuildGrant = (grant: { client_id: string }) => grant.client_id === BUILD_CLIENT_ID;
-/** What it may call: a website and its preview. An allowlist, as an agent
+/** What it may call: a website and its preview, and the company's log
+ *  (companyLog: what Jan built, as a teammate). An allowlist, as an agent
  *  trial's (trial-rules.ts): anything else, also a tool added later, is
  *  refused. The company DO takes no code from it either, written or deployed
  *  (McpCaller.build: code could read the company's secrets). Arguments:
  *  buildRefuses */
-export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "editFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage"];
+export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "editFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage", "companyLog"];
 /** The documents it works with, by path: the website's, the brand's and
  *  research, and the ones in no folder ("Business Profile"); no call notes
  *  (meetings/) or app files, and no ids */

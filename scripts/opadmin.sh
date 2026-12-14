@@ -6,6 +6,11 @@
 #   scripts/opadmin.sh get /admin/api/companies?q=prep
 #   scripts/opadmin.sh get /admin/api/company/<id or slug>
 #   scripts/opadmin.sh delete /admin/api/eval/company/<id>
+#   scripts/opadmin.sh get /admin/api/context/companies?limit=50&after=<id>
+#   scripts/opadmin.sh get /admin/api/context/company/<id or slug>
+#   scripts/opadmin.sh post /admin/api/context/company/<id> '{"oneLiner":"...","stage":"...","kpis":[...],"profileMarkdown":"..."}'
+#       the one-time context pass (context-pass.ts): the companies, one's
+#       material, the write (a Business Profile is never overwritten: 409)
 #   scripts/opadmin.sh post /admin/api/company/<id>/stripe/fee-returns '{"mode":"live"}'
 #       OpenPolsia's fee on past refunds, 100 charges a call: a dry run that
 #       lists what would go back; add "apply":true to return it, and

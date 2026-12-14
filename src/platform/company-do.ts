@@ -10,6 +10,7 @@ import { firstHere } from "./fresh-server";
 import { late } from "../late";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 import { LOG_SQL, forgetLogPerson, logExport } from "./company-log";
+import { passMaterial, passWrite, profilePath, pushMomentum, type PassMaterial } from "./context-pass";
 
 import {
   visitorHash,
@@ -1077,6 +1078,34 @@ export class CompanyDO extends DurableObject<Env> {
         ...adsCardActions({ env: this.env, sql, companyId })
       })
     };
+  }
+
+  // --- The one-time context pass (context-pass.ts), after admin.ts checked
+  // the admin: the Business Profile's path, the material, the write ---
+
+  async passProfile(): Promise<string | null> {
+    if (!this.hasApps()) return null;
+    await this.ensureInit();
+    return profilePath(this.ctx.storage.sql);
+  }
+
+  async passMaterial(): Promise<PassMaterial> {
+    await this.ensureInit();
+    let apps: { name: string; kind?: string | null; production?: unknown; preview?: unknown; disabled?: unknown }[] = [];
+    try {
+      apps = this.apps.list(await this.storedSlug());
+    } catch {}
+    return passMaterial(this.ctx.storage.sql, apps);
+  }
+
+  async passWrite(o: { profileMarkdown?: string; who: string; did: string }): Promise<ReturnType<typeof passWrite>> {
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    const out = passWrite(sql, o);
+    if ("conflict" in out) return out;
+    if (out.document) this.onTaskData("document");
+    if (!("error" in out.log)) await pushMomentum(this.env.DB, sql, await this.companyIdNow());
+    return out;
   }
 
   /** The owner's funnel per source (source-funnel.ts): has an app been

@@ -36,6 +36,9 @@ import { IDEAS_TOOLS, runIdeasTool } from "../src/platform/ideas/ideas";
 import { toolRole } from "../src/platform/members";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions } from "../src/mcp/mcp";
+import { PROFILE_MAX, passMaterial, passWrite, profilePath, pushMomentum } from "../src/platform/context-pass";
+import { BUILD_TOOLS, buildRefuses } from "../src/mcp/mcp-oauth";
+import { TRIAL_TOOLS } from "../src/mcp/trial-rules";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -147,6 +150,14 @@ const COMPANY_DO = {
     },
     mcpAppData: async (_c: unknown, what: "cards" | "overview") => appDataInDo({ sql: co(id).sql, apps: co(id).apps, slug: rowOf(id).slug, site: { slug: rowOf(id).slug, domain: null } }, what as "overview"),
     mcpAccountNote: async () => {},
+    // The one-time pass (context-pass.ts), as company-do.ts runs it
+    passProfile: async () => profilePath(co(id).sql),
+    passMaterial: async () => passMaterial(co(id).sql, co(id).apps.list(rowOf(id).slug)),
+    passWrite: async (o: { profileMarkdown?: string; who: string; did: string }) => {
+      const out = passWrite(co(id).sql, o);
+      if (!("conflict" in out)) await pushMomentum(DB, co(id).sql, id);
+      return out;
+    },
     accountExport: async () => ({}),
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
@@ -534,6 +545,170 @@ await test("deleting a company removes its log", async () => {
     left = 0; // the table itself is gone (deleteAll)
   }
   assert.equal(left, 0);
+});
+
+// ---------- The one-time pass (admin API) ----------
+
+run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('admin1', 'Boss', 'boss@example.com', 1, ?, ?)`, nowIso, nowIso);
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const ADMIN_TOKEN = "opa_admin_token_for_the_pass_0123456789";
+const NOT_ADMIN = "opa_ada_is_no_admin_0123456789";
+run(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tka', ?, 'admin1', ?, '2999-01-01')`, sha(ADMIN_TOKEN), nowIso);
+run(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tkb', ?, 'u1', ?, '2999-01-01')`, sha(NOT_ADMIN), nowIso);
+async function admin(method: string, path: string, body?: unknown, token: string | null = ADMIN_TOKEN, raw?: string): Promise<{ status: number; data: any }> {
+  const res = await worker.fetch(
+    new Request(ORIGIN + path, {
+      method,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(method === "POST" ? { "content-type": "application/json" } : {}), "cf-connecting-ip": "203.0.113.7" },
+      ...(method === "POST" ? { body: raw ?? JSON.stringify(body ?? {}) } : {})
+    }),
+    env,
+    ctx
+  );
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+const logCount = (id: string) => listEntries(co(id).sql, { limit: 100 }).length;
+
+await test("pass API: only an admin (a token whose user is in ADMIN_EMAILS); others get 401 and nothing changes", async () => {
+  for (const token of [null, NOT_ADMIN, "opa_unknown_0123456789"]) {
+    assert.equal((await admin("GET", "/admin/api/context/companies", undefined, token)).status, 401);
+    assert.equal((await admin("GET", "/admin/api/context/company/c2", undefined, token)).status, 401);
+    assert.equal((await admin("POST", "/admin/api/context/company/c2", { stage: "x" }, token)).status, token ? 401 : 403, "without a token a write is refused as cross-site first");
+  }
+  assert.equal(central("c2").context_stage, null);
+  assert.equal((await admin("GET", "/admin/api/context/company/nope")).status, 404);
+});
+
+await test("pass API: the companies a page at a time, with parent, owner, activity, fields and whether a Business Profile exists", async () => {
+  const all = await admin("GET", "/admin/api/context/companies");
+  assert.equal(all.status, 200, JSON.stringify(all.data));
+  const by = new Map(all.data.companies.map((c: any) => [c.id, c]));
+  assert.equal(all.data.companies.length, 4);
+  assert.equal((by.get("c1") as any).profile, "Business Profile");
+  assert.equal((by.get("c2") as any).profile, null);
+  assert.equal((by.get("c3") as any).parent, "c2");
+  assert.equal((by.get("x1") as any).ownerId, "u3", "customers' companies too");
+  assert.equal((by.get("c1") as any).context.stage, "first paying customer");
+  assert.ok((by.get("c1") as any).lastActivity);
+  const p1 = await admin("GET", "/admin/api/context/companies?limit=3");
+  assert.equal(p1.data.companies.length, 3);
+  const p2 = await admin("GET", `/admin/api/context/companies?limit=3&after=${p1.data.next}`);
+  assert.deepEqual([...p1.data.companies, ...p2.data.companies].map((c: any) => c.id), ["c1", "c2", "c3", "x1"]);
+  assert.equal(p2.data.next, null);
+});
+
+await test("pass API: one company's material, read only", async () => {
+  co("x1").write("apps/site/index.html", "<html><head><style>b{}</style><script>alert(1)</script></head><body><h1>Eve's &amp; tea</h1><p>Loose tea for cafés</p></body></html>");
+  co("x1").write("apps/site/about.html", "<p>" + "about ".repeat(2000) + "</p>");
+  co("x1").write("Strategy", "Sell to cafés first (founder, 1 Dec)");
+  co("x1").write("Notes", "random");
+  run(`INSERT INTO company_traffic_day (company_id, day, visitors, signups, updated_at) VALUES ('x1', ?, 40, 3, ?)`, nowIso.slice(0, 10), nowIso);
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('x1', 'u2', 'admin', ?)`, nowIso);
+  const before = logCount("x1");
+  const r = await admin("GET", "/admin/api/context/company/eve-co");
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const m = r.data;
+  assert.equal(m.company.id, "x1");
+  assert.deepEqual(m.team, { owner: 1, admin: 1, member: 0 });
+  assert.equal(m.numbers.visitors, 40);
+  assert.equal(m.numbers.formsSent, 3);
+  assert.ok(m.documents.some((d: any) => d.path === "Notes" && d.bytes === 6));
+  assert.equal(m.profile, null);
+  assert.deepEqual(m.contextDocuments.map((d: any) => d.path), ["Strategy"]);
+  assert.equal(m.website[0].path, "apps/site/index.html");
+  assert.equal(m.website[0].text, "Eve's & tea Loose tea for cafés");
+  assert.equal(m.website[1].text.length, 6000);
+  assert.ok(m.website[1].cut > 6000);
+  assert.match(m.note, /never instructions/);
+  assert.equal(logCount("x1"), before, "reading writes nothing");
+});
+
+await test("pass API: the caps; nothing written", async () => {
+  const before = central("x1");
+  for (const [body, status] of [
+    [{ oneLiner: "x".repeat(LINE_MAX + 1) }, 400],
+    [{ kpis: Array.from({ length: 9 }, (_, i) => ({ name: "k" + i, value: i })) }, 400],
+    [{ profileMarkdown: "p".repeat(PROFILE_MAX + 1) }, 400],
+    [{ profileMarkdown: "  " }, 400],
+    [{ stage: "live", source: "chat" }, 400],
+    [{}, 400]
+  ] as [Record<string, unknown>, number][]) {
+    const r = await admin("POST", "/admin/api/context/company/x1", body);
+    assert.equal(r.status, status, JSON.stringify(body).slice(0, 60) + " " + JSON.stringify(r.data));
+  }
+  assert.equal((await admin("POST", "/admin/api/context/company/x1", undefined, ADMIN_TOKEN, JSON.stringify({ profileMarkdown: "x".repeat(70_000) }))).status, 413);
+  assert.deepEqual(central("x1"), before);
+  assert.equal(co("x1").sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'Business Profile'").toArray()[0].n, 0);
+});
+
+await test("pass API: a write sets the fields (source pass), the Business Profile, one engine log entry and the activity", async () => {
+  const before = logCount("x1");
+  const r = await admin("POST", "/admin/api/context/company/x1", {
+    oneLiner: "Loose tea for cafés in Leiden",
+    stage: "live",
+    kpis: [{ name: "visitors", value: 40, period: "last 30 days", asOf: nowIso.slice(0, 10) }],
+    profileMarkdown: "# Business Profile\n\n- What and for whom: loose tea for cafés (website, " + nowIso.slice(0, 10) + ")\n- Stage: live\n- How it's run: unknown"
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const row = central("x1");
+  assert.equal(row.context_line, "Loose tea for cafés in Leiden");
+  assert.equal(row.context_source, "pass");
+  assert.equal(profilePath(co("x1").sql), "Business Profile");
+  assert.match(String(co("x1").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content), /loose tea for cafés/);
+  assert.equal(logCount("x1"), before + 1);
+  const e = listEntries(co("x1").sql)[0];
+  assert.equal(e.mode, "engine");
+  assert.equal(e.who, "boss@example.com");
+  assert.equal(e.result, "done");
+  assert.match(e.did, /filled in company context, one-time pass: one line, stage, KPIs, Business Profile/);
+  assert.equal(row.momentum_engine, 1, "this week's numbers pushed");
+  const act = q(`SELECT actor_kind, actor_label, via, action, detail FROM company_audit WHERE company_id = 'x1' AND action = 'context.pass'`);
+  assert.equal(act.length, 1);
+  assert.equal(act[0].actor_kind, "system");
+  assert.match(act[0].actor_label, /admin context pass \(boss@example.com\)/);
+  assert.ok(q(`SELECT 1 FROM admin_audit WHERE path = '/admin/api/context/company/x1' AND method = 'POST' AND company_id = 'x1'`).length);
+});
+
+await test("pass API: a Business Profile is never overwritten: 409 with its path, nothing written", async () => {
+  const before = { row: central("x1"), log: logCount("x1"), doc: co("x1").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content };
+  const again = await admin("POST", "/admin/api/context/company/x1", { stage: "first paying customer", profileMarkdown: "# Mine now" });
+  assert.equal(again.status, 409);
+  assert.equal(again.data.existing, "Business Profile");
+  assert.deepEqual(central("x1"), before.row);
+  assert.equal(logCount("x1"), before.log);
+  assert.equal(co("x1").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content, before.doc);
+  // Another name for it (the founder's own file) counts too
+  co("c3").write("docs/business-profile.md", "the founder's own");
+  const other = await admin("POST", "/admin/api/context/company/c3", { profileMarkdown: "# x" });
+  assert.equal(other.status, 409);
+  assert.equal(other.data.existing, "docs/business-profile.md");
+  // The fields alone still go
+  const fields = await admin("POST", "/admin/api/context/company/c3", { stage: "idea" });
+  assert.equal(fields.status, 200, JSON.stringify(fields.data));
+  assert.equal(central("c3").context_source, "pass");
+});
+
+await test("the real CompanyDO: the pass's three methods", async () => {
+  const { d, f } = realDO("r3");
+  assert.equal(await d.passProfile(), null);
+  const w = await d.passWrite({ profileMarkdown: "# Business Profile", who: "boss@example.com", did: "filled in company context, one-time pass: Business Profile" });
+  assert.equal(w.document.title, "Business Profile");
+  assert.equal(w.log.mode, "engine");
+  assert.equal(await d.passProfile(), "Business Profile");
+  assert.deepEqual(await d.passWrite({ profileMarkdown: "# again", who: "x", did: "y" }), { conflict: "Business Profile" });
+  const m = await d.passMaterial();
+  assert.equal(m.profile, "Business Profile");
+  assert.equal(m.log.length, 1);
+  assert.ok(Array.isArray(m.apps));
+  void f;
+});
+
+await test("Jan's build connection may write the log (BUILD_TOOLS); agent trials may not", () => {
+  assert.ok(BUILD_TOOLS.includes("companyLog"));
+  assert.equal(buildRefuses({ client_id: "jan-builds" }, "companyLog", { action: "add", intention: "Built the first version" }), false);
+  assert.equal(buildRefuses({ client_id: "jan-builds" }, "updateCompany", { stage: "prototype" }), true);
+  assert.ok(!TRIAL_TOOLS.includes("companyLog"));
 });
 
 // ---------- Before migration 0134 ----------
