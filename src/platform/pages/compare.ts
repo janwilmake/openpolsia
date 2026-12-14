@@ -3,12 +3,14 @@
 // the capability's own page (capabilities.ts) where there is one.
 //
 // Our side: the code and the capability pages (capabilities.ts), checked
-// 8 Dec 2026. Only what is built and live. Ads are built and tested, not
-// yet open to every company (ADS in wrangler.json): its row says so.
+// 8 Dec 2026 (inbox, traffic rules, moves: 14 Dec). Only what is built and
+// live. Ads are built and tested, not yet open to every company (ADS in
+// wrangler.json): its row says so. The social inbox's Meta, WhatsApp and
+// Google parts wait for those platforms' approval: not in the row yet.
 //
-// Their side: the vendors' own pages, read 8 Dec 2026 (also in
-// research/capabilities-compare.md). Check them again before changing a
-// row; prices change.
+// Their side: the vendors' own pages, read 8 Dec 2026 (the last three
+// below on 14 Dec; also in research/capabilities-compare.md). Check them
+// again before changing a row; prices change.
 //   Vercel: vercel.com/pricing, vercel.com/docs/plans/hobby,
 //     vercel.com/legal/terms (Hobby: personal or non-commercial use),
 //     vercel.com/docs/cron-jobs/usage-and-pricing, vercel.com/docs/storage,
@@ -38,6 +40,11 @@
 //     support.google.com/analytics/answer/7667196 (retention),
 //     support.google.com/analytics/answer/11202874 (limits)
 //   GitHub: github.com/pricing
+//   Buffer (replies to comments): buffer.com/pricing (Community, every plan)
+//   Cloudflare WAF: developers.cloudflare.com/waf/custom-rules (5 rules on
+//     Free), cloudflare.com/plans (Pro $20 a month billed annually)
+//   Vercel project transfer: vercel.com/docs/projects/transferring-projects
+//     (Blob and integrations not moved)
 //
 // Written naming OpenPolsia (brandText renames it on firmkit.ai). Names
 // only, no logos (nominative use); the legal line says so.
@@ -64,6 +71,8 @@ export interface Compare {
 
 export const COMPARES: Compare[] = [
   { id: "website", name: "Website &amp; apps", link: "/website", what: "Preview, live, rollback, a database per app, crons; a wrangler repo deploys as is", rival: "Vercel", price: ["Free; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%", "Hobby $0, non-commercial only; Pro $20 per developer a month"] },
+  { id: "traffic", name: "Traffic rules", link: "/website", what: 'A "block" list per app: header, user agent, country, path or IP get a 403 before your code runs', rival: "Cloudflare WAF", price: ["Included, up to 50 rules an app", "Free: 5 custom rules; Pro $20 a month (annual)"] },
+  { id: "moves", name: "Moving apps", link: "/website", what: "An app and its data to another company, or from Cloudflare; big ones (up to 5 GB) in the background while they serve; its Stripe account can come along", rival: "Vercel project transfer", price: ["Included", "Included; Blob stores and integrations don't move along"] },
   { id: "email", name: "Email", link: "/email", what: "The company's address and inbox; your AI drafts each reply", rival: "Google Workspace", price: ["Address free; your own domain with a saved card", "$7 per user a month (annual)"] },
   { id: "domains", name: "Domains", link: "/domains", what: "Buy one or bring yours; site, email and SSL set up on it", rival: "Cloudflare Registrar", price: ["Cloudflare's price + 10%", "At cost"] },
   { id: "payments", name: "Payments", link: "/payments", what: "The company's own Stripe account; every live write waits for your click", rival: "Stripe directly", price: ["{{FEE_SALES}}", "2.9% + 30¢ (US cards), 1.5% + €0.25 (EEA cards)"] },
@@ -71,6 +80,7 @@ export const COMPARES: Compare[] = [
   { id: "booking", name: "Booking", link: "/booking", what: "A booking page from your weekly hours, invites, paid bookings", rival: "Calendly", price: ["Usage at cost + 10%", "Free: 1 event type; $10 per seat a month"] },
   { id: "meetings", name: "Video calls", what: "A room on your own domain, waiting room, notes after", rival: "Zoom", price: ["$0.0022 per person a minute", "Free: 40 minutes; Pro $14.16 a month"] },
   { id: "social", name: "Social posts", link: "/social", what: "Posts from your own accounts, each after your OK", rival: "Buffer", price: ["No charge per post", "Free: 3 channels; $5 per channel a month"] },
+  { id: "inbox", name: "Social inbox", link: "/social#inbox", what: "Comments, mentions and DMs on X, Bluesky, Mastodon and Telegram; your AI drafts each answer, you approve", rival: "Buffer", price: ["Included", "Replies to comments on every plan; Free: 3 channels"] },
   { id: "ads", name: "Ads", tag: "Opening soon", what: "Your AI runs ads on our ad accounts; you approve each campaign", rival: "Google Ads directly", price: ["Network spend + 10%", "No fee: you pay for clicks"] },
   { id: "analytics", name: "Analytics", what: "Cookie-free visitor stats, sign-ups and sales on every site", rival: "Google Analytics", price: ["Included", "Free"] },
   { id: "repos", name: "Files &amp; repos", what: "Documents and Git repos with history and restore", rival: "GitHub", price: ["Included", "Free; Team $4 per user a month"] }
@@ -97,7 +107,7 @@ export function capabilitiesPage(footer: FooterLinks): string {
   const faq: [string, string][] = [
     ["Why these products?", "Per capability, the one most founders would sign up for otherwise. Several do more than OpenPolsia; the price is what you pay for the basics."],
     ["Can I keep using them?", 'Yes. OpenPolsia works next to them, and some have a connector of their own for your AI: see <a href="/works-with">works with</a>.'],
-    ["How current is this?", "Their side is from their own pricing and help pages, read on 8 December 2026. Prices change: check theirs before you buy."]
+    ["How current is this?", "Their side is from their own pricing and help pages, read on 8 and 14 December 2026. Prices change: check theirs before you buy."]
   ];
   const body = `
   <section class="cmp-top"><div class="wrap">
@@ -111,7 +121,7 @@ export function capabilitiesPage(footer: FooterLinks): string {
   </div></section>
   <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(faq)}</div></section>
   <section class="band"><div class="wrap"><div><h2>Add OpenPolsia to Claude</h2><p>All of the above, in the AI you already use.</p></div><div class="ctas"><a class="btn btn-ink" href="${COMPARE_ADD}" target="_blank" rel="noopener">Add to Claude</a></div></div></section>
-  <div class="wrap"><p class="legal">Product names are their owners' trademarks, named only to compare. OpenPolsia is not affiliated with or endorsed by them. Their side: their own pages, read on 8 December 2026.</p></div>`;
+  <div class="wrap"><p class="legal">Product names are their owners' trademarks, named only to compare. OpenPolsia is not affiliated with or endorsed by them. Their side: their own pages, read on 8 and 14 December 2026.</p></div>`;
   const description = "Per capability, what your AI does through OpenPolsia next to Vercel, Google Workspace, Cloudflare, Stripe, Twilio, Calendly, Zoom, Buffer, Google Ads and more.";
   return page({ path: "/capabilities", title: "OpenPolsia compared: website, email, domains, payments, phone, social, ads", description, body, footer, css: CSS, ld: [appLd("/capabilities", description), faqLd(faq)] });
 }

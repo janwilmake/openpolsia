@@ -39,6 +39,7 @@ import { usersDomainRequest } from "../src/capabilities/hosting/app-serve";
 import { activeOwnDomains as activeOwn0145, ACTIVE_DOMAINS_SQL } from "../src/capabilities/hosting/app-address";
 import { companyHosts, hostFacts } from "../src/capabilities/hosting/host-lookup";
 import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
+import { searchForCompany } from "../src/capabilities/analytics/gsc";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
 
 let passed = 0;
@@ -300,6 +301,9 @@ await test("added by the live version: Cloudflare's answer with cname_target, a 
     assert.equal(q(db, `SELECT is_primary FROM custom_domain WHERE hostname = 'docs.tenant-one.com'`)[0].is_primary, null);
     assert.deepEqual(await getTargetDomains(env, "c1", { app: "docs", env: "production" }), []);
     assert.deepEqual((await storedDomainStatuses(d1, "c1")).map((s) => s.hostname), [], "not on the founder's domain page");
+    // Never the founder's Search Console data (gsc.ts): that domain is the user's
+    db.prepare(`INSERT INTO gsc_property (domain, company_id, state, created_at, updated_at) VALUES ('tenant-one.com', 'c1', 'verified', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+    assert.deepEqual(await searchForCompany(d1, "c1"), [], "no search data of a user's domain");
     // The founder can't take it as their own address, nor remove it as one
     const taken = await connectDomain(env, "c1", "docs.tenant-one.com", { app: "docs", env: "production" });
     assert.equal(taken.ok, false);

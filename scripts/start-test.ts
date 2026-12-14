@@ -330,7 +330,7 @@ await test("an emailed link in the same browser: the answer is saved, the cookie
   assert.equal(flowOf("ann@example.com").method, "idea");
   assert.ok(!JSON.stringify(flowOf("ann@example.com")).includes("Zebrafish"));
   for (const x of [...b.seen, ...logs, ...mails.map((m) => m.text)]) assert.ok(!/zebrafish/i.test(decodeURIComponent(x)), x);
-  assert.deepEqual(choices(end.html), ["claude", "grok", "poke", "pally"]);
+  assert.deepEqual(choices(end.html), ["claude", "grok"]);
   assert.ok(end.html.includes('href="/start/ai?more=1"'));
 });
 
@@ -682,7 +682,7 @@ await test("install steps: each AI's own link or command with this flow's addres
   const rest = [...more.matchAll(/name="ai" value="([a-z-]+)"/g)].map((m) => m[1]);
   assert.ok(rest.length > 10 && !rest.includes("claude"));
   assert.equal(rest[0], "chatgpt");
-  assert.equal(rest.length, CLIENTS.length - 5, "all but the four and Instinct");
+  assert.equal(rest.length, CLIENTS.length - 3, "all but the two and Instinct");
   assert.deepEqual([choices(more, true), more.includes(en.ai.notOnPhone), more.includes("openpolsia.com/start")], [[], false, false]);
   const steps = async (ai: string) => (await pick(ai)).html.replaceAll("&amp;", "&");
   assert.ok((await steps("poke")).includes('href="https://poke.com/integrations/new?name=OpenPolsia&url=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dstart"'));
@@ -715,14 +715,14 @@ await test("on a phone: Claude works there, ChatGPT and the desktop apps say to 
   const b = new Browser(IPHONE);
   await b.post("/start/new", { onboarding: "surprise" });
   const picker = await signIn(b, "phil@example.com");
-  assert.deepEqual(choices(picker.html), ["claude", "grok", "poke", "pally"]);
+  assert.deepEqual(choices(picker.html), ["claude", "grok"]);
   const claude = await b.followed(await b.post("/start/ai", { ai: "claude" }));
   assert.ok(claude.html.includes("claude.ai/customize/connectors") && claude.html.includes(en.connect.claudePhone) && !claude.html.includes("not the Claude app"));
   const gpt = await b.followed(await b.post("/start/ai", { ai: "chatgpt" }));
   assert.ok(gpt.html.includes("<code>openpolsia.com/start</code>") && !gpt.html.includes("chatgpt.com/plugins"));
   // Greyed out, and still answered when it is opened directly
   const more = (await b.go("/start/ai?more=1")).html;
-  assert.deepEqual(choices(more), ["gemini-app", "grok-bot", "claude-cowork", "raycast"]);
+  assert.deepEqual(choices(more).sort(), ["gemini-app", "grok-bot", "claude-cowork", "raycast", "poke", "pally"].sort());
   const off = choices(more, true);
   assert.equal(off[0], "chatgpt");
   assert.deepEqual([off.length, more.split(en.ai.notOnPhone).length - 1], [CLIENTS.length - 9, CLIENTS.length - 9]);
@@ -762,8 +762,8 @@ await test("Gemini: second in the US only; inside another app's browser: this pa
     Object.defineProperty(request, "cf", { value: { country } });
     return (await worker.fetch(request as any, env, ctx)).text();
   };
-  assert.deepEqual(choices(await at("/start/ai", "US")), ["claude", "gemini-app", "grok", "poke", "pally"]);
-  assert.deepEqual(choices(await at("/start/ai", "NL")), ["claude", "grok", "poke", "pally"]);
+  assert.deepEqual(choices(await at("/start/ai", "US")), ["claude", "gemini-app", "grok"]);
+  assert.deepEqual(choices(await at("/start/ai", "NL")), ["claude", "grok"]);
   assert.ok(!(await at("/start/ai?more=1", "US")).includes('value="gemini-app"'));
   assert.ok((await at("/start/ai?more=1", "NL")).includes(`<small>${en.ai.us}</small>`));
   const inside = [
@@ -959,7 +959,7 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
   assert.ok(mail.text.includes("Log in als bakker@example.com:") && mail.text.includes(nl.mail.ignore) && !/\{\w+\}/.test(mail.text));
   shown((await b.go(new URL(link).pathname + new URL(link).search)).html, nl.signIn.confirmTitle, "Als bakker@example.com.");
   const ai = await openLink(b, link);
-  shown(ai.html, nl.ai.title, nl.ai.text);
+  shown(ai.html, nl.ai.title, nl.ai.grok);
   for (const ref of ["claude", "chatgpt", "claude-code", "cursor", "grok", "poke", "pally", "gemini-app", "zed"]) shown((await b.followed(await b.post("/start/ai", { ai: ref }))).html, nl.connect.waiting, ref === "zed" ? nl.connect.english : nl.connect.another);
   assert.equal(flowOf("bakker@example.com").lang, "nl");
   // Another device with an English browser: the language they had here

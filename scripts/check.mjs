@@ -15,6 +15,7 @@ const TESTS = {
   admin: ["admin-test"],
   "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
+  gsc: ["gsc-test"], // Google Search Console for founders' domains (analytics/gsc.ts): the JWT with a test key, the pool and its 80% warning, the TXT record in our DNS or the founder's steps, sites.add and the sitemap, the daily pull, getAnalytics' search, never another company's data, move and removal, quotas (Google, Cloudflare and DNS faked)
   "app-auth": ["app-auth-test", "call-app-test"], // Sign-in for apps ("auth": true): the broker, Google and Microsoft mocked, the token at the gateway, the helper end to end, email links, getUser's team; call-app-test: callApp, the founder signed in by the agent's proof
   "call-app": ["call-app-test"], // callApp (app-call.ts): the agent's proof (forged, stripped, another company, app or env, expired), allowed(), the caller's team, the POST rule, the tool's caps, limits and untrusted wrapping; also in app-auth
   "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
