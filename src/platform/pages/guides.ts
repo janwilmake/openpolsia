@@ -81,10 +81,20 @@ export function capGrid(more = `<a class="cap" href="/docs"><span class="cap-ic"
   return `<div class="caps">${CAPABILITIES.map((c) => `<a class="cap" href="${c.path}"><span class="cap-ic">${icon(c.ic)}</span><span><b>${c.name}</b><small>${c.short}</small></span></a>`).join("")}${more}</div>`;
 }
 
+/** The social inbox where it works today (social/inbox-<network>.ts). The
+ *  Meta networks, WhatsApp and Google reviews wait for the platforms'
+ *  approval: only a "coming soon" line until they work. */
+const INBOX_NETWORKS: [string, string][] = [
+  ["X", "Mentions and replies"],
+  ["Bluesky", "Mentions, replies and DMs"],
+  ["Mastodon", "Mentions, replies and DMs"],
+  ["Telegram", "Your bot's DMs, and replies in your channel's discussion group"]
+];
+
 function capStrip(): string {
   const nets = NETWORK_STATUS.map((n) => `<span class="tile${n.status === "live" ? "" : " soon"}" title="${NETWORK_LOGOS[n.id].name}">${logo(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}</span>`).join("");
   return `${capGrid()}
-    <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord today. <a href="/social">All networks</a></small></div>`;
+    <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord today; answers comments and DMs on X, Bluesky, Mastodon and Telegram. <a href="/social">All networks</a></small></div>`;
 }
 
 const HOW_IT_WORKS = `<div class="grid g3 hiw">
@@ -227,6 +237,15 @@ function capabilityPage(k: Capability): string {
           ).join("")}</div>`
         })
       : "";
+  const inbox =
+    k.path === "/social"
+      ? section({
+          id: "inbox",
+          h2: "Comments and DMs",
+          sub: "Your AI reads what comes in and drafts each answer. It's sent when you approve the card.",
+          body: `<div class="tbl"><div class="tbl-scroll"><table>${INBOX_NETWORKS.map(([n, what]) => `<tr><td>${n}</td><td>${what}</td></tr>`).join("")}</table></div></div><p class="note">Tools: <code>socialInbox</code>, <code>replySocial</code>. Instagram, Facebook, Threads, WhatsApp and Google reviews: coming soon, after the networks' approval.</p>`
+        })
+      : "";
   const faq = [...k.faq, ...SHARED_FAQ];
   const body = `
 ${hero({
@@ -243,6 +262,7 @@ ${section({
   body: `<div class="grid ${k.can.length % 3 ? "g2" : "g3"}">${k.can.map(([t, p, tools]) => `<div class="card use"><h3>${t}</h3><p>${p}</p><p class="tools">${tools.map((x) => `<code>${x}</code>`).join("")}</p></div>`).join("")}</div>`
 })}
 ${networks}
+${inbox}
 ${section({ h2: "Ask for it", sub: "In plain words, in any client.", body: useCards(k.asks) })}
 ${section({
   h2: "Plans and limits",
@@ -325,6 +345,11 @@ function featuresPage(): string {
     <h1>What your AI gets</h1>
     <p class="sec-sub">One connector: everything a small company runs on.</p>
     ${capStrip()}
+    <div class="prose"><ul>
+      <li>Comments and DMs: your AI drafts each answer, you approve it. <a href="/social#inbox">Social</a></li>
+      <li>Traffic rules: block bots by header, user agent, country, path or IP, before your app runs. <a href="/website">Website</a></li>
+      <li>Moves: an app and its data to another company, big ones in the background. <a href="/website">Website</a></li>
+    </ul></div>
     <p class="note">In Claude, ChatGPT, Cursor and more: <a href="/agents">all AI clients</a>. Every tool: <a href="/docs">docs</a>.</p>
   </div></section>`;
   const description = "What OpenPolsia gives your AI: website and apps, email, a newsletter, your own domain, Stripe payments, social posts and booking.";

@@ -23,7 +23,7 @@ export const CLOUDFLARE_STEPS: [string, string, string[]][] = [
   ["Repo", "The repo, with every branch, tag and commit.", ["importRepo"]],
   ["Preview", "The code as it is deployed, which isn't always what's in git.", ["deployApp", "testApp"]],
   ["Secrets", "Names in the config, each value by a one-time link.", ["uploadSecretLink"]],
-  ["Data", "KV, R2, D1 and Durable Objects, with the move kit on the old Worker.", ["importAppData"]],
+  ["Data", "KV, R2, D1 and Durable Objects, with the move kit on the old Worker. Big data copies in the background and resumes where it stopped.", ["importAppData"]],
   ["Compare", "Old against new on every important path: status and body.", ["testApp"]],
   ["Go live", "Make it live, then copy the data once more.", ["promoteApp", "importAppData"]],
   ["Switch", "One hostname at a time, certificate first, with a probe running.", ["setupDomain", "domainStatus"]],
