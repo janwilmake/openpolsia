@@ -445,6 +445,18 @@ export class CompanyDO extends DurableObject<Env> {
     await this.apps.aiSettle(String(id), Number(neurons));
   }
 
+  /** An app's Google Places call before it runs, and after (app-places-api.ts placesDeps). */
+  async appPlacesHold(app: string, env: AppEnv, id: string, micros: number, _sku?: string): Promise<string | null> {
+    if (!this.hasApps()) return "This company has no apps.";
+    await this.ensureInit();
+    return this.apps.placesHold(String(app), this.envOf(env), String(id), Number(micros));
+  }
+  async appPlacesSettle(app: string, env: AppEnv, id: string, micros: number, sku: string): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.placesSettle(String(app), this.envOf(env), String(id), Number(micros), String(sku || ""));
+  }
+
   // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---
 
   private envOf(env: unknown): AppEnv {

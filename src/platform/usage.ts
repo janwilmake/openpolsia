@@ -48,6 +48,9 @@
 //   meet_caption_minutes: calls in apps (env.MEET, meet-events.ts), from
 //   RealtimeKit's signed webhooks: each person's minutes when they leave,
 //   a recording's minutes when it is uploaded.
+// - places_micros: apps' calls to Google Places (app-places-api.ts), each
+//   at Google's list price for its SKU + 10%, in micro-dollars: held before
+//   the call like AI's (usage_hold), settled when Google answered.
 //
 // Kept in the company DO (usage_month: month, app, metric; usage_day: the
 // same per UTC day for the company as a whole), which also decides the
@@ -96,7 +99,8 @@ export const USAGE_METRICS = {
   meet_transcript_minutes: "Call transcription (minutes per person)",
   meet_transcribed_minutes: "Call transcription (recorded minutes)",
   meet_transcribed_other_minutes: "Call transcription, other languages (recorded minutes)",
-  meet_caption_minutes: "Live captions in calls (minutes per person)"
+  meet_caption_minutes: "Live captions in calls (minutes per person)",
+  places_micros: "Google Places"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
 export const METRIC_NAMES = Object.keys(USAGE_METRICS) as UsageMetric[];
@@ -222,7 +226,10 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   meet_transcript_minutes: meetPrice(MEET_LIST_PRICES.meet_transcript_minutes),
   meet_transcribed_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_minutes),
   meet_transcribed_other_minutes: meetPrice(MEET_LIST_PRICES.meet_transcribed_other_minutes),
-  meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes)
+  meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes),
+  // Google Places (app-places-api.ts PLACES_PRICES): counted in micro-dollars,
+  // Google's list price + its mark-up already in
+  places_micros: 1e-6
 };
 
 /** Our mark-up on apps' usage above the included amount, in basis points:
@@ -236,7 +243,7 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
 export const USAGE_MARKUP_BPS = 1000;
 
 /** Metrics whose price already holds a mark-up of its own (no second one). */
-const OWN_MARKUP: ReadonlySet<string> = new Set(Object.keys(MEET_LIST_PRICES));
+const OWN_MARKUP: ReadonlySet<string> = new Set([...Object.keys(MEET_LIST_PRICES), "places_micros"]);
 
 /** When the usage mark-up starts (ms): the first month that starts at or
  *  after USAGE_MARKUP_FROM (an ISO time, UTC). Usage is counted per month,
@@ -500,7 +507,7 @@ CREATE TABLE IF NOT EXISTS usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_alert (month TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (month, kind));
 CREATE TABLE IF NOT EXISTS usage_day (day TEXT PRIMARY KEY, m TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));
-CREATE TABLE IF NOT EXISTS usage_hold (id TEXT PRIMARY KEY, app TEXT NOT NULL, neurons REAL NOT NULL, at INTEGER NOT NULL);`;
+CREATE TABLE IF NOT EXISTS usage_hold (id TEXT PRIMARY KEY, app TEXT NOT NULL, neurons REAL NOT NULL, at INTEGER NOT NULL, metric TEXT NOT NULL DEFAULT 'ai_neurons');`;
 
 /** An AI call still held after this never reported back (its worker died):
  *  it counts as its most. Above the longest stream (app-ai-wire.ts
@@ -615,6 +622,9 @@ export class CompanyUsage {
       this.sql.exec("DELETE FROM usage_setting WHERE k = 'day_since'");
     }
     this.sql.exec(USAGE_TABLES_SQL);
+    // A hold's metric (AI's neurons, Google Places' micro-dollars): added later
+    const holdCols = ([...this.sql.exec("PRAGMA table_info(usage_hold)")] as { name: string }[]).map((c) => c.name);
+    if (!holdCols.includes("metric")) this.sql.exec("ALTER TABLE usage_hold ADD COLUMN metric TEXT NOT NULL DEFAULT 'ai_neurons'");
     this.ready = true;
     // Once: budgets founders lowered on the dashboard (PR #77) are cleared,
     // since founders no longer have a field to raise them again; from now
@@ -625,26 +635,28 @@ export class CompanyUsage {
     }
   }
 
-  // AI calls running now (CompanyApps.aiHold): each held at the most it
-  // can cost, then counted at what it used
+  // AI and Google Places calls running now (CompanyApps.aiHold,
+  // placesHold): each held at the most it can cost (`neurons`: the amount
+  // of its metric), then counted at what it used
 
-  addHold(id: string, app: string, neurons: number, now = Date.now()) {
+  addHold(id: string, app: string, neurons: number, now = Date.now(), metric: "ai_neurons" | "places_micros" = "ai_neurons") {
     this.ensure();
-    this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at) VALUES (?, ?, ?, ?)", id, app, neurons, now);
+    this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at, metric) VALUES (?, ?, ?, ?, ?)", id, app, neurons, now, metric);
   }
 
   /** What the calls running now may still cost (USD, without mark-up). */
   heldUsd(): number {
     this.ensure();
-    return (Number(([...this.sql.exec("SELECT SUM(neurons) AS n FROM usage_hold")][0] as { n: number | null }).n) || 0) * USAGE_PRICES.ai_neurons;
+    const rows = [...this.sql.exec("SELECT metric, SUM(neurons) AS n FROM usage_hold GROUP BY metric")] as { metric: string; n: number | null }[];
+    return rows.reduce((t, r) => t + (Number(r.n) || 0) * (USAGE_PRICES[r.metric as UsageMetric] ?? USAGE_PRICES.ai_neurons), 0);
   }
 
   /** A call is over: counted once, however often it is told. Synchronous,
    *  so the hold goes and its use comes in one write. */
   settleHold(id: string, neurons: number, now = Date.now()): boolean {
     this.ensure();
-    const r = [...this.sql.exec("DELETE FROM usage_hold WHERE id = ? RETURNING app", id)][0] as { app: string } | undefined;
-    if (r && neurons > 0) this.add(r.app, { ai_neurons: neurons }, now);
+    const r = [...this.sql.exec("DELETE FROM usage_hold WHERE id = ? RETURNING app, metric", id)][0] as { app: string; metric: string } | undefined;
+    if (r && neurons > 0) this.add(r.app, { [r.metric === "places_micros" ? "places_micros" : "ai_neurons"]: neurons }, now);
     return !!r;
   }
 

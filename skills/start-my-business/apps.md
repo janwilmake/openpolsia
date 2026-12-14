@@ -14,6 +14,7 @@ What the short tool descriptions leave out. An app is a folder, apps/<app>/; the
 - Email (sign-up confirmations, receipts): `{"email": true}` in openpolsia.json, then fetch("https://api.resend.com/emails") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend. One recipient per email, from the company address, only to people who signed up, bought or wrote: never cold email. Previews email real people too (20 a day); test with an example.com address (logged, not sent).
 - env.APP_ENV is "preview" or "production": which one runs.
 - `"ai": true` gives env.AI (text, search, speech-to-text and image-understanding models, no key of the founder's) and the openai, @anthropic-ai/sdk and ai-sdk libraries with streaming and tools (env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY): ai-in-apps.md. `"browser": true` gives env.BROWSER (PDFs and screenshots): screenshots-and-pdfs.md.
+- `"places": true` gives env.GOOGLE_MAPS_API_KEY for Google Places: see "Google Places" below.
 - robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; `"sitemap": ["/blog/first-post"]` adds pages a worker makes.
 
 ## Testing: testApp, testAppWrite, screenshotPage
@@ -23,10 +24,27 @@ What the short tool descriptions leave out. An app is a folder, apps/<app>/; the
 
 ## Going live: promoteApp, setAppEnabled, deleteApp
 
-- `promoteApp` needs no approval. Ask the founder first for big changes (a new app, a redesign, a new offer or price); small fixes go live directly. Tell the founder afterwards. Changed pages are offered to Bing and other IndexNow search engines (for an app getting its own domain: once that domain is live); seo lists what its pages miss.
+- `promoteApp` needs no approval. Ask the founder first for big changes (a new app, a redesign, a new offer or price); small fixes go live directly. Tell the founder afterwards. Changed pages are offered to Bing and other IndexNow search engines (for an app getting its own domain: once that domain is live); seo lists what its pages miss. Then the live home page is measured on a phone (PageSpeed Insights, once a day per app): the next `testApp`, `promoteApp` or `getAnalytics` shows pageSpeed (score, LCP, CLS, INP and fixFirst, the three fixes that help most).
 - `promoteApp` copies no files: uploaded files land in the app's preview files, and `copyFile` puts one in the live app (apps/<app>/preview/<path> to apps/<app>/production/<path>).
 - `setAppEnabled` off: visitors get "This app is turned off", its crons and payment keys stop, nothing is deleted. Only an app the founder turned off can be turned on again here; one OpenPolsia turned off stays off. Signing users out ends every session and unused email link of the app's customer login ("auth" in its openpolsia.json) in that environment.
 - `deleteApp` needs no approval: the app stops serving at once and stays in the trash 7 days with its code, data, files and own domain, then it is gone for good. `restoreFromTrash` with the returned id brings it back as it was. The answer warns when a live domain or live payments stop: tell the founder.
+
+## Google Places: "places": true
+
+Places API (New) with no key of the founder's: search, nearby, details, autocomplete and photos (places.googleapis.com/v1 only). Worker apps, with the founder's saved card.
+
+```js
+const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-Goog-Api-Key": env.GOOGLE_MAPS_API_KEY,
+    "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.websiteUri" },
+  body: JSON.stringify({ textQuery: "bakery in Utrecht" })
+});
+const { places } = await res.json();
+```
+
+- Costs: Google's price + 10%, per call, from the company's budget. The field mask sets the price, so ask only for what the page shows: ids only are free, a name and address about $0.035 a search, phone, website, rating or opening hours about $0.039, reviews about $0.044; details $0.006 to $0.028, a photo $0.008, autocomplete $0.003 a request. The mask is required; a field Google's price list doesn't name costs the most. At most 60 calls a minute per app, $10 a day per company. `appLogs` shows the calls per SKU, `appUsage` the cost.
+- Google's terms: store only place_id; look the rest up when you show it; show Google's attribution ("Google Maps" next to the results, and each place's attributions). No bulk lookups or scraping.
 
 ## Data: queryAppDb, changeAppData, useAppAsFounder
 

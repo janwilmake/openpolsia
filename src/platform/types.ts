@@ -15,6 +15,11 @@ export interface Env {
   AI_TTS?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
   AI_GATEWAY_TOKEN?: string;
+  /** Our Google Cloud API key (secret), restricted to Places API (New) and
+   *  PageSpeed Insights: apps' "places" (app-places.ts) and the live home
+   *  page's speed after promoteApp (app-pagespeed.ts). Unset: both off
+   *  ("not available yet"). Never logged or returned. */
+  GOOGLE_MAPS_KEY?: string;
   /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
   ARTIFACTS?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
