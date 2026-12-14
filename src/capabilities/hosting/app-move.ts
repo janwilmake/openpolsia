@@ -25,7 +25,9 @@
 // turned off ("move"); rows, secrets and a first pass of the files copied;
 // the old app's objects frozen read-only (AppHost.freeze: requests still
 // read, writes fail, alarms and crons wait); each object copied page by
-// page and its counts checked (rows and bytes per table, keys); the files
+// page and its counts checked (rows and bytes per table, keys), from its
+// start again when a try stops on the way, then its alarm set in a step of
+// its own (MoveIn.alarm); the files
 // again (what changed meanwhile); the new app turned on, its addresses
 // moved (withDomains), the old app to the trash, the new one's crons and
 // alarms let go. Any failure before the
@@ -813,25 +815,39 @@ export class MoveIn {
     return objectRequest(this.p, a, v, o, MOVE_IMPORT_OP, body);
   }
 
+  /** One object's alarm here, as it was set there: after its data is in,
+   *  each in a step of its own (every object's in the switch's one request
+   *  hit Cloudflare's subrequest depth limit). The same time set again
+   *  changes nothing: a retry is harmless. Until the switch the app is
+   *  off, so an alarm that fires meanwhile comes back later (AppHost.alarm). */
+  async alarm(name: string, o: { env: AppEnv; cls: string; name: string }, at: number): Promise<{ ok: true } | Err> {
+    const a = this.p.app(name);
+    if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
+    const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
+    if (!v || !Number.isFinite(at)) return { ok: true };
+    try {
+      const companyId = await this.p.companyId();
+      await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "set", at);
+      return { ok: true };
+    } catch (e) {
+      return err(`The alarm of ${o.cls} "${o.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);
+    }
+  }
+
   /** The copy is in: the objects start again from their data (their
    *  constructors run again), the app turns on (unless it came turned off:
-   *  then it stays off, the founder's). Its crons and alarms are set, but
-   *  wait until the old copy is put away (done, waits). */
+   *  then it stays off, the founder's). Its crons and alarms (set before,
+   *  alarm) wait until the old copy is put away (done, waits). alarms: only
+   *  from a worker from before the alarm step (a deploy during a move). */
   async enable(name: string, off: boolean, alarms: { env: AppEnv; cls: string; name: string; at: number }[], source: { company: string; app: string; incarnation: string }): Promise<{ ok: true } | Err> {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const companyId = await this.p.companyId();
     const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
     await Promise.all(rows.map((r) => this.p.host(a, r.env, companyId, String(r.cls), String(r.name)).abortApp("The app moved here.").catch(() => {})));
-    // The objects' alarms, as they were set there
     for (const al of alarms) {
-      const v = this.p.version(al.env === "preview" ? a.preview_version : a.production_version);
-      if (!v || !Number.isFinite(al.at)) continue;
-      try {
-        await this.p.host(a, al.env, companyId, al.cls, al.name).alarmOp(await this.p.specFor(a, al.env, v, al.cls, al.name), "set", al.at);
-      } catch (e) {
-        return err(`The alarm of ${al.cls} "${al.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);
-      }
+      const set = await this.alarm(name, al, al.at);
+      if ("error" in set) return set;
     }
     if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
     else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);

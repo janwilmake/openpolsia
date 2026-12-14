@@ -3,7 +3,7 @@
 // checks run them on fake companies (scripts/company-move-test.ts).
 import type { Env } from "./types";
 import type { CompanyApps } from "../capabilities/hosting/apps";
-import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, type RepoCtx } from "../capabilities/git/repos";
+import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix, copyAppFilesPage } from "../capabilities/files/files";
 
 export interface MoveStepDeps {
@@ -55,6 +55,8 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       return read(await apps.moveIn.secrets(Array.isArray(a.sealed) ? a.sealed : [], s(a.name)));
     case "inObject":
       return read(await apps.moveIn.objectOp(s(a.name), objectOf(a.object), a.body && typeof a.body === "object" ? a.body : {}));
+    case "inAlarm":
+      return read(await apps.moveIn.alarm(s(a.name), objectOf(a.object), Number(a.at)));
     case "inEnable":
       return wrote(
         await apps.moveIn.enable(
@@ -127,6 +129,9 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
           ...(a.refs && typeof a.refs === "object" ? { refs: a.refs as Record<string, string>, remote: s(a.remote), secret: s(a.secret) } : {})
         })
       );
+    // Its branches and tags: whether a repo of the name in the target is this one already
+    case "repoRefs":
+      return read(await repoRefs(await d.repoCtx(), s(a.name)));
     case "repoDrop":
       return wrote(await dropRepoCopy(await d.repoCtx(), s(a.name)));
     default:

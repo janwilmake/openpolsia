@@ -72,6 +72,12 @@ export interface CustomDomainRow {
   move?: string | null;
   /** 1: the app environment's main address (at most one; none marked: the oldest) */
   is_primary?: number | null;
+  /** 1: page loads go on to its twin (x <-> www.x) of the same app
+   *  environment, also when that one isn't main (kept by a move: migration 0138) */
+  to_twin?: number | null;
+  /** Read with the row when serving (host-lookup.ts): its twin, when that
+   *  is a live address of the same app environment */
+  twin_live?: string | null;
 }
 
 /** SQL ORDER BY of an app environment's hostnames: the main address first
@@ -289,6 +295,13 @@ export async function setPrimary(db: D1Database, row: Pick<CustomDomainRow, "hos
     db.prepare(`UPDATE custom_domain SET is_primary = NULL WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND is_primary = 1`).bind(row.company_id, t.app, t.env, row.hostname),
     db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = ? AND company_id = ?`).bind(row.hostname, row.company_id)
   ]);
+  // Made main: its own page loads stay here, also once another one is main
+  // (a redirect to its twin that a move kept is the founder's choice no more)
+  await db
+    .prepare(`UPDATE custom_domain SET to_twin = NULL WHERE hostname = ? AND company_id = ? AND to_twin IS NOT NULL`)
+    .bind(row.hostname, row.company_id)
+    .run()
+    .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
 }
 
 /** Every domain of a company (all apps, both environments). */

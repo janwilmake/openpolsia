@@ -10,7 +10,9 @@
 // files (env.FILES), a secret (copied sealed; its value never in an
 // answer), a cron, sign-ups; dryRun; name clashes; owner only; its own
 // domain (refused without withDomains, moved with it); a failure on the way
-// (the target's copy goes, the source runs and writes as before); the
+// (the target's copy goes, the source runs and writes as before); an
+// object's alarm (its own step, tried again) and a copy cut off (the object
+// again from its start); the
 // freeze (reads work, writes fail, then work again); the old copy in the
 // source's trash; recorded in both companies' activity; the website as any
 // app; another name there (as), also inside one company. The domain kind:
@@ -230,6 +232,23 @@ function world() {
   const asleep = new Set<string>();
   /** Steps answered by the test (the repo steps: repos.ts has its own checks) */
   const stubs = new Map<string, (id: string, a: any) => unknown>();
+  /** The company DO's step itself (a stub that lets it run) */
+  const real = async (id: string, step: string, a: any) => {
+    const c = companies[id];
+    const { out } = await runMoveStep(
+      {
+        apps: c.apps,
+        env: c.workerEnv,
+        companyId: id,
+        repoCtx: async () => {
+          throw new Error("no repos here");
+        }
+      },
+      step,
+      copy(a)
+    );
+    return copy(out);
+  };
   const COMPANY_DO = {
     idFromName: (n: string) => n,
     get: (id: string) => ({
@@ -245,19 +264,7 @@ function world() {
         }
         const c = companies[id];
         if (asleep.has(step)) (c.apps as any).moveOut = new MoveOut((c.apps.moveOut as any).p);
-        const { out } = await runMoveStep(
-          {
-            apps: c.apps,
-            env: c.workerEnv,
-            companyId: id,
-            repoCtx: async () => {
-              throw new Error("no repos here");
-            }
-          },
-          step,
-          copy(a)
-        );
-        return copy(out);
+        return real(id, step, a);
       },
       mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`),
       // Stripe's events for the company's apps (company-do.ts /stripe/targets and /stripe/deliver)
@@ -292,7 +299,7 @@ function world() {
   const cleanup = () => {
     for (const c of Object.values(companies)) c.cleanup();
   };
-  return { db, d1, r2, companies, env, move, req, q, notes, steps, failing, asleep, stubs, cleanup };
+  return { db, d1, r2, companies, env, move, req, q, notes, steps, failing, asleep, stubs, real, cleanup };
 }
 
 /** The notes app in c1: two versions live (one to roll back to), a secret,
@@ -505,6 +512,57 @@ await test("a failure on the way: the target's copy is deleted again (app, docum
     assert.equal((await w.req("c2", "notes", "/list")).json.notes.length, 3);
   } finally {
     w.cleanup();
+  }
+});
+
+await test("an object with an alarm: the alarm is set in a step of its own once that object's data is in (not in the switch's), tried again in a fresh step (Cloudflare's subrequest depth limit); a copy that stops on the way starts that object again (no row or key twice); one that keeps failing stops the move as before", async () => {
+  const w = world();
+  try {
+    const before = await notesApp(w);
+    const c2 = w.companies.c2;
+    const DEPTH = "Subrequest depth limit exceeded. This request looped back into the Workers runtime too many times.";
+    // The first alarm step fails as it did on Cloudflare, and the answer of
+    // the first page of rows is lost after it was written there
+    let alarmTries = 0;
+    let rowsLost = 0;
+    const enables: any[] = [];
+    w.stubs.set("inAlarm", async (id, a) => (++alarmTries === 1 ? { error: `The alarm of ${a.object.cls} "${a.object.name}" couldn't be set here (${DEPTH})` } : w.real(id, "inAlarm", a)));
+    w.stubs.set("inObject", async (id, a) => {
+      const out = await w.real(id, "inObject", a);
+      if (a.body.phase === "rows" && rowsLost++ === 0) throw new Error("Network connection lost.");
+      return out;
+    });
+    w.stubs.set("inEnable", (id, a) => (enables.push(a), w.real(id, "inEnable", a)));
+    const out = await w.move({ name: "notes" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(alarmTries, 2, "tried again in a fresh step");
+    assert.equal(enables.length, 1);
+    assert.equal(enables[0].alarms, undefined, "the switch sets no alarm");
+    // Each object's alarm step comes after its data and before the switch
+    const order = w.steps.filter((s) => /^c2:(inObject|inAlarm|inEnable)$/.test(s));
+    const firstAlarm = order.indexOf("c2:inAlarm");
+    assert.ok(firstAlarm > 0 && order.lastIndexOf("c2:inAlarm") < order.indexOf("c2:inEnable"), order.join(" "));
+    assert.equal(order[firstAlarm - 1], "c2:inObject");
+    // The data there as it was: no note or key twice
+    assert.deepEqual((await w.req("c2", "notes", "/list")).json, before);
+    assert.deepEqual((await w.req("c2", "notes", "/getalarm")).json, { at: ALARM_AT });
+    assert.ok(rowsLost >= 2, "the object was copied again from its start");
+  } finally {
+    w.cleanup();
+  }
+  // An alarm that can't be set at all: nothing moves, the source writes again
+  const w2 = world();
+  try {
+    await notesApp(w2);
+    w2.failing.set("inAlarm", 3);
+    const out = await w2.move({ name: "notes" });
+    assert.ok(out.error);
+    assert.match(out.body.error, /^Not moved: step inAlarm failed \(test\) acme's notes is as it was \(writes work again\), and nothing of it is left in beta\.$/);
+    assert.equal(w2.steps.filter((s) => s === "c2:inAlarm").length, 3);
+    assert.equal([...w2.companies.c2.sql.exec("SELECT 1 FROM app WHERE name = 'notes'")].length, 0);
+    assert.deepEqual((await w2.req("c1", "notes", "/add?t=ccc")).json, { ok: true });
+  } finally {
+    w2.cleanup();
   }
 });
 
@@ -724,7 +782,7 @@ await test("a website with code, data and domains to a company that has one: ref
     const no = await w.move({ name: "site", withDomains: true });
     assert.match(no.body.error, /already has an app named "site".* Or give it another name there: the same call with as, e\.g\. as: "acme-site"\.$/);
     assert.match((await w.move({ name: "site", as: "Not OK!" })).body.error, /^as: 2-20 lowercase/);
-    assert.match((await w.move({ kind: "repo", name: "x", as: "y" })).body.error, /as is for kind "app" only/);
+    assert.match((await w.move({ kind: "domain", name: "x.example", as: "y" })).body.error, /as is for kinds "app" and "repo" only/);
     const dry = await w.move({ name: "site", as: "brand", withDomains: true, dryRun: true });
     assert.equal(dry.error, false, dry.text);
     assert.match(dry.body.moves.join("\n"), /^site, as brand \(live\)[^]*in apps\/site\/ \(to apps\/brand\/\)/);
@@ -957,7 +1015,7 @@ await test("a free website that gets another name: the dry run says which limits
   }
 });
 
-await test("kind repo: copied, then the old one to its trash (its read token revoked either way); a name there, a dry run or a failed copy leave the old one as it was; the answer has both page addresses and the new clone address", async () => {
+await test("kind repo: copied, then the old one to its trash (its read token revoked either way); a name there with another history (refused, naming as), a dry run or a failed copy leave the old one as it was; the same history there: moved without a copy; as: another name there; the answer has both page addresses and the new clone address", async () => {
   const w = world();
   try {
     const done: any[] = [];
@@ -982,9 +1040,50 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
     assert.deepEqual(done.map((d) => d.trash), [false], "the read token is revoked after a dry run too");
     assert.ok(!dry.text.includes("tok-secret"), "the token never shows");
     w.db.prepare(`INSERT INTO company_repo (company_id, name) VALUES ('c2', 'shop')`).run();
+    // The one there has another history: refused, naming as; the old one as it was
+    const SAME = { "refs/heads/main": "a".repeat(40), "refs/tags/v1": "b".repeat(40) };
+    let theirs: Record<string, string> = { ...SAME, "refs/heads/main": "c".repeat(40) };
+    w.stubs.set("repoRefs", (id, a) => (id === "c1" ? (a.name === "shop" ? { refs: SAME } : { error: "no such repo" }) : a.name === "shop" ? { refs: theirs } : { error: "no such repo" }));
     const clash = await repo();
-    assert.match(clash.body.error, /beta already has a repo named "shop", and a move keeps the name: delete that one there first/);
+    assert.match(clash.body.error, /^beta already has a repo named "shop" with another history \(main at another commit or only on one side\)\. Give it another name there: the same call with as, e\.g\. as: "acme-shop"\./);
+    assert.equal(copies, 0);
+    assert.equal(done.at(-1).trash, false, "the old one stays (its read token revoked)");
+    // The same history there (an earlier copy): moved, only the old one to its trash
+    theirs = { ...SAME };
+    const sameDry = await repo({ dryRun: true });
+    assert.equal(sameDry.error, false, sameDry.text);
+    assert.match(sameDry.body.alreadyThere, /beta has "shop" already, with the same history .*nothing is copied, only acme's goes to its trash/);
+    assert.equal(done.at(-1).trash, false);
+    const same = await repo();
+    assert.equal(same.error, false, same.text);
+    assert.equal(same.body.moved, true);
+    assert.match(same.body.alreadyThere, /same history/);
+    assert.match(same.body.oldCopy, /trash id tr1/);
+    assert.equal(copies, 0, "nothing copied");
+    assert.deepEqual([done.at(-1).trash, done.at(-1).refs], [true, SAME], "checked again as it goes (a push meanwhile keeps it)");
+    // Under another name there: copied as that, its own folder follows the name
+    const named: any[] = [];
+    w.stubs.set("repoCopy", (_id, a) => (named.push(a), { repo: { name: a.name }, branches: 1, tags: 0, commits: 3 }));
+    const asOut = await repo({ as: "shop-old" });
+    assert.equal(asOut.error, false, asOut.text);
+    assert.deepEqual([named[0].name, named[0].folder], ["shop-old", "repos/shop-old"]);
+    assert.deepEqual([asOut.body.repo, asOut.body.was], ["shop-old", "shop"]);
+    assert.deepEqual(asOut.body.addresses, { before: "https://openpolsia.com/repo/acme/shop", after: "https://openpolsia.com/repo/beta/shop-old" });
+    assert.match(asOut.body.moves[0], /^shop, as shop-old with its whole history/);
+    // A taken new name counts as a clash too; a bad one or the same company: refused
+    w.db.prepare(`INSERT INTO company_repo (company_id, name) VALUES ('c2', 'shop-old')`).run();
+    assert.match((await repo({ as: "shop-old" })).body.error, /^beta already has a repo named "shop-old" and the two histories couldn't be compared \(no such repo\)\. Give it another name there/);
+    assert.match((await repo({ as: "Shop Old!" })).body.error, /^as: a repo's name, lowercase letters/);
+    assert.match((await w.move({ kind: "repo", name: "shop", to: "acme", as: "shop-2" })).body.error, /^from and to are the same company\.$/);
+    w.stubs.delete("repoRefs");
+    w.stubs.set("repoCopy", (id, a) => {
+      assert.equal(id, "c2");
+      assert.equal(a.public, true);
+      copies++;
+      return copyFails ? { error: "The copy didn't match." } : { repo: { name: "shop" }, branches: 2, tags: 1, commits: 7 };
+    });
     w.db.exec(`DELETE FROM company_repo`);
+    done.length = 0;
     copyFails = true;
     const bad = await repo();
     assert.match(bad.body.error, /^Not moved: The copy didn't match\. acme's repo is unchanged\.$/);
@@ -995,7 +1094,7 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
     assert.deepEqual(out.body.addresses, { before: "https://openpolsia.com/repo/acme/shop", after: "https://openpolsia.com/repo/beta/shop" });
     assert.match(out.body.note, /git remote set-url origin https:\/\/openpolsia\.com\/repo\/beta\/shop\.git/);
     assert.match(out.body.oldCopy, /trash id tr1/);
-    assert.deepEqual(done.map((d) => d.trash), [false, false, false, true]);
+    assert.deepEqual(done.map((d) => d.trash), [false, true]);
     assert.ok(!out.text.includes("tok-secret"));
     assert.match((await repo({ name: "nope" })).body.error, /No repo named "nope"/);
     // The original changed during the copy: the copy there goes, the original stays

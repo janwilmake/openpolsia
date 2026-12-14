@@ -3,8 +3,8 @@
 // resolveCompanyHost, apps.ts resolveAppHost).
 import { isDbTrouble } from "../../platform/db-retry";
 import type { CustomDomainRow } from "../domains/domains";
-import { isServable } from "../domains/hostname";
-import { ACTIVE_DOMAINS_SQL, activeOwnDomains, ownDomainsOf, type DomainLike, type OwnDomains } from "./app-address";
+import { TWIN_SQL, isServable, twinHostname } from "../domains/hostname";
+import { ACTIVE_DOMAINS_SQL, LIVE_STATUSES, activeOwnDomains, ownDomainsOf, type DomainLike, type OwnDomains } from "./app-address";
 import { COMPANY_SEO_COLUMNS } from "./app-seo";
 import type { AppEnv } from "./app-serve";
 
@@ -33,7 +33,21 @@ const COMPANY = {
 };
 const companySql = (id: string) => `SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ${id}`;
 const trialSql = (id: string) => `SELECT expires_at FROM agent_trial WHERE company_id = ${id} AND claimed_at IS NULL AND ended_at IS NULL`;
-const DOMAIN_SQL = `SELECT * FROM custom_domain WHERE hostname = ?1`;
+/** The address's row, with its twin (x <-> www.x) when that one is a live
+ *  address of the same app environment (twin_live: where to_twin sends
+ *  page loads, company-host.ts) */
+const DOMAIN_SQL = `SELECT d.*, (SELECT t.hostname FROM custom_domain t WHERE t.hostname = ${TWIN_SQL("d.hostname")} AND t.company_id = d.company_id
+  AND t.app_name IS d.app_name AND t.env = d.env AND t.status IN (${LIVE_STATUSES.map((x) => `'${x}'`).join(", ")}) AND t.ssl_status = 'active') AS twin_live
+  FROM custom_domain d WHERE d.hostname = ?1`;
+
+/** twin_live of one row, from the company's rows (as DOMAIN_SQL reads it) */
+function withTwin(domain: CustomDomainRow, rows: CustomDomainRow[]): CustomDomainRow {
+  const name = twinHostname(domain.hostname);
+  const t = rows.find(
+    (r) => r.hostname === name && r.company_id === domain.company_id && (r.app_name ?? null) === (domain.app_name ?? null) && r.env === domain.env && LIVE_STATUSES.includes(r.status || "") && r.ssl_status === "active"
+  );
+  return { ...domain, twin_live: t ? t.hostname : null };
+}
 
 const trialOf = (row: { expires_at: string } | null | undefined): Trial => (!row ? "none" : Date.parse(row.expires_at) > Date.now() ? "open" : "expired");
 
@@ -95,7 +109,7 @@ export function listedFacts({ domains, ...of }: CompanyHosts, by: keyof typeof C
   if (!of.company || of.trial !== "none") return null;
   if (by === "slug") return of.company.slug === value ? { ...of, domain: null } : null;
   const domain = by === "hostname" && domains.find((d) => d.hostname === value);
-  return domain && isServable(domain) && Date.now() - Date.parse(domain.updated_at || "") >= LISTED_AFTER_MS ? { ...of, domain } : null;
+  return domain && isServable(domain) && Date.now() - Date.parse(domain.updated_at || "") >= LISTED_AFTER_MS ? { ...of, domain: withTwin(domain, domains) } : null;
 }
 
 /** How a host of this company may be served, as far as agent trials go

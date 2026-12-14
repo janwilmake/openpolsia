@@ -661,6 +661,35 @@ export async function dropRepoCopy(ctx: RepoCtx, name: string): Promise<{ ok: tr
   return { ok: true };
 }
 
+/** A repo's branches and tags (ref -> commit), read as a clone reads them,
+ *  with a read token made for it and revoked after: whether the repo of
+ *  that name in the target is this one already (a move). */
+export async function repoRefs(ctx: RepoCtx, rawName: string, fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<{ refs: Record<string, string> } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, normalizeRepoName(rawName) || String(rawName || ""));
+  if (!row) return fail(`No repo named "${rawName}" here (listRepos).`);
+  const artifacts = ctx.artifacts;
+  try {
+    // Never committed or pushed to: no branches (a clone can't list them)
+    if (!row.last_commit && !(await withRepo(artifacts, row.artifact_name, (r) => r.info())).lastPushAt) return { refs: {} };
+    const token = await withRepo(artifacts, row.artifact_name, (r) => r.createToken("read", 600));
+    try {
+      const remote = row.remote || (await withRepo(artifacts, row.artifact_name, (r) => r.info())).remote;
+      const auth = "Basic " + btoa("x:" + token.plaintext.split("?expires=")[0]);
+      const now = await remoteSource(remote.replace(/\/+$/, ""), {
+        fetch: (i, init) => fetcher(i, { ...init, headers: { ...((init?.headers as Record<string, string>) || {}), Authorization: auth } }),
+        ofsDelta: false,
+        refsOnly: true
+      });
+      return { refs: Object.fromEntries(now.refs.map((r) => [r.name, r.sha])) };
+    } finally {
+      await withRepo(artifacts, row.artifact_name, (r) => r.revokeToken(token.id)).catch((e) => console.log("refs token revoke failed", errText(e)));
+    }
+  } catch (e) {
+    return fail("Couldn't read the repo's branches: " + errText(e));
+  }
+}
+
 /** The source side after the copy: the read token revoked, and with
  *  trash, the repo to the trash (its history kept 7 days there). */
 export async function repoMoveDone(

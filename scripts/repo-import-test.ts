@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -1039,6 +1039,33 @@ await test("move: a push to the original during the copy: the original isn't put
   assert.ok(!isErr(await dropRepoCopy(b.ctx, "shop")));
   assert.equal(rowOf(b.sql, "shop"), undefined);
   assert.ok(!ART.repos.has(`${b.companyId}--shop`), "the copy's storage goes");
+});
+
+await test("move: repoRefs reads every branch and tag of a repo (the same history in two companies reads the same; another one doesn't; an empty repo has none), its read token revoked; a copy under another name has the original's refs", async () => {
+  const a = company();
+  const b = company();
+  const c = company();
+  assert.ok(!isErr(await importRepo(a.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  assert.ok(!isErr(await importRepo(b.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  assert.ok(!isErr(await importRepo(c.ctx, { name: "shop", url: "https://git.example.com/acme/old" })));
+  const [ra, rb, rc] = await Promise.all([a, b, c].map((x) => repoRefs(x.ctx, "shop")));
+  assert.ok(!isErr(ra) && !isErr(rb) && !isErr(rc), JSON.stringify([ra, rb, rc]));
+  const forEach = (dir: string) => Object.fromEntries(out(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]).split("\n").filter(Boolean).map((l) => l.split(" ")));
+  assert.deepEqual(ra.refs, forEach(artDir(a.companyId, "shop")), "every branch and tag, at its commit");
+  assert.deepEqual(rb.refs, ra.refs, "the same history reads the same");
+  assert.notDeepEqual(rc.refs, ra.refs);
+  assert.ok(ART.repos.get(`${a.companyId}--shop`)!.tokens.every((t) => t.state !== "active"), "its read token is revoked");
+  assert.match((await repoRefs(a.ctx, "nope") as any).error, /No repo named "nope"/);
+  assert.ok(!isErr(await createRepo(a.ctx, { name: "blank" })));
+  assert.deepEqual(await repoRefs(a.ctx, "blank"), { refs: {} });
+  // Under another name: the same history there
+  const src = await repoMoveSource(a.ctx, "shop");
+  assert.ok(!isErr(src));
+  const copied = await copyRepoFrom(c.ctx, { ...src, name: "shop-acme", folder: "repos/shop-acme" });
+  assert.ok(!isErr(copied), JSON.stringify(copied));
+  assert.equal(rowOf(c.sql, "shop-acme").folder, "repos/shop-acme");
+  assert.deepEqual(await repoRefs(c.ctx, "shop-acme"), ra);
+  assert.ok(!isErr(await repoMoveDone(a.ctx, { name: src.name, tokenId: src.tokenId, artifactName: src.artifactName, trash: false })));
 });
 
 await test("move: an empty repo moves as an empty repo", async () => {

@@ -9,7 +9,9 @@
 // tool, and the migration on rows from before it. x and www.x on one app:
 // a page load on the one that isn't main goes on to the main one (301),
 // any other method is served; setupDomain adds www.x next to x and x next
-// to www.x; a bare domain sent on to www (domain_alias) stays as it was. A
+// to www.x; a bare domain sent on to www (domain_alias) stays as it was; the
+// move tool keeps x and www.x as they were, also into an app with a main
+// address of its own (to_twin, migration 0138). A
 // domain bought here: x is the address and www.x is sent on to it, unless
 // www was asked for or connected before.
 // Nothing live: Cloudflare's API is faked (any other request fails the
@@ -734,6 +736,60 @@ await test("the move tool: an address to another company's app that has addresse
   const solo = await runMoveTool(env, founder(), { kind: "domain", name: "solo.acme-co.com", from: "acme", to: "side", app: "voice" });
   assert.equal(solo.isError, false, (solo as any).content[0].text);
   assert.deepEqual(main(db, "voice", "c3"), ["voice.side-co.com"], "never two main ones");
+});
+
+await test("the move tool keeps x and www.x as they were: moved into an app with a main address of its own (not main there), page loads on www.x still go on to x (and the other way round), path and query kept; naming one of the two moves both; the twin gone or the address made main: no redirect from it", async () => {
+  const { db, d1 } = freshDb();
+  const { c, env } = await liveVoice(d1);
+  try {
+    for (const app of ["shop", "news"]) {
+      c.write(`apps/${app}/index.js`, ECHO.replace('app: "voice"', `app: "${app}"`));
+      assert.equal((await c.apps.deploy({ name: app, goLive: true }, "acme")).error, undefined);
+    }
+    const moveEnv = { ...env, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), ...edgeControlOf(c.apps), moveStep: async (_id: string, step: string, a: any) => (step === "appsState" ? c.apps.moveTargets(a.names) : { error: `no step ${step}` }), mcpAccountNote: async () => {} }) } };
+    // shop has its main address; voice has x main with www.x, news www.y main with y
+    for (const [h, app] of [["shop-co.com", "shop"], ["voice-co.com", "voice"], ["www.voice-co.com", "voice"], ["www.y-co.com", "news"], ["y-co.com", "news"]] as const) {
+      assert.equal((await connect(moveEnv, "c1", h, { app, env: "production" })).ok, true, h);
+    }
+    assert.deepEqual([main(db, "voice"), main(db, "news")], [["voice-co.com"], ["www.y-co.com"]]);
+    const go = async (url: string, method = "GET") => {
+      forgetHosts();
+      const r = await hit(url, { method, ...(method === "POST" ? { body: "x" } : {}) }, moveEnv);
+      return { status: r.status, location: r.headers.get("location"), app: r.status === 200 ? ((await r.json()) as any).app : null };
+    };
+    const before = { www: await go("https://www.voice-co.com/a/b?c=d"), bare: await go("https://y-co.com/p?q=1") };
+    assert.deepEqual(before, { www: { status: 301, location: "https://voice-co.com/a/b?c=d", app: null }, bare: { status: 301, location: "https://www.y-co.com/p?q=1", app: null } });
+    // Naming one of each pair moves both, to shop (main there: shop-co.com)
+    for (const name of ["voice-co.com", "y-co.com"]) {
+      const out = await runMoveTool(moveEnv, founder(), { kind: "domain", name, from: "acme", to: "acme", app: "shop" });
+      assert.equal(out.isError, false, (out as any).content[0].text);
+      assert.match((out as any).content[0].text, /move together \(page loads on one go on to the other\)/);
+    }
+    assert.deepEqual(q(db, `SELECT hostname, app_name, is_primary, to_twin FROM custom_domain WHERE hostname != 'shop-co.com' ORDER BY hostname`), [
+      { hostname: "voice-co.com", app_name: "shop", is_primary: null, to_twin: null },
+      { hostname: "www.voice-co.com", app_name: "shop", is_primary: null, to_twin: 1 },
+      { hostname: "www.y-co.com", app_name: "shop", is_primary: null, to_twin: null },
+      { hostname: "y-co.com", app_name: "shop", is_primary: null, to_twin: 1 }
+    ]);
+    assert.deepEqual(main(db, "shop"), ["shop-co.com"], "shop keeps its main address");
+    // As before the move: the 301s (path and query kept), and what they go to serves shop
+    assert.deepEqual(await go("https://www.voice-co.com/a/b?c=d"), before.www);
+    assert.deepEqual(await go("https://y-co.com/p?q=1"), before.bare);
+    assert.deepEqual(await go("https://voice-co.com/a"), { status: 200, location: null, app: "shop" });
+    assert.deepEqual(await go("https://www.y-co.com/a"), { status: 200, location: null, app: "shop" });
+    assert.deepEqual(await go("https://www.voice-co.com/hooks", "POST"), { status: 200, location: null, app: "shop" }, "a POST is served, as before");
+    // The twin not live: served, never sent on to a dead host
+    db.prepare(`UPDATE custom_domain SET status = 'pending', ssl_status = 'pending_validation' WHERE hostname = 'voice-co.com'`).run();
+    assert.deepEqual(await go("https://www.voice-co.com/a"), { status: 200, location: null, app: "shop" });
+    db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'voice-co.com'`).run();
+    // y-co.com made shop's main: its page loads stay, www.y-co.com goes on to it
+    assert.equal((await connect(moveEnv, "c1", "y-co.com", { app: "shop", env: "production" }, { primary: true })).ok, true);
+    assert.deepEqual(q(db, `SELECT to_twin FROM custom_domain WHERE hostname = 'y-co.com'`), [{ to_twin: null }]);
+    assert.deepEqual(await go("https://y-co.com/a"), { status: 200, location: null, app: "shop" });
+    assert.deepEqual(await go("https://www.y-co.com/a?b=1"), { status: 301, location: "https://y-co.com/a?b=1", app: null });
+  } finally {
+    c.cleanup();
+  }
 });
 
 await test("migration 0110 on rows from before it: each one is main; the old index is gone (several per app); the new one allows one main per app environment", async () => {
