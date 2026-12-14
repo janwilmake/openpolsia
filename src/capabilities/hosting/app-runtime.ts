@@ -77,7 +77,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r34";
+export const RUNTIME_VERSION = "r35";
 
 export * from "./runtime-api";
 import {
@@ -3704,6 +3704,12 @@ const AUTH_API = "https://auth.openpolsia.internal";
 const SESSION_DAYS = 30;
 const LINK_MINUTES = 15;
 const AGENT_HEADER = "x-openpolsia-agent";
+// Set by the platform's edge on a visit to one of the app's users' own
+// domains (since r35, app-serve.ts USERS_DOMAIN_HEADER): their DNS isn't the
+// app's, so no session starts and no sign-in link is made there
+const USERS_DOMAIN_HEADER = "x-openpolsia-users-domain";
+const NOT_HERE = "Sign-in happens on the app's own address, not on this domain.";
+const onUsersDomain = (request) => request.headers.get(USERS_DOMAIN_HEADER) === "1";
 // The requests whose agent proof handleAuth accepted: getUser's user for them
 const agentUsers = new WeakMap();
 // getUser's answer per request object (the team asked once per request)
@@ -3841,6 +3847,7 @@ async function sessionUser(request, env) {
  *  the app makes itself never has a team (getUser's team is null): the app's own
  *  way of signing in proves nothing to the platform. */
 export async function signIn(request, env, user, next) {
+  if (onUsersDomain(request)) return new Response(NOT_HERE, { status: 403, headers: { "cache-control": "no-store" } });
   return startSession(request, env, user, next, false);
 }
 /** The session cookie; platform: true only from handleAuth's verified flows (Google, Microsoft, a link it emailed). */
@@ -3857,6 +3864,7 @@ export async function signInLink(request, env, email, next) {
   return linkFor(request, env, email, next, false);
 }
 async function linkFor(request, env, email, next, mailed) {
+  if (onUsersDomain(request)) throw new Error(NOT_HERE);
   const e = String(email || "").trim().toLowerCase();
   if (!validEmail(e)) throw new Error("Not an email address.");
   const t = await seal(env, "link", { email: e, next: localPath(next), jti: b64u(crypto.getRandomValues(new Uint8Array(16))), exp: Date.now() + LINK_MINUTES * 60000, m: mailed ? 1 : 0 });
@@ -3867,6 +3875,7 @@ async function linkFor(request, env, email, next, mailed) {
 export async function sendSignInLink(request, env, email, next, opts) {
   if (!env.RESEND_KEY) return { error: 'Sending sign-in links needs "auth": true in ' + AUTH_SETTINGS + ' (and no RESEND_KEY of your own in "secrets").' };
   let link;
+  if (onUsersDomain(request)) return { error: NOT_HERE };
   try { link = await linkFor(request, env, email, next, true); } catch (e) { return { error: "Please enter a valid email address." }; }
   const name = (opts && opts.name) || new URL(request.url).host;
   const res = await fetch("https://api.resend.com/emails", {

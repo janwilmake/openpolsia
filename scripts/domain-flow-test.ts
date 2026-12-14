@@ -1105,7 +1105,7 @@ async function ticksAndWildcard() {
   fresh();
   sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at) VALUES ('www.example.com', 'c1', 'site', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}')`);
   let a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com", { dashboardUrl: "https://openpolsia.com/dashboard/c1/domain" });
-  ok(!a.ok && /tick \*\.example\.com on the domain page/.test(a.error), "no * yet: ask the founder to tick it (" + (!a.ok && a.error) + ")");
+  ok(!a.ok && /setupDomain with domain "example\.com", wildcard true/.test(a.error), "no * yet: the AI turns it on with setupDomain (" + (!a.ok && a.error) + ")");
   ok((await ownZones(DB, "c1")).without.join() === "example.com", "the AI's prompt: example.com has no *");
   await setup({ domain: "example.com", wildcard: true });
   a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
@@ -1140,7 +1140,7 @@ async function ticksAndWildcard() {
   a = await assignSubdomain(env, "c1", "blog", "production", "blog.example.org");
   ok(!a.ok, "a name outside the company's domains: refused");
   const ai: any = await checkDomainForAi(DB, "c1", "blog");
-  ok(/assignDomain/.test(ai.subdomains || ""), "checkDomain tells the AI where it can assign: " + ai.subdomains);
+  ok(/setupDomain|assignDomain/.test(ai.subdomains || ""), "checkDomain tells the AI where it can assign: " + ai.subdomains);
 
   console.log("\n# another company can't use a domain with *");
   sessionUser = { id: "u2", email: "other@example.org" };

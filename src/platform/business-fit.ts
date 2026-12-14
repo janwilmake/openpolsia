@@ -118,13 +118,21 @@ export interface Gap {
   kind: GapKind;
   /** Where it stands on our side, when the research says (never a date) */
   status?: string;
-  /** Per network, where it stands (social-networks: TODO.md "Social") */
-  networks?: { name: string; status: string }[];
+  /** Per network, where it stands (social-networks: TODO.md "Social");
+   *  ids: social.ts's network ids it covers; everyone: anyone can connect
+   *  an account now (not only test accounts while a review runs): the
+   *  social link's page (social-link.ts) shows the others as "coming" */
+  networks?: { name: string; status: string; ids: string[]; everyone: boolean }[];
   /** Companion ids, best first; none when the research found none */
   use: string[];
   /** What works meanwhile without another account, when there is something */
   meanwhile?: string;
 }
+
+/** Whether anyone can connect an account on this network now, by the
+ *  statuses above (a network not in them: yes, once its app's keys are set:
+ *  social.ts socialAvailable). */
+export const connectableByAnyone = (network: string): boolean => !GAPS["social-networks"]?.networks?.some((n) => n.ids.includes(network) && !n.everyone);
 
 const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: { status?: string; meanwhile?: string; networks?: Gap["networks"] } = {}): Gap => ({ id, label, kind, use, ...more });
 
@@ -167,13 +175,13 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("social-networks", "Posting on Instagram, Facebook, Threads, TikTok, YouTube, Pinterest, LinkedIn pages", "platform", ["buffer", "metricool"], {
       status: "built; each network's approval",
       networks: [
-        { name: "Instagram", status: "built, in Meta's app review (posts, comments, DMs)" },
-        { name: "Facebook Pages", status: "built, in Meta's app review (posts, comments, Messenger)" },
-        { name: "Threads", status: "test accounts only until Meta's app review" },
-        { name: "TikTok", status: "private posts only until TikTok's audit" },
-        { name: "YouTube", status: "up to 100 accounts until Google verifies the app; videos private until YouTube's audit" },
-        { name: "Pinterest", status: "built, Pinterest's app approval next" },
-        { name: "LinkedIn pages", status: "built, LinkedIn's API approval next" }
+        { name: "Instagram", ids: ["instagram"], everyone: false, status: "built, in Meta's app review (posts, comments, DMs)" },
+        { name: "Facebook Pages", ids: ["facebook"], everyone: false, status: "built, in Meta's app review (posts, comments, Messenger)" },
+        { name: "Threads", ids: ["threads"], everyone: false, status: "test accounts only until Meta's app review" },
+        { name: "TikTok", ids: ["tiktok"], everyone: true, status: "private posts only until TikTok's audit" },
+        { name: "YouTube", ids: ["youtube"], everyone: true, status: "up to 100 accounts until Google verifies the app; videos private until YouTube's audit" },
+        { name: "Pinterest", ids: ["pinterest"], everyone: false, status: "built, Pinterest's app approval next" },
+        { name: "LinkedIn pages", ids: ["linkedin_page"], everyone: false, status: "built, LinkedIn's API approval next" }
       ]
     }),
     g("media-generation", "Image and video generation", "platform", ["canva", "heygen", "runway"], { status: "not now" }),

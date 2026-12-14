@@ -53,6 +53,7 @@ const TESTS = {
   "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite)
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run
   domains: ["domain-flow-test", "domain-hosts-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone)
+  "app-user-domains": ["app-user-domains-test"], // an app's own users bring their own domain ("domains": true, app-user-domains.ts): Cloudflare's API through the real AppGateway, isolation between apps and companies (ids, path tricks, zones, methods), refusals, the daily limit, the daily charge, the 7-day cleanup, the switch off, move, delete, the admin, the founder's list (Cloudflare and DNS faked)
   "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
   "domain-proxy": ["domain-proxy-test"], // connected hostnames behind Cloudflare's proxy: our own zones set to DNS only, no wrong emails or release, the DNS copy (Cloudflare, DNS and Resend mocked)
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
@@ -65,7 +66,7 @@ const TESTS = {
   "mail-domain": ["mail-domain-test", "platform-mail-test"], // platform-mail-test: our own mail through Cloudflare, Resend as the fallback
   meetings: ["meetings-test"], // the add-meetings skill's app template, deployed and run
   meet: ["meet-test"], // calls in apps: env.MEET (a proxy to RealtimeKit, faked), its webhooks, metering, files, notes, delivery to apps
-  mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
+  mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-link-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "delete-company": ["delete-company-test"], // deleting a company with a bought domain or a phone number (delete-keeps.ts): the choice, the move before it (also the move tool's kind "phone"), failures, retries, calls during a move, money, two clicks (Twilio, Cloudflare and Resend faked)
   "move-company": ["company-move-test"], // the move tool (mcp-move.ts): an app between two fake companies of one owner (data, KV, files, secrets, crons, the freeze, a failure), the domain kind in domain-sales, the repo kind in repos
@@ -83,7 +84,8 @@ const TESTS = {
   "social-inbox-meta": ["social-meta-inbox-test"], // the social inbox on Instagram, Facebook and Threads (social-meta-inbox.ts): the webhook (verification, signature, mapping, dedup), DMs in the 24 hours, private replies once, replies, subscribe on connect, migration 0142 missing; also in social and mcp
   unipile: ["unipile-test"], // the founder's own accounts through Unipile (unipile.ts): the warning and its tick, the hosted sign-in, the notify URL and webhooks (their secrets), the inbox's providers, caps, post cards, the monthly fee and its stop (Unipile mocked; also in social and mcp)
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
-  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram, Discord and Google Business Profile mocked (also in mcp)
+  "social-link": ["social-link-test"], // the social link (social-link.ts, signup-codes.ts): one page per founder where a contributor connects the businesses' accounts, the sign-up codes, the founder's emails; also in social and mcp
+  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-link-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram, Discord and Google Business Profile mocked (also in mcp)
   "social-gbp": ["social-gbp-test"], // Google Business Profile: sign-in and the location, reviews in the inbox, replies, updates (also in social and mcp)
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
   "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked

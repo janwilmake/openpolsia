@@ -1329,7 +1329,9 @@ class Run {
       this.save();
     }
     // Its own domains: they switch with it (withDomains), else it waits for that
-    const hosts = ((await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`).bind(from.id, p.name).all<{ hostname: string }>()).results || []) as { hostname: string }[];
+    const hosts = ((await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(from.id, p.name).all<{ hostname: string }>()).results || []) as { hostname: string }[];
+    // ... and those it added for its own users (app-user-domains.ts): they always go along
+    const userHost = (await this.d.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(from.id, p.name).first<{ hostname: string }>())?.hostname;
     if (hosts.length && !p.withDomains) {
       throw new Pause(`${p.name} serves ${hosts.map((h) => h.hostname).join(", ")} now: move again with the same arguments and withDomains: true (they switch with the app).`);
     }
@@ -1343,8 +1345,8 @@ class Run {
       return true;
     }
     let domains: DomainMovePlan | null = null;
-    if (hosts.length) {
-      const d = await planDomainMove(this.d.env.DB, { userId: p.userId, from, to, name: hosts[0].hostname, ofApp: p.name, app: p.as.name !== p.name ? p.as.name : undefined, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    if (hosts.length || userHost) {
+      const d = await planDomainMove(this.d.env.DB, { userId: p.userId, from, to, name: hosts[0]?.hostname || userHost!, ofApp: p.name, app: p.as.name !== p.name ? p.as.name : undefined, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
       if ("error" in d) throw new Pause(d.error);
       domains = d;
     }

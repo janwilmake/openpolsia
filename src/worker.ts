@@ -32,6 +32,7 @@ import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabiliti
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import { sweepDomains } from "./capabilities/domains/domains";
+import { appUserDomainsDaily, checkAppUserDomains } from "./capabilities/domains/app-user-domains";
 import { resolveCompanyHost } from "./capabilities/hosting/company-host";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
@@ -82,6 +83,8 @@ import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mc
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
+import { pruneSignupCodes, untagSignup } from "./capabilities/social/signup-codes";
 import { unipileTick } from "./capabilities/social/unipile";
 import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
 import { handleUnipileHook } from "./capabilities/social/unipile-connect";
@@ -320,6 +323,8 @@ const worker = {
       ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
+      // Apps' users' own domains (app-user-domains.ts): today's day charged
+      ctx.waitUntil(appUserDomainsDaily(env).then((r) => r.charged && console.log("app user domains", JSON.stringify(r))).catch((e) => console.log("app user domains daily failed", String(e).slice(0, 120))));
       // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
@@ -354,6 +359,14 @@ const worker = {
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
+      // The social links' pages (social-link.ts): the founder's daily digest, then old links and sign-up codes
+      ctx.waitUntil(
+        socialLinkDigests(env)
+          .catch((e) => console.log("social link digest failed", String(e).slice(0, 120)))
+          .then(() => pruneSocialLinkRows(env.DB))
+          .then(() => pruneSignupCodes(env.DB))
+          .catch((e) => console.log("social link rows prune failed", String(e).slice(0, 120)))
+      );
       // LinkedIn Page choices nobody made: gone, their sign-in's token revoked
       ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
@@ -422,6 +435,8 @@ const worker = {
       // ... and new accounts whose status may be behind Stripe
       ctx.waitUntil(refreshStaleAccounts(env).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
+      // ... and apps' users' own (app-user-domains.ts): switched-off and 7-day pending ones released, pending and live ones read again, a batch each
+      ctx.waitUntil(checkAppUserDomains(env).then((r) => (r.released || r.stale) && console.log("app user domains", JSON.stringify(r))).catch((e) => console.log("app user domain check failed", String(e).slice(0, 120))));
       // Catch-alls (domain-catchall.ts): settings not at Cloudflare yet, removals, zones no longer the company's
       ctx.waitUntil(catchallTick(env).catch((e) => console.log("catch-all tick failed", String(e).slice(0, 120))));
       // Google Search Console for founders' domains (gsc.ts): new and gone domains, a few verified and pulled
@@ -1129,7 +1144,8 @@ const worker = {
       console.log("ideas mail", await handleIdeasMail(message, env));
       return;
     }
-    const slug = slugOfCompanyAddress(message.to);
+    // <slug>+social@: the sign-up address of a social link (social/signup-codes.ts), the company's too
+    const slug = slugOfCompanyAddress(untagSignup(message.to));
     console.log("incoming email", slug);
     if (!slug) {
       message.setReject((await movedAddressNote(env, message.to)) || "Unknown recipient");
