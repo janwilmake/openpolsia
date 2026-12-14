@@ -264,10 +264,12 @@ export class CompanyDO extends DurableObject<Env> {
       (async () => {
         const companyId = (await this.ctx.storage.get("companyId")) as string;
         if (!companyId) return;
-        const { removeAppDomain } = await late();
+        const { removeAppDomain, removeAppUserDomains } = await late();
         for (const env of ["production", "preview"] as const) {
           await removeAppDomain(this.env, companyId, { app: name, env }, true, deletedAt);
         }
+        // ... and the ones it added for its users (app-user-domains.ts)
+        await removeAppUserDomains(this.env, companyId, name, deletedAt);
       })().catch((e) => console.error("app domain release failed", String(e).slice(0, 200)))
     );
   }
@@ -431,6 +433,14 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
+  }
+
+  /** May this app add a hostname for one of its users now
+   *  (app-user-domains.ts): "on", "off" or "gone". */
+  async appDomainsSwitch(app: string): Promise<"on" | "off" | "gone"> {
+    if (this.inTrash() || !this.hasApps()) return "gone";
+    await this.ensureInit();
+    return this.apps.domainsSwitch(String(app));
   }
 
   /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */

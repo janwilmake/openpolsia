@@ -114,7 +114,7 @@ const DEVICES = readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"),
 main.exec(DEVICES);
 const CARRY = readFileSync(join(ROOT, "migrations/0140_start_carry.sql"), "utf8");
 main.exec(CARRY);
-main.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL)`);
+main.exec(`CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, added_by TEXT)`);
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 
@@ -394,7 +394,7 @@ await test("they have a company: the answer makes the next one, once; then conne
   await signIn(b, "olive@example.com");
   main.prepare(`DELETE FROM start_flow WHERE user_id = ?`).run(userId("olive@example.com"));
   main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', ?, 'Olive & Oil', 'olive-oil-1a2b', '2026-01-01T00:00:00.000Z')`).run(userId("olive@example.com"));
-  main.prepare(`INSERT INTO custom_domain VALUES ('shop.olive.example', 'c1')`).run();
+  main.prepare(`INSERT INTO custom_domain VALUES ('shop.olive.example', 'c1', NULL)`).run();
   // "Get started": the question, not the dashboard; nothing made by looking
   for (const p of ["/start", "/start/new", "/start/grow"]) assert.equal((await b.go(p)).path, p);
   assert.equal(made().length, 0);
@@ -440,7 +440,7 @@ await test("they have a company: the answer makes the next one, once; then conne
   };
   const add = main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`);
   for (const [id, name, slug] of [["s1", "Shop", "shop-77aa"], ["s2", "My Business", "my-business-88bb"], ["s3", "Rosa", "rosa"]]) add.run(id, olive, name, slug);
-  main.prepare(`INSERT INTO custom_domain VALUES ('www.rosaflowers.example', 's3')`).run();
+  main.prepare(`INSERT INTO custom_domain VALUES ('www.rosaflowers.example', 's3', NULL)`).run();
   for (const [text, want] of [
     ["a coffee shop in Utrecht", "new"],
     ["my business is a bakery in Ghent", "new"],

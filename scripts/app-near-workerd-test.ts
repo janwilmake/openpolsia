@@ -174,11 +174,11 @@ try {
   await sql(
     "CREATE TABLE company (id TEXT, slug TEXT, brand TEXT)",
     "CREATE TABLE agent_trial (company_id TEXT, expires_at TEXT, claimed_at TEXT, ended_at TEXT)",
-    "CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, created_at TEXT, updated_at TEXT, is_primary INTEGER)",
+    "CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, created_at TEXT, updated_at TEXT, is_primary INTEGER, added_by TEXT)",
     "CREATE TABLE domain_alias (hostname TEXT, primary_hostname TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, company_id TEXT)",
     "CREATE TABLE domain_catchall (zone TEXT, company_id TEXT, app_name TEXT, env TEXT, state TEXT)",
     "INSERT INTO company VALUES ('c1', 'acme', NULL)",
-    `INSERT INTO custom_domain VALUES ('api.example', 'c1', 'api', 'production', 'x', 'cf', 'active', 'active', 'x', '${new Date(Date.now() - 3_600_000).toISOString()}', 1)`
+    `INSERT INTO custom_domain VALUES ('api.example', 'c1', 'api', 'production', 'x', 'cf', 'active', 'active', 'x', '${new Date(Date.now() - 3_600_000).toISOString()}', 1, NULL)`
   );
   const host = (name: string) => call("/host?name=" + name);
   for (const name of ["shop--acme.openpolsia.app", "api.example"]) {

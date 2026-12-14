@@ -664,7 +664,7 @@ async function ownCompanyNamed(db: D1Database, userId: string, text: string): Pr
   const start = plain(text.split(/[,;:(\n]|\s[-–—]\s|\.\s/)[0]);
   const { results } = await db
     .prepare(
-      `SELECT c.id, c.name, c.slug, (SELECT group_concat(d.hostname, ' ') FROM custom_domain d WHERE d.company_id = c.id) AS hosts
+      `SELECT c.id, c.name, c.slug, (SELECT group_concat(d.hostname, ' ') FROM custom_domain d WHERE d.company_id = c.id AND d.added_by IS NULL) AS hosts
          FROM "company" c WHERE c.user_id = ? ORDER BY c.created_at DESC LIMIT 200`
     )
     .bind(userId)

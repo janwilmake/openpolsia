@@ -23,6 +23,44 @@ What `setupDomain`, `domainStatus`, `buyDomain`, `setupEmail` and `emailSetupSta
 - replace: true makes the new address main and removes the old one without a redirect: only after the founder said yes. The answer says how to put it back.
 - Catch-all: hostname "*.example.com" sends every subdomain of a domain bought or moved here (one level deep only: not a.b.example.com, not www, not example.com itself) to this app's live version, at once. An address given to an app of its own still goes to that app. The app reads which subdomain was asked from request.url or the Host header. Only on the founder's word; the same call with another app switches it; `setupDomain remove` "*.example.com" stops it.
 
+## Your app's users' own domains (`"domains": true`)
+
+For an app whose own users each want their domain on it (a docs tool: docs.theircompany.com; a shop builder: theircompany.com). Not for the founder's own domain: that is `setupDomain`.
+
+- Add `"domains": true` to the app's openpolsia.json and deploy it live. The app gets env.CLOUDFLARE_API_TOKEN and env.CLOUDFLARE_ZONE_ID and calls Cloudflare's own custom_hostnames API with them, unchanged. Only the live version adds or removes; a preview lists.
+- Each hostname serves the app's live version. The app reads `request.headers.get("host")` to know whose it is; keep that mapping in the app's own database.
+- The user adds a CNAME from their hostname to `cname_target` (in the answer). A bare domain: `apex_tip` says how at their DNS provider (a CNAME on Cloudflare, an ALIAS elsewhere, else www plus a forward). The certificate follows by itself; `status` and `ssl.status` become "active".
+- Refused: a hostname already on Firmkit, wildcards, IP addresses, more than 20 new ones a day per app. Still pending after 7 days: removed.
+- $0.11 per hostname a month (Cloudflare's $0.10 + 10%), from the wallet, a day at a time from the moment it is added. `domainStatus list` shows them per app, apart from the founder's own.
+- `"domains": false` later: the ones added keep working; the app adds no more.
+
+A ready "Connect your domain" handler for the app's index.js:
+
+```js
+const CF = (env, path = "") => `https://api.cloudflare.com/client/v4/zones/${env.CLOUDFLARE_ZONE_ID}/custom_hostnames${path}`;
+const cf = (env, path, init = {}) =>
+  fetch(CF(env, path), { ...init, headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`, "Content-Type": "application/json" } }).then((r) => r.json());
+
+// POST /settings/domain {hostname}: connect it; GET /settings/domain?id=...: its status; DELETE: remove it
+async function connectDomain(request, env) {
+  const url = new URL(request.url);
+  if (request.method === "POST") {
+    const { hostname } = await request.json();
+    const r = await cf(env, "", { method: "POST", body: JSON.stringify({ hostname }) });
+    if (!r.success) return Response.json({ error: r.errors?.[0]?.message }, { status: 400 });
+    // Keep r.result.id and hostname with the signed-in user's account; show the record to add
+    return Response.json({ id: r.result.id, add: { type: "CNAME", name: hostname, value: r.result.cname_target }, apex: r.result.apex_tip });
+  }
+  const id = url.searchParams.get("id");
+  if (request.method === "DELETE") return Response.json(await cf(env, `/${encodeURIComponent(id)}`, { method: "DELETE" }));
+  const r = await cf(env, `/${encodeURIComponent(id)}`);
+  return Response.json({ status: r.result?.status, ssl: r.result?.ssl?.status, live: r.result?.status === "active" && r.result?.ssl?.status === "active" });
+}
+
+// In fetch: whose site this is, by the hostname it was asked on
+// const tenant = await env.DB.prepare("SELECT * FROM site WHERE hostname = ?").bind(new URL(request.url).hostname).first();
+```
+
 ## Removing an address (`setupDomain remove`)
 
 - As the domain page's Remove: right away, no trash; `setupDomain connect` sets it up again.

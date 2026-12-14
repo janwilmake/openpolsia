@@ -198,7 +198,7 @@ export async function unfinishedOf(db: D1Database, userId: string, ids: string[]
   if (!ids.length) return out;
   const j = JSON.stringify(ids);
   const [domains, mail, stripe, owner] = await Promise.all([
-    rows<{ company_id: string; hostname: string }>("domains", db.prepare(`SELECT company_id, hostname FROM custom_domain WHERE company_id IN ${IDS} AND active_at IS NULL ORDER BY hostname`).bind(j).all()),
+    rows<{ company_id: string; hostname: string }>("domains", db.prepare(`SELECT company_id, hostname FROM custom_domain WHERE company_id IN ${IDS} AND active_at IS NULL AND added_by IS NULL ORDER BY hostname`).bind(j).all()),
     rows<{ company_id: string; domain: string }>("mail domains", db.prepare(`SELECT company_id, domain FROM mail_domain WHERE company_id IN ${IDS} AND status != 'verified' ORDER BY domain`).bind(j).all()),
     rows<{ company_id: string; mode: string; on_now: number }>("payments", db.prepare(`SELECT company_id, mode, charges_enabled AS on_now FROM stripe_account WHERE company_id IN ${IDS}`).bind(j).all()),
     rows<{ on_now: number }>("owner payments", db.prepare(`SELECT charges_enabled AS on_now FROM stripe_owner_account WHERE user_id = ?`).bind(userId).all())

@@ -32,6 +32,7 @@ import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabiliti
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import { sweepDomains } from "./capabilities/domains/domains";
+import { appUserDomainsDaily, checkAppUserDomains } from "./capabilities/domains/app-user-domains";
 import { resolveCompanyHost } from "./capabilities/hosting/company-host";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
@@ -318,6 +319,8 @@ const worker = {
       ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
+      // Apps' users' own domains (app-user-domains.ts): today's day charged, the ones pending for 7 days removed
+      ctx.waitUntil(appUserDomainsDaily(env).then((r) => (r.charged || r.removed) && console.log("app user domains", JSON.stringify(r))).catch((e) => console.log("app user domains daily failed", String(e).slice(0, 120))));
       // ... and email domains (mail-domain.ts: of deleted companies, paused past the grace), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
@@ -420,6 +423,8 @@ const worker = {
       // ... and new accounts whose status may be behind Stripe
       ctx.waitUntil(refreshStaleAccounts(env).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
+      // ... and apps' users' own pending ones read again at Cloudflare (app-user-domains.ts)
+      ctx.waitUntil(checkAppUserDomains(env).catch((e) => console.log("app user domain check failed", String(e).slice(0, 120))));
       // Catch-alls (domain-catchall.ts): settings not at Cloudflare yet, removals, zones no longer the company's
       ctx.waitUntil(catchallTick(env).catch((e) => console.log("catch-all tick failed", String(e).slice(0, 120))));
       // Use Firmkit DNS (domain-dns-move.ts): pending zones turned active become the company's

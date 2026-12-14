@@ -47,6 +47,10 @@ export interface DomainLike {
 /** SQL ORDER BY: each app environment's main address first (PRIMARY_ORDER
  *  in domains.ts; not imported: this file imports only hosts.ts) */
 const MAIN_FIRST = "COALESCE(is_primary, 0) DESC, created_at, hostname";
+/** SQL: the founder's own rows, never a hostname an app added for one of its
+ *  users (FOUNDER_ROW in hostname.ts; migration 0146): those are never an
+ *  app's address for people */
+const FOUNDERS = "added_by IS NULL";
 
 /** An "active" row is trusted this long after Cloudflare last said so. The
  *  cron reads live domains again about hourly (recheckLiveDomains in
@@ -97,7 +101,7 @@ export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
 export async function ownDomainHosts(db: D1Database | undefined, companyId: string): Promise<Record<string, string>> {
   if (!db || !companyId) return {};
   try {
-    const { results } = await db.prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' ORDER BY ${MAIN_FIRST}`).bind(companyId).all<DomainLike>();
+    const { results } = await db.prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' AND ${FOUNDERS} ORDER BY ${MAIN_FIRST}`).bind(companyId).all<DomainLike>();
     const out: Record<string, string> = {};
     for (const r of results || []) if ((r.env || "production") === "production") out[r.app_name || WEBSITE] ||= r.hostname;
     return out;
@@ -109,7 +113,7 @@ export async function ownDomainHosts(db: D1Database | undefined, companyId: stri
 
 /** The rows ownDomainsOf needs; companyId: SQL, "?" or a subquery */
 export const ACTIVE_DOMAINS_SQL = (companyId: string) =>
-  `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ${companyId} AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY ${MAIN_FIRST}`;
+  `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ${companyId} AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' AND ${FOUNDERS} ORDER BY ${MAIN_FIRST}`;
 
 /** A company's active own domains (empty when D1 can't be read: the
  *  openpolsia.app addresses are used then). */

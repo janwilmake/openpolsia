@@ -1920,7 +1920,7 @@ await test("connecting an AI: no question about a first company for who is in a 
 
 await test("the dashboard's bin: only in the rows of companies they own, a menu that asks their AI to delete it; the old page's address goes to the dashboard", async () => {
   // What the dashboard reads (move-test.ts has its checks)
-  for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0096_company_repo", "0110_domain_hostnames", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const m of ["0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0096_company_repo", "0110_domain_hostnames", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   main.exec(`ALTER TABLE company_repo ADD COLUMN app TEXT`); // 0107 (its other column is here already)
   // ... and deleting writes
   for (const m of ["0026_mail_domain", "0064_mail_domains", "0115_stripe_owner_account", "0122_company_payer", "0083_ads_balance", "0132_company_trash"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));

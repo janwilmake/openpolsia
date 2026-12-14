@@ -71,3 +71,12 @@ export function isServable(row: Pick<CustomDomainRow, "verified_at" | "cf_id" | 
 export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
   return { app: row.app_name, env: row.env === "preview" ? "preview" : "production" };
 }
+
+/** custom_domain.added_by of a hostname an app added for one of its own
+ *  users (app-user-domains.ts, migration 0146) */
+export const ADDED_BY_APP = "app";
+
+/** SQL: a custom_domain row the founder connected, not one an app added for
+ *  its users (those are the app's own: never a main address, never in the
+ *  founder's domain flows). `t`: the table's alias, e.g. "d." */
+export const FOUNDER_ROW = (t = "") => `${t}added_by IS NULL`;

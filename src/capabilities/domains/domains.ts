@@ -34,12 +34,12 @@ import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
-import { normalizeHostname, targetOf } from "./hostname";
+import { FOUNDER_ROW, normalizeHostname, targetOf } from "./hostname";
 import { reachesUsNow, type ReachRow } from "./domain-reach";
 import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 import { beforeMigration } from "./host-routes";
 
-export { MAX_HOSTNAME_LENGTH, isPlatformHost, isServable, normalizeHostname, targetOf } from "./hostname";
+export { FOUNDER_ROW, MAX_HOSTNAME_LENGTH, isPlatformHost, isServable, normalizeHostname, targetOf } from "./hostname";
 
 /** Which app and environment a domain serves. */
 export interface DomainTarget {
@@ -78,6 +78,9 @@ export interface CustomDomainRow {
   /** Read with the row when serving (host-lookup.ts): its twin, when that
    *  is a live address of the same app environment */
   twin?: string | null;
+  /** 'app': a hostname an app added for one of its own users
+   *  (app-user-domains.ts, migration 0146); NULL: the founder's */
+  added_by?: string | null;
 }
 
 /** SQL ORDER BY of an app environment's hostnames: the main address first
@@ -258,28 +261,31 @@ export function verificationOf(h: CfCustomHostname) {
 
 // --- D1 ---
 
-/** The main address of one app environment of a company. */
+/** The main address of one app environment of a company (never one of the
+ *  app's users' own hostnames). */
 export async function getTargetDomain(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow | null> {
-  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER} LIMIT 1`)
+  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND ${FOUNDER_ROW()} ORDER BY ${PRIMARY_ORDER} LIMIT 1`)
     .bind(companyId, target.app, target.env)
     .first<CustomDomainRow>();
 }
 
-/** Every hostname of one app environment of a company, the main one first. */
+/** Every hostname the founder connected to one app environment of a
+ *  company, the main one first (not its users' own: app-user-domains.ts). */
 export async function getTargetDomains(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow[]> {
-  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER}`)
+  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND ${FOUNDER_ROW()} ORDER BY ${PRIMARY_ORDER}`)
     .bind(companyId, target.app, target.env)
     .all<CustomDomainRow>();
   return results || [];
 }
 
 /** After a hostname left an app environment: when none of the others is
- *  marked main, the oldest one becomes the main address. */
+ *  marked main, the oldest one the founder connected becomes the main
+ *  address (never one of the app's users' own). */
 export async function promotePrimary(db: D1Database, companyId: string, target: DomainTarget): Promise<void> {
   await db
     .prepare(
       `UPDATE custom_domain SET is_primary = 1 WHERE hostname = (
-         SELECT hostname FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 AND env = ?3 ORDER BY created_at, hostname LIMIT 1)
+         SELECT hostname FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 AND env = ?3 AND ${FOUNDER_ROW()} ORDER BY created_at, hostname LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 AND env = ?3 AND is_primary = 1)`
     )
     .bind(companyId, target.app, target.env)
@@ -293,7 +299,7 @@ export async function setPrimary(db: D1Database, row: Pick<CustomDomainRow, "hos
   const t = targetOf(row);
   await db.batch([
     db.prepare(`UPDATE custom_domain SET is_primary = NULL WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND is_primary = 1`).bind(row.company_id, t.app, t.env, row.hostname),
-    db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = ? AND company_id = ?`).bind(row.hostname, row.company_id)
+    db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = ? AND company_id = ? AND ${FOUNDER_ROW()}`).bind(row.hostname, row.company_id)
   ]);
   // Made main: its own page loads stay here, also once another one is main
   // (a redirect to its twin that a move kept is the founder's choice no more)
@@ -682,6 +688,12 @@ export async function connectDomain(
   }
 
   const taken = await getDomainByHostname(env, hostname);
+  // One of an app's users' own (app-user-domains.ts): that app keeps it
+  if (taken?.added_by) {
+    return taken.company_id === companyId
+      ? { ok: false, error: `${hostname} is connected by one of the users of the app ${taken.app_name}: that app manages it (its own Cloudflare calls).`, status: 409 }
+      : { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  }
   if (taken && taken.company_id === companyId) {
     const t = targetOf(taken);
     if (t.app === target.app && t.env === target.env) {

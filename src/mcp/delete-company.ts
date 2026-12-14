@@ -153,7 +153,7 @@ async function whatGoes(env: Env, c: Co, userId: string): Promise<{ goes: string
     (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { deleteFacts(): Promise<Facts> }).deleteFacts(),
     readKeeps(env, c.id, userId),
     notBack(db, c.id),
-    names(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? ORDER BY hostname`),
+    names(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),
     names(`SELECT domain AS x FROM mail_domain WHERE company_id = ? ORDER BY domain`),
     names(`SELECT user_id AS x FROM company_member WHERE company_id = ? ORDER BY user_id`)
   ]);

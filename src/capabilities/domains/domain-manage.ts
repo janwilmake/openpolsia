@@ -22,7 +22,8 @@ import { pricingV3BillingOn } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, TRANSFERRING_OUT, connectBought, getReg, nextRenewalPriceCents, regView, transferringOut, type DnsRow, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
-import { TWIN_SQL, promotePrimary, twinHostname } from "./domains";
+import { FOUNDER_ROW, TWIN_SQL, promotePrimary, twinHostname } from "./domains";
+import { ADDED_BY_APP } from "./hostname";
 
 const DAY = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -85,7 +86,7 @@ export async function ownerDnsZones(db: D1Database, userId: string): Promise<{ d
 /** The app addresses of a company under a domain (custom hostnames and bare domains). */
 async function appsOn(db: D1Database, companyId: string, domain: string): Promise<{ hostname: string; app: string; env: string }[]> {
   const { results } = await db
-    .prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR hostname LIKE ?3) ORDER BY hostname`)
+    .prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR hostname LIKE ?3) AND ${FOUNDER_ROW()} ORDER BY hostname`)
     .bind(companyId, domain, "%." + domain)
     .all<{ hostname: string; app_name: string | null; env: string | null }>()
     .catch(() => ({ results: [] as { hostname: string; app_name: string | null; env: string | null }[] }));
@@ -210,6 +211,9 @@ export interface DomainMovePlan {
   /** A move that can't finish, undone (reverseDomainMove); holder: the
    *  delete it ran for (company-lock.ts) */
   back?: { holder?: string };
+  /** An app's move: the hostnames it added for its own users
+   *  (app-user-domains.ts) go along, all at once, to the app it becomes */
+  appUsers?: { fromApp: string; toApp: string; count: number };
 }
 
 /** A host name as typed: lower case, no scheme, path or final dot (www
@@ -259,7 +263,7 @@ export async function planDomainMove(
   let registration: RegRow | null = null;
 
   if (o.ofApp) {
-    rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`, o.from.id, o.ofApp);
+    rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND app_name = ? AND ${FOUNDER_ROW()} ORDER BY hostname`, o.from.id, o.ofApp);
   } else {
     registration = o.onlyAddress
       ? null
@@ -274,7 +278,7 @@ export async function planDomainMove(
       if (o.onlyRegistration) return { name, hostnames: [], aliases: [], registration, stays: [] };
       const like = "%." + name;
       const mail = await all<{ domain: string }>(`SELECT domain FROM mail_domain WHERE company_id = ? AND (domain = ? OR domain LIKE ?) AND status != 'failed'`, o.from.id, name, like);
-      rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?) ORDER BY hostname`, o.from.id, name, like);
+      rows = await all(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?) AND ${FOUNDER_ROW()} ORDER BY hostname`, o.from.id, name, like);
       // The domain's own name means all of it: its address alone moves by the
       // name that redirects to it (www.example.com, below)
       const www = await db.prepare(`SELECT hostname FROM domain_alias WHERE primary_hostname = ? AND company_id = ?`).bind(name, o.from.id).first<{ hostname: string }>();
@@ -300,12 +304,12 @@ export async function planDomainMove(
         };
       }
     } else {
-      const row = await db.prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(name, o.from.id).first<(typeof rows)[number]>();
+      const row = await db.prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ? AND ${FOUNDER_ROW()}`).bind(name, o.from.id).first<(typeof rows)[number]>();
       if (row) {
         rows = [row];
         // x and www.x of one app where one sends page loads on to the other: both move (the redirect stays)
         const twin = await db
-          .prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ? AND app_name IS ? AND env = ?`)
+          .prepare(`SELECT hostname, app_name, env, status, move, is_primary FROM custom_domain WHERE hostname = ? AND company_id = ? AND app_name IS ? AND env = ? AND ${FOUNDER_ROW()}`)
           .bind(twinHostname(row.hostname), o.from.id, row.app_name, row.env)
           .first<(typeof rows)[number]>();
         if (twin && (row.is_primary === 1 || twin.is_primary === 1 || (await toTwinOf(db, o.from.id, [row.hostname, twin.hostname])).length)) {
@@ -326,6 +330,9 @@ export async function planDomainMove(
       if (!rows.length) {
         const there = o.to.id === o.from.id ? null : await db.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(name, o.to.id).first();
         if (there) return { error: `${name} is in ${o.to.slug} already.` };
+        // One an app added for its users moves only with that app
+        const users = await db.prepare(`SELECT app_name FROM custom_domain WHERE hostname = ? AND company_id = ? AND added_by IS NOT NULL`).bind(name, o.from.id).first<{ app_name: string }>();
+        if (users) return { error: `${name} is a domain one of the users of the app ${users.app_name} connected: it moves with that app (moveToCompany kind app), not alone.` };
         return { error: `${name} isn't a domain or an app address of ${o.from.slug} (domainStatus list shows the domains bought here; listApps each app's address).` };
       }
       const mail = await db.prepare(`SELECT domain FROM mail_domain WHERE company_id = ? AND domain = ? AND status != 'failed'`).bind(o.from.id, name).first<{ domain: string }>();
@@ -392,7 +399,12 @@ export async function planDomainMove(
         )
       ).map((a) => a.hostname)
     : [];
-  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays };
+  // An app's move: its users' own hostnames go along (no check: the app it becomes serves them)
+  const users = o.ofApp
+    ? Number((await db.prepare(`SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by = '${ADDED_BY_APP}'`).bind(o.from.id, o.ofApp).first<{ n: number }>().catch(() => null))?.n) || 0
+    : 0;
+  const appUsers = users ? { appUsers: { fromApp: o.ofApp!, toApp: app || o.ofApp!, count: users } } : {};
+  return { name, hostnames, ...(toTwin.length ? { toTwin } : {}), ...(flagged.size ? { twinsBefore: [...flagged] } : {}), aliases, registration, stays, ...appUsers };
 }
 
 /** Which of these addresses send page loads on to their twin by a move's
@@ -436,7 +448,13 @@ async function keepTwins(db: D1Database, plan: DomainMovePlan, companyId: string
 
 /** The same addresses back where they were (a move that couldn't finish). */
 export function reverseDomainMove(plan: DomainMovePlan, holder?: string): DomainMovePlan {
-  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null, back: { holder } };
+  return {
+    ...plan,
+    hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })),
+    ...(plan.appUsers ? { appUsers: { ...plan.appUsers, fromApp: plan.appUsers.toApp, toApp: plan.appUsers.fromApp } } : {}),
+    registration: null,
+    back: { holder }
+  };
 }
 
 /** The plan carried out: every routing row (address, bare-domain
@@ -462,8 +480,8 @@ export async function applyDomainMove(
   // there), unless that app environment has a main address already: never
   // two (custom_domain_primary). plan.hostnames has the main ones first.
   const mainThere = `CASE WHEN NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = ?1 AND o.app_name = ?2 AND o.env = ?6 AND o.is_primary = 1 AND o.hostname != ?4)
-      AND (?7 = 1 OR NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = ?1 AND o.app_name = ?2 AND o.env = ?6 AND o.hostname != ?4)) THEN 1 ELSE NULL END`;
-  const point = `UPDATE custom_domain SET company_id = ?1, app_name = ?2, is_primary = ${mainThere}, updated_at = ?3 WHERE hostname = ?4 AND company_id = ?5`;
+      AND (?7 = 1 OR NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = ?1 AND o.app_name = ?2 AND o.env = ?6 AND o.hostname != ?4 AND ${FOUNDER_ROW("o.")})) THEN 1 ELSE NULL END`;
+  const point = `UPDATE custom_domain SET company_id = ?1, app_name = ?2, is_primary = ${mainThere}, updated_at = ?3 WHERE hostname = ?4 AND company_id = ?5 AND ${FOUNDER_ROW()}`;
   const may = mayMoveSql(`?5`, `?1`, plan.back);
   for (const h of plan.hostnames) {
     forward.push(db.prepare(`${point} AND ${may}`).bind(to.id, h.toApp, at, h.hostname, from.id, h.env, h.primary ? 1 : 0));
@@ -490,11 +508,20 @@ export async function applyDomainMove(
         .bind(from.id, reg.app_name, reg.connected_at ?? null, reg.connect_error ?? null, at, reg.id, to.id)
     );
   }
+  // The app's users' own hostnames: all of them, last (any number of rows)
+  const users = plan.appUsers;
+  if (users) {
+    const all = `UPDATE custom_domain SET company_id = ?1, app_name = ?2, updated_at = ?3 WHERE company_id = ?4 AND app_name = ?5 AND added_by = '${ADDED_BY_APP}'`;
+    forward.push(db.prepare(`${all} AND ${mayMoveSql("?4", "?1", plan.back)}`).bind(to.id, users.toApp, at, from.id, users.fromApp));
+    back.push(db.prepare(all).bind(from.id, users.fromApp, at, to.id, users.toApp));
+  }
   if (!forward.length) return { ok: false, error: "Nothing to move." };
   const results = await db.batch(forward);
-  if (results.some((r) => (r.meta?.changes ?? 1) !== 1)) {
+  const many = users ? forward.length - 1 : -1;
+  // (the app's users' hostnames: none moved while there were some is a change too)
+  if (results.some((r, i) => (i === many ? users!.count > 0 && (r.meta?.changes ?? 1) === 0 : (r.meta?.changes ?? 1) !== 1))) {
     // Only what this run moved: a row another run moved there stays there
-    const mine = back.filter((_, i) => (results[i].meta?.changes ?? 0) === 1);
+    const mine = back.filter((_, i) => (results[i].meta?.changes ?? 0) >= 1);
     if (mine.length) await db.batch(mine).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
     return { ok: false, error: "It changed meanwhile (an address, or one of the companies): nothing moved. Try again." };
   }
@@ -510,6 +537,14 @@ export async function applyDomainMove(
     await db
       .prepare(`UPDATE domain_history SET last_company_id = ? WHERE hostname IN (${names.map(() => "?").join(", ")})`)
       .bind(to.id, ...names)
+      .run()
+      .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
+  }
+  // The app's users' hostnames: last connected by the new company too
+  if (users) {
+    await db
+      .prepare(`UPDATE domain_history SET last_company_id = ?1 WHERE hostname IN (SELECT hostname FROM custom_domain WHERE company_id = ?1 AND app_name = ?2 AND added_by = '${ADDED_BY_APP}')`)
+      .bind(to.id, users.toApp)
       .run()
       .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
   }
