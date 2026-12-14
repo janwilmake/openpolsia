@@ -26,8 +26,8 @@ import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 import type { NoMoneyApp } from "./mcp-chatgpt";
-import { MUSE_APP_TOOLS, MUSE_HIDDEN_ADDRESS, museCodeRefusal, noMoneyRefusal } from "./mcp-no-money";
-import { museFilesCall } from "./muse-files";
+import { MUSE_APP_TOOLS, MUSE_HIDDEN_ADDRESS, museCanonicalArgs, museCodeRefusal, noMoneyRefusal } from "./mcp-no-money";
+import { museFilesCall, museFolderRefusal } from "./muse-files";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -390,10 +390,12 @@ const TOLD_TOOLS = new Set(["deployApp", "promoteApp", "rollbackApp", "setAppEna
 
 /** A tool's answer without the strings that hold one of these (the
  *  addresses and preview tokens of apps with code, for Muse) */
-function withoutAddresses<T>(out: T, marks: string[]): T {
-  if (!marks.length) return out;
+function withoutAddresses<T>(out: T, addresses: string[]): T {
+  if (!addresses.length) return out;
+  // Also as a link's parameter (shareLinks' post links), in either case
+  const marks = [...new Set(addresses.flatMap((m) => [m, encodeURIComponent(m), encodeURIComponent(encodeURIComponent(m))].map((x) => x.toLowerCase())))];
   const walk = (v: unknown): unknown =>
-    typeof v === "string" ? (marks.some((m) => v.includes(m)) ? MUSE_HIDDEN_ADDRESS : v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" && !(v instanceof Uint8Array) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+    typeof v === "string" ? (marks.some((m) => v.toLowerCase().includes(m)) ? MUSE_HIDDEN_ADDRESS : v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" && !(v instanceof Uint8Array) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
   return walk(out) as T;
 }
 
@@ -426,10 +428,16 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
   // one and no code (muse-files.ts)
   const muse = ctx.mcp?.noMoney === "Muse" && ctx.apps ? ctx.apps : null;
   if (muse) {
-    const a = (input ?? {}) as Record<string, unknown>;
-    const app = MUSE_APP_TOOLS.includes(name) ? (a.app ?? "site") : undefined;
-    if (typeof app === "string" && muse.hasCode(app)) return text({ error: museCodeRefusal(ctx.mcp?.origin) }, true);
-    const files = museFilesCall(ctx.sql, muse, name, a);
+    // One spelling of each path, for the checks and the tool alike (the
+    // worker refused the ones that could be read two ways)
+    const a = museCanonicalArgs(name, (input ?? {}) as Record<string, unknown>);
+    input = a;
+    // (an empty app is the website, as the tools take it)
+    const app = MUSE_APP_TOOLS.includes(name) ? String(a.app || "site") : undefined;
+    if (app !== undefined && muse.hasCode(app)) return text({ error: museCodeRefusal(ctx.mcp?.origin) }, true);
+    // deployApp: its folder (or the app's, or apps/<app>) neither in, nor around, code
+    const folder = name === "deployApp" ? String(a.folder || muse.folderOf(app!) || `apps/${app}`) : null;
+    const files = (folder !== null ? museFolderRefusal(ctx.sql, muse, folder) : null) ?? museFilesCall(ctx.sql, muse, name, a);
     if (files) return text({ error: files }, true);
   }
   try {

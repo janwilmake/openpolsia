@@ -2372,6 +2372,7 @@ await test("Muse (mcp-no-money.ts): only websites without code; a saved Stripe k
     }
   };
   const CODE = museCodeRefusal();
+  const CODE_FOLDER = /^Not available in Muse: this is a file of an app with code\./;
   const REFUSED = museRefusal();
   const live = (app: string) => (c1.sql.exec("SELECT production_version AS v FROM app WHERE name = ?", app) as any).toArray()[0]?.v ?? null;
   const kindLive = (app: string) => (c1.sql.exec("SELECT v.kind FROM app a JOIN app_version v ON v.id = a.production_version WHERE a.name = ?", app) as any).toArray()[0]?.kind ?? null;
@@ -2383,8 +2384,9 @@ await test("Muse (mcp-no-money.ts): only websites without code; a saved Stripe k
   c1.write("apps/own/openpolsia.json", JSON.stringify({ secrets: ["STRIPE_SECRET_KEY"] }));
   const charges = () => calls.filter((c) => c.method === "POST" && c.path === "/v1/payment_intents" && c.headers.authorization === "Bearer sk_live_founder_own").length;
   const k0 = charges();
-  assert.equal((await tool("Muse", "deployApp", { app: "own" })).error, CODE);
-  assert.equal((await tool("Muse", "deployApp", { app: "own", goLive: true })).error, CODE);
+  // (its folder has code: muse-files.ts, before deploy's own refusal)
+  assert.match((await tool("Muse", "deployApp", { app: "own" })).error, CODE_FOLDER);
+  assert.match((await tool("Muse", "deployApp", { app: "own", goLive: true })).error, CODE_FOLDER);
   assert.equal(c1.apps.hasCode("own"), false);
   assert.equal((c1.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name = 'own'") as any).toArray()[0].n, 0, "not even a preview");
   // Another AI made its preview: Muse tests, writes to, reads, sees and puts live none of it
@@ -2418,7 +2420,7 @@ await test("Muse (mcp-no-money.ts): only websites without code; a saved Stripe k
   // 2. "phone": the live Twilio key is in its preview too; Muse runs none of it
   c1.write("apps/caller/index.js", `export default { async fetch(request, env) { return new Response(env.TWILIO_API_KEY && env.TWILIO_ACCOUNT_SID ? "HAS-LIVE-TWILIO-KEY" : "no-key"); } };`);
   c1.write("apps/caller/openpolsia.json", JSON.stringify({ phone: true }));
-  assert.equal((await tool("Muse", "deployApp", { app: "caller" })).error, CODE);
+  assert.match((await tool("Muse", "deployApp", { app: "caller" })).error, CODE_FOLDER);
   assert.equal((await tool(null, "deployApp", { app: "caller" })).error, undefined);
   (c1.apps as any).phoneKeyCache = { key: { accountSid: "AC" + "1".repeat(32), keySid: "SK" + "2".repeat(32), keySecret: "twsecret", origin: "https://openpolsia.com", version: "SK2" }, at: Date.now() };
   c1.apps.recordsChanged();

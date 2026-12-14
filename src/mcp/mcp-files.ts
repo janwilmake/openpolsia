@@ -44,6 +44,7 @@ import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
 import type { ToolContext } from "./tools/context";
+import { museWriteBytes } from "./muse-files";
 import type { Env } from "../platform/types";
 
 export const FILE_LINK_PATH = "/mcp/file/";
@@ -253,6 +254,9 @@ export function mcpFileTools(ctx: ToolContext) {
         const there = await filesApi(ctx, "HEAD", apiPath(f));
         if (there.status === 404) return { error: `No file ${f}.` };
         if (!there.ok) return { error: await apiError(there, "Couldn't find the file.") };
+        // Muse: the free plan's bytes a day (muse-files.ts)
+        const capped = ctx.mcp?.noMoney === "Muse" ? await museWriteBytes(ctx.db, ctx.companyId, Number(there.headers.get("content-length")) || 1) : null;
+        if (capped) return { error: capped };
         // A file at the target: to the trash first (deleteFile's way)
         let trashed: { id: string; line: string }[] | undefined;
         const old = await filesApi(ctx, "HEAD", apiPath(t));
@@ -320,6 +324,9 @@ export function mcpFileTools(ctx: ToolContext) {
     if (!to) return { error: "to: give the new path, e.g. posts/launch.png." };
     if (from === to) return { error: "from and to are the same document." };
     const bytes = documentBytes(doc);
+    // Muse: the free plan's bytes a day (muse-files.ts)
+    const capped = ctx.mcp?.noMoney === "Muse" ? await museWriteBytes(ctx.db, ctx.companyId, bytes.byteLength) : null;
+    if (capped) return { error: capped };
     // Into an app's files
     const dst = parseFilesTarget(apiPath(to));
     if (!("error" in dst) && !dst.folder && dst.scope.kind === "app") {

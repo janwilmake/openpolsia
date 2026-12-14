@@ -78,14 +78,81 @@ export function noMoneyRefusal(app: NoMoneyApp | null | undefined, tool: string,
   if (!app) return null;
   if (app === "ChatGPT") return hiddenFor(app, tool) ? chatGptRefusal(origin) : null;
   const given = (k: string) => args[k] !== undefined && args[k] !== null;
+  if (hiddenFor(app, tool)) return museRefusal(origin);
+  const path = musePathProblem(tool, args);
+  if (path) return path;
   const out =
-    hiddenFor(app, tool) ||
     (tool === "updateCompany" && Object.keys(args).some((k) => given(k) && !MUSE_COMPANY_ARGS.includes(k))) ||
     (tool === "restoreFromTrash" && /^company:/.test(String(args.id ?? ""))) ||
     // (replace: the folder's other documents go too)
     (tool === "uploadFiles" && args.replace === true);
   return out ? museRefusal(origin) : null;
 }
+/** The arguments of Muse's tools that name a file, folder, document or
+ *  app (the tools trim, strip slashes and decode them in their own ways:
+ *  musePathProblem refuses what could be read two ways, museCanonicalArgs
+ *  passes one spelling on to both the checks and the tool) */
+export const MUSE_PATH_ARGS: Record<string, string[]> = {
+  readFile: ["id", "path"],
+  writeFile: ["title", "id", "path"],
+  editFile: ["title", "id", "path"],
+  listFiles: ["folder"],
+  fileLink: ["path"],
+  copyFile: ["from", "to"],
+  deleteFile: ["path"],
+  deleteDocuments: ["paths", "ids", "folder"],
+  restoreFromTrash: ["id"],
+  uploadFiles: ["folder", "path"],
+  saveFile: ["folder", "path", "files"],
+  deployApp: ["app", "name", "folder"],
+  testApp: ["app", "name"],
+  testAppWrite: ["app", "name"],
+  promoteApp: ["app", "name"],
+  rollbackApp: ["app", "name"],
+  queryAppDb: ["app", "name"],
+  getAnalytics: ["app", "name"],
+  shareLinks: ["app", "name"]
+};
+/** Characters a path of Muse's may not have: controls (NUL too), a
+ *  backslash, %-escapes, invisible and direction marks, and look-alikes of
+ *  "/" and "." */
+const BAD_PATH_CHARS = /[\u0000-\u001f\u007f-\u009f\\%\u00ad\u02d9\u0338\u2024\u2027\u2044\u2215\u2216\u29f8\u29f9\u3002\ufe52\ufe68\uff0e\uff0f\uff3c\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/;
+/** Why one path-like value can't be taken from Muse, or null */
+function pathValueProblem(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") return null;
+  if (BAD_PATH_CHARS.test(v) || v !== v.normalize("NFC")) return "it has a control character, a backslash, a % or a look-alike of / or .";
+  const segs = v.replace(/^\/+/, "").replace(/\/+$/, "").split("/");
+  if (v.trim() !== v || segs.some((x) => x.trim() !== x)) return "it starts or ends with a space";
+  if (v.replace(/^\/+/, "").replace(/\/+$/, "") && segs.some((x) => x === "" || x === "." || x === "..")) return "it has an empty, . or .. part";
+  return null;
+}
+/** A path-like argument Muse sent that the tools could read another way */
+export function musePathProblem(tool: string, args: Record<string, unknown>): string | null {
+  for (const k of MUSE_PATH_ARGS[tool] ?? []) {
+    const v = args[k];
+    const values = Array.isArray(v) ? v.map((x) => (x && typeof x === "object" ? (x as { name?: unknown }).name : x)) : [v];
+    for (const x of values) {
+      const why = pathValueProblem(x);
+      if (why) return `Not done in Muse: ${k} ${JSON.stringify(String(x).slice(0, 80))}: ${why}. Write the path plainly, e.g. apps/site/index.html.`;
+    }
+  }
+  return null;
+}
+/** Muse's path-like arguments in one spelling, the one the checks and the
+ *  tool both see: no leading "/" (and no trailing one for a folder) */
+export function museCanonicalArgs(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  const keys = MUSE_PATH_ARGS[tool];
+  if (!keys) return args;
+  const one = (k: string, v: unknown) => (typeof v !== "string" ? v : k === "folder" ? v.replace(/^\/+|\/+$/g, "") : v.replace(/^\/+/, ""));
+  const out = { ...args };
+  for (const k of keys) {
+    if (k === "files" || !(k in out)) continue;
+    out[k] = Array.isArray(out[k]) ? (out[k] as unknown[]).map((v) => one(k, v)) : one(k, out[k]);
+  }
+  return out;
+}
+
 /** What Muse does, and where the rest is */
 const MUSE_DOES = "Muse does websites without code (static pages, forms, sign-up lists), files and email.";
 const MUSE_ELSEWHERE = "For the rest (apps with code, payments, phone, ads, domains, secrets, the wallet) use another AI such as Claude, with the same account.";

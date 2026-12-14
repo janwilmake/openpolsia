@@ -3924,6 +3924,11 @@ export class CompanyApps {
     return !!a && [a.preview_version, a.production_version].some((id) => this.version(id)?.kind === "worker");
   }
 
+  /** The folder an app deploys from, or null (no such app) */
+  folderOf(name: string): string | null {
+    return this.app(name)?.folder ?? null;
+  }
+
   /** What gives away where the apps with code are: their preview tokens
    *  and preview and live addresses (Muse gets none: mcp-tools.ts) */
   codeAddresses(slug: string): string[] {

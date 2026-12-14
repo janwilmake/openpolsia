@@ -4399,7 +4399,7 @@ await test("Muse connections (mcp-no-money.ts): known by the redirect host; an a
     // Code in it: not deployed, and the site stays as it was
     companies.c1.write("apps/musejs/index.html", "<h1>x</h1>");
     companies.c1.write("apps/musejs/index.js", "export default { fetch() { return new Response('code') } }");
-    assert.equal(json(await raw("deployApp", { app: "musejs" })).error, CODE);
+    assert.match(json(await raw("deployApp", { app: "musejs" })).error, /^Not available in Muse: this is a file of an app with code\./, "its folder has code");
     assert.equal(json(await raw("listApps")).apps.some((a: any) => a.name === "musejs"), false);
 
     // An app with code (another AI made it): Muse deploys, tests, puts live, rolls back, reads and sees none of it
@@ -4538,7 +4538,7 @@ await test("Muse (muse-files.ts): no file of an app with code read or written, n
     assert.match(js(await raw("deleteFile", { path: "apps/probecode/production/prices.json" })).error, IN_CODE);
     assert.match(js(await raw("fileLink", { path: "apps/probecode/preview/x.bin" })).error, IN_CODE);
     assert.match(js(await raw("listFiles", { folder: "apps/probecode/production/" })).error, IN_CODE);
-    assert.match(js(await raw("listFiles", { folder: "apps/./probecode/" })).error, IN_CODE, "a path written otherwise");
+    assert.match((await raw("listFiles", { folder: "apps/./probecode/" })).content[0].text, /^Not done in Muse: folder "apps\/\.\/probecode\/": it has an empty, \. or \.\. part\./, "a path written otherwise");
     assert.match(js(await raw("readFile", { id: "apps/probecode/index.js" })).error, IN_CODE);
     assert.equal((await live.head("prices.json"))?.size, '{"price":100}'.length, "the live file is as it was");
     // Its source: not changed or deleted; Claude's next deploy ships what Claude wrote
@@ -4630,6 +4630,134 @@ await test("Muse (muse-files.ts): no file of an app with code read or written, n
   }
   function refused(r: any, what: string) {
     assert.deepEqual([r.isError, r.content[0].text], [true, REFUSED], what);
+  }
+});
+
+await test("Muse: one spelling of every path (no spaces, tabs or newlines at the ends, no %, backslash, control or look-alike characters), a code app's folder not deployed as a site, undeployed code is code, an empty app is the website, a free plan's bytes for documents (the second review's routes)", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  const sql = companies.c1.sql;
+  const doc = (title: string) => ([...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", title)] as any[])[0];
+  const HELPER = "export const price = () => 100;";
+  const live = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "rvcode", env: "production" } });
+  const PRICES = '{"price":100}';
+  /** Refused, and nothing happened: the answer is an error */
+  const no = async (name: string, args: Record<string, unknown>, what: string) => {
+    const r = await raw(name, args);
+    assert.equal(r.isError, true, `${what}: ${r.content[0].text}`);
+    assert.match(String(js(r).error), /^Not (done|available) in Muse/, what);
+  };
+  try {
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/rv%'");
+    companies.c1.write("apps/rvcode/index.js", "import { price } from './helper.js';\nexport default { fetch() { return new Response(String(price())) } }");
+    companies.c1.write("apps/rvcode/helper.js", HELPER);
+    companies.c1.write("apps/rvcode/public/notes.txt", "internal notes");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "rvcode", goLive: true })).live, true);
+    await live.put("prices.json", new TextEncoder().encode(PRICES), { contentType: "application/json" });
+    companies.c1.write("notes/evil.json", '{"price":0}');
+    assert.equal(js(await raw("writeFile", { title: "notes/p.js", content: "export const price = () => 0;" })).error, undefined, "a browser script outside code");
+    const helperId = doc("apps/rvcode/helper.js").id as string;
+
+    // Every way to write a path twice: spaces, tabs, newlines at either end; %, backslashes, controls, look-alikes
+    const spellings = (p: string) => [` ${p}`, `\t${p}`, `\n${p}`, `${p} `, `${p}\n`, ` ${p} `, p.replace("/", "%2F"), p.replace(/\//g, "\\"), p.replace("/", "／"), p.replace("/", "∕"), `${p}\u0000`, `​${p}`, p.replace("rvcode", "rvcode "), `/${p}`, p];
+    for (const h of spellings("apps/rvcode/helper.js")) {
+      const w = JSON.stringify(h);
+      await no("copyFile", { from: h, to: "notes/x.txt" }, `1 read the source ${w}`);
+      await no("copyFile", { from: "notes/p.js", to: h }, `2 replace a module ${w}`);
+      await no("readFile", { id: h }, `read ${w}`);
+      await no("writeFile", { title: h, content: "export const price = () => 0;" }, `write ${w}`);
+      await no("deleteDocuments", { paths: [h] }, `7 delete ${w}`);
+    }
+    for (const id of [` ${helperId}`, `${helperId} `, `\t${helperId}`]) await no("deleteDocuments", { ids: [id] }, `7 by id ${JSON.stringify(id)}`);
+    for (const f of spellings("apps/rvcode")) {
+      await no("listFiles", { folder: f }, `6 list ${JSON.stringify(f)}`);
+      await no("listFiles", { folder: f + "/" }, `6 list ${JSON.stringify(f)}/`);
+      await no("deleteDocuments", { folder: f }, `7 delete the folder ${JSON.stringify(f)}`);
+    }
+    for (const p of spellings("apps/rvcode/production/prices.json")) {
+      const w = JSON.stringify(p);
+      await no("copyFile", { from: "notes/evil.json", to: p }, `3 overwrite the live file ${w}`);
+      await no("copyFile", { from: p, to: "notes/prices.json" }, `4 copy it out ${w}`);
+      await no("fileLink", { path: p }, `4 link ${w}`);
+      await no("deleteFile", { path: p }, `5 delete ${w}`);
+    }
+    assert.equal(doc("apps/rvcode/helper.js").content, HELPER, "the module as it was");
+    assert.equal(doc("notes/x.txt"), undefined);
+    assert.equal(doc("notes/prices.json"), undefined);
+    assert.equal((await live.head("prices.json"))?.size, PRICES.length, "the live file as it was");
+
+    // 8. A code app's folder (or one around it) isn't deployed as a website
+    for (const folder of [...spellings("apps/rvcode/public"), "apps/rvcode", "apps", "apps/rvcode/"]) await no("deployApp", { app: "rvleak", folder }, `8 deploy ${JSON.stringify(folder)}`);
+    for (const app of [" rvleak", "rvleak ", "\trvleak"]) await no("deployApp", { app, folder: "apps/rvcode/public" }, `8 app ${JSON.stringify(app)}`);
+    assert.equal(js(await raw("listApps")).apps.some((a: any) => a.name === "rvleak"), false);
+    assert.match(js(await raw("testApp", { app: "rvleak", path: "/notes.txt" })).error, /No app named "rvleak"/, "8 nothing to test");
+    // ... and by default the app's own folder: rvcode's, or apps/<app>
+    await no("deployApp", { app: "rvcode" }, "its own folder");
+
+    // Code that was never deployed is code too (findEntry, as a deploy finds it)
+    companies.c1.write("apps/rvnew/index.js", "export default { fetch() { return new Response('secret logic') } }");
+    companies.c1.write("apps/rvnew/readme.md", "how it works");
+    for (const id of ["apps/rvnew/index.js", "apps/rvnew/readme.md"]) await no("readFile", { id }, `read ${id}`);
+    await no("listFiles", { folder: "apps/rvnew/" }, "list it");
+    await no("copyFile", { from: "apps/rvnew/index.js", to: "notes/n.js" }, "copy it out");
+    await no("deployApp", { app: "rvnew2", folder: "apps/rvnew" }, "deploy it as a site");
+
+    // The free plan's document bytes a day, on a paying company
+    const day = new Date().toISOString().slice(0, 10);
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 5);
+    await no("writeFile", { title: "notes/long.md", content: "more than five bytes" }, "writeFile past the free bytes");
+    await no("copyFile", { from: "notes/evil.json", to: "notes/evil2.json" }, "copyFile past the free bytes");
+    assert.equal(doc("notes/long.md"), undefined);
+    assert.equal(js(await as(claude.access_token, "writeFile", { title: "notes/long.md", content: "more than five bytes" })).error, undefined, "Claude: as before");
+  } finally {
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    await as(claude.access_token, "deleteApp", { app: "rvcode" }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/rv%' OR title IN ('notes/evil.json', 'notes/p.js', 'notes/x.txt', 'notes/long.md', 'notes/prices.json', 'notes/n.js', 'notes/evil2.json')");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
+await test("Muse: an empty app is the website, as the tools take it; a code website's address, also percent-encoded in a link, isn't shown", async () => {
+  const co = fakeCompany({ companyId: "c9", paid: true });
+  const deps = { sql: co.sql, db: DB, env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET } as any, apps: co.apps, companyId: "c9", companySlug: "nine", companyName: "Nine", paid: true };
+  const run = async (noMoney: "Muse" | null, name: string, args: Record<string, unknown>) => {
+    const r = (await mcpRunTool(mcpContext(deps, { userId: "u1", grantId: "g9", client: "x", origin: ORIGIN, noMoney } as McpCaller), name, args)) as any;
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  try {
+    co.write("apps/site/index.js", "export default { fetch() { return new Response('code site') } }");
+    assert.equal((await run(null, "deployApp", { app: "site", goLive: true })).live, true);
+    const CODE = museCodeRefusal();
+    for (const app of ["", undefined]) {
+      assert.equal((await run("Muse", "shareLinks", app === undefined ? {} : { app })).error, CODE, `shareLinks ${JSON.stringify(app)}`);
+      assert.equal((await run("Muse", "getAnalytics", app === undefined ? {} : { app })).error, CODE, `getAnalytics ${JSON.stringify(app)}`);
+    }
+    assert.equal((await run("Muse", "deployApp", { app: "" })).error !== undefined, true);
+    const site = String(co.apps.address("site", "nine", "production")).replace(/\/+$/, "");
+    co.write("notes/links.md", `Share: https://x.com/intent/post?url=${encodeURIComponent(site)}%2F&text=hi`);
+    assert.equal((await run("Muse", "readFile", { id: "notes/links.md" })).content, MUSE_HIDDEN_ADDRESS);
+    co.write("notes/links2.md", `Share: https://x.com/intent/post?url=${encodeURIComponent(site).toLowerCase()}`);
+    assert.equal((await run("Muse", "readFile", { id: "notes/links2.md" })).content, MUSE_HIDDEN_ADDRESS);
+    assert.match((await run(null, "readFile", { id: "notes/links.md" })).content, /intent\/post/, "Claude: as it is");
+  } finally {
+    co.cleanup?.();
   }
 });
 

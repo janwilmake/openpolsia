@@ -12,6 +12,7 @@ import { isScriptContent } from "../capabilities/hosting/app-scripts";
 import { isPrivateFile } from "../capabilities/hosting/runtime-api";
 import type { CompanyApps } from "../capabilities/hosting/apps";
 import { museFilesRefusal } from "./mcp-no-money";
+import { MCP_UPLOAD_BYTES_PER_DAY, reserveDailyAmount } from "../platform/caps";
 
 type Sql = { exec: (query: string, ...binds: unknown[]) => Iterable<unknown> };
 
@@ -28,11 +29,39 @@ export function normPath(p: unknown): string {
 }
 const inside = (path: string, folder: string) => !!folder && (path === folder || path.startsWith(folder + "/"));
 
-/** The folders of the apps with code (CompanyApps.hasCode): their files
- *  (apps/<app>/, with preview/ and production/) and the folder they deploy from */
+/** A folder's documents as a deploy reads them (apps.ts): the newest at a
+ *  path counts; the text only of what findEntry reads */
+function folderAsDeployed(sql: Sql, folder: string): Map<string, string> {
+  const pre = folder + "/";
+  const have = new Map<string, string>();
+  for (const d of sql.exec(
+    "SELECT title, CASE WHEN lower(title) GLOB '*.[a-z]*s*' OR lower(title) GLOB '*.toml' THEN content ELSE '' END AS content FROM document WHERE substr(title, 1, ?) = ? ORDER BY created_at DESC, rowid DESC",
+    pre.length,
+    pre
+  ) as Iterable<{ title: string; content: string }>) {
+    const p = String(d.title).slice(pre.length);
+    if (!have.has(p)) have.set(p, String(d.content));
+  }
+  return have;
+}
+/** The names findEntry starts from (app-entry.ts): a folder with one of them may be code */
+const ENTRY_NAMES = new Set(["index.js", "index.ts", "wrangler.toml", "wrangler.json", "wrangler.jsonc", "package.json"]);
+
+/** The folders that are code: the apps with code (CompanyApps.hasCode),
+ *  their files (apps/<app>/, with preview/ and production/) and the folder
+ *  they deploy from; and every folder whose documents have a server entry
+ *  (findEntry, as a deploy would find it), deployed or not */
 export function codeFolders(sql: Sql, apps: Pick<CompanyApps, "hasCode">): string[] {
   const rows = [...sql.exec("SELECT name, folder FROM app")] as { name: string; folder: string | null }[];
-  return [...new Set(rows.filter((r) => apps.hasCode(String(r.name))).flatMap((r) => [`apps/${r.name}`, normPath(r.folder || `apps/${r.name}`)]))].filter(Boolean);
+  const out = new Set(rows.filter((r) => apps.hasCode(String(r.name))).flatMap((r) => [`apps/${r.name}`, normPath(r.folder || `apps/${r.name}`)]));
+  const candidates = new Set<string>();
+  for (const d of sql.exec("SELECT DISTINCT title FROM document WHERE title GLOB '*index.[jt]s' OR title GLOB '*wrangler.*' OR title GLOB '*package.json'") as Iterable<{ title: string }>) {
+    const t = String(d.title);
+    const cut = t.lastIndexOf("/");
+    if (cut > 0 && ENTRY_NAMES.has(t.slice(cut + 1))) candidates.add(t.slice(0, cut));
+  }
+  for (const f of candidates) if (!out.has(f) && findEntry(folderAsDeployed(sql, f))) out.add(f);
+  return [...out].filter(Boolean);
 }
 
 const IN_CODE_APP = "this is a file of an app with code.";
@@ -72,17 +101,7 @@ export function museWriteRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, c
   }
   for (const folder of folders) {
     const pre = folder + "/";
-    // As a deploy reads the folder (apps.ts): the newest at a path counts;
-    // the text only of what findEntry reads
-    const have = new Map<string, string>();
-    for (const d of sql.exec(
-      "SELECT title, CASE WHEN lower(title) GLOB '*.[a-z]*s*' OR lower(title) GLOB '*.toml' THEN content ELSE '' END AS content FROM document WHERE substr(title, 1, ?) = ? ORDER BY created_at DESC, rowid DESC",
-      pre.length,
-      pre
-    ) as Iterable<{ title: string; content: string }>) {
-      const p = String(d.title).slice(pre.length);
-      if (!have.has(p)) have.set(p, String(d.content));
-    }
+    const have = folderAsDeployed(sql, folder);
     const before = findEntry(have);
     for (const c of all) {
       if (!c.path.startsWith(pre)) continue;
@@ -166,4 +185,13 @@ export function museTrashRefusal(sql: Sql, apps: Pick<CompanyApps, "hasCode">, r
     return museWriteRefusal(sql, apps, [...docs.map((d) => ({ path: d.title, content: String(d.content ?? "") })), ...added.map((path) => ({ path, content: null }))]);
   }
   return null;
+}
+
+/** Muse's document bytes today, on the free plan's daily limit for uploads
+ *  (the same count: mcp-upload.ts), whatever the company pays: a refusal,
+ *  or null when they fit */
+export async function museWriteBytes(db: D1Database, companyId: string, bytes: number): Promise<string | null> {
+  if (!(bytes > 0)) return null;
+  if (await reserveDailyAmount(db, `mcp_upload:${companyId}`, bytes, MCP_UPLOAD_BYTES_PER_DAY)) return null;
+  return museFilesRefusal(`this would pass ${MCP_UPLOAD_BYTES_PER_DAY / 1024 / 1024} MB written today (UTC), the free plan's daily limit.`);
 }
