@@ -1215,7 +1215,7 @@ interface AppRow {
   auth_epoch_production?: number;
 }
 /** An app that is moving to another company right now (app-move.ts). */
-const MOVING_ERROR = (name: string) => `${name} is moving to another company right now: try again in a few minutes (then in the company it moved to).`;
+const MOVING_ERROR = (name: string) => `${name} is moving to another company right now: try again once it is done (moveToCompany with the same arguments says how far it is), then in the company it moved to.`;
 
 /** An app name that isn't one of the company's: where to find the names. */
 export function noApp(name: unknown): string {
@@ -5013,6 +5013,7 @@ export class CompanyApps {
       env: this.o.env,
       companyId: () => this.o.companyId(),
       authSecret: () => String(this.o.env?.BETTER_AUTH_SECRET || ""),
+      wake: () => this.o.onImportQueued?.(),
       accountSecrets: () => this.accountSecrets(true),
       tier: () => this.tier(),
       app: (name) => this.app(name) as any,
@@ -5185,8 +5186,9 @@ export class CompanyApps {
     if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
     const have = [...this.sql.exec("SELECT incarnation, bytes FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string; bytes: number } | undefined;
     if (have && have.incarnation === incarnation) return { ok: true };
-    // Its objects are being copied to another company: no new one now
-    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
+    // Its objects are being copied to another company: no new one now (a
+    // background move's copy before its end takes new ones along)
+    if (this.moveOut.copying(name)) return { error: MOVING_ERROR(name) };
     if (tier) {
       const limit = APP_OBJECT_LIMITS[tier].objects;
       // An object of an earlier app of the name counts already (replaced below)
@@ -5691,7 +5693,7 @@ export class CompanyApps {
     req: { method: string; path: string; query: string; contentType: string; body: string },
     slug: string
   ): Promise<{ status: number; contentType: string; body: string; error?: string; moving?: true }> {
-    const moving = () => (this.moveOut.isMoving(name) ? { moving: true as const } : {});
+    const moving = () => (this.moveOut.copying(name) ? { moving: true as const } : {});
     const fail = (error: string, status = 502) => ({ status, contentType: "text/plain; charset=utf-8", body: "", error, ...(status >= 500 ? moving() : {}) });
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.disabled_at) return fail("The app doesn't exist or is turned off.", 404);
@@ -6564,6 +6566,8 @@ export class CompanyApps {
     const name = String(payload.app || "");
     const a = this.app(name);
     if (!a) return { error: "This app doesn't exist anymore.", close: true };
+    // (A restore writes past the move's freeze: it waits until the move is done)
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     if (a.disabled_at) return { error: `${offLine(a)}.` };
     const run = this.restorableRun(a.name, String(payload.run || ""));
     if ("refused" in run) return { error: run.refused, close: run.close };
@@ -6870,7 +6874,7 @@ export class CompanyApps {
       if (!app || !spec) continue;
       // Moving to another company (its data is frozen): this run is left
       // out, the new company's schedule goes on from there
-      if (this.moveOut.isMoving(c.app)) {
+      if (this.moveOut.copying(c.app)) {
         await this.recordLogs(c.app, "production", [{ at: now, level: "warn", text: `cron ${c.name}: skipped, the app is moving to another company`, status: null }]);
         continue;
       }

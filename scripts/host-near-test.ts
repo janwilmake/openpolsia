@@ -471,7 +471,7 @@ await test("in the code: each write that gives a domain to a company also sets i
   // Columns or tables named by a variable, looked at: they give no domain
   const OTHER: Record<string, number> = {
     "capabilities/domains/domain-setup.ts": 2, // claimEmail: the times of an email
-    "capabilities/hosting/app-move.ts": 1 // an app's own tables, in its company's object
+    "capabilities/hosting/app-move-steps.ts": 1 // an app's own tables, in its company's object
   };
   const other: Record<string, number> = {};
   for (const f of readdirSync("src", { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f)))

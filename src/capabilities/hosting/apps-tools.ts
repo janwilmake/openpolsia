@@ -13,6 +13,7 @@ import { PROOF_DAYS, SCRIPT_LIMITS } from "./app-scripts";
 import { noApp, type CompanyApps } from "./apps";
 import { DO_IMPORT_LIMITS } from "./do-import";
 import { IMPORT_JOB_LIMITS } from "./import-jobs";
+import { moveJobView } from "./app-move-job";
 
 /** `who`: the run that uses the tools (the chat, or a task), recorded with
  *  app script runs. filesOnly: deployApp takes no code (Jan's build). seen:
@@ -245,7 +246,13 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({}),
       execute: async () => {
         await apps.ownDomains();
-        return { apps: apps.list(slug()) };
+        // One moving to another company in the background: how far (app-move-job.ts)
+        return {
+          apps: apps.list(slug()).map((a) => {
+            const move = moveJobView(apps.moveOut.p.sql, a.name);
+            return move ? { ...a, move } : a;
+          })
+        };
       }
     }),
     queryAppDb: tool({

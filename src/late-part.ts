@@ -20,6 +20,7 @@ export { saveStagedFiles } from "./mcp/mcp-file-transfer";
 export { companyTrash } from "./mcp/tools/context";
 export { founderCard } from "./platform/founder-cards";
 export { runMoveStep } from "./platform/move-steps";
+export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
 export { companyFunnelFacts } from "./platform/source-funnel";
