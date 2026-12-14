@@ -163,10 +163,11 @@ import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
 import { recordContact } from "../src/capabilities/email/outreach";
+import { NEWSLETTER_SEND_ACTION } from "../src/capabilities/email/newsletter";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
-import { MUSE_HIDDEN_TOOLS, MUSE_MONEY_LINE, MUSE_SAYS, museAnswer, noMoneyApp } from "../src/mcp/mcp-no-money";
+import { MUSE_APP_TOOLS, MUSE_DESCRIPTIONS, MUSE_HIDDEN_SKILLS, MUSE_INSTRUCTIONS, MUSE_LINE, MUSE_SAYS, MUSE_TOOLS, NEWSLETTER_SEND, museAnswer, museCodeRefusal, museRefusal, noMoneyApp } from "../src/mcp/mcp-no-money";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
 // The move kit as founders install it (npm i firmkit-move)
@@ -4303,127 +4304,193 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   }
 });
 
-await test("Muse connections (mcp-no-money.ts): known by the redirect host; no tool, text or answer about money; a call of one, also from bash or in the company DO, gets one line with our website; Claude unchanged", async () => {
+await test("Muse connections (mcp-no-money.ts): known by the redirect host; an allowlist: websites without code, files and email; any other tool, an old name of one, or an app with code gets one line, also in the company DO; Claude unchanged", async () => {
   const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
   const row = (redirect_uris: unknown, client_name = "Muse") => ({ client_id: "dcr_1", client_name, redirect_uris: redirect_uris as string });
   assert.equal(noMoneyApp(row(JSON.stringify([MUSE]), "Anything")), "Muse");
   // The name alone is nothing (any product can be called Muse), nor is a lookalike host
   for (const r of [undefined, null, "x", "[]", JSON.stringify([REDIRECT]), JSON.stringify(["https://agent.meta.ai.example.org/cb"]), JSON.stringify(["https://notmeta.ai/cb"])]) assert.equal(noMoneyApp(row(r)), null, String(r));
   assert.equal(noMoneyApp({ client_id: CHATGPT_CLIENT_ID, client_name: "ChatGPT" }), "ChatGPT");
+  assert.equal(NEWSLETTER_SEND, NEWSLETTER_SEND_ACTION);
 
-  const HIDDEN = [
-    "adBalance", "adCampaign", "ads", "appUsage", "autoRecharge", "billing", "confirmAction", "listInvites", "phone", "phoneCompliance", "phoneNumber", "setWalletCap", "setupPayments",
-    "stripeBranding", "stripeEvents", "stripeRead", "stripeRule", "stripeStatus", "stripeTestEvent", "stripeWrite", "topUpLink", "wallet"
-  ];
-  // (our wallet and ads are named only where the instructions say they are elsewhere)
-  const MONEY = new RegExp(`\\b(${HIDDEN.filter((n) => !["phone", "ads", "wallet"].includes(n)).join("|")}|stripeRequest)\\b|wallet|top-up|buyUrl|/billing|stripe|saved card`, "i");
-  const REFUSED = `Not available in Muse. Payments, ads and phone numbers: use another AI such as Claude, with the same account. The wallet and buying a domain: on our website, ${ORIGIN}.`;
+  // Our words about money (the one line in the instructions says where it is)
+  const MONEY = /\b(stripeRead|stripeWrite|stripeRequest|billing|topUpLink|setWalletCap|autoRecharge|setupPayments|adBalance|adCampaign|phoneNumber|appUsage)\b|wallet|top-up|buyUrl|\/billing|stripe|saved card/i;
+  const REFUSED = museRefusal();
+  const CODE = museCodeRefusal();
+  assert.equal(REFUSED, "Not available in Muse. Muse does websites without code (static pages, forms, sign-up lists), files and email. For the rest (apps with code, payments, phone, ads, domains, secrets, the wallet) use another AI such as Claude, with the same account.");
   const museId = (await register("Muse", [MUSE])).client_id;
   const muse = await rawConnect(founder, museId, {}, MUSE);
-  // What the founder allows: nothing about payments on that page; Claude's as it was
+  // What the founder allows: what Muse does, nothing about payments; Claude's as it was
   const allowPage = async (id: string, back: string) => {
     const params = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: back, code_challenge: "a".repeat(43), code_challenge_method: "S256", resource: MCP_URL });
     return (await call(`${ORIGIN}/oauth/authorize?${params}`, { headers: { cookie: founder } })).text();
   };
   const allow = await allowPage(museId, MUSE);
   assert.match(allow, /Connect Muse/);
-  assert.match(allow, /For all your companies, it can:<\/p><ul class="can">(<li>[^<]+<\/li>){3}<\/ul>/);
+  assert.match(allow, /For all your companies, it can:<\/p><ul class="can"><li>Start companies, run websites without code<\/li>(<li>[^<]+<\/li>){2}<\/ul>/);
   assert.doesNotMatch(allow, /stripe|refund|charge|With your card/i);
-  assert.match(allow, /It gets no tools for payments, your wallet, ads or phone numbers\. Most of a deleted company can be restored for 7 days\./);
+  assert.match(allow, /Apps with code, payments, phone, ads, domains, keys and your wallet: only with another AI such as Claude\./);
   assert.match(await allowPage(stepClient, REDIRECT), /Take and refund Stripe payments.*Live Stripe charges and refunds/s);
   const claude = await rawConnect(founder, stepClient);
   const toolsOf = async (token: string) => ((await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any).result.tools as any[];
-  const raw = async (name: string, args: Record<string, unknown> = {}) => ((await (await rpc(muse.access_token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const json = (r: any) => JSON.parse(r.content[0].text);
+  const refused = (r: any, what: string) => assert.deepEqual([r.isError, r.content[0].text], [true, REFUSED], what);
+  const sql = companies.c1.sql;
   try {
     freshMinute();
     const init = await initSession(muse.access_token);
     const text: string = init.body.result.instructions;
-    const where = MUSE_MONEY_LINE(ORIGIN);
-    assert.ok(text.includes(where), "one line says where money is");
-    assert.doesNotMatch(text.replace(where, ""), MONEY);
-    assert.doesNotMatch(text, /\b(launch|bookkeeping|run-ads|add-phone) \(/, "no skill about it");
+    assert.ok(text.includes(MUSE_LINE), "one line says what Muse does and where the rest is");
+    for (const line of MUSE_INSTRUCTIONS) assert.ok(text.includes(line));
+    assert.doesNotMatch(text.replace(MUSE_LINE, ""), MONEY);
+    assert.doesNotMatch(text, /uploadSecretLink|deleteSecret|runAppScript|commit to repos|members|move:|Daily ideas/, "nothing Muse can't call");
+    assert.doesNotMatch(text, /\b(launch|bookkeeping|run-ads|add-phone|add-booking|client-work) \(/, "no skill about it");
     assert.match((await initSession(claude.access_token)).body.result.instructions, /launch \(an offer and payments.*run-ads \(paid ads/s);
 
+    // tools/list: the allowlist, each a tool that exists (a renamed one fails here)
     const [mt, ct] = [await toolsOf(muse.access_token), await toolsOf(claude.access_token)];
-    const names = mt.map((t) => t.name);
-    assert.deepEqual(ct.map((t) => t.name).filter((n) => !names.includes(n)).sort(), HIDDEN);
-    assert.deepEqual([...new Set(MUSE_HIDDEN_TOOLS)].sort(), [...HIDDEN, "stripeRequest"].sort());
+    const names = mt.map((t) => t.name).sort();
+    const all = ct.map((t) => t.name);
+    assert.deepEqual(names, MUSE_TOOLS.filter((n) => all.includes(n)).sort());
+    assert.deepEqual(MUSE_TOOLS.filter((n) => !all.includes(n)), MUSE_TOOLS.includes("saveFile") && !all.includes("saveFile") ? ["saveFile"] : []);
+    for (const n of MUSE_APP_TOOLS) assert.ok(MUSE_TOOLS.includes(n), n);
     for (const t of mt) assert.doesNotMatch(JSON.stringify(t), MONEY, t.name);
-    for (const t of mt) assert.ok(t.description.length > 0.5 * ct.find((c) => c.name === t.name).description.length, `${t.name} still says what it does`);
+    for (const t of mt) if (!MUSE_DESCRIPTIONS[t.name]) assert.ok(t.description.length > 0.5 * ct.find((c) => c.name === t.name).description.length, `${t.name} still says what it does`);
     // Each sentence Muse gets in other words is still in ours
     for (const [tool, pairs] of Object.entries(MUSE_SAYS)) for (const [ours] of pairs) assert.ok(JSON.stringify(ct.filter((t) => t.name === tool)).includes(JSON.stringify(ours).slice(1, -1)), `${tool}: ${ours}`);
-    assert.deepEqual(Object.keys(mt.find((t) => t.name === "checkDomain").inputSchema.properties).sort(), ["app", "company", "env", "name"]);
+    assert.deepEqual(Object.keys(mt.find((t) => t.name === "updateCompany").inputSchema.properties).sort(), ["company", "description", "name", "postalAddress"]);
+    assert.ok(!("url" in mt.find((t) => t.name === "screenshotPage").inputSchema.properties));
 
-    // Called anyway: one line, and nothing reaches the company
+    // Called anyway: every other tool, by its name or an old one, and the
+    // arguments Muse doesn't get: one line, and nothing reaches the company
     const before = doCalls.length;
-    for (const name of [...HIDDEN, "stripeRequest"]) assert.deepEqual(await raw(name, { action: "buy", path: "/v1/balance" }), { content: [{ type: "text", text: REFUSED }], isError: true, ...(await raw("wallet")).resultType ? { resultType: "complete" } : {} }, name);
-    for (const [name, args] of [["checkDomain", { name: "mybakery.com", buy: true }], ["domains", { action: "autoRenew", domain: "x.com", on: true }], ["move", { kind: "phone", name: "phone", from: "acme", to: "beta" }]] as const) assert.equal((await raw(name, args)).content[0].text, REFUSED, name);
+    const out = all.filter((n) => !MUSE_TOOLS.includes(n));
+    for (const n of ["uploadSecretLink", "listSecrets", "stripeRead", "stripeWrite", "phone", "phoneNumber", "phoneCompliance", "move", "setAppEnabled", "callApp", "importAppData", "runAppScript", "runAppCron", "deleteApp", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "billing", "ads", "domains", "checkDomain", "setupDomain", "members", "connectionToken", "deleteCompany", "createRepo", "proposeCard", "connectSocial", "setRoutineTrigger", "setDailyIdeas"]) assert.ok(out.includes(n), n);
+    for (const name of out) refused(await raw(name, { action: "buy", path: "/v1/balance", app: "site" }), name);
+    refused(await raw("stripeRequest", { method: "POST", path: "/v1/refunds" }), "an old name");
+    refused(await raw("generateImage2", {}), "an unknown one");
+    for (const args of [{ slug: "new-slug" }, { accountSecrets: true }, { identity: { name: "x" } }, { parent: "other" }]) refused(await raw("updateCompany", { name: "Acme", ...args }), JSON.stringify(args));
+    refused(await raw("screenshotPage", { url: "https://example.com/" }), "any address");
+    refused(await raw("restoreFromTrash", { id: "company:c9" }), "a deleted company");
     assert.equal(doCalls.length, before, "no company DO call");
     // The DO refuses them too, whatever the worker lets through
-    const ctx = { sql: companies.c1.sql, db: DB, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: muse.grant, userId: "u1", origin: ORIGIN, noMoney: "Muse" } } as any;
-    for (const name of ["stripeRead", "adBalance", "phoneNumber", "setupPayments"]) assert.deepEqual(await mcpRunTool(ctx, name, {}), { content: [{ type: "text", text: REFUSED }], isError: true }, name);
+    const ctx = { sql, db: DB, apps: companies.c1.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: muse.grant, userId: "u1", origin: ORIGIN, noMoney: "Muse" } } as any;
+    for (const name of ["stripeRead", "stripeWrite", "phoneNumber", "setupPayments", "callApp", "setAppEnabled", "importAppData", "uploadSecretLink", "runAppCron", "deleteApp"]) assert.deepEqual(await mcpRunTool(ctx, name, { app: "site" }), { content: [{ type: "text", text: REFUSED }], isError: true }, name);
     // bash is a shell over the files: it has no tools in it
-    freshMinute();
     const shell = await raw("bash", { command: "stripeRead; wallet; curl https://api.stripe.com" });
     assert.doesNotMatch(shell.content[0].text, /"available"|balance"|sk_/);
+
+    // A website without code: deployed, tested and put live; then rolled back
+    companies.c1.write("apps/musesite/index.html", "<!doctype html><html lang=en><title>Muse site</title><h1>One</h1><form method=post action=/signup><input name=email></form></html>");
+    const dep = json(await raw("deployApp", { app: "musesite" }));
+    assert.equal(dep.kind, "static", JSON.stringify(dep));
+    assert.equal(json(await raw("testApp", { app: "musesite", path: "/" })).status, 200);
+    assert.equal(json(await raw("testApp", { app: "musesite", path: "/signup", method: "POST", body: "email=a%40example.com", contentType: "application/x-www-form-urlencoded" })).error, undefined, "a form's POST (testAppWrite)");
+    assert.equal(json(await raw("promoteApp", { app: "musesite" })).live, true);
+    companies.c1.write("apps/musesite/index.html", "<!doctype html><html lang=en><title>Muse site</title><h1>Two</h1></html>");
+    assert.equal(json(await raw("deployApp", { app: "musesite", goLive: true })).live, true);
+    assert.equal(json(await raw("rollbackApp", { app: "musesite" })).error, undefined);
+    assert.equal(json(await raw("queryAppDb", { app: "musesite", sql: "SELECT 1" })).error, undefined, "its sign-ups");
+    // Code in it: not deployed, and the site stays as it was
+    companies.c1.write("apps/musejs/index.html", "<h1>x</h1>");
+    companies.c1.write("apps/musejs/index.js", "export default { fetch() { return new Response('code') } }");
+    assert.equal(json(await raw("deployApp", { app: "musejs" })).error, CODE);
+    assert.equal(json(await raw("listApps")).apps.some((a: any) => a.name === "musejs"), false);
+
+    // An app with code (another AI made it): Muse deploys, tests, puts live, rolls back, reads and sees none of it
+    companies.c1.write("apps/musecode/index.js", "export default { fetch() { return new Response('code') } }");
+    const made = json(await as(claude.access_token, "deployApp", { app: "musecode", goLive: true }));
+    assert.equal(made.live, true, JSON.stringify(made));
+    for (const [name, args] of [
+      ["deployApp", { app: "musecode" }],
+      ["deployApp", { app: "musecode", goLive: true }],
+      ["testApp", { app: "musecode", path: "/" }],
+      ["testApp", { app: "musecode", path: "/", method: "POST" }],
+      ["testAppWrite", { app: "musecode", path: "/" }],
+      ["promoteApp", { app: "musecode" }],
+      ["rollbackApp", { app: "musecode" }],
+      ["queryAppDb", { app: "musecode", sql: "SELECT 1" }],
+      ["screenshotPage", { app: "musecode" }],
+      ["deployApp", { name: "musecode" }]
+    ] as const)
+      assert.equal(json(await raw(name, args)).error, CODE, `${name} ${JSON.stringify(args)}`);
+    // Its static files over it: no (it has code)
+    companies.c1.write("apps/musecode2/index.html", "<h1>static</h1>");
+    assert.equal(json(await raw("deployApp", { app: "musecode", folder: "apps/musecode2" })).error, CODE);
+    // From the trash: documents yes, an app no
+    assert.equal(json(await as(claude.access_token, "deleteApp", { app: "musecode" })).error, undefined);
+    const appTrash = ([...sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = 'musecode'")] as any[])[0].id;
+    assert.equal(json(await raw("restoreFromTrash", { id: appTrash })).error, REFUSED);
+    assert.equal(json(await as(claude.access_token, "restoreFromTrash", { id: appTrash })).error, undefined, "Claude can");
+    const gone = json(await raw("deleteDocuments", { paths: ["apps/musecode2/index.html"] }));
+    assert.equal(json(await raw("restoreFromTrash", { id: gone.trashed[0].id })).error, undefined);
+
+    // Email: sent at once, as for Claude
+    recordContact(sql, "muse-reader@example.com", "mail");
+    const sent = await raw("sendMail", { to: "muse-reader@example.com", subject: "Thanks", body: "Thanks for signing up." });
+    assert.equal(sent.isError, false, sent.content[0].text);
+    assert.equal(json(sent).sent, true);
 
     // Answers: no plan, budget, revenue or payment state
     const who = await sessionTool(muse.access_token, init.sid, "whoami");
     assert.equal(who.isError, false, JSON.stringify(who.json));
-    for (const k of ["plan", "planSettings", "autoCharge", "appBudget"]) assert.equal(who.json[k], undefined, k);
+    for (const k of ["plan", "planSettings", "autoCharge", "appBudget", "dailyIdeas", "founderIntro"]) assert.equal(who.json[k], undefined, k);
     assert.notEqual(who.json.nextSkill.skill, "launch");
     assert.doesNotMatch(JSON.stringify({ ...who.json, documents: null }), MONEY);
     assert.equal((await sessionTool(muse.access_token, init.sid, "listCompanies")).json.plan, undefined);
     const look = await raw("overview");
     assert.doesNotMatch(look.content[0].text, /Revenue|Usage|plan/);
     assert.deepEqual(Object.keys(look.structuredContent).sort(), [...mt.find((t) => t.name === "overview").outputSchema.required].sort(), "as its output schema, without plan, revenue and usage");
-    assert.ok(!["plan", "revenue", "usage"].some((k) => k in look.structuredContent));
 
-    // Cards: one about money isn't shown and can't be decided here; others are
-    const sql = companies.c1.sql;
-    const card = (id: string, payload: unknown) => sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES (?, 'decision', ?, 'b', ?, 'pending', '2026-12-01')", id, `title-${id}`, JSON.stringify(payload));
-    card("muse-live", { _action: "stripe_live_request" });
-    card("muse-plain", {});
+    // Cards: only the ones about email are shown and decided here
+    const card = (id: string, kind: string, payload: unknown) => sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES (?, ?, ?, 'b', ?, 'pending', '2026-12-01')", id, kind, `title-${id}`, JSON.stringify(payload));
+    card("muse-live", "decision", { _action: "stripe_live_request" });
+    card("muse-plain", "decision", {});
+    card("muse-mail", "decision", { _action: NEWSLETTER_SEND_ACTION });
     try {
       const open = await raw("pendingApprovals");
-      assert.ok(open.structuredContent.cards.some((c: any) => c.id === "muse-plain") && !open.structuredContent.cards.some((c: any) => c.id === "muse-live"));
-      assert.match(open.content[0].text, /more about payments or ads: not shown in Muse; another AI such as Claude shows them\./);
-      assert.ok(!(await raw("listCards")).content[0].text.includes("muse-live"));
-      for (const decision of ["approve", "reject"]) assert.match((await raw("decideCard", { id: "muse-live", decision })).content[0].text, /Not available in Muse/);
+      assert.deepEqual(open.structuredContent.cards.map((c: any) => c.id).filter((id: string) => id.startsWith("muse-")), ["muse-mail"]);
+      assert.match(open.content[0].text, /more, not about email: not shown in Muse; another AI such as Claude shows them\./);
+      const listed = (await raw("listCards")).content[0].text;
+      assert.ok(listed.includes("muse-mail") && !listed.includes("muse-live") && !listed.includes("muse-plain"));
+      for (const id of ["muse-live", "muse-plain"]) for (const decision of ["approve", "reject"]) assert.equal((await raw("decideCard", { id, decision })).content[0].text.includes(REFUSED), true, `${id} ${decision}`);
     } finally {
-      sql.exec("DELETE FROM card WHERE id IN ('muse-live', 'muse-plain')");
+      sql.exec("DELETE FROM card WHERE id IN ('muse-live', 'muse-plain', 'muse-mail')");
     }
 
-    // Skills: none about money; the others say what to leave out
-    freshMinute();
-    assert.equal(JSON.parse((await raw("readSkill", { skill: "launch" })).content[0].text).error, REFUSED);
-    assert.ok(!JSON.parse((await raw("readSkill")).content[0].text).skills.some((s: any) => ["launch", "run-ads", "bookkeeping", "add-phone"].includes(s.skill)));
-    const LEAVE = /^---\n[\s\S]*?\n---\n\s*> In Muse: leave out the steps about payments/;
-    assert.match(JSON.parse((await raw("readSkill", { skill: "grow" })).content[0].text).text, LEAVE);
+    // Skills: only the ones for what Muse does; each says what to leave out
+    assert.equal(json(await raw("readSkill", { skill: "launch" })).error, REFUSED);
+    assert.equal(json(await raw("readSkill", { skill: "add-booking" })).error, REFUSED);
+    assert.ok(!json(await raw("readSkill")).skills.some((s: any) => MUSE_HIDDEN_SKILLS.includes(s.skill)));
+    const LEAVE = /^---\n[\s\S]*?\n---\n\s*> In Muse: only websites without code \(static pages, forms, sign-up lists\), files and email\. Leave out the other steps; for those the founder uses another AI such as Claude, with the same account\./;
+    assert.match(json(await raw("readSkill", { skill: "grow" })).text, LEAVE);
     // ... as resources too, in every file, with the digest of what is served
     freshMinute();
     const ask = async (token: string, method: string, params: unknown = {}) => ((await (await rpc(token, { jsonrpc: "2.0", id: 4, method, params })).json()) as any).result;
     const skills = (await ask(muse.access_token, "skills/list")).skills as any[];
-    assert.ok(skills.length > 5);
+    assert.ok(skills.length >= 4);
     for (const f of skills.slice(0, 4).flatMap((s) => s.resources)) {
       const [file] = (await ask(muse.access_token, "resources/read", { uri: f.uri })).contents;
-      assert.match(file.text, f.uri.endsWith("/SKILL.md") ? LEAVE : /^> In Muse: leave out/, f.uri);
+      assert.match(file.text, f.uri.endsWith("/SKILL.md") ? LEAVE : /^> In Muse: only websites without code/, f.uri);
       assert.deepEqual([f.size, f.digest], [Buffer.byteLength(file.text), "sha256:" + createHash("sha256").update(file.text).digest("hex")], f.uri);
     }
     assert.doesNotMatch((await ask(claude.access_token, "resources/read", { uri: "skill://grow/SKILL.md" })).contents[0].text, /In Muse/);
-    // What the platform covers: payments only with another AI
-    const fit = JSON.parse((await raw("businessFit", { type: "other" })).content[0].text);
-    assert.doesNotMatch(JSON.stringify([fit.covered, fit.kinds]), /stripe|payment|invoice/i);
-    assert.deepEqual(fit.notInMuse, ["Stripe payments: checkout, payment links, subscriptions: with another AI such as Claude, same account"]);
-    // A tool that needs the card: where, not how to pay
-    await withPlan("none", null, async () => {
-      const a = JSON.parse((await raw("setupMailDomain", { domain: "acme-shop.com" })).content[0].text);
-      assert.deepEqual([a.error, a.paywall], [`This needs something the founder sets up on our website first: ${ORIGIN}.`, { feature: "mail_domain", why: `This needs something the founder sets up on our website first: ${ORIGIN}.` }]);
-    });
+    // What the platform covers in Muse, and in one line what another AI does
+    const fit = json(await raw("businessFit", { type: "other" }));
+    assert.doesNotMatch(JSON.stringify([fit.covered, fit.kinds]), /stripe|payment|invoice|database/i);
+    assert.deepEqual(fit.covered, ["Website without code: pages, forms, sign-up lists", "Company email: inbox and replies", "Cookie-free analytics per channel, SEO basics"]);
+    assert.match(fit.notInMuse, /^With another AI such as Claude, same account: Apps with code: databases, crons; Own domain for the website and email; Stripe payments: checkout, payment links, subscriptions; /);
     // The founder's own text stays as it is
     const kept = { content: [{ type: "text" as const, text: JSON.stringify({ title: "Pricing", content: "Top up your wallet. Pay with Stripe." }) }], isError: false };
     assert.deepEqual(JSON.parse((museAnswer("readFile", kept, ORIGIN) as any).content[0].text), JSON.parse(kept.content[0].text));
   } finally {
+    for (const app of ["musesite", "musecode"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/muse%'");
     for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
   }
 });

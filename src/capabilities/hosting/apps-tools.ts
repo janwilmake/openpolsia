@@ -17,8 +17,20 @@ import { MOVE_KIT_COPY, MOVE_KIT_INSTALL } from "./move-kit";
 
 /** `who`: the run that uses the tools (the chat, or a task), recorded with
  *  app script runs. filesOnly: deployApp takes no code (Jan's build). seen:
- *  promoteApp only puts this preview version live (start-build.ts putLive) */
-export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (type: string) => void, who: () => string = () => "chat", origin?: () => string | undefined, filesOnly?: boolean, seen?: string) {
+ *  promoteApp only puts this preview version live (start-build.ts putLive).
+ *  noCode: the refusal for an app with code, in deployApp, testApp,
+ *  testAppWrite, promoteApp, rollbackApp and queryAppDb (Muse's:
+ *  mcp-no-money.ts) */
+export function appTools(
+  apps: CompanyApps,
+  slug: () => string,
+  onDataChange?: (type: string) => void,
+  who: () => string = () => "chat",
+  origin?: () => string | undefined,
+  filesOnly?: boolean,
+  seen?: string,
+  noCode?: string
+) {
   const changed = () => onDataChange?.("app");
   return {
     deployApp: tool({
@@ -38,7 +50,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         goLive: z.boolean().optional().describe("Also put this version live at once (default false)")
       }),
       execute: async ({ app: name, folder, goLive }) => {
-        const out = await apps.deploy({ name, folder, goLive, filesOnly }, slug());
+        const out = await apps.deploy({ name, folder, goLive, filesOnly, noCode }, slug());
         if (!out.error) changed();
         return out;
       }
@@ -54,7 +66,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         path: z.string().default("/").describe("Path with query, e.g. \"/\" or \"/api/items?limit=5\""),
         method: z.enum(["GET", "HEAD"]).default("GET")
       }),
-      execute: async ({ app, ...input }) => apps.test({ ...input, name: app }, slug())
+      execute: async ({ app, ...input }) => apps.test({ ...input, name: app }, slug(), noCode)
     }),
     testAppWrite: tool({
       description:
@@ -68,7 +80,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         body: z.string().optional().describe("Request body"),
         contentType: z.string().optional().describe("Content-Type of the body, e.g. application/json or application/x-www-form-urlencoded")
       }),
-      execute: async ({ app, ...input }) => apps.test({ ...input, name: app }, slug())
+      execute: async ({ app, ...input }) => apps.test({ ...input, name: app }, slug(), noCode)
     }),
     promoteApp: tool({
       description:
@@ -82,7 +94,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         if (locked) return { error: locked };
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
-        const out = apps.promote(name, slug(), seen);
+        const out = apps.promote(name, slug(), seen, noCode);
         if (!out.error) changed();
         return out;
       }
@@ -96,7 +108,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
-        const out = apps.rollback(name, slug());
+        const out = apps.rollback(name, slug(), noCode);
         if (!out.error) changed();
         return out;
       }
@@ -282,6 +294,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         objectName: z.string().optional().describe("Its name (default \"main\"), e.g. \"room-42\"")
       }),
       execute: async ({ app, env, sql, className, objectName }) => {
+        if (noCode && apps.hasCode(app)) return { error: noCode };
         const out = await apps.queryDb({ name: app, env, sql, className, objectName });
         // Every text value was written by the app's visitors: inside the
         // untrusted markers, like customer email

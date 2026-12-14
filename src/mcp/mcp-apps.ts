@@ -85,7 +85,7 @@ import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/st
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { linkSite } from "../platform/brand";
 import type { NoMoneyApp } from "./mcp-chatgpt";
-import { MUSE_OVERVIEW_OUT, museRefusal } from "./mcp-no-money";
+import { MUSE_OVERVIEW_OUT, museCard, museRefusal } from "./mcp-no-money";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
@@ -978,7 +978,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   switch (name) {
     case "pendingApprovals": {
       const all = (await x.stub.mcpAppData(company, "cards", x.origin)).cards;
-      const cards = x.noMoney === "Muse" ? all.filter((c) => !OWNER_CARD_ACTIONS.includes(actionOf(c))) : all;
+      // Muse: the cards about email only (mcp-no-money.ts museCard)
+      const cards = x.noMoney === "Muse" ? all.filter(museCard) : all;
       const conn = await connectedChannels(x.env, company.id);
       const views = cards.map((c) => cardView(c, x.origin, conn.channels, conn.labels));
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
@@ -994,7 +995,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
       const elsewhere = all.length - cards.length;
-      return answer(elsewhere ? `${text}\n\n${elsewhere} more about payments or ads: not shown in Muse; another AI such as Claude shows them.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
+      return answer(elsewhere ? `${text}\n\n${elsewhere} more, not about email: not shown in Muse; another AI such as Claude shows them.` : text, { company: { name: company.name }, cards: views }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);
@@ -1030,7 +1031,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
   if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
   const action = actionOf(card);
-  if (x.noMoney === "Muse" && OWNER_CARD_ACTIONS.includes(action)) return fail(museRefusal(x.origin));
+  if (x.noMoney === "Muse" && !museCard(card)) return fail(museRefusal(x.origin));
   // Who may approve or edit it (cardApprover): money and the live Stripe
   // account only the owner; anyone else who decides cards may reject it
   if (decision !== "reject" && cardApprover(card) === "owner" && x.company.role !== "owner") {

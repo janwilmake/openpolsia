@@ -14,13 +14,10 @@ import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
 import { postImagesAtProposal } from "../../capabilities/social/social";
 import { docImage } from "../../capabilities/social/social-meta";
-import { STRIPE_OWNER_ACTIONS } from "../../capabilities/payments/stripe-tools";
-import { ADS_CAMPAIGN_ACTION } from "../../capabilities/ads/ads-const";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
-
-/** Cards about money: not in Muse (mcp-no-money.ts; mcp-apps.ts OWNER_CARD_ACTIONS) */
-const MONEY_CARDS: string[] = [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION];
+// Muse: only the cards about email (mcp-no-money.ts)
+import { museCard } from "../mcp-no-money";
 
 export function mailTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -220,7 +217,7 @@ export function mailTools(ctx: ToolContext) {
       execute: async () => {
         const fromOf = (c: any) => (c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email");
         return {
-          cards: listCards(sql, site()).filter((c: any) => ctx.mcp?.noMoney !== "Muse" || !MONEY_CARDS.includes(c.payload?._action)).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
+          cards: listCards(sql, site()).filter((c: any) => ctx.mcp?.noMoney !== "Muse" || museCard(c)).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
             c.origin === "customer_email" || c.origin === "meeting"
               ? {
                   ...c,

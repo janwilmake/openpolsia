@@ -3277,7 +3277,18 @@ export class CompanyApps {
     }
   }
 
-  async deploy(input: { name: string; folder?: string; goLive?: boolean; /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */ filesOnly?: boolean }, slug: string): Promise<Record<string, unknown>> {
+  async deploy(
+    input: {
+      name: string;
+      folder?: string;
+      goLive?: boolean;
+      /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */
+      filesOnly?: boolean;
+      /** No code, and no app that has code (hasCode): the refusal (Muse's, mcp-no-money.ts) */
+      noCode?: string;
+    },
+    slug: string
+  ): Promise<Record<string, unknown>> {
     const name = String(input.name || "").trim();
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
@@ -3290,6 +3301,7 @@ export class CompanyApps {
     // The addresses in the result: an active own domain where there is one
     await this.ownDomains();
     const existing = this.app(name);
+    if (input.noCode && this.hasCode(name)) return { error: input.noCode };
     if (existing?.disabled_at) return { error: `${offLine(existing)}. It can't be deployed.` };
     // "./apps/shop/", "apps/shop/." and "apps/./shop" are all apps/shop
     let folder = String(input.folder || existing?.folder || `apps/${name}`)
@@ -3381,6 +3393,7 @@ export class CompanyApps {
     if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
     const config = cfg.config;
     const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect ? "static" : null;
+    if (kind === "worker" && input.noCode) return { error: input.noCode };
     if (kind === "worker" && input.filesOnly) return { error: `Not with this connection: ${prefix} has code (${entry}), and it deploys files only. Use index.html; a form that posts to /signup saves sign-ups.` };
     if (kind === "worker" && config.redirect) return { error: `${prefix}${settingsName} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${settingsName}).` };
     if (!kind) {
@@ -3608,7 +3621,7 @@ export class CompanyApps {
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
-      if (input.goLive) return { ...out, ...this.promote(name, slug) };
+      if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, input.noCode) };
       return out;
     }
 
@@ -3616,6 +3629,8 @@ export class CompanyApps {
     // (into the trash) while this deploy ran must not come back as a new
     // app under its name (its storage key: the old data would be wiped)
     const rowNow = this.app(name);
+    // (and code deployed meanwhile by another connection)
+    if (input.noCode && this.hasCode(name)) return { error: input.noCode };
     if (existing && (!rowNow || rowNow.created_at !== existing.created_at)) {
       return { error: `${name} was deleted while this deploy ran, so nothing was deployed. Restore it with restoreFromTrash, or deploy under another name.` };
     }
@@ -3714,7 +3729,7 @@ export class CompanyApps {
     // Free: say what the trial adds before the agent builds around it (an
     // AI model in the visitor's browser, a key in the page)
     const plan = (await this.tier()) === "free" ? { plan: FREE_PLAN_NOTE } : {};
-    if (input.goLive) return { ...out, ...plan, ...this.promote(name, slug) };
+    if (input.goLive) return { ...out, ...plan, ...this.promote(name, slug, undefined, input.noCode) };
     const live = this.app(name)?.production_version;
     return {
       ...out,
@@ -3758,8 +3773,9 @@ export class CompanyApps {
   }
 
   /** Put the current preview live, right away (the AI decides; it asks the
-   *  founder first for big changes). */
-  promote(name: string, slug: string, seen?: string): Record<string, unknown> {
+   *  founder first for big changes). noCode: refused (with that text) when
+   *  the preview or the live version has code (Muse's, mcp-no-money.ts). */
+  promote(name: string, slug: string, seen?: string, noCode?: string): Record<string, unknown> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
@@ -3769,6 +3785,7 @@ export class CompanyApps {
     if (seen !== undefined && v.id !== seen) return { error: "The preview changed since you opened it. Look at it again." };
     const liveUrl = this.address(name, slug, "production");
     const live = this.version(a.production_version);
+    if (noCode && (v.kind !== "static" || (live && live.kind !== "static"))) return { error: noCode };
     if (live && (live.source_version || live.id) === v.id) return { live: true, alreadyLive: true, liveUrl };
     // A preview deployed before its secrets existed (deploy's secretsMissing):
     // live only with all of them (the owner's account secrets as last read:
@@ -3873,7 +3890,7 @@ export class CompanyApps {
 
   /** Put the live version before the current one back (immediately: it was
    *  live before). The AI (rollbackApp) and the founder (dashboard) use it. */
-  rollback(name: string, slug: string): Record<string, unknown> {
+  rollback(name: string, slug: string, noCode?: string): Record<string, unknown> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: noApp(name) };
@@ -3881,6 +3898,8 @@ export class CompanyApps {
     if (!cur) return { error: "This app isn't live, so there is nothing to roll back." };
     const prev = this.previousLive(name, cur);
     if (!prev) return { error: "There is no earlier live version to go back to." };
+    // (as promote: what goes and what comes back, both without code)
+    if (noCode && (cur.kind !== "static" || prev.kind !== "static" || this.hasCode(name))) return { error: noCode };
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", prev.id, name);
     this.invalidateSignups(name);
     this.syncCrons(name);
@@ -3896,16 +3915,13 @@ export class CompanyApps {
     };
   }
 
-  /** Can the code of this version of an app reach money: "stripe" (charges
-   *  with the company's key) or "phone" (Twilio, paid from the wallet) in its
-   *  settings? Of the version itself, not of the file: its preview, its live
-   *  version, or the one rollback puts back (mcp-tools.ts: Muse's check). */
-  reachesMoney(name: string, which: "preview" | "production" | "previous"): boolean {
+  /** Does the app have code: a worker version as its preview or live one
+   *  (a connection that works on websites without code only, Muse's:
+   *  mcp-no-money.ts; deploy, test, promote and rollback check it again
+   *  with their `noCode` refusal, where they pick the version). */
+  hasCode(name: string): boolean {
     const a = this.app(name);
-    if (!a) return false;
-    const live = this.version(a.production_version);
-    const v = which === "preview" ? this.version(a.preview_version) : which === "production" ? live : live && this.previousLive(name, live);
-    return !!v && (!!this.stripeOf(v) || !!this.phoneOf(v));
+    return !!a && [a.preview_version, a.production_version].some((id) => this.version(id)?.kind === "worker");
   }
 
   /** The live version before `cur` (what rollback puts back). */
@@ -8594,12 +8610,15 @@ export class CompanyApps {
    *  the first 2 KB of the body. */
   async test(
     input: { name: string; path?: string; method?: string; body?: string; contentType?: string },
-    slug: string
+    slug: string,
+    /** Refused (with this text) for an app with code (hasCode) */
+    noCode?: string
   ): Promise<Record<string, unknown>> {
     // The preview's address: its preview domain when that is active
     await this.ownDomains();
     const a = this.app(input.name);
     if (!a) return { error: `No app named "${input.name}". Deploy it first with deployApp.` };
+    if (noCode && this.hasCode(a.name)) return { error: noCode };
     if (!a.preview_version) return { error: "This app has no preview. Deploy it first with deployApp." };
     const path = input.path || "/";
     if (!path.startsWith("/")) return { error: 'path must start with "/", e.g. "/" or "/api/items?limit=5".' };

@@ -1,13 +1,16 @@
 // The agent's tools for the trash (trash.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash } from "./trash";
+import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash, type TrashKind } from "./trash";
 
+/** only: restoreFromTrash puts back only these kinds, else answers the
+ *  refusal (Muse's: no app or repo, mcp-no-money.ts) */
 export function trashTools(
   trash: () => CompanyTrash,
   sql: any,
   onChange?: (type: string) => void,
-  docChanged?: (...titles: string[]) => void
+  docChanged?: (...titles: string[]) => void,
+  only?: { kinds: readonly TrashKind[]; refusal: string }
 ) {
   return {
     deleteDocuments: tool({
@@ -42,7 +45,7 @@ export function trashTools(
         "Undo a deletion: put an app, file, repo or documents from the trash back as they were (an app with its data, files and domain; it serves again at once). Use the id from the delete result or listTrash. A deleted company too: its id from listCompanies (company:...).",
       inputSchema: z.object({ id: z.string().describe("Trash id") }),
       execute: async ({ id }) => {
-        const out = await trash().restore(id);
+        const out = await trash().restore(id, only);
         if (!("error" in out)) {
           if (out.kind === "document" || out.kind === "command") onChange?.("document");
           if (out.kind === "app") onChange?.("app");

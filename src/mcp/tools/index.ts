@@ -25,6 +25,7 @@ import { routineTriggerTools } from "../routine-trigger-tools";
 import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser-tool";
 import { trashTools } from "../../platform/trash-tools";
+import { museCodeRefusal, museRefusal } from "../mcp-no-money";
 import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
@@ -141,9 +142,12 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const info = companyInfoTools(ctx);
   // Repo pages in answers: on the site the agent connected to (repos.ts repoPageUrl)
   const repoCtx = { ...ctx, site: linkSite(ctx.mcp?.origin).brand.siteDomain };
+  // Muse: only apps without code, and from the trash no app or repo (mcp-no-money.ts)
+  const muse = ctx.mcp?.noMoney === "Muse";
+  const noCode = muse ? museCodeRefusal(ctx.mcp?.origin) : undefined;
   const all: Record<string, any> = {
     // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
-    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
+    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen, noCode) : {}),
     readFile: docs.readFile,
     writeFile: docs.writeFile,
     editFile: docs.editFile,
@@ -164,7 +168,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug, transact: ctx.transact }),
       sql,
       ctx.onDataChange,
-      () => {}
+      () => {},
+      muse ? { kinds: ["document", "file", "command"], refusal: museRefusal(ctx.mcp?.origin) } : undefined
     ),
     ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
   };

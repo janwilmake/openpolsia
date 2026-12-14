@@ -191,9 +191,10 @@ export class CompanyTrash {
   }
 
   /** Put one deletion back. The trash row goes only when it worked. */
-  async restore(id: string): Promise<RestoreResult & { kind?: TrashKind; name?: string }> {
+  async restore(id: string, only?: { kinds: readonly TrashKind[]; refusal: string }): Promise<RestoreResult & { kind?: TrashKind; name?: string }> {
     const row = trashRow(this.sql, id);
     if (!row) return { error: `Nothing in the trash with id ${String(id || "").slice(0, 60)}: it was restored already, or deleted for good after ${TRASH_DAYS} days.` };
+    if (only && !only.kinds.includes(row.kind)) return { error: only.refusal };
     const h = this.handlers[row.kind];
     if (!h) return { error: `A ${row.kind} can't be restored here.` };
     if (busy.has(row.id)) return { error: "This is being restored or deleted right now." };

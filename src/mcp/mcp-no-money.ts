@@ -1,14 +1,19 @@
 // The connections without our tools about money: ChatGPT's and Muse's. One
 // mechanism for both, used by mcp.ts (the list, the calls, the texts) and
 // again in the company DO (mcp-tools.ts). What ChatGPT doesn't get and why:
-// mcp-chatgpt.ts.
+// mcp-chatgpt.ts (a list of hidden tools, unchanged).
 //
 // Muse (Meta's assistant) sets up no connector with payment accounts or a
 // stored balance for its user, only one for the non-payment tools (13
-// December 2026). So for Muse "no money" is meant to
-// the letter: more tools hidden, two tools' money parts taken out, and no
-// wallet, billing, price or Stripe in its instructions, descriptions and
-// answers (noMoneyTools, museText, museAnswer).
+// December 2026). Jan (14 December): Muse does websites without code of
+// their own (static pages, forms, sign-up lists), documents and files, and
+// email; nothing else. An allowlist (MUSE_TOOLS), not a list of what is out:
+// a tool added later is out until it is put here. Where a tool works on
+// both a static site and an app with code, only on an app without code
+// (CompanyApps.hasCode, checked again inside deploy, test, promote and
+// rollback, with no await in between: museCodeRefusal). And no wallet,
+// billing, price or Stripe in its instructions, descriptions and answers
+// (noMoneyTools, museText, museAnswer).
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, type ClientHints, type NoMoneyApp } from "./mcp-chatgpt";
 import type { Grant } from "./grants";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
@@ -29,38 +34,58 @@ export function isMuseClient(grant: Pick<Grant, "redirect_uris">): boolean {
 export const noMoneyApp = (grant: Pick<Grant, "client_id" | "client_name" | "redirect_uris">, hints: ClientHints = {}): NoMoneyApp | null =>
   isMuseClient(grant) ? "Muse" : isChatGptClient(grant, hints) ? "ChatGPT" : null;
 
-/** Muse's: ChatGPT's, and every other tool that reads or moves money or a
- *  stored balance, or manages a payment account. phone and phoneNumber: a
- *  number and its use are paid from the wallet; phoneCompliance is only the
- *  paperwork to buy one. appUsage: the spending against the wallet. */
-export const MUSE_HIDDEN_TOOLS = [
-  ...CHATGPT_HIDDEN_TOOLS,
-  ...["setupPayments", "stripeStatus", "stripeEvents", "stripeTestEvent", "stripeBranding", "stripeRule"],
-  ...["ads", "adCampaign", "adBalance", "phone", "phoneNumber", "phoneCompliance", "appUsage"]
+/** What Muse may call, by the name of the tool that runs (after an old
+ *  name's alias: mcp.ts toolAlias). Everything else is refused, also a tool
+ *  added or renamed later until it is here (mcp-test.ts checks each exists). */
+export const MUSE_TOOLS: readonly string[] = [
+  // The account and the company: its name and description (MUSE_COMPANY_ARGS)
+  "whoami", "overview", "listCompanies", "switchCompany", "createCompany", "updateCompany", "readSkill", "businessFit",
+  // Documents and files (restoreFromTrash: not an app or a repo)
+  "listFiles", "readFile", "writeFile", "editFile", "deleteFile", "deleteDocuments", "copyFile", "uploadFiles", "uploadLink", "fileLink", "saveFile", "bash", "bashWrite", "listTrash", "restoreFromTrash",
+  // Websites without code: only an app without code (CompanyApps.hasCode)
+  "listApps", "deployApp", "testApp", "testAppWrite", "promoteApp", "rollbackApp", "screenshotPage", "queryAppDb", "getAnalytics", "shareLinks", "listSubscribers",
+  // The company's email, and the cards of email (museCard)
+  "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "draftNewsletter", "sendToList", "pendingApprovals", "listCards", "decideCard"
 ];
-const HIDDEN: Record<NoMoneyApp, readonly string[]> = { ChatGPT: CHATGPT_HIDDEN_TOOLS, Muse: MUSE_HIDDEN_TOOLS };
-export const hiddenFor = (app: NoMoneyApp | null | undefined, tool: string): boolean => !!app && HIDDEN[app].includes(tool);
+/** The tools that work on one app (its argument "app"): on an app without code only */
+export const MUSE_APP_TOOLS: readonly string[] = ["deployApp", "testApp", "testAppWrite", "promoteApp", "rollbackApp", "screenshotPage", "queryAppDb"];
+/** updateCompany: the name and description (and the postal address a newsletter needs) */
+const MUSE_COMPANY_ARGS = ["name", "description", "postalAddress", "company"];
 
-/** The skills that are only about those tools */
-const MUSE_HIDDEN_SKILLS = ["launch", "bookkeeping", "run-ads", "add-phone"];
+const HIDDEN: Record<NoMoneyApp, (tool: string) => boolean> = { ChatGPT: (t) => CHATGPT_HIDDEN_TOOLS.includes(t), Muse: (t) => !MUSE_TOOLS.includes(t) };
+export const hiddenFor = (app: NoMoneyApp | null | undefined, tool: string): boolean => !!app && HIDDEN[app](tool);
+
+/** The skills that are only about what Muse doesn't do */
+export const MUSE_HIDDEN_SKILLS = ["launch", "bookkeeping", "run-ads", "add-phone", "add-booking", "add-meetings", "add-support", "client-work", "setup-routines"];
 export const hiddenSkill = (app: NoMoneyApp | null | undefined, skill: string): boolean => app === "Muse" && MUSE_HIDDEN_SKILLS.includes(skill);
 
-/** The refusal of a call for this app, or null: a hidden tool, or the part
- *  of checkDomain, domains and move that pays (buy; auto-renew charges a year
- *  on; the phone takes its balance along). */
+/** The refusal of a call for this app, or null: a tool not on Muse's list
+ *  (ChatGPT: a hidden one), or an argument Muse doesn't get (updateCompany's
+ *  slug, secrets or identity; screenshotPage of any address; a deleted
+ *  company back). `tool`: the one that runs. */
 export function noMoneyRefusal(app: NoMoneyApp | null | undefined, tool: string, args: Record<string, unknown>, origin: string): string | null {
-  const pays = app === "Muse" && ((tool === "checkDomain" && !!args.buy) || (tool === "domains" && args.action === "autoRenew") || (tool === "move" && args.kind === "phone"));
-  return !app || !(pays || hiddenFor(app, tool)) ? null : app === "Muse" ? museRefusal(origin) : chatGptRefusal(origin);
+  if (!app) return null;
+  if (app === "ChatGPT") return hiddenFor(app, tool) ? chatGptRefusal(origin) : null;
+  const given = (k: string) => args[k] !== undefined && args[k] !== null;
+  const out =
+    hiddenFor(app, tool) ||
+    (tool === "updateCompany" && Object.keys(args).some((k) => given(k) && !MUSE_COMPANY_ARGS.includes(k))) ||
+    (tool === "screenshotPage" && given("url")) ||
+    (tool === "restoreFromTrash" && /^company:/.test(String(args.id ?? "")));
+  return out ? museRefusal(origin) : null;
 }
-/** Where it is instead: the wallet (/billing) and domains are pages of ours;
- *  payments, ads and phone numbers are only in a connection with those tools */
-export const museRefusal = (origin: string) => `Not available in Muse. Payments, ads and phone numbers: use another AI such as Claude, with the same account. The wallet and buying a domain: on our website, ${origin}.`;
-/** An app's own code reaches money too: one with "stripe" or "phone" in the
- *  settings of the version concerned isn't put live, run or sent a write over
- *  this connection (the one check: mcp-tools.ts mcpRunTool). What is live
- *  stays live. ChatGPT: null, as before. */
-export const appMoneyRefusal = (app: NoMoneyApp | null | undefined): string | null =>
-  app === "Muse" ? 'Not available in Muse: this app takes payments ("stripe") or uses the phone ("phone"). To put it live, run it or send it a write, use another AI such as Claude, with the same account. What is live stays live.' : null;
+/** What Muse does, and where the rest is */
+const MUSE_DOES = "Muse does websites without code (static pages, forms, sign-up lists), files and email.";
+const MUSE_ELSEWHERE = "For the rest (apps with code, payments, phone, ads, domains, secrets, the wallet) use another AI such as Claude, with the same account.";
+export const museRefusal = (_origin?: string) => `Not available in Muse. ${MUSE_DOES} ${MUSE_ELSEWHERE}`;
+/** An app with code (a worker version as its preview or live): not deployed,
+ *  tested, put live, rolled back, read or seen from Muse */
+export const museCodeRefusal = (_origin?: string) => `Not available in Muse: this app has code. ${MUSE_DOES} For apps with code use another AI such as Claude, with the same account.`;
+
+/** The cards Muse shows and decides: email (a reply draft, a newsletter's send) */
+export const NEWSLETTER_SEND = "newsletter_send";
+export const museCard = (c: { kind?: unknown; payload?: unknown }): boolean =>
+  c.kind === "email_reply" || (!!c.payload && typeof c.payload === "object" && (c.payload as { _action?: unknown })._action === NEWSLETTER_SEND);
 
 /** What names money in our own texts */
 const MONEY = /wallet|top[- ]?up|tops up|\bbilling\b|stripe|setupPayments|live payments|auto-?recharge|auto-?charge|\b(saved|company's|the) card with\b|card gate|payment (keys|card)|buyUrl|\bbuy\b|\bpaid (plan|account)|\bpaying compan|\bthe plan\b|\b(ad|phone)(Balance|Campaign|Number|Compliance)\b|(?<!-)\bads\b|appUsage|revenue|\bprice\b.*%|monthly budget/i;
@@ -86,26 +111,28 @@ export function museText(text: string): string {
   return kept.join("").trim();
 }
 
-/** Muse's tools/list: without the hidden tools, the paying arguments and
- *  the texts about money. */
-const MUSE_ARGS_OUT: Record<string, string[]> = { checkDomain: ["buy", "years"], domains: ["on"] };
+/** Muse's tools/list: only MUSE_TOOLS, without the arguments it doesn't
+ *  get and the texts about money. */
+const MUSE_ARGS_OUT: Record<string, string[]> = { screenshotPage: ["url"], updateCompany: ["slug", "identity", "clearIdentity", "accountSecrets", "parent"] };
 /** What overview doesn't answer (mcp-apps.ts overview), so not in its output schema */
 export const MUSE_OVERVIEW_OUT = ["plan", "revenue", "usage"];
+/** Muse's own words for a tool that does less there */
+export const MUSE_DESCRIPTIONS: Record<string, string> = {
+  deployApp:
+    'Deploy the files of a folder (default apps/<app>/; the website is the app "site", folder apps/site/) as a new PREVIEW of a website without code, and return its secret preview URL. ' +
+    "index.html and its files: pages, CSS, browser scripts, images. No index.js, index.ts or wrangler main, and no settings for secrets, payments, phone, email or crons: an app with code is refused here. " +
+    "Its forms that post to /signup save sign-ups (queryAppDb lists them). The files are copied: later edits need another deploy. Test it with testApp and screenshotPage, then promoteApp; goLive: true puts it live at once (small fixes, or after the founder agreed).",
+  updateCompany: "Change the company's name, description and/or postal address (every newsletter's footer shows it). Only from what the founder told you.",
+  restoreFromTrash: "Undo a deletion: put a file, documents or what a bashWrite command changed back from the trash, as they were. Use the id from the delete result or listTrash. An app, a repo or a company: another AI such as Claude."
+};
 /** Where the money is in the middle of a sentence that stays: our words, and
  *  Muse's (mcp-test.ts checks each is still there) */
 export const MUSE_SAYS: Record<string, [string, string][]> = {
-  exportAccount: [[" the plan, invoices, the wallet, and every company", " and every company"], [", activity, ads, phone)", ", activity)"]],
-  deleteAccount: [[", takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years.", " and takes them out of others' teams."], [" (a running ad campaign, a failed payment)", ""]],
-  members: [["; apps' use counts against the company's wallet cap)", ")"], ["(one: also money, i.e. live payments, the plan and the wallet; deleting and handing over)", "(one: also deleting and handing over)"], [" Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block.", ""]],
-  domains: [[", auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses", ", auto-renew, the app addresses"], [` "autoRenew" (domain, on): off = the founder cancels: the domain ends on its date and isn't renewed (website and email on it stop). On needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end).`, ""], [" Buying a domain: checkDomain with a name.", ""]],
   pendingApprovals: [["live Stripe requests and payment rules for apps, ", ""], ["keys to add, Stripe verification, ", "keys to add, "]],
   decideCard: [["allows a kind of payment request for an app, opens Stripe's verification, ", ""], [", except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule.", "."], ["email to customers, post publicly or move real money:", "email to customers or post publicly:"]],
   overview: [[" revenue this month,", ""], [", own domains, this month's usage against the budget, and the plan.", " and own domains."]],
   whoami: [["slug, plan, the", "slug, the"], [" this month's app budget,", ""], [", sign-ups, live payments)", ", sign-ups)"]],
-  deployApp: [["(needs the founder's saved card with a monthly top-up or auto-recharge: without one, whoami autoCharge says how; ", "(the first one needs something the founder sets up on our website: the answer says so; "], [", up to 5,000 for paying companies", ""]],
-  checkDomain: [["With name (e.g. mybakery.com): whether that domain can be bought here and its price", "With name (e.g. mybakery.com): whether that domain is free to register, which the founder does on our website. Not here: its price"], ["A domain to buy or one bought here,", "A domain,"]],
-  sendIdeas: [[", {revenue}, {revenueBefore} become", " become"]],
-  setAppEnabled: [["its crons and payment keys stop", "its crons stop"]]
+  screenshotPage: [[" or of any public http(s) page", ""]]
 };
 export function noMoneyTools(app: NoMoneyApp | null, tools: McpToolDef[]): McpToolDef[] {
   if (!app) return tools;
@@ -115,9 +142,8 @@ export function noMoneyTools(app: NoMoneyApp | null, tools: McpToolDef[]): McpTo
     const says = (text: string) => museText((MUSE_SAYS[t.name] ?? []).reduce((d, [ours, muse]) => d.replace(ours, muse), text));
     const walk = (v: unknown): unknown =>
       Array.isArray(v) ? v.map(walk) : !v || typeof v !== "object" ? v : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "description" && typeof x === "string" ? says(x) : walk(x)]));
-    const schema = walk(t.inputSchema) as { properties?: Record<string, { enum?: string[] }> };
+    const schema = walk(t.inputSchema) as { properties?: Record<string, { enum?: string[] }>; required?: string[] };
     for (const k of MUSE_ARGS_OUT[t.name] ?? []) delete schema.properties?.[k];
-    if (t.name === "domains" && schema.properties?.action?.enum) schema.properties.action.enum = schema.properties.action.enum.filter((x) => x !== "autoRenew");
     const out = t.outputSchema && (walk(t.outputSchema) as { properties: Record<string, unknown>; required?: string[] });
     if (out && t.name === "overview") {
       for (const k of MUSE_OVERVIEW_OUT) delete out.properties[k];
@@ -125,7 +151,8 @@ export function noMoneyTools(app: NoMoneyApp | null, tools: McpToolDef[]): McpTo
     }
     const skills = t.name === "readSkill" ? schema.properties?.skill : null;
     if (skills?.enum) skills.enum = skills.enum.filter((x) => !hiddenSkill(app, x));
-    return { ...t, description: says(skills ? t.description.replace(new RegExp(` (${MUSE_HIDDEN_SKILLS.join("|")}),`, "g"), "") : t.description), inputSchema: schema as Record<string, unknown>, ...(out ? { outputSchema: out } : {}) };
+    const description = MUSE_DESCRIPTIONS[t.name] ?? says(skills ? t.description.replace(new RegExp(` (${MUSE_HIDDEN_SKILLS.join("|")}),`, "g"), "") : t.description);
+    return { ...t, description, inputSchema: schema as Record<string, unknown>, ...(out ? { outputSchema: out } : {}) };
   });
 }
 
@@ -133,12 +160,7 @@ export function noMoneyTools(app: NoMoneyApp | null, tools: McpToolDef[]): McpTo
 const MUSE_FIELDS_OUT: Record<string, string[]> = {
   listCompanies: ["plan"],
   createCompany: ["plan"],
-  whoami: ["plan", "appBudget", "domainRenewals", "livePaymentsInNameOf", "livePayments"],
-  members: ["paidBy", "billing", "nobodyAccepted"],
-  checkDomain: ["paidUsd", "renewalPerYearUsd", "renewal", "refunded"],
-  domains: ["renewalPerYearUsd", "renewal"],
-  dailyIdeas: ["revenue"],
-  startIdea: ["revenue"]
+  whoami: ["plan", "appBudget", "domainRenewals", "livePaymentsInNameOf", "livePayments"]
 };
 /** Fields that hold only our own words, at the top of any tool's answer */
 const OUR_WORDS = ["error", "note", "next", "why", "means", "warning", "storage", "blockers"];
@@ -161,13 +183,19 @@ export function museAnswer(tool: string, answer: McpCallAnswer, origin: string):
     const ours = (text: unknown) => {
       if (typeof text !== "string" || !MONEY.test(text) || text.startsWith("Not available in Muse")) return text;
       const left = museText(text);
-      return left ? `${left} The rest isn't available in Muse: the wallet and the card are on our website, ${origin}; payments, ads and phone numbers need another AI such as Claude.` : `This needs something the founder sets up on our website first: ${origin}.`;
+      return left ? `${left} The rest isn't available in Muse: use another AI such as Claude, with the same account.` : `This needs something the founder sets up on our website first: ${origin}.`;
     };
     if (o[k] !== undefined) o[k] = Array.isArray(o[k]) ? (o[k] as unknown[]).map(ours) : ours(o[k]);
   }
   return { ...answer, content: [{ type: "text", text: JSON.stringify(o, null, 1) }, ...answer.content.slice(1)] };
 }
 
-/** In Muse's instructions, in place of what others get about money */
-export const MUSE_MONEY_LINE = (origin: string) =>
-  `Money: this connection has no payment tools. For payments, ads and phone numbers the founder uses another AI such as Claude, with the same account; the wallet and buying a domain are on our website, ${origin}. When they ask for one, or a tool says it needs something set up there, say so in one line and go on with the rest. An app that takes payments or uses the phone isn't put live, run or sent a write here; a live one stays live.`;
+/** Muse's instructions, in place of what others get about access, the
+ *  account, money, apps and cards (mcp.ts mcpInstructions) */
+export const MUSE_LINE = `This connection is Muse's. ${MUSE_DOES} ${MUSE_ELSEWHERE} When the founder asks for one of those, or a tool refuses, say so in one line and go on with the rest.`;
+export const MUSE_INSTRUCTIONS = [
+  MUSE_LINE,
+  "Access: you can read, write, upload and delete the company's files (deleted ones stay in the trash 7 days: restoreFromTrash), deploy a website without code (index.html and its files), test it, put it live and roll it back, read its numbers and sign-ups, read and send the company's email (sendMail sends at once, within the daily limits), and change the company's name and description. Each change you make is recorded in the company's activity, which the founder doesn't read on their own: tell them yourself what you changed.",
+  'A website is a folder of documents: apps/site/ for the company\'s website, apps/<app>/ for another. The flow: writeFile or editFile (uploadFiles shows the founder a drop zone for images; with a shell, uploadLink), deployApp (a preview), testApp and screenshotPage, then promoteApp; rollbackApp puts the previous live version back. A form that posts to /signup saves sign-ups: queryAppDb lists them, getAnalytics counts visitors.',
+  "Cards wait for the founder's approval: pendingApprovals shows the ones about email (reply drafts from draftReply, a newsletter from sendToList); decideCard decides one only when the founder says so for that card. overview shows the company at a glance."
+];

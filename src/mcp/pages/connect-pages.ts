@@ -97,10 +97,17 @@ export const ACCESS_ITEMS = [
  *  on the saved card: agent-spend.ts; what a restore doesn't bring back:
  *  company-trash.ts notBack. */
 export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wait for your approval. Apps it builds can charge your customers.", "With your card saved, it can buy within your spending limits. Most of a deleted company can be restored for 7 days."];
-/** The same for a connection without the tools about money (Muse: mcp-no-money.ts) */
-const NO_MONEY_SHORT = ACCESS_SHORT.filter((t) => !/Stripe/.test(t));
-const NO_MONEY_ITEMS = ACCESS_ITEMS.filter((t) => !/Stripe/.test(t));
-const NO_MONEY_NOTE = ["It gets no tools for payments, your wallet, ads or phone numbers. Most of a deleted company can be restored for 7 days."];
+/** The same for Muse's connection: websites without code, files and email
+ *  (mcp-no-money.ts MUSE_TOOLS) */
+const NO_MONEY_SHORT = ["Start companies, run websites without code", "Read and send your company's email", "Keep documents and files"];
+const NO_MONEY_ITEMS = [
+  "Start companies and switch between them",
+  "Build and put live websites without code: pages, forms, sign-up lists",
+  "Read and send email from your company's address",
+  "Keep documents and files",
+  "Show your numbers and the email that waits for your approval"
+];
+const NO_MONEY_NOTE = ["Apps with code, payments, phone, ads, domains, keys and your wallet: only with another AI such as Claude."];
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */

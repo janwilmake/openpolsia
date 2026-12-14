@@ -54,7 +54,8 @@ export function gapView(gap: Gap) {
   };
 }
 
-const KINDS = (muse: boolean) => `kind: recipe = you can build it here from the platform's tools (database, email from apps, ${muse ? "" : "Stripe, "}crons); platform = not here yet; elsewhere = needs the founder's own account at another service.`;
+const KINDS = (muse: boolean) =>
+  `kind: recipe = ${muse ? "another AI such as Claude builds it here, as an app with code" : "you can build it here from the platform's tools (database, email from apps, Stripe, crons)"}; platform = not here yet; elsewhere = needs the founder's own account at another service.`;
 
 export function businessFitTool(ctx: ToolContext) {
   return tool({

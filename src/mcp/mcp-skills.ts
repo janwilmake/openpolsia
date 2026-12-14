@@ -183,7 +183,7 @@ const skillsFor = async (brand: Brand, noMoney?: NoMoneyApp | null) => (noMoney 
 
 /** Muse's: without the ones about money, and every file says what to leave
  *  out (with its own digest), read as a resource or with readSkill. */
-const MUSE_LEAVE_OUT = "> In Muse: leave out the steps about payments, the wallet, ads and phone numbers. For those the founder uses another AI such as Claude; the wallet is on our website.\n\n";
+const MUSE_LEAVE_OUT = "> In Muse: only websites without code (static pages, forms, sign-up lists), files and email. Leave out the other steps; for those the founder uses another AI such as Claude, with the same account.\n\n";
 async function museSkills(brand: Brand): Promise<ServedSkill[]> {
   const skills = (await servedSkills(brand)).filter((s) => !hiddenSkill("Muse", s.name));
   return Promise.all(
