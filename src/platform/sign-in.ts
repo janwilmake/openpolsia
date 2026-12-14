@@ -24,6 +24,10 @@
 // - an account that signs in with Google or Microsoft is never opened by a
 //   link (the mailbox alone would skip that provider's 2-step checks): the
 //   email says which to use instead, and the link page refuses (unused).
+// - asked for in an app's browser (X, Instagram ...), where Google refuses:
+//   the link goes on to /start/open/<code> (start-flow.ts carryToBrowser),
+//   which brings the answer and the first visit along to the browser it
+//   opens in;
 // - where it goes after: only a few pages (linkNext: the dashboard, the
 //   account, an invite, a transfer, /start), never an OAuth consent or any other
 //   page a link someone else asked for could carry you to; an OAuth
@@ -43,7 +47,7 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
-import { START_PATH, countStart, dropStartAnswer, isStartPath, readStartCookie } from "./start-flow";
+import { START_PATH, carryToBrowser, countStart, dropStartAnswer, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
@@ -165,6 +169,10 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   if (m !== "POST") {
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (session && url.searchParams.get("switch") !== "1") return see(url.origin + next);
+    // Inside X, Instagram ...: Google refuses there; out to the phone's own
+    // browser, with what this one had (start-flow.ts carryToBrowser)
+    const out = session ? null : await carryToBrowser(request, env, url, next);
+    if (out) return see(out);
     // Microsoft came back without a sign-in (microsoftUserInfo: no verified email)
     const error = url.searchParams.get("failed") === "microsoft" ? s.microsoftFailed : undefined;
     // switch=1 (another account asked for): Google's account chooser too
@@ -183,6 +191,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   }
   if (via === "email") {
     const email = String(form?.get("email") || "").trim().toLowerCase();
+    // (the page in an app's browser shows it: start-flow.ts)
+    if (!EMAIL.test(email) && isOpenPath(next)) return see(`${next}?e=1`);
     if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254) }), { status: 400, headers: CONSENT_HEADERS });
     return sendSignInEmail(request, env, ctx, url, email, next, lang);
   }
@@ -231,7 +241,8 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
     return say(at, "pausedTitle", "paused", 503, {}, { label: stringsOf(lang).signIn.title, action: SIGN_IN_PATH, fields: { next } });
   }
   ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
-  return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? stringsOf(lang).signIn.sameBrowser : "");
+  const s = stringsOf(lang).signIn;
+  return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? s.sameBrowser : isOpenPath(next) ? s.inAppSent : "");
 }
 
 /** After the answer: the address's own daily limit (over it: nothing

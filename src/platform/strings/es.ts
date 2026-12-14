@@ -143,7 +143,17 @@ export const es: Strings = {
     use: "{email} inicia sesión aquí con {provider}.",
     confirmTitle: "¿Iniciar sesión?",
     confirm: "Como {email}.",
-    signsOut: "Has iniciado sesión como {email}: esa sesión se cerrará."
+    signsOut: "Has iniciado sesión como {email}: esa sesión se cerrará.",
+    inAppTitle: "Abre esto en {browser}",
+    inAppWhy: "El inicio de sesión con Google no funciona dentro de {app}.",
+    inAppIdea: "Tu idea viene contigo.",
+    inAppIos: "Toca *•••* arriba y luego *Abrir en Safari* o *Abrir en el navegador*.",
+    inAppAndroid: "O toca *⋮* arriba y luego *Abrir en el navegador*.",
+    inAppOpen: "Abrir en Chrome",
+    inAppCopy: "O copia el enlace:",
+    inAppSent: "Ábrelo desde tu correo: sigues en tu navegador, donde estabas.",
+    thisApp: "esta app",
+    yourBrowser: "tu navegador"
   },
   ideas: {
     turnOnMessage: "Activa mis ideas del día de {brand}.",

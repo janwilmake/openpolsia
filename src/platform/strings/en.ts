@@ -146,7 +146,18 @@ export const en = {
     use: "{email} signs in with {provider} here.",
     confirmTitle: "Sign in?",
     confirm: "As {email}.",
-    signsOut: "You're signed in as {email}: this signs you out."
+    signsOut: "You're signed in as {email}: this signs you out.",
+    // In an app's browser (X, Instagram ...), where Google refuses to sign in: start-flow.ts carryToBrowser. {browser}: Safari, Chrome or yourBrowser; {app}: the app's name or thisApp
+    inAppTitle: "Open this in {browser}",
+    inAppWhy: "Google sign-in doesn't work inside {app}.",
+    inAppIdea: "Your idea comes along.",
+    inAppIos: "Tap *•••* at the top, then *Open in Safari* or *Open in browser*.",
+    inAppAndroid: "Or tap *⋮* at the top, then *Open in browser*.",
+    inAppOpen: "Open in Chrome",
+    inAppCopy: "Or copy the link:",
+    inAppSent: "Open it from your email: you go on in your browser, where you were.",
+    thisApp: "this app",
+    yourBrowser: "your browser"
   },
   // The daily ideas (ideas/): the email the founder's own AI writes, its link's page, the stop link
   ideas: {

@@ -143,7 +143,17 @@ export const de: Strings = {
     use: "{email} meldet sich hier mit {provider} an.",
     confirmTitle: "Anmelden?",
     confirm: "Als {email}.",
-    signsOut: "Du bist als {email} angemeldet: Dieses Konto wird abgemeldet."
+    signsOut: "Du bist als {email} angemeldet: Dieses Konto wird abgemeldet.",
+    inAppTitle: "Öffne das in {browser}",
+    inAppWhy: "Die Anmeldung mit Google funktioniert nicht in {app}.",
+    inAppIdea: "Deine Idee kommt mit.",
+    inAppIos: "Tippe oben auf *•••* und dann auf *In Safari öffnen* oder *Im Browser öffnen*.",
+    inAppAndroid: "Oder tippe oben auf *⋮* und dann auf *Im Browser öffnen*.",
+    inAppOpen: "In Chrome öffnen",
+    inAppCopy: "Oder kopiere den Link:",
+    inAppSent: "Öffne ihn aus deiner E-Mail: Du machst in deinem Browser weiter, wo du warst.",
+    thisApp: "dieser App",
+    yourBrowser: "deinem Browser"
   },
   ideas: {
     turnOnMessage: "Schalte meine täglichen Ideen von {brand} ein.",

@@ -143,7 +143,17 @@ export const fr: Strings = {
     use: "{email} se connecte ici avec {provider}.",
     confirmTitle: "Se connecter ?",
     confirm: "En tant que {email}.",
-    signsOut: "Vous êtes connecté en tant que {email} : ce compte sera déconnecté."
+    signsOut: "Vous êtes connecté en tant que {email} : ce compte sera déconnecté.",
+    inAppTitle: "Ouvrez ceci dans {browser}",
+    inAppWhy: "La connexion avec Google ne marche pas dans {app}.",
+    inAppIdea: "Votre idée vous suit.",
+    inAppIos: "Touchez *•••* en haut, puis *Ouvrir dans Safari* ou *Ouvrir dans le navigateur*.",
+    inAppAndroid: "Ou touchez *⋮* en haut, puis *Ouvrir dans le navigateur*.",
+    inAppOpen: "Ouvrir dans Chrome",
+    inAppCopy: "Ou copiez le lien :",
+    inAppSent: "Ouvrez-le depuis votre e-mail : vous continuez dans votre navigateur, là où vous étiez.",
+    thisApp: "cette application",
+    yourBrowser: "votre navigateur"
   },
   ideas: {
     turnOnMessage: "Active mes idées du jour de {brand}.",
