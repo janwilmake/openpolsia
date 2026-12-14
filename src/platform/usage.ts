@@ -644,11 +644,14 @@ export class CompanyUsage {
     this.sql.exec("INSERT OR IGNORE INTO usage_hold (id, app, neurons, at, metric) VALUES (?, ?, ?, ?, ?)", id, app, neurons, now, metric);
   }
 
-  /** What the calls running now may still cost (USD, without mark-up). */
-  heldUsd(): number {
+  /** What the calls running now may still cost (USD): at their metrics'
+   *  prices, so without the usage mark-up, except Google Places', whose
+   *  price holds its own. `markable`: only the holds the usage mark-up still
+   *  applies to (not Places'). */
+  heldUsd(markable = false): number {
     this.ensure();
     const rows = [...this.sql.exec("SELECT metric, SUM(neurons) AS n FROM usage_hold GROUP BY metric")] as { metric: string; n: number | null }[];
-    return rows.reduce((t, r) => t + (Number(r.n) || 0) * (USAGE_PRICES[r.metric as UsageMetric] ?? USAGE_PRICES.ai_neurons), 0);
+    return rows.reduce((t, r) => (markable && OWN_MARKUP.has(r.metric) ? t : t + (Number(r.n) || 0) * (USAGE_PRICES[r.metric as UsageMetric] ?? USAGE_PRICES.ai_neurons)), 0);
   }
 
   /** A call is over: counted once, however often it is told. Synchronous,

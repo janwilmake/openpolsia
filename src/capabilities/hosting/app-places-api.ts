@@ -5,10 +5,12 @@
 // other Google host or path is refused (403).
 //
 // Billing: Google prices each call by its SKU, which the field mask
-// (X-Goog-FieldMask, or ?fields=) decides: the dearest field asked for sets
-// it (placesSku). The mask is required for search and details, as Google
-// requires it; a field we don't know is charged at the endpoint's highest
-// SKU. Each call takes its price (+ PLACES_MARKUP_BPS) from the company's
+// (X-Goog-FieldMask, or ?fields= / ?$fields=) decides: the dearest field
+// asked for sets it (placesSku). The mask is required for search and
+// details, as Google requires it, and given once: Google gets exactly the
+// mask we priced (its header; the query's mask taken out). A field we don't
+// know (or "*") is charged at the endpoint's highest SKU; a mask with an
+// empty part or no field the price list names is refused. Each call takes its price (+ PLACES_MARKUP_BPS) from the company's
 // day (PLACES_LIMITS.dailyUsd, D1) and holds it in the monthly budget
 // (CompanyApps.placesHold: the app is on and asks for "places", the
 // founder's saved card, at most PLACES_LIMITS.perMinute calls a minute per
@@ -74,14 +76,22 @@ const skuOf = (e: PlacesEndpoint, t: Tier): PlacesSku => {
 /** The SKU of a call by its field mask: the dearest field sets it; one we
  *  don't know (or "*"), the endpoint's highest. Search fields are
  *  "places.<field>" (sub-fields count as their field); in a search, every
- *  field above "IDs Only" is at least Pro (searches have no Essentials). */
-export function placesSku(e: PlacesEndpoint, mask: string | null): PlacesSku {
+ *  field above "IDs Only" is at least Pro (searches have no Essentials).
+ *  Refused: an empty part, or not one field the price list names. */
+export function placesSku(e: PlacesEndpoint, mask: string | null): PlacesSku | { error: string } {
   if (e === "photo" || e === "autocomplete") return skuOf(e, "pro");
   const search = e !== "details";
   let top: Tier = search && e === "nearbySearch" ? "pro" : "ids";
-  for (const raw of String(mask || "").split(",")) {
+  let known = 0;
+  let unknown = false;
+  for (const raw of String(mask ?? "").split(",")) {
     const f = raw.trim();
-    if (!f) continue;
+    if (!f) return { error: "The field mask has an empty part: list fields separated by commas, like \"places.id,places.displayName\"." };
+    if (f === "*" || (search && f === "places.*")) {
+      known++;
+      top = "atmosphere";
+      continue;
+    }
     let t: Tier | undefined;
     if (search && f === "nextPageToken") t = e === "textSearch" ? "ids" : undefined;
     else if (search && f === "routingSummaries") t = "atmosphere";
@@ -91,10 +101,14 @@ export function placesSku(e: PlacesEndpoint, mask: string | null): PlacesSku {
       // A search's photos are Pro; anything else above IDs Only, at least Pro
       if (t && search && (name === "photos" || rank(t) === rank("essentials"))) t = "pro";
     }
-    if (!t) return skuOf(e, "atmosphere");
-    if (rank(t) > rank(top)) top = t;
+    if (!t) unknown = true;
+    else {
+      known++;
+      if (rank(t) > rank(top)) top = t;
+    }
   }
-  return skuOf(e, top);
+  if (!known) return { error: `The field mask names no field of ${PLACES_PRICES[e].name}${search ? ' (search fields start with "places.", like "places.displayName")' : ' (like "displayName")'}.` };
+  return skuOf(e, unknown ? "atmosphere" : top);
 }
 
 /** The endpoint of a method and path, or null: not Places (New). */
@@ -158,8 +172,11 @@ const fail = (code: number, message: string) => Response.json({ error: { code, m
 
 const MAX_BODY = 64 * 1024;
 const MAX_TEXT = 8 * 1024 * 1024;
-/** Request headers never passed on: the keys, who the app is, the edge's */
-const DROP = /^(x-goog-api-key|authorization|cookie|host|x-goog-user-project|x-forwarded-.*|cf-.*|x-real-ip|forwarded)$/i;
+/** Request headers never passed on: the keys, the mask (ours is sent), a
+ *  method override, who the app is, the edge's */
+const DROP = /^(x-goog-api-key|x-goog-fieldmask|authorization|cookie|host|x-goog-user-project|x-http-method-override|x-http-method|x-method-override|x-forwarded-.*|cf-.*|x-real-ip|forwarded)$/i;
+/** Query parameters that set the field mask */
+const MASK_PARAM = /^\$?fields$/i;
 
 /** One call of an app to Google Places. Never throws. */
 export async function handleAppPlacesApi(request: Request, caller: PlacesCaller, deps: PlacesDeps): Promise<Response> {
@@ -169,15 +186,24 @@ export async function handleAppPlacesApi(request: Request, caller: PlacesCaller,
   try {
     if (!key) return fail(503, PLACES_OFF);
     const url = new URL(request.url);
+    // Our key goes out over https on its own port only
+    if (url.protocol !== "https:" || url.port !== "") return fail(403, "Firmkit's Google key goes to https://places.googleapis.com only (https, no port).");
     if (url.hostname.toLowerCase().replace(/\.$/, "") !== "places.googleapis.com") return fail(403, `Firmkit's Google key works for Places API (New) on places.googleapis.com only; for ${url.hostname}, use a key of your own (a secret).`);
     const e = placesEndpoint(request.method, url.pathname);
     if (!e) return fail(403, `Firmkit's Google key works for places:searchText, places:searchNearby, places/{id}, places:autocomplete and places/{id}/photos/{photo}/media only, not ${request.method} ${url.pathname.slice(0, 120)}.`);
+    // The mask, once: the header or one ?fields= / ?$fields=. Google gets
+    // exactly the one priced here
+    const masks: string[] = [];
     const header = request.headers.get("x-goog-fieldmask");
-    const param = url.searchParams.get("fields") ?? url.searchParams.get("$fields");
-    if (header !== null && param !== null && header !== param) return fail(400, "Give the field mask once: the X-Goog-FieldMask header or ?fields=.");
-    const mask = header ?? param;
+    if (header !== null) masks.push(header);
+    for (const [k, v] of url.searchParams) if (MASK_PARAM.test(k)) masks.push(v);
+    if (masks.length > 1) return fail(400, "Give the field mask once: one X-Goog-FieldMask header, or one ?fields=.");
+    const mask = masks.length ? masks[0] : null;
+    for (const k of [...new Set(url.searchParams.keys())]) if (MASK_PARAM.test(k)) url.searchParams.delete(k);
     if (!mask?.trim() && e !== "photo" && e !== "autocomplete") return fail(400, 'A field mask is required (it sets the price): an X-Goog-FieldMask header such as "places.id,places.displayName,places.websiteUri".');
-    const { sku, micros } = placesSku(e, mask);
+    const priced = placesSku(e, mask);
+    if ("error" in priced) return fail(400, priced.error);
+    const { sku, micros } = priced;
     let body: ArrayBuffer | undefined;
     if (request.method === "POST") {
       const declared = Number(request.headers.get("content-length") || 0);
@@ -209,6 +235,7 @@ export async function handleAppPlacesApi(request: Request, caller: PlacesCaller,
       const headers = new Headers();
       for (const [k, v] of request.headers) if (!DROP.test(k)) headers.set(k, v);
       headers.set("x-goog-api-key", key);
+      if (mask !== null) headers.set("x-goog-fieldmask", mask);
       res = await deps.fetch(url.toString(), { method: request.method, headers, body, redirect: "manual" });
     } catch {
       await deps.settle(id, 0, "");

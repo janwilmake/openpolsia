@@ -79,13 +79,14 @@ export function parsePageSpeed(json: unknown, url: string, measured: string): Pa
   };
 }
 
-/** One run for a page, on a phone. Null when it failed (logged without the
- *  address we asked, which holds the key). */
+/** One run for a page, on a phone. Null when it failed (logged with its
+ *  status only). */
 export async function runPageSpeed(key: string, url: string, doFetch: typeof fetch, now = Date.now()): Promise<PageSpeedResult | null> {
-  const api = `${PAGESPEED_API}?url=${encodeURIComponent(url)}&strategy=mobile&category=performance&key=${encodeURIComponent(key)}`;
+  const api = `${PAGESPEED_API}?url=${encodeURIComponent(url)}&strategy=mobile&category=performance`;
   let res: Response | null = null;
   try {
-    res = await doFetch(api, { signal: AbortSignal.timeout(120_000) });
+    // The key in a header, never in the address
+    res = await doFetch(api, { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(120_000) });
   } catch {
     res = null;
   }

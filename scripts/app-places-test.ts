@@ -109,13 +109,17 @@ await test("the SKU from the field mask: the dearest field; IDs Only free; searc
   assert.deepEqual(sku("textSearch", "places.id,places.madeUpField"), { sku: "Text Search Enterprise + Atmosphere", micros: 44_000 }, "unknown: highest");
   assert.equal(sku("textSearch", "*").micros, 44_000);
   assert.equal(sku("textSearch", "places.*").micros, 44_000);
-  assert.equal(sku("textSearch", "displayName").micros, 44_000, "a search field without places.: unknown");
+  assert.equal(sku("textSearch", "places.id,displayName").micros, 44_000, "a search field without places.: unknown, the highest");
+  // Refused: an empty part, or no field the price list names
+  for (const [e, m] of [["textSearch", ","], ["textSearch", "places.id,"], ["textSearch", "places.id,,places.reviews"], ["textSearch", "displayName"], ["textSearch", "places.madeUp"], ["details", "madeUp"], ["details", ""], ["nearbySearch", " "]] as const)
+    assert.ok("error" in placesSku(e, m), `${e} ${JSON.stringify(m)}`);
   assert.deepEqual(sku("nearbySearch", "places.id"), { sku: "Nearby Search Pro", micros: 35_200 }, "Nearby has no IDs Only");
   assert.deepEqual(sku("details", "id,photos"), { sku: "Place Details Essentials (IDs Only)", micros: 0 });
   assert.deepEqual(sku("details", "id,formattedAddress,location"), { sku: "Place Details Essentials", micros: 5_500 });
   assert.deepEqual(sku("details", "displayName"), { sku: "Place Details Pro", micros: 18_700 });
   assert.deepEqual(sku("details", "rating,websiteUri"), { sku: "Place Details Enterprise", micros: 22_000 });
-  assert.deepEqual(sku("details", "places.displayName"), { sku: "Place Details Enterprise + Atmosphere", micros: 27_500 });
+  assert.deepEqual(sku("details", "displayName,places.displayName"), { sku: "Place Details Enterprise + Atmosphere", micros: 27_500 });
+  assert.deepEqual(sku("details", "*"), { sku: "Place Details Enterprise + Atmosphere", micros: 27_500 });
   assert.deepEqual(sku("photo", null), { sku: "Place Details Photos", micros: 7_700 });
   assert.deepEqual(sku("autocomplete", null), { sku: "Autocomplete Requests", micros: 3_113 });
   // Every price: Google's list price + 10%
@@ -177,6 +181,48 @@ await test("refused before Google: off without our key, other hosts and paths, n
   }
 });
 
+await test("the mask, once: every second mask (repeated ?fields=, ?$fields=, any case, with the header) is refused; a mask with an empty part or no known field too", async () => {
+  const p = places(() => assert.fail("Google must not be called"));
+  const D = "https://places.googleapis.com/v1/places/ChIJ1";
+  const H = { "x-goog-api-key": APP_PLACES_KEY };
+  const cases: [string, RequestInit][] = [
+    [`${D}?fields=id&fields=reviews`, { headers: H }],
+    [`${D}?fields=id&$fields=*`, { headers: H }],
+    [`${D}?fields=id&%24fields=reviews`, { headers: H }],
+    [`${D}?Fields=reviews`, { headers: { ...H, "x-goog-fieldmask": "id" } }],
+    [`${D}?$fields=reviews`, { headers: { ...H, "x-goog-fieldmask": "id" } }],
+    [`${TEXT}?fields=places.id`, search("places.id")],
+    [`${D}?fields=,`, { headers: H }],
+    [`${D}?fields=id,`, { headers: H }],
+    [`${D}?fields=notAField`, { headers: H }],
+    [TEXT, search(",")],
+    [TEXT, search("places.nothing")]
+  ];
+  for (const [url, init] of cases) {
+    const res = await p.call(url, init);
+    assert.equal(res.status, 400, url);
+    assert.match((await res.json()).error.message, /field mask/i, url);
+  }
+  assert.equal(p.today(), 0);
+  assert.equal(p.settled.length, 0);
+});
+
+await test("our key over https on its own port only; a method override never reaches Google", async () => {
+  const p = places(() => Response.json({}));
+  for (const url of [`http://places.googleapis.com/v1/places/ChIJ1?key=${APP_PLACES_KEY}`, `https://places.googleapis.com:8080/v1/places/ChIJ1?key=${APP_PLACES_KEY}`]) {
+    const res = await p.call(url, { headers: { "x-goog-fieldmask": "id" } });
+    assert.equal(res.status, 403, url);
+  }
+  assert.equal(p.sent.length, 0);
+  const ok = await p.call(`https://places.googleapis.com:443/v1/places/ChIJ1?key=${APP_PLACES_KEY}`, {
+    headers: { "x-goog-fieldmask": "id", "x-http-method-override": "DELETE", "X-HTTP-Method": "DELETE", "x-method-override": "DELETE", "x-goog-user-project": "theirs" }
+  });
+  assert.equal(ok.status, 200, "443 is https's own port");
+  const h = p.sent[0].headers;
+  for (const k of ["x-http-method-override", "x-http-method", "x-method-override", "x-goog-user-project"]) assert.equal(h.get(k), null, k);
+  assert.equal(h.get("x-goog-api-key"), REAL);
+});
+
 await test("the company's day: past PLACES_LIMITS.dailyUsd the call is refused", async () => {
   const p = places(() => Response.json({}));
   const most = Math.floor((PLACES_LIMITS.dailyUsd * 1e6) / 44_000);
@@ -226,8 +272,13 @@ await test("a photo streams through; autocomplete without a mask; details by ?fi
   assert.equal(new URL(p.sent[0].url).searchParams.get("maxWidthPx"), "400");
   assert.equal(new URL(p.sent[0].url).searchParams.get("key"), null);
   assert.equal((await p.call("https://places.googleapis.com/v1/places:autocomplete", { method: "POST", headers: { "x-goog-api-key": APP_PLACES_KEY }, body: JSON.stringify({ input: "bak" }) })).status, 200);
-  assert.equal((await p.call(`https://places.googleapis.com/v1/places/ChIJ1?fields=id,displayName&key=${APP_PLACES_KEY}`)).status, 200);
+  assert.equal((await p.call(`https://places.googleapis.com/v1/places/ChIJ1?fields=id,displayName&languageCode=nl&key=${APP_PLACES_KEY}`)).status, 200);
   assert.deepEqual(p.settled.map((s) => s.sku), ["Place Details Photos", "Autocomplete Requests", "Place Details Pro"]);
+  // Google gets the priced mask as its only mask: the header, no ?fields=
+  const details = new URL(p.sent[2].url);
+  assert.equal(details.searchParams.get("fields"), null);
+  assert.equal(details.searchParams.get("languageCode"), "nl");
+  assert.equal(p.sent[2].headers.get("x-goog-fieldmask"), "id,displayName");
 });
 
 // ---------- the company: "places", the card, the minute, the budget ----------
@@ -332,7 +383,10 @@ await test("no card: refused; turned off or gone: refused; more than perMinute a
     c.sql.exec("UPDATE app SET disabled_at = 'now' WHERE name = 'shop'");
     assert.match((await c.apps.placesHold("shop", "production", "off", 0))!, /turned off/);
     c.sql.exec("UPDATE app SET disabled_at = NULL WHERE name = 'shop'");
-    for (let i = 0; i < PLACES_LIMITS.perMinute; i++) assert.equal(await c.apps.placesHold("shop", "production", `m${i}`, 0), null, `call ${i}`);
+    // Calls at once can't pass the minute together
+    const at = await Promise.all([...Array(PLACES_LIMITS.perMinute + 15)].map((_, i) => c.apps.placesHold("shop", "production", `m${i}`, 0)));
+    assert.equal(at.filter((x) => x === null).length, PLACES_LIMITS.perMinute);
+    assert.ok(at.filter((x) => x).every((x) => /a minute/.test(x!)));
     assert.match((await c.apps.placesHold("shop", "production", "over", 0))!, /a minute/);
     assert.equal(await c.apps.placesHold("plain", "production", "x", 0) !== null, true, "another app's minute is its own (and it has no places)");
   } finally {
@@ -366,6 +420,19 @@ await test("the budget: held, settled at Google's price + 10% once, no second ma
     await c.apps.placesSettle("shop", "production", "h2", 35_200, "Text Search Pro");
     assert.ok(Math.abs((await cost()) - before - 0.0737) < 1e-9, "told twice, counted once");
     assert.equal(markupOf({ total: 1, byMetric: { places_micros: 1 } }, 0, true), 0, "its price holds the 10% already");
+    // A hold in a marked-up month: AI's gets the 10% on top, Places' doesn't
+    const meter = (c.apps as any).usage;
+    meter.markupFrom = 0;
+    const month = new Date().toISOString().slice(0, 7);
+    const st = { wallet: {}, month, cost: 100, included: 0 } as any;
+    assert.ok(Math.abs((c.apps as any).heldCost(st, 1, true) - 1) < 1e-9, "a new Places call: no mark-up on top");
+    assert.ok(Math.abs((c.apps as any).heldCost(st, 1) - 1.1) < 1e-9, "a new AI call: + 10%");
+    meter.addHold("hp", "shop", 1_000_000, Date.now(), "places_micros");
+    assert.ok(Math.abs((c.apps as any).heldCost(st, 0) - 1) < 1e-9, "a Places hold: $1, no more");
+    meter.addHold("ha", "shop", 1 / USAGE_PRICES.ai_neurons, Date.now(), "ai_neurons");
+    assert.ok(Math.abs((c.apps as any).heldCost(st, 0) - 2.1) < 1e-9, "and an AI hold of $1: $1.10");
+    meter.settleHold("hp", 0);
+    meter.settleHold("ha", 0);
     const logs: any = c.apps.logs({ app: "shop" });
     assert.deepEqual(logs.googlePlaces.map((r: any) => [r.sku, r.calls]), [["Text Search Enterprise", 1], ["Text Search Pro", 1]]);
     assert.equal(USAGE_METRICS.places_micros, "Google Places");
@@ -421,7 +488,8 @@ await test("after promoteApp: measured once a day per app in the background, wit
   try {
     const asked: string[] = [];
     let answer: () => Response = () => Response.json(FIELD);
-    c.apps.pageSpeedFetch = (async (u: any) => (asked.push(String(u)), answer())) as any;
+    const keys: (string | null)[] = [];
+    c.apps.pageSpeedFetch = (async (u: any, init: any) => (asked.push(String(u)), keys.push(new Headers(init?.headers).get("x-goog-api-key")), answer())) as any;
     // (the deploys' promote measured already, and failed: today again)
     c.sql.exec("DELETE FROM mail_quota WHERE kind LIKE 'pagespeed:%'");
     const first = c.apps.pageSpeedLater("shop", "https://shop.example/pricing");
@@ -433,7 +501,9 @@ await test("after promoteApp: measured once a day per app in the background, wit
     assert.equal(u.origin + u.pathname, "https://www.googleapis.com/pagespeedonline/v5/runPagespeed");
     assert.equal(u.searchParams.get("url"), "https://shop.example/");
     assert.equal(u.searchParams.get("strategy"), "mobile");
-    assert.equal(u.searchParams.get("key"), REAL);
+    assert.equal(u.searchParams.get("key"), null, "never in the address");
+    assert.ok(!asked[0].includes(REAL));
+    assert.deepEqual(keys, [REAL], "in its header");
     const shown: any = await c.apps.test({ name: "shop", path: "/" }, "acme");
     assert.equal(shown.pageSpeed.score, 63);
     assert.equal(shown.pageSpeed.inp, "640 ms (poor)");

@@ -2107,10 +2107,12 @@ export class CompanyApps {
   }
 
   /** The mark-up on what calls running now may still cost, at most. */
-  private heldCost(st: UsageStatus, extra: number): number {
-    const pending = this.usage.heldUsd() + extra;
+  private heldCost(st: UsageStatus, extra: number, extraMarkedUp = false): number {
+    const all = this.usage.heldUsd() + extra;
+    // (Google Places' holds carry their own 10%: none on top)
+    const pending = this.usage.heldUsd(true) + (extraMarkedUp ? 0 : extra);
     const marked = st.wallet && monthMarkedUp(st.month, this.usage.markupFrom);
-    return pending + (marked ? (Math.min(pending, Math.max(0, st.cost + pending - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
+    return all + (marked ? (Math.min(pending, Math.max(0, st.cost + all - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
   }
 
   /** An app's AI call (app-ai.ts) before it runs: the most it can cost is
@@ -2151,7 +2153,7 @@ export class CompanyApps {
       const no = refused(tier);
       if (no) return no;
       const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
-      const cost = st.cost + this.heldCost(st, most);
+      const cost = st.cost + this.heldCost(st, most, metric === "places_micros");
       if (cost <= st.cap) {
         this.usage.addHold(id, name, amount, now, metric);
         return null;
@@ -2178,6 +2180,7 @@ export class CompanyApps {
     if (!id || !(micros >= 0) || !Number.isFinite(micros)) return "Google Places isn't available for this app.";
     const now = Date.now();
     const recent = (this.placesMinute.get(name) || []).filter((t) => t > now - 60_000);
+    this.placesMinute.set(name, recent);
     if (recent.length >= PLACES_LIMITS.perMinute) return `More than ${PLACES_LIMITS.perMinute} Google Places calls a minute from ${name}: slow down. Bulk lookups and scraping are against Google's terms; look up a place when someone needs it.`;
     const refused = (tier: Tier): string | null => {
       const v = this.onVersion(name, env);
@@ -2185,10 +2188,14 @@ export class CompanyApps {
       if (!this.placesOf(v)) return `Google Places isn't on for this app: add "places": true to its ${this.settingsName(v)} and deploy.`;
       return tier === "paid" ? null : `Google Places needs the founder's saved card: ${CARD_GATE}.`;
     };
+    // Its place in the minute is taken before the wait (calls at once can't
+    // pass it together), and given back when the hold is refused
+    recent.push(now);
     const no = await this.holdInBudget(name, id, "places_micros", micros, refused, "Ask for fewer fields (a cheaper SKU)");
-    if (!no) {
-      recent.push(now);
-      this.placesMinute.set(name, recent);
+    if (no) {
+      const list = this.placesMinute.get(name) || [];
+      const i = list.indexOf(now);
+      if (i >= 0) list.splice(i, 1);
     }
     return no;
   }
