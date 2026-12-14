@@ -663,6 +663,7 @@ ${o.body}
         { path: "/vs/polsia", name: "vs Polsia" },
         { path: "/vs/diy", name: "vs DIY" },
         { path: "/capabilities", name: "Compared" },
+        { path: "/cloudflare", name: "From Cloudflare" },
         { path: "/works-with", name: "Works with" },
         { path: "/for/smb", name: "For SMBs" },
         { path: "/for/agencies", name: "For agencies" },

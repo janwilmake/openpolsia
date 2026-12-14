@@ -45,6 +45,7 @@ import {
 } from "./site-kit";
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
+import { cloudflarePage } from "./cloudflare";
 import { mkbPage } from "./mkb";
 import { forSmbPage } from "./for-smb";
 import { forAgenciesPage } from "./for-agencies";
@@ -462,6 +463,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
   "/capabilities": capabilitiesPage(FOOTER),
+  // Moving Workers from your own Cloudflare account: comparison and steps (cloudflare.ts)
+  "/cloudflare": cloudflarePage(FOOTER),
   // For Dutch MKB teams, in Dutch (mkb.ts); not linked from the landing page
   "/mkb": mkbPage(FOOTER),
   // For small businesses: AI-native first, then what replacing their tools saves (for-smb.ts)
@@ -531,6 +534,7 @@ export function llmsTxt(origin: string): string {
 - Prices: ${SEO_HOME}/pricing
 - Docs: ${SEO_HOME}/docs
 - Security: ${SEO_HOME}/security
+- Moving from Cloudflare: ${SEO_HOME}/cloudflare
 - Source: ${BRANDS.openpolsia.repo}
 `;
 }
