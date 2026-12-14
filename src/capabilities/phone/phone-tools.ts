@@ -16,14 +16,14 @@ export function phoneTools(ctx: ToolContext) {
     phone: tool({
       description:
         `The company's phone (calls and texts).\n` +
-        `[status] The company's phone (calls and texts, on Twilio, billed to the usage wallet at Twilio's price + ${PHONE_MARKUP_BPS / 100}%): its status, numbers, apps and daily spend cap.\n` +
-        `[on] Turns the phone on: it needs the founder's saved card with a monthly top-up or auto-recharge, and credit in the wallet. Skill add-phone builds the app that takes the calls and forwards them to the founder's mobile.\n` +
+        `[status] The phone (calls and texts; Twilio's price + ${PHONE_MARKUP_BPS / 100}% from the wallet): status, numbers, apps, daily spend cap.\n` +
+        `[on] Turns the phone on: needs the founder's saved card with a monthly top-up or auto-recharge, and wallet credit. The add-phone skill builds the app.\n` +
         `[cap] The daily spend cap (at most the company's monthly wallet cap).\n` +
         `[rotate] Gives the apps a new key.\n` +
-        `[close] Ends the phone and releases every number for good, only after the founder said yes; turning it on later starts afresh, with new numbers.`,
+        `[close] Ends the phone and releases every number for good, only after the founder said yes.`,
       inputSchema: z.object({
         action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
-        dailyCapUsd: z.number().optional().describe(`cap: the most phone may spend a day (USD, ${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
+        dailyCapUsd: z.number().optional().describe(`cap: USD a day (${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
         confirm: z.boolean().optional().describe("close: true, once the founder agreed")
       }),
       execute: async ({ action, dailyCapUsd, confirm }) => {
@@ -53,10 +53,10 @@ export function phoneTools(ctx: ToolContext) {
     phoneNumber: tool({
       description:
         `The company's phone numbers.\n` +
-        `[search] Phone numbers for sale (country, type, areaCode or contains) with the monthly price (Twilio's + ${PHONE_MARKUP_BPS / 100}%).\n` +
-        `[buy] One of the numbers phoneStatus search found; the first month is charged to the wallet (app: the app its calls and texts go to). US local numbers need no paperwork; others may need some first (phoneStatus requirements, setupPhone address to bundle).\n` +
+        `[search] Numbers for sale with the monthly price (Twilio's + ${PHONE_MARKUP_BPS / 100}%).\n` +
+        `[buy] A number phoneStatus search found; the first month comes from the wallet. Outside US local numbers, paperwork may come first (phoneStatus requirements).\n` +
         `[assign] Points a number at an app (after the app's phone paths change too).\n` +
-        `[release] Gives a number back (no refund).`,
+        `[release] Gives a number back for good (no refund). Only on the founder's yes.`,
       inputSchema: z.object({
         action: z.enum(["search", "buy", "assign", "release"]),
         country: z.string().optional().describe("Two letters, default US"),
@@ -64,7 +64,7 @@ export function phoneTools(ctx: ToolContext) {
         areaCode: z.string().optional().describe("search: US or Canadian area code"),
         contains: z.string().optional().describe("search: digits the number contains"),
         number: z.string().optional().describe("buy, assign, release: the number, like +14155550123"),
-        app: z.string().optional().describe("buy, assign: the app (its live version has \"phone\" in openpolsia.json); leave out for none"),
+        app: z.string().optional().describe("buy, assign: the app taking its calls (\"phone\" in its openpolsia.json)"),
         addressSid: z.string().optional().describe("buy: an address (setupPhone address), when the number needs one"),
         bundleSid: z.string().optional().describe("buy: an approved regulatory bundle, when the country needs one")
       }),
@@ -100,16 +100,16 @@ export function phoneTools(ctx: ToolContext) {
         "Paperwork for phone numbers, through Twilio.\n" +
         "[status] The paperwork sent for phone numbers: each record and where it stands; Twilio reviews in 1 to 3 days.\n" +
         "[requirements] Which documents and facts a country's phone numbers need.\n" +
-        "[address] Paperwork: an address.\n" +
-        "[document] Paperwork: a document, from the company's files.\n" +
-        "[bundle] Paperwork: the address and documents together, for review.\n" +
-        "[profile] The business, for trusted caller ID.\n" +
-        "[shaken] A-level caller ID on US calls.\n" +
-        "[a2p] Texting US numbers: the business.\n" +
-        "[campaign] Texting US numbers: what the texts are for.\n" +
-        "[submit] Sends a draft for review.\n" +
-        "[remove] Deletes one record of the paperwork.\n" +
-        "[rules] The paperwork goes through Twilio, which reviews it in 1 to 3 days (phoneStatus paperwork). draft: true makes a bundle, profile or shaken without sending it. Ask the founder for the facts; never make them up.",
+        "[address] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[document] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[bundle] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[profile] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[shaken] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[a2p] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[campaign] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[submit] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[remove] Paperwork steps: readSkill add-phone, Paperwork.\n" +
+        "[rules] Twilio reviews the paperwork in 1 to 3 days (phoneStatus paperwork). Ask the founder for every fact; never make one up. draft: true makes it without sending it.",
       inputSchema: z.object({
         action: z.enum(COMPLIANCE_ACTIONS),
         country: z.string().optional().describe("requirements, bundle: two letters"),
@@ -118,7 +118,7 @@ export function phoneTools(ctx: ToolContext) {
         file: z.string().optional().describe("document: a PDF, JPEG or PNG in the company's files (up to 5 MB)"),
         documents: z.array(z.string()).optional().describe("bundle: the documents' SIDs"),
         name: z.string().optional().describe("document: a short name"),
-        draft: z.boolean().optional().describe("bundle, profile, shaken: make it, check it, don't send it for review"),
+        draft: z.boolean().optional().describe("bundle, profile, shaken: make and check it, don't send it"),
         sid: z.string().optional().describe("submit, remove: the record's SID (status lists them)")
       }),
       execute: async (a) => {

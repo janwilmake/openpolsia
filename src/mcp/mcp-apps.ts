@@ -313,7 +313,7 @@ const TOOLS: McpToolDef[] = [
     name: "pendingApprovals",
     title: "Approvals",
     description:
-      "The cards waiting for the founder's approval, oldest first: live Stripe requests and payment rules for apps, email reply drafts, posts, decisions, keys to add, Stripe verification, database restores, clone links. Each says what approving and rejecting do, and what text can be edited. Shown one at a time as an app where the client supports MCP apps (the founder approves, edits or rejects there); text otherwise. Decide one with decideApproval only when the founder says so for that card.",
+      "See what waits for the founder's yes, oldest first: live Stripe requests and payment rules for apps, email reply drafts, posts, decisions, keys to add, Stripe verification, database restores, clone links. Each says what approving does. Decide one with decideApproval only when the founder says so for that card.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: APPROVALS_OUTPUT,
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -324,10 +324,10 @@ const TOOLS: McpToolDef[] = [
     title: "Decide a card",
     description:
       "One card from the founder's approvals.\n" +
-      "[approve] Does what the card says, with the same checks and effects as the founder's own click in the approvals view: sends the email, allows a kind of payment request for an app, opens Stripe's verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it. Except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, posts the post, restores the database. A live Stripe request or rule only gets a confirm link for the founder (one use, 15 minutes): only their click runs it.\n" +
       "[reject] Closes the card.\n" +
       "[edit] Saves text without deciding.\n" +
-      "[rules] text: the card's editable text (an email reply's body, a post's text, a decision's note; cards that do something by themselves can't be edited). answer: the founder's answer to a decision or other card. tiktok: the founder's own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed; youtube: who can see a YouTube video (and its title), the founder's choice; reddit: the subreddit the founder named. Approving can send email to customers, post publicly or move real money: only on the founder's clear word for this card.",
+      "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -338,13 +338,13 @@ const TOOLS: McpToolDef[] = [
         scheduledAt: {
           type: "string",
           description:
-            'A post: when approving posts it, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"; at most 90 days ahead): approve then schedules it, and it goes out at that time. "" clears it (approving posts at once). Only the time the founder said.'
+            'A post: when it goes out, ISO with offset, at most 90 days ahead; "" posts at once. Only the time the founder said'
         },
-        timeZone: { type: "string", description: "The founder's IANA time zone (e.g. Europe/Amsterdam), so the time reads in it" },
+        timeZone: { type: "string", description: "The founder's time zone, e.g. Europe/Amsterdam" },
         tiktok: {
           type: "object",
           description:
-            "A post on TikTok: the founder's own choices (approve or edit; only what changes). Ask them, never choose for them. TikTok shows the founder's audience options in socialMedia accounts.",
+            "TikTok: the founder's own choices (only what changes). Ask, never choose; options in socialMedia accounts",
           properties: {
             privacy_level: { type: "string", enum: [...TIKTOK_PRIVACY], description: "Who can see it: one of the account's options (no default)" },
             allow_comment: { type: "boolean", description: "Comments on (off unless the founder turns it on)" },
@@ -358,7 +358,7 @@ const TOOLS: McpToolDef[] = [
         },
         youtube: {
           type: "object",
-          description: "A post on YouTube: the founder's own choices (approve or edit; only what changes). Ask them, never choose for them.",
+          description: "YouTube: the founder's own choices (only what changes). Ask, never choose",
           properties: {
             privacyStatus: { type: "string", enum: [...YOUTUBE_PRIVACY], description: "Who can see the video (no default)" },
             title: { type: "string", description: "The video's title (100 characters)" },
@@ -368,7 +368,7 @@ const TOOLS: McpToolDef[] = [
         },
         reddit: {
           type: "object",
-          description: "A post on Reddit: the subreddit the founder named (they follow its rules), and link or text post",
+          description: "Reddit: the subreddit the founder named, link or text post",
           properties: {
             subreddit: { type: "string", description: 'The subreddit\'s name, e.g. "SaaS"' },
             kind: { type: "string", enum: ["link", "self"], description: "link: the card's link; self: a text post" }
@@ -386,12 +386,12 @@ const TOOLS: McpToolDef[] = [
     title: "Live Stripe rule",
     description:
       "The kinds of live Stripe requests the founder allowed for apps, or refused.\n" +
-      "[stopAllowing] Stop an app from charging or refunding customers on its own: a kind of live Stripe request the founder allowed for it (kind: stripeStatus lists them under appApprovals, each with its kind) needs approval again. Direct. Only on the founder's word.\n" +
-      "[allowAgain] For a kind the founder refused: nothing is allowed here; it makes a card and gives a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on; only then does that kind go through. Only on the founder's word.",
+      "[stopAllowing] Stop an app from charging or refunding customers on its own: that kind needs approval again, at once. Only on the founder's word.\n" +
+      "[allowAgain] A kind the founder refused: only a confirm link for the founder (one use, 15 minutes); only their click allows it. Only on the founder's word.",
     inputSchema: {
       type: "object",
       properties: {
-        kind: { type: "string", description: "The kind's id from stripeStatus (appApprovals)" },
+        kind: { type: "string", description: "From stripeStatus appApprovals" },
         action: { type: "string", enum: ["allow", "revoke"] }
       },
       required: ["kind", "action"],
@@ -403,7 +403,7 @@ const TOOLS: McpToolDef[] = [
     name: "overview",
     title: "Overview",
     description:
-      "One view of this session's company: its apps (live or only a preview, addresses, visitors, page views and errors visitors hit in the last 7 days, sign-ups), revenue this month, cards waiting for the founder, customer email waiting for a reply, own domains, this month's usage against the budget, and the plan. An app where the client supports MCP apps; the same as text otherwise.",
+      "See the whole company at a glance: its apps (live or preview, addresses, visitors, errors and sign-ups of 7 days), revenue this month, what waits for the founder, email waiting for a reply, own domains, usage against the budget.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: OVERVIEW_OUTPUT,
     annotations: { readOnlyHint: true, openWorldHint: false },

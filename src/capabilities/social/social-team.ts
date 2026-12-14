@@ -579,12 +579,12 @@ export function teamTools(ctx: ToolContext) {
   return {
     inviteSocial: tool({
       description:
-        "Get an invite link for a colleague to connect their own social accounts (e.g. their personal LinkedIn or X) to this company, so you can draft posts for them. They open it in a browser (no account here needed) and sign in at the network themselves; the page first tells them that the company owner and their AI can draft posts for the account, that a post goes out only after they or the founder approve it (you approve only on the founder's word), and that you can delete those posts. With email, we email them the invite too: using it confirms the email, and from then on every post card for their account emails them a link to approve or reject it; the founder can always decide it too (decideApproval). Works 7 days, each network once; TikTok isn't offered (TikTok wants the creator to choose each post's audience themselves). socialMedia accounts then shows their accounts (owner: their name, account: the id a post card's channels take) and the open invites (invite: the id). revoke: an invite's id withdraws it (accounts already connected stay: connectSocial disconnect).",
+        "An invite link (7 days) for a colleague to connect their own accounts, so you can draft posts for them; no TikTok. Their posts go out only after they or the founder approve (you approve only on the founder's word). With email we email it and their approval links. revoke withdraws an invite.",
       inputSchema: z.object({
-        name: z.string().optional().describe("The colleague's name, as cards show it (e.g. Anna)"),
-        email: z.string().optional().describe("Their email: we send the invite there; approval links for posts on their accounts go there once they used it"),
-        networks: z.array(networkEnum).optional().describe("The networks to offer (default: every network that is available, but TikTok)"),
-        revoke: z.string().optional().describe("Withdraw this invite instead (its id: socialMedia accounts invites)")
+        name: z.string().optional().describe("The colleague's name, as cards show it"),
+        email: z.string().optional().describe("Their email: for the invite and their approval links"),
+        networks: z.array(networkEnum).optional().describe("Networks to offer (default: all available but TikTok)"),
+        revoke: z.string().optional().describe("An invite's id to withdraw (socialMedia accounts)")
       }),
       execute: async ({ name, email, networks, revoke }) => {
         if (!ctx.mcp) return { error: "Invite links are for connected agents (MCP) only." };

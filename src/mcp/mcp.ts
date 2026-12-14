@@ -151,8 +151,7 @@ const BODY_MAX = 1_000_000;
 export const COMPANY_ARG = "company";
 const COMPANY_ARG_SCHEMA = {
   type: "string",
-  description:
-    "The founder's company this call works on (slug or id, see listCompanies). Pass it on every call when the founder has more than one company: a chat without an MCP session is refused without it, one with a session works on the session's company."
+  description: "Which company: slug or id (listCompanies)"
 };
 /** Company tools whose answer is the same for every company: they run
  *  without one, and their answer names none */

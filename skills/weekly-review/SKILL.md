@@ -40,3 +40,7 @@ Show the review, then ask which action to do now, and do it with them. When card
 ## In an older scheduled run
 
 Some founders still have a scheduled weekly review. It works as before: pass the company's id to every call, change nothing, check `listApprovals` with decided: true first and put the actions on at most 3 new cards (`requestApproval`), and email the review to the founder's own address only (`whoami` has it): with the tool for the weekly update when your list still has it, else `sendMail`. Don't set up new ones: the one routine is daily ideas (the setup-routines skill).
+
+## getAnalytics in detail
+
+For the website (app "site") or one app, the last 7 or 30 days (UTC days, today included) with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got and app crashes, and scanner probes. 5xx (app crashes included) are the real errors; 4xx such as 404s are listed per path. Scanner probes (requests for /.env, /wp-admin and the like) are never visitors or errors. For "site" also the email sent in the last 30 days, per kind: people mailed, delivered, bounced, replied, marked as spam, unsubscribed. Use it when the founder asks how the website or an app is doing, and for updates. Keep env production unless they ask about the preview.

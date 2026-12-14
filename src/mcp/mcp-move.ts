@@ -39,23 +39,21 @@ type Kind = (typeof KINDS)[number];
 export const MOVE_TOOL: McpToolDef = {
   name: "move",
   description:
-    "Move one thing to another company the founder owns: a domain (or one app address on it), an app, a repo, or the phone. One at a time: an app, its repo and its domains each move on their own (the answer says what stays behind and the exact next call). " +
-    'Nothing is lost: it is copied into the target and checked there, then the source\'s copy goes to the source\'s trash (7 days). A name the target already has is refused (an app: as gives it another one). dryRun: true lists what would move and what would stay; without it, it moves on the founder\'s word. ' +
-    'kind "domain" (name: example.com or app.example.com): the address keeps its certificate and DNS and serves the target\'s app from the next request (no downtime), so that app must serve there already (app: which one, default the same name); it joins the addresses that app has (its main address stays main); a domain bought here moves with every address on it, not while the company\'s email or "*" runs on it (the answer says what to do instead). The same company as from and to, with app: one address to another app of the company. ' +
-    'kind "app" (name: the app; the website is "site", and moves like any other): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, D1, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with own domains needs withDomains: true (all of them move at the switch, its main address stays main). Its users sign in again there; payments and email then run on the target company\'s setup. as: its name there, e.g. when the target has a "site" already, or as: "site" to make it the target\'s website; with the same company as from and to, it only gets that name. ' +
-    'kind "repo" (name: the repo): with its whole history, every branch and tag, and its public flag; its page and clone address change to the target\'s. ' +
-    'kind "phone" (name: one of the company\'s numbers, or "phone"): all its numbers with what is paid, the spend cap, recordings and paperwork, and the app that answers them with its data and its own domains. Calls keep working, nothing is charged twice. Not to a company that has phone already (two accounts don\'t merge).',
+    "Move one thing to another company the founder owns, with its data: a domain (or one address on it), an app, a repo or the phone. One at a time; the answer says what stays behind and the next call. " +
+    'It is copied and checked, then the source\'s copy goes to its trash (7 days). dryRun: true first shows what would move and stay; then move on the founder\'s word. ' +
+    'domain: the target\'s app must serve there already; not while the company\'s email or "*" runs on it. app: one with own domains needs withDomains: true; its users sign in again there. phone: not to a company that has a phone already. ' +
+    "What moves with each kind: readSkill start-my-business account-and-team.md.",
   inputSchema: {
     type: "object",
     properties: {
       kind: { type: "string", enum: [...KINDS] },
-      name: { type: "string", description: "domain: example.com or app.example.com; app: the app's name; repo: the repo's name; phone: a number like +14155550123" },
+      name: { type: "string", description: 'example.com or app.example.com; the app ("site"); the repo; a number or "phone"' },
       from: { type: "string", description: "The company it is in (slug or id)" },
-      to: { type: "string", description: "The company it goes to (slug or id; the founder owns both)" },
-      app: { type: "string", description: "domain only: the app in the target that the address(es) serve (default: the app of the same name)" },
-      as: { type: "string", description: 'app only: its name there, when that should be another one ("site": the website)' },
-      withDomains: { type: "boolean", description: "app only: its own domains move with it, at the switch" },
-      dryRun: { type: "boolean", description: "Only say what would move and what would stay" }
+      to: { type: "string", description: "The company it goes to (slug or id)" },
+      app: { type: "string", description: "domain: the target's app it serves (default: same name)" },
+      as: { type: "string", description: 'app: its name there ("site": the website)' },
+      withDomains: { type: "boolean", description: "app: its own domains move with it" },
+      dryRun: { type: "boolean", description: "Only say what would move and stay" }
     },
     required: ["kind", "name", "from", "to"],
     additionalProperties: false

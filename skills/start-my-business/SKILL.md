@@ -107,6 +107,10 @@ When customers need their own page (a client portal, a course, a membership, a S
 
 Apps you build give you JSON routes for what their team does, listed in the recipe's "For Claude" section: `useAppAsFounder` does those actions as the founder (signed in, the app's own rules apply), `queryAppDb` reads; `changeAppData script` only for bulk fixes and imports.
 
+## The tools in detail
+
+What each tool takes and does, beyond its short description: apps.md (deploy, test, logs, data, crons, files, secrets), domains-and-email.md (domains, DNS, the company's email addresses) and account-and-team.md (companies, the team, handovers, moving things between companies, secrets, the founder's account), in this skill.
+
 ## Done
 
 End every session the same way, in a few lines:

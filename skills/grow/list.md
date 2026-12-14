@@ -32,7 +32,7 @@ Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.c
 ## 3. Write, test, send
 
 1. `listSubscribers`: how many confirmed, from which sources. At ~20 confirmed it is worth a launch email.
-2. `sendNewsletter draft` with a subject and a Markdown body: one message, short, plain words, one link to the website (it gets ?ref=newsletter). No {{placeholders}} and no html: everyone gets the same text. The footer and Unsubscribe are added.
+2. `sendNewsletter draft` with a subject and a Markdown body (headings, paragraphs, lists, bold, italic, links; with id it changes a draft; it sends nothing): one message, short, plain words, one link to the website (it gets ?ref=newsletter). No {{placeholders}} and no html: everyone gets the same text. The footer and Unsubscribe are added.
 3. `sendNewsletter test` {id}: a test to the founder's own address. Ask them to read it on their phone: links, the footer, anything that looks off.
 4. `sendNewsletter send` {id}: a card in their approvals with the subject, the number of subscribers and the start of the text. It goes out only when they approve it (the approvals view, or `decideApproval` on their word).
 5. It goes to about 10% first (at most 200), and to the rest 30 minutes later only if those don't bounce or complain; otherwise it stops and the founder gets a card saying why. A company's first newsletter goes to at most 500: `sendNewsletter send` {id} again once it is out makes a card for the others. `sendNewsletter stop` {id} stops a send.

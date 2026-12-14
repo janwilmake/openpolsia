@@ -14,7 +14,7 @@ Checkout and payment links show iDEAL, Bancontact and other local methods by the
 
 Test card: 4242 4242 4242 4242, any future date, any CVC.
 
-Test data without a browser (mode "test" only): a payment: POST /v1/payment_intents {amount, currency, payment_method: "pm_card_visa", confirm: true, automatic_payment_methods: {enabled: true, allow_redirects: "never"}}; an open invoice paid: POST /v1/invoices/<in id>/pay {paid_out_of_band: true} (a send_invoice invoice has no card to charge). For an app's checkout: `testAppWrite` with type (a test event to its preview).
+Test data without a browser (mode "test" only): a payment: POST /v1/payment_intents {amount, currency, payment_method: "pm_card_visa", confirm: true, automatic_payment_methods: {enabled: true, allow_redirects: "never"}}; an open invoice paid: POST /v1/invoices/<in id>/pay {paid_out_of_band: true} (a send_invoice invoice has no card to charge). For an app's checkout: `testAppWrite` with type (a test event to its preview). With type (or eventId) it sends a recent test event of that type again; when there is none, payment_intent.succeeded, charge.succeeded, customer.created and product.created are made in test mode, and checkout.session.completed, invoice.paid, customer.subscription.created/updated/deleted and charge.refunded are built from the latest real test object of that kind (a checkout from the app's own /buy, for example), signed like Stripe's. synthetic: true builds one even when a real event exists.
 
 ## A checkout in a worker app
 
@@ -49,3 +49,29 @@ Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST fo
 ## Did a payment come in?
 
 `stripeStatus`: recent payments read from Stripe now (also when no webhook event arrived), and the revenue. Or `stripeRead` /v1/checkout/sessions?status=complete&limit=10 (payment_link says which link).
+
+## Setting up live payments (`setupPayments`)
+
+- verify (country): a card in `listApprovals` that opens Stripe's verification, about 5 minutes: name, date of birth, address, phone, bank account, what they sell. The country is the business's two-letter country and can't change later: ask when you don't know it.
+- For a client (an agency's client, a friend): `for` {email, name} of the business's owner, invited to the team first (`manageTeam invite`). The email is exactly the address of the Google account they will take the company over with (Gmail: with its dots), at a mailbox outside OpenPolsia (their personal or existing work email). Once the founder approves the card we email the client the link to Stripe's verification (30 days, a fresh Stripe link on every click); the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over in one step (`manageTeam invite` with role owner) with live payments on. Without `for`, the payments are the founder's own and stay with them.
+- seller (only when `stripeStatus` offers it): once per founder, make this company's verified, still unused Stripe account the founder's own, so every company only they are in takes payments by payment link with no Stripe form. It is the name customers buy from (e.g. "Wilmake B.V.": ask) and answers with a confirm link. Never for a client's company. Its supportPhone: ask, else the one Stripe has stays, maybe another company's.
+- branding: name, icon (square) and logo (wide), each an image document like apps/site/images/logo.jpg or a company file (PNG, JPG or GIF up to 512 KB), colours (#rrggbb), the statement descriptor on bank statements (5 to 22 characters), the support phone (with its country, like +31 20 123 4567), email and page, and the website, on Checkout, invoices and Stripe's emails.
+
+## Reading and writing Stripe
+
+- `stripeRead` and `stripeWrite` answer with Stripe's JSON (status and body). A live `stripeWrite` waits on its confirm link; while it waits `listApprovals` shows it, and `decideApproval` approve on it only gives a fresh link.
+
+## Approvals
+
+- `decideApproval approve` does what the card says with the same checks and effects as the founder's own click in the approvals view: sends the email, allows a kind of payment request for an app, opens Stripe's verification, restores a database, makes a clone link, posts a post. text is a card's editable text (an email reply's body, a post's text, a decision's note); answer is the founder's answer to a decision. Approving can email customers, post publicly or move real money: only on the founder's clear word for that card.
+- `listApprovals` shows the cards one at a time as an app where the client supports MCP apps (the founder approves, edits or rejects there), as text otherwise.
+- `decideApproval stopAllowing` (kind from `stripeStatus` appApprovals) works at once; `decideApproval allowAgain` makes a card and a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on: only then does that kind go through.
+
+## The founder's wallet (usage credit)
+
+Apart from the company's Stripe: prepaid credit in USD, one wallet for all the founder's companies, that pays usage above the free allowance. `wallet` shows the balance and the ledger.
+
+- `walletSettings topUp`: a Stripe Checkout link (10 to 1000 USD); the founder pays on Stripe's page and the credit arrives when Stripe confirms it. saveCard: true keeps the card for auto-recharge.
+- `walletSettings monthlyTopUp` step "propose": a link; the founder confirms on Stripe's checkout to start it, or on their billing page to raise or resume it. "lower", "pause" and "stop" work at once.
+- `walletSettings autoRecharge`: with the card a top-up saved. Raising monthMax gives the founder a confirm link.
+- `walletSettings limits`: lowering is at once; raising gives a confirm link the founder opens signed in and clicks. You can never raise a limit yourself.
