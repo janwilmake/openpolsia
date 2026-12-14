@@ -20,6 +20,8 @@ Callback URL `https://openpolsia.com/connect/meta/webhook`, Verify Token = `META
 | Instagram (Instagram Login use case) | Instagram | `comments`, `mentions`, `messages` |
 | Threads use case | Threads | `replies`, `mentions` |
 
+Each app signs its own events: Pages with the Meta app secret, Instagram with the Instagram app secret, Threads with the Threads app secret. An event signed by another app is logged ("signed by another app's secret") and not filed.
+
 Each Page and Instagram account is subscribed on connect (`subscribed_apps`). Threads needs nothing per account.
 
 ## Permissions and use-case text

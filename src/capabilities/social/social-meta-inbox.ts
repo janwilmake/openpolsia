@@ -8,10 +8,10 @@
 // - The webhook (/connect/meta/webhook, one for the three networks): GET is
 //   Meta's verification (hub.verify_token against META_WEBHOOK_VERIFY_TOKEN,
 //   compared in constant time; hub.challenge echoed). POST carries
-//   X-Hub-Signature-256: HMAC-SHA256 of the raw body with an app secret of
-//   ours (Facebook Pages: META_APP_SECRET; Instagram: INSTAGRAM_APP_SECRET
-//   or META_APP_SECRET; Threads: THREADS_APP_SECRET or META_APP_SECRET),
-//   checked in constant time before the body is parsed. The answer is a fast
+//   X-Hub-Signature-256 (its form checked before the body is read): HMAC-
+//   SHA256 of the raw body with the secret of the app the event is for
+//   (Facebook Pages: META_APP_SECRET; Instagram Login: INSTAGRAM_APP_SECRET;
+//   Threads: THREADS_APP_SECRET), in constant time, before it is parsed. The answer is a fast
 //   200: the messages are filed after it (ctx.waitUntil).
 // - Each entry goes to the companies that connected that account (a Page by
 //   its id, Instagram by the professional account's or the app-scoped id,
@@ -30,7 +30,12 @@
 //   too). The HUMAN_AGENT tag (7 days) is not used.
 // - Private replies: one DM per public comment, within 7 days of the
 //   comment (recipient {comment_id}); claimed in meta_private_reply before
-//   it is sent, so a second is refused. Once they answer, the 24 hours open.
+//   it is sent, so a second is refused (Meta's 200 counts as sent; only its
+//   4xx frees the claim). Once they answer, the 24 hours open. Both tables
+//   go with the account, the company and Meta's deauthorize; the daily cron
+//   prunes them (social-meta.ts forgetMetaInbox, pruneMetaInbox).
+// - Providers are registered by worker.ts (registerMetaInbox), not when
+//   this module loads.
 // - On connect (social-connect.ts store), an Instagram account or Page is
 //   subscribed to the app's webhook (subscribed_apps). Accounts connected
 //   before the inbox permissions were asked get a hint to connect again.
@@ -80,11 +85,15 @@ const TEXT_MAX = 4000;
 const DM_MAX: Record<"instagram" | "facebook", number> = { instagram: 1000, facebook: 2000 };
 
 /** Swapped by tests: where filed messages go, and the clock. */
-export const metaInboxDeps = { ingest: ingestSocialMessages, now: () => Date.now() };
+export const metaInboxDeps = {
+  // Looked up when called, not when this module loads (no import-order trap with the core)
+  ingest: (env: Env, companyId: string, msgs: InboxMessage[]) => ingestSocialMessages(env, companyId, msgs),
+  now: () => Date.now()
+};
 
 // ---------- Outside text ----------
 
-const EXTERNAL_ID = /^[A-Za-z0-9_.:=+/-]{1,300}$/;
+const EXTERNAL_ID = /^[A-Za-z0-9_.:=+/$-]{1,300}$/;
 const META_ID = /^\d{1,30}(_\d{1,30})?$/;
 const extId = (v: unknown) => {
   const s = idOf(v);
@@ -96,8 +105,9 @@ const metaId = (v: unknown) => {
 };
 const handleOf = (v: unknown) => (typeof v === "string" && USERNAME.test(v) ? v : null);
 /** A body as data: control characters (not newlines or tabs) out, capped. */
-export const cleanBody = (v: unknown) =>
-  typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").slice(0, TEXT_MAX) : "";
+/** social-meta.ts UNSAFE_CHARS, but newlines and tabs stay in a body */
+const UNSAFE_IN_BODY = /[\u0000-\u0008\u000b-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g;
+export const cleanBody = (v: unknown) => (typeof v === "string" ? v.replace(/\r\n?/g, "\n").replace(UNSAFE_IN_BODY, " ").slice(0, TEXT_MAX) : "");
 /** Meta's times: seconds or ms, an ISO string; not in the future. */
 function timeOf(v: unknown, now: number): number {
   let ms = typeof v === "number" && Number.isFinite(v) ? (v > 1e12 ? v : v * 1000) : typeof v === "string" ? Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")) : NaN;
@@ -116,11 +126,12 @@ async function hmacHex(secret: string, raw: Uint8Array<ArrayBuffer>): Promise<st
   return [...sig].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+const SIGNATURE = /^sha256=([0-9a-f]{64})$/;
 /** Which of our app secrets signed the raw body (X-Hub-Signature-256:
  *  "sha256=<hex>"); none: empty. Every secret is tried (constant time each). */
 export async function metaSignedBy(env: Partial<Env>, raw: Uint8Array<ArrayBuffer>, header: string | null): Promise<Set<Secret>> {
   const out = new Set<Secret>();
-  const m = /^sha256=([0-9a-fA-F]{64})$/.exec((header || "").trim());
+  const m = SIGNATURE.exec(header || "");
   if (!m) return out;
   const given = m[1].toLowerCase();
   const secrets: [Secret, string | undefined][] = [
@@ -132,9 +143,11 @@ export async function metaSignedBy(env: Partial<Env>, raw: Uint8Array<ArrayBuffe
   return out;
 }
 
-/** The networks a delivery signed by these secrets may speak for. */
-const allowedBy = (s: Set<Secret>): Set<MetaNetwork> =>
-  new Set<MetaNetwork>([...(s.has("meta") ? (["facebook", "instagram", "threads"] as const) : []), ...(s.has("instagram") ? (["instagram"] as const) : []), ...(s.has("threads") ? (["threads"] as const) : [])]);
+/** The networks a delivery signed by these secrets may speak for: each
+ *  app's own only (Pages: the Meta app; Instagram Login and Threads have
+ *  their own app secrets, which sign their webhooks). */
+export const allowedBy = (s: Set<Secret>): Set<MetaNetwork> =>
+  new Set<MetaNetwork>([...(s.has("meta") ? (["facebook"] as const) : []), ...(s.has("instagram") ? (["instagram"] as const) : []), ...(s.has("threads") ? (["threads"] as const) : [])]);
 
 const plain = (status: number, body: string) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
 
@@ -157,13 +170,20 @@ export async function handleMetaWebhook(request: Request, env: Env, ctx: Pick<Ex
     drop();
     return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
   }
+  // A signature that can't be one: refused before the body is read
+  const header = request.headers.get("x-hub-signature-256");
+  if (!header || !SIGNATURE.test(header)) {
+    drop();
+    console.log("meta webhook: signature missing or malformed");
+    return plain(403, "Forbidden");
+  }
   let raw: Uint8Array<ArrayBuffer>;
   try {
     raw = await readCapped(request, BODY_MAX);
   } catch {
     return plain(413, "Too large");
   }
-  const signed = await metaSignedBy(env, raw, request.headers.get("x-hub-signature-256"));
+  const signed = await metaSignedBy(env, raw, header);
   if (!signed.size) {
     console.log("meta webhook: signature missing or wrong");
     return plain(403, "Forbidden");
@@ -174,7 +194,12 @@ export async function handleMetaWebhook(request: Request, env: Env, ctx: Pick<Ex
   } catch {
     return plain(400, "Bad request");
   }
-  ctx.waitUntil(fileMetaWebhook(env, payload, allowedBy(signed)).catch((e) => console.error("meta webhook filing failed", String((e as Error)?.name || "error").slice(0, 60))));
+  const allowed = allowedBy(signed);
+  const p = payload as any;
+  const kind: MetaNetwork = p?.object === "page" ? "facebook" : p?.object === "instagram" ? "instagram" : "threads";
+  // Signed by one of our apps, but not the one for this network: not filed (logged, to see a misconfiguration)
+  if (!allowed.has(kind)) console.log("meta webhook: an event for", kind, "signed by another app's secret: not filed");
+  ctx.waitUntil(fileMetaWebhook(env, payload, allowed).catch((e) => console.error("meta webhook filing failed", String((e as Error)?.name || "error").slice(0, 60))));
   return plain(200, "EVENT_RECEIVED");
 }
 
@@ -492,9 +517,10 @@ async function sent(env: Env, row: AccountRow, r: Answer, what: string, field = 
     await markReconnect(env.DB, row);
     return { error: reconnectLine(n) };
   }
+  if (r.status !== 200) return { error: sendRefused(n, r, what) };
+  // Meta said yes: sent, with its id when it gave a usable one
   const id = extId(r.json?.[field]);
-  if (r.status !== 200 || !id) return { error: sendRefused(n, r.status === 200 ? { status: 0, json: r.json } : r, what) };
-  return { ok: true, ref: id };
+  return id ? { ok: true, ref: id } : { ok: true };
 }
 
 /** When the item's writer's 24 hours end (ms), or 0: the latest of what the
@@ -568,11 +594,18 @@ async function sendReply(env: Env, t: InboxTarget, text: string): Promise<InboxS
     return "error" in r ? r : { ok: true, ref: r.ref };
   }
   if (n === "instagram") {
-    if (t.item.kind === "mention" && t.item.meta?.in !== "comment") return { error: "Instagram can't answer a mention in someone's post here: comment on it in the Instagram app." };
     const lack = needs(row, ["instagram_business_manage_comments"]);
     if (lack) return lack;
     const a = await auth(env, row);
     if ("error" in a) return a;
+    if (t.item.kind === "mention") {
+      // A mention in someone else's comment or post: answered through the
+      // account's /mentions (a reply to that comment, or a comment on that post)
+      const media = metaId(t.item.meta?.media_id) || metaId(t.item.thread_ref);
+      if (!media) return { error: "Instagram: the post of this mention isn't known." };
+      const inComment = t.item.meta?.in === "comment";
+      return sent(env, row, await post(`${igGraph(env)}/${row.account_id}/mentions`, { media_id: media, ...(inComment ? { comment_id: target } : {}), message: text, ...a.params }), "reply");
+    }
     return sent(env, row, await post(`${igGraph(env)}/${target}/replies`, { message: text, ...a.params }), "reply");
   }
   const lack = needs(row, ["pages_manage_engagement"]);
@@ -604,8 +637,8 @@ async function sendPrivateReply(env: Env, t: InboxTarget, text: string): Promise
   // Claimed before it is sent: a second (or one at the same moment) is refused
   let claimed: unknown;
   try {
-    claimed = await env.DB.prepare(`INSERT INTO meta_private_reply (network, comment_id, company_id, sent_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING comment_id`)
-      .bind(n, comment, t.companyId, metaInboxDeps.now())
+    claimed = await env.DB.prepare(`INSERT INTO meta_private_reply (network, comment_id, company_id, account_id, sent_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING comment_id`)
+      .bind(n, comment, t.companyId, row.account_id, metaInboxDeps.now())
       .first();
   } catch {
     return { error: "Private replies aren't ready yet (a database update is pending). Try again later." };
@@ -614,8 +647,9 @@ async function sendPrivateReply(env: Env, t: InboxTarget, text: string): Promise
   const base = n === "instagram" ? igGraph(env) : fbGraph(env);
   const r = await post(`${base}/${row.account_id}/messages`, { recipient: JSON.stringify({ comment_id: comment }), message: JSON.stringify({ text }), ...a.params });
   const out = await sent(env, row, r, "private reply", "message_id");
-  // Clearly not sent: the claim goes, so it can be tried again (no answer: kept, it may have gone)
-  if ("error" in out && r.status !== 0) {
+  // Refused by Meta (4xx): not sent, the claim goes so it can be tried
+  // again. No answer or a 5xx: kept, it may have gone.
+  if ("error" in out && r.status >= 400 && r.status < 500) {
     await env.DB.prepare(`DELETE FROM meta_private_reply WHERE network = ? AND comment_id = ?`).bind(n, comment).run().catch(() => {});
   }
   return out;
@@ -631,16 +665,26 @@ async function canDm(env: Env, t: InboxTarget): Promise<{ ok: boolean; why: stri
   if (ends > now) return { ok: true, why: `A DM can go until ${iso(ends)}: 24 hours after their last message (Meta's rule). After that only when they write again.` };
   const pr = privateReplyEnds(t);
   if (t.item.kind === "comment" && !t.item.meta?.live && pr > now) {
-    const done = await env.DB.prepare(`SELECT 1 AS x FROM meta_private_reply WHERE network = ? AND comment_id = ?`).bind(n, t.item.external_id).first().catch(() => null);
+    const done = await env.DB.prepare(`SELECT 1 AS x FROM meta_private_reply WHERE network = ? AND comment_id = ?`).bind(n, t.item.external_id)
+      .first()
+      .catch(() => ({ x: "unknown" })); // migration 0142 missing: privateReply refuses, so don't offer it
     if (!done) return { ok: false, why: `No DM window: they haven't written to the account in the last 24 hours. One private reply to this comment can go until ${iso(pr)} (privateReply); once they answer it, DMs are open for 24 hours.` };
   }
   return { ok: false, why: "No DM now: Meta allows a DM only within 24 hours of the person's last message to the account (and one private reply per comment, within 7 days). Answer in public, or wait until they write." };
 }
 
-for (const network of ["instagram", "facebook"] as const) {
-  registerInboxProvider({ network, reply: sendReply, dm: sendDm, privateReply: sendPrivateReply, canDm });
+let registered = false;
+/** Register the three providers with the inbox core, once. Called by
+ *  worker.ts after every module has loaded (never at this module's load: the
+ *  core and this module import each other's halves). */
+export function registerMetaInbox(): void {
+  if (registered) return;
+  registered = true;
+  for (const network of ["instagram", "facebook"] as const) {
+    registerInboxProvider({ network, reply: sendReply, dm: sendDm, privateReply: sendPrivateReply, canDm });
+  }
+  registerInboxProvider({ network: "threads", reply: sendReply, canDm });
 }
-registerInboxProvider({ network: "threads", reply: sendReply, canDm });
 
 /** The sends, for tests (the core reaches them through the registry). */
 export const metaInboxSends = { reply: sendReply, dm: sendDm, privateReply: sendPrivateReply, canDm };

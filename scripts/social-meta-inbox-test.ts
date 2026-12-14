@@ -28,9 +28,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHmac } from "node:crypto";
 import worker from "../src/worker";
-import { saveAccount, accountByKey, type AccountRow } from "../src/capabilities/social/social";
-import { metaAuthorizeUrl, metaTiming } from "../src/capabilities/social/social-meta";
-import { metaInboxDeps, metaInboxHint, metaInboxSends, metaSubscribe, DM_WINDOW_MS } from "../src/capabilities/social/social-meta-inbox";
+import { saveAccount, accountByKey, disconnectAccount, forgetSocialAccounts, type AccountRow } from "../src/capabilities/social/social";
+import { cleanName, metaAuthorizeUrl, metaCron, metaTiming, metaUserGone } from "../src/capabilities/social/social-meta";
+import { allowedBy, cleanBody, metaInboxDeps, metaInboxHint, metaInboxSends, metaSubscribe, DM_WINDOW_MS } from "../src/capabilities/social/social-meta-inbox";
 import { inboxProvider } from "../src/capabilities/social/inbox-providers";
 import type { InboxMessage } from "../src/capabilities/social/inbox";
 
@@ -171,7 +171,7 @@ const th1 = await save("c1", "threads", TH1, INBOX_TH, { ownerId: TH1, handle: "
 
 const fbComment = (page: string, commentId: string, from = "300000000000009", message = "How much is it?") => ({
   object: "page",
-  entry: [{ id: page, time: Math.floor(clock / 1000), changes: [{ field: "feed", value: { item: "comment", verb: "add", comment_id: commentId, post_id: `${page}_400000000000001`, parent_id: `${page}_400000000000001`, from: { id: from, name: "Ann\u0000 <b>" }, message, created_time: Math.floor(clock / 1000) } }] }]
+  entry: [{ id: page, time: Math.floor(clock / 1000), changes: [{ field: "feed", value: { item: "comment", verb: "add", comment_id: commentId, post_id: `${page}_400000000000001`, parent_id: `${page}_400000000000001`, from: { id: from, name: "Ann\u0000\u202e\u200b <b>" }, message, created_time: Math.floor(clock / 1000) } }] }]
 });
 const dmOf = (object: "page" | "instagram", to: string, sender: string, mid: string, at = clock, echo = false) => ({
   object,
@@ -223,12 +223,26 @@ await test("signature: good is a 200 and filed; bad, missing, a changed body or 
   assert.equal((await hook(body, "not-our-secret")).status, 403);
   assert.equal((await hook(body, null)).status, 403, "missing");
   assert.equal((await hook(body, null, { sig: "sha1=" + "0".repeat(40) })).status, 403, "the old sha1 header isn't enough");
+  assert.equal((await hook(body, null, { sig: "sha256=" + "A".repeat(64) })).status, 403, "a malformed header: refused before the body is read");
   assert.equal((await hook(body, "fb-secret", { raw: JSON.stringify(body).replace("How much", "Click my") })).status, 403, "a changed body");
   assert.equal(take().length, 0);
 
   // Instagram's own secret signs Instagram, never a Page's events
   assert.equal((await hook(body, "ig-secret")).status, 200);
   assert.equal(take().length, 0, "a Page event signed by the Instagram app: not filed");
+  // The Meta app's secret speaks for Pages only, not Instagram Login or Threads
+  assert.deepEqual([...allowedBy(new Set(["meta"]))], ["facebook"]);
+  const ig = { object: "instagram", entry: [{ id: IG1, time: 1, changes: [{ field: "comments", value: { id: "18000000000000555", from: { id: "18100000000000001" }, media: { id: "1" }, text: "x" } }] }] };
+  assert.equal((await hook(ig, "fb-secret")).status, 200);
+  assert.equal(take().length, 0, "Instagram signed by the Meta app: not filed");
+  const th = { target_id: TH1, values: { field: "replies", value: { id: "18400000000000555", username: "ann.b", text: "x" } } };
+  assert.equal((await hook(th, "fb-secret")).status, 200);
+  assert.equal(take().length, 0, "Threads signed by the Meta app: not filed");
+});
+
+await test("outside text: names and bodies lose control, bidi and zero-width characters; bodies keep newlines", async () => {
+  assert.equal(cleanName("A\u202eB\u2066C\u200dD\ufeff"), "A B C D");
+  assert.equal(cleanBody("line 1\r\nline\u202e 2\tend\u200b"), "line 1\nline  2\tend ");
 });
 
 // ---------- Mapping and dedup ----------
@@ -244,7 +258,7 @@ await test("mapping: each Page to its company; Instagram by either id; unknown a
   assert.equal(m.external_id, `${PAGE2}_500000000000002`);
   assert.equal(m.post_ref, `${PAGE2}_400000000000001`);
   assert.equal(m.parent_ref, null, "a top-level comment's parent is the post");
-  assert.equal(m.author_name, "Ann  <b>", "control characters out; the rest is data, wrapped by the core on read");
+  assert.equal(m.author_name, "Ann  <b>", "control, bidi and zero-width characters out; the rest is data, wrapped by the core on read");
 
   // The Page's user id is never a Page
   await hook(fbComment(FB_USER, `${FB_USER}_1`));
@@ -390,6 +404,18 @@ await test("private reply: one DM per comment by recipient comment_id; a second 
   const old = target(ig1, { kind: "comment", external_id: "18000000000000098", received_at: new Date(clock - 8 * 86400_000).toISOString() });
   assert.match(((await metaInboxSends.privateReply(env, old, "x")) as any).error, /within 7 days/);
   assert.match(((await metaInboxSends.privateReply(env, target(ig1, { kind: "dm", external_id: "1" }), "x")) as any).error, /answers a comment/);
+  // A 200 without a usable id is still sent: the claim stays
+  routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => Response.json({ recipient_id: "x" });
+  assert.deepEqual(await metaInboxSends.privateReply(env, target(fb1, { kind: "comment", external_id: `${PAGE1}_75` }), "x"), { ok: true });
+  assert.match(((await metaInboxSends.privateReply(env, target(fb1, { kind: "comment", external_id: `${PAGE1}_75` }), "x")) as any).error, /went already/);
+  // Messenger's older message ids (mid.$...) are kept
+  routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => Response.json({ message_id: "mid.$cAAJsujCd2ORj_1qmrFdzhVa-4cvO" });
+  assert.deepEqual(await metaInboxSends.privateReply(env, target(fb1, { kind: "comment", external_id: `${PAGE1}_76` }), "x"), { ok: true, ref: "mid.$cAAJsujCd2ORj_1qmrFdzhVa-4cvO" });
+  // A 5xx: it may have gone, the claim stays
+  routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => Response.json({ error: { code: 2 } }, { status: 500 });
+  assert.ok("error" in (await metaInboxSends.privateReply(env, target(fb1, { kind: "comment", external_id: `${PAGE1}_78` }), "x")));
+  assert.equal(q("SELECT COUNT(*) AS n FROM meta_private_reply WHERE comment_id = ?", `${PAGE1}_78`)[0].n, 1);
+  assert.equal(q("SELECT account_id FROM meta_private_reply WHERE comment_id = ?", `${PAGE1}_78`)[0].account_id, PAGE1);
   // No answer from Meta: the claim stays (it may have gone)
   routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => {
     throw new Error("network down");
@@ -403,7 +429,18 @@ await test("replies: Instagram /replies, Facebook /comments, Threads reply_to_id
   routes["https://graph.instagram.com/v27.0/18000000000000001/replies"] = () => Response.json({ id: "18000000000000500" });
   assert.deepEqual(await metaInboxSends.reply(env, target(ig1, { external_id: "18000000000000001" }), "Thank you!"), { ok: true, ref: "18000000000000500" });
   assert.equal(params(seen.at(-1)!).message, "Thank you!");
-  assert.match(((await metaInboxSends.reply(env, target(ig1, { kind: "mention", external_id: "18200000000000001", meta: { in: "media" } }), "x")) as any).error, /in the Instagram app/);
+  // Mentions in someone else's comment or post: through the account's /mentions
+  routes[`https://graph.instagram.com/v27.0/${IG1}/mentions`] = () => Response.json({ id: "18000000000000700" });
+  assert.deepEqual(
+    await metaInboxSends.reply(env, target(ig1, { kind: "mention", external_id: "18000000000000042", thread_ref: "18200000000000042", meta: { in: "comment", media_id: "18200000000000042" } }), "Thanks for the mention"),
+    { ok: true, ref: "18000000000000700" }
+  );
+  let mp = params(seen.at(-1)!);
+  assert.deepEqual([mp.media_id, mp.comment_id, mp.message], ["18200000000000042", "18000000000000042", "Thanks for the mention"]);
+  assert.equal(seen.filter((x) => x.url.includes("/18000000000000042/replies")).length, 0, "never /{comment}/replies for someone else's comment");
+  await metaInboxSends.reply(env, target(ig1, { kind: "mention", external_id: "18200000000000043", thread_ref: "18200000000000043", meta: { in: "media", media_id: "18200000000000043" } }), "x");
+  mp = params(seen.at(-1)!);
+  assert.deepEqual([mp.media_id, mp.comment_id], ["18200000000000043", undefined], "a post mention: a comment on that post");
 
   routes[`https://graph.facebook.com/v27.0/${PAGE1}_500000000000001/comments`] = () => Response.json({ id: `${PAGE1}_500000000000600` });
   assert.deepEqual(await metaInboxSends.reply(env, target(fb1, { external_id: `${PAGE1}_500000000000001` }), "Hi Ann"), { ok: true, ref: `${PAGE1}_500000000000600` });
@@ -444,14 +481,55 @@ await test("on connect: an Instagram account and a Page subscribed to the webhoo
   env.META_INBOX = "1";
 });
 
+await test("cleanup: an account's DM windows and claims go on disconnect, a company's on deletion, a user's on Meta's deauthorize; the cron prunes", async () => {
+  const seed = (companyId: string, network: string, accountId: string, user: string, at: number) => {
+    main.prepare("INSERT OR REPLACE INTO meta_dm_window (company_id, network, account_id, user_id, last_at) VALUES (?, ?, ?, ?, ?)").run(companyId, network, accountId, user, at);
+    main.prepare("INSERT OR REPLACE INTO meta_private_reply (network, comment_id, company_id, account_id, sent_at) VALUES (?, ?, ?, ?, ?)").run(network, `${accountId}_${user}`, companyId, accountId, at);
+  };
+  const count = (companyId: string, accountId?: string) =>
+    q(`SELECT (SELECT COUNT(*) FROM meta_dm_window WHERE company_id = ?1 ${accountId ? "AND account_id = ?2" : ""}) + (SELECT COUNT(*) FROM meta_private_reply WHERE company_id = ?1 ${accountId ? "AND account_id = ?2" : ""}) AS n`, ...(accountId ? [companyId, accountId] : [companyId]))[0].n;
+  // Disconnect: only that account's
+  const extra = await save("c2", "facebook", "200000000000005", INBOX_FB, { ownerId: "100000000000005" });
+  seed("c2", "facebook", "200000000000005", "1", clock);
+  seed("c2", "facebook", PAGE2, "1", clock);
+  assert.equal(await disconnectAccount(env, DB, "c2", extra), true);
+  assert.equal(count("c2", "200000000000005"), 0);
+  assert.equal(count("c2", PAGE2), 2, "the company's other Page keeps its own");
+  // Meta's deauthorize for that Facebook user: their Pages' rows go
+  const signed = (secret: string, data: object) => {
+    const payload = Buffer.from(JSON.stringify(data)).toString("base64url");
+    return createHmac("sha256", secret).update(payload).digest("base64url") + "." + payload;
+  };
+  seed("c1", "facebook", PAGE1, "2", clock);
+  const gone = await metaUserGone(env, signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER }));
+  assert.ok(gone && gone.companies.length >= 2);
+  assert.equal(count("c1", PAGE1) + count("c2", PAGE2), 0);
+  // A company deleted: all of its rows
+  seed("c1", "instagram", IG1, "3", clock);
+  await forgetSocialAccounts(env, "c1");
+  assert.equal(count("c1"), 0);
+  // The cron: windows over 24 hours, claims over 8 days
+  seed("c3", "instagram", "9", "old", Date.now() - 9 * 86400_000);
+  seed("c3", "instagram", "9", "mid", Date.now() - 2 * 86400_000);
+  seed("c3", "instagram", "9", "new", Date.now() - 60_000);
+  await metaCron(env);
+  assert.deepEqual(q("SELECT user_id FROM meta_dm_window WHERE company_id = 'c3'").map((r) => r.user_id), ["new"]);
+  assert.deepEqual(q("SELECT comment_id FROM meta_private_reply WHERE company_id = 'c3' ORDER BY comment_id").map((r) => r.comment_id), ["9_mid", "9_new"]);
+});
+
 await test("migration 0142 missing: messages still filed, a DM falls back to the item's window, private replies refused politely", async () => {
   main.exec("DROP TABLE meta_dm_window; DROP TABLE meta_private_reply;");
+  const page = await save("c1", "facebook", PAGE1, INBOX_FB, { ownerId: FB_USER }); // the cleanup test removed it
   await hook(dmOf("page", PAGE1, "300000000000088", "m_def-1", clock));
   const f = take();
   assert.equal(f[0].msgs.length, 1);
   routes[`https://graph.facebook.com/v27.0/${PAGE1}/messages`] = () => Response.json({ message_id: "m_sent-2" });
-  assert.equal(((await metaInboxSends.dm(env, target(fb1, f[0].msgs[0]), "Hi")) as any).ok, true);
-  assert.match(((await metaInboxSends.privateReply(env, target(fb1, { kind: "comment", external_id: `${PAGE1}_88` }), "x")) as any).error, /database update is pending/);
+  assert.equal(((await metaInboxSends.dm(env, target(page, f[0].msgs[0]), "Hi")) as any).ok, true);
+  const c = target(page, { kind: "comment", external_id: `${PAGE1}_88` });
+  assert.match(((await metaInboxSends.privateReply(env, c, "x")) as any).error, /database update is pending/);
+  assert.doesNotMatch((await metaInboxSends.canDm(env, c)).why, /private reply to this comment can go/, "not offered when it would be refused");
+  // Disconnect and deletion still work without the tables
+  await forgetSocialAccounts(env, "c2");
 });
 
 globalThis.fetch = realFetch;

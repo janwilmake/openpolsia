@@ -82,6 +82,7 @@ import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mc
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
+import { registerMetaInbox } from "./capabilities/social/social-meta-inbox";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
@@ -142,6 +143,10 @@ import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./cap
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
 export type { Env } from "./platform/types";
+
+// The social inbox's Meta providers (social-meta-inbox.ts), registered once
+// every module has loaded
+registerMetaInbox();
 
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*

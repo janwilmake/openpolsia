@@ -190,7 +190,9 @@ export const tokenDead = (r: Answer) => r.status === 401 || r.json?.error?.code 
 
 export const ID = /^\d{1,30}$/;
 export const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
-export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
+/** Control, line-separator, bidi and zero-width characters: never kept from outside text */
+export const UNSAFE_CHARS = /[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g;
+export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(UNSAFE_CHARS, " ").trim().slice(0, 100) : "") || undefined;
 export const idOf = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" ? v : "");
 
 function longLived(json: any): Tokens | null {
@@ -354,6 +356,7 @@ export async function metaAccessToken(env: Env, row: AccountRow): Promise<string
  *  go (LinkedIn's: social.ts pruneLinkedInPageChoices). */
 export async function metaCron(env: Env): Promise<void> {
   await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = 'facebook' AND expires_at < ?`).bind(Date.now()).run();
+  await pruneMetaInbox(env.DB, Date.now());
   if (!env.BETTER_AUTH_SECRET) return;
   const now = Date.now();
   const { results } = await env.DB.prepare(
@@ -386,6 +389,23 @@ export async function revokeMeta(env: Env, n: MetaNetwork, ownerId: string | nul
   if (choosing) return;
   const app = `${k.id}|${k.secret}`;
   await call(`${fbGraph(env)}/${ownerId}/permissions?${new URLSearchParams({ access_token: app, appsecret_proof: await proof(k.secret, app) })}`, { method: "DELETE" });
+}
+
+// ---------- The inbox's records (migration 0142; social-meta-inbox.ts) ----------
+
+/** The DM windows and private-reply claims of an account (or a whole
+ *  company): gone with it. Tolerates the tables missing. */
+export async function forgetMetaInbox(db: D1Database, w: { companyId: string; network?: string; accountId?: string }): Promise<void> {
+  for (const table of ["meta_dm_window", "meta_private_reply"]) {
+    const sql = w.network && w.accountId ? `DELETE FROM ${table} WHERE company_id = ? AND network = ? AND account_id = ?` : `DELETE FROM ${table} WHERE company_id = ?`;
+    const stmt = w.network && w.accountId ? db.prepare(sql).bind(w.companyId, w.network, w.accountId) : db.prepare(sql).bind(w.companyId);
+    await stmt.run().catch(() => {});
+  }
+}
+/** The daily cron: windows past their 24 hours, claims past Meta's 7 days (8). */
+export async function pruneMetaInbox(db: D1Database, now: number): Promise<void> {
+  await db.prepare(`DELETE FROM meta_dm_window WHERE last_at < ?`).bind(now - 86400_000).run().catch(() => {});
+  await db.prepare(`DELETE FROM meta_private_reply WHERE sent_at < ?`).bind(now - 8 * 86400_000).run().catch(() => {});
 }
 
 export const META_DISCONNECT_NOTE: Record<MetaNetwork, string> = {
@@ -995,10 +1015,11 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
     // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id
     const stmt =
       n === "facebook"
-        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network`).bind(n, userId)
-        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network`).bind(n, userId, userId);
-    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork }>();
-    companies.push(...(results || []));
+        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network, account_id`).bind(n, userId)
+        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network, account_id`).bind(n, userId, userId);
+    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork; account_id: string }>();
+    for (const r of results || []) await forgetMetaInbox(env.DB, { companyId: r.company_id, network: n, accountId: r.account_id });
+    companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network })));
     await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
   }
   return { networks, userId, companies };
