@@ -4,7 +4,7 @@
 import type { Env } from "../../platform/types";
 import type { Role } from "../../platform/members";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
-import { fileTrashHandler } from "../../capabilities/files/files";
+import { fileTrashHandler } from "../../capabilities/files/files-api";
 import { commandTrashHandler } from "../../capabilities/shell/save";
 import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
 import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";

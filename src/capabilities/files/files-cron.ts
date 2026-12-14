@@ -1,0 +1,143 @@
+// The files' crons and a move's copy (files.ts): the interrupted cleanups,
+// the reconcile against R2, an app's files copied to another company. Only
+// the worker's crons and a move use them: they come with the Worker's
+// second part, not with what serves apps.
+
+import { FILE_COMPANIES_SQL, noFileTotal } from "../../platform/file-total";
+import { MAX_LIST, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
+import { fileIndex, type FileFix } from "./file-index";
+
+/** Cron: finish the cleanups that were interrupted (oldest first; one that
+ *  failed waits, see cleanupBackoffMs). */
+export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): Promise<void> {
+  if (!env.FILES) return;
+  const { results } = await env.DB.prepare("SELECT prefix FROM file_cleanup WHERE next_at IS NULL OR next_at <= ? ORDER BY created_at LIMIT ?").bind(new Date().toISOString(), maxPrefixes).all<{ prefix: string }>();
+  for (const r of results || []) {
+    try {
+      await runFilesCleanup(env, r.prefix, { maxBatches: 20 });
+    } catch (e) {
+      console.error("files cleanup sweep failed", String(e).slice(0, 200));
+    }
+  }
+}
+
+// ---------- Reconcile (cron) ----------
+
+/** Rows written in the last minutes are left alone (a put may be running). */
+const RECONCILE_GRACE_MS = 10 * 60_000;
+/** A company too large to check file by file is counted again this often. */
+const RECOUNT_LARGE_MS = 86400_000;
+/** Rows read, and fixes written, per call to the index */
+const RECONCILE_PAGE = 2000;
+
+/** Correct the usage rows of a few companies from what R2 really holds
+ *  (a put that crashed after its reservation, concurrent replacements):
+ *  the companies checked longest ago first. A company with more than
+ *  maxObjects files is skipped (and marked checked). Then the company's
+ *  total (file_total) is counted again and a difference logged; for those
+ *  large ones at most once a day, and one per run. */
+export async function reconcileFileUsage(env: FilesBindings, opts: { companies?: number; maxObjects?: number; now?: number } = {}): Promise<{ company: string; fixed: number }[]> {
+  if (!env.FILES) return [];
+  const bucket = env.FILES;
+  const now = opts.now ?? Date.now();
+  const { results } = await env.DB.prepare(`SELECT o.company_id FROM (${FILE_COMPANIES_SQL}) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`)
+    .bind(opts.companies ?? 3)
+    .all<{ company_id: string }>();
+  let large = 0;
+  const out: { company: string; fixed: number }[] = [];
+  for (const { company_id: companyId } of results || []) {
+    if (!validCompanyId(companyId)) continue;
+    const prefix = `${companyId}/`;
+    const inR2 = new Map<string, number>();
+    let cursor: string | undefined;
+    let tooMany = false;
+    for (;;) {
+      const r = await bucket.list({ prefix, limit: MAX_LIST, ...(cursor ? { cursor } : {}) });
+      for (const o of r.objects) inR2.set(o.key, o.size);
+      if (inR2.size > (opts.maxObjects ?? 20_000)) {
+        tooMany = true;
+        break;
+      }
+      if (!r.truncated) break;
+      cursor = (r as any).cursor;
+      if (!cursor) break;
+    }
+    let fixed = 0;
+    const index = fileIndex(env, companyId);
+    if (!tooMany) {
+      const rows: { key: string; size: number; updated_at: string }[] = [];
+      for (let after: string | undefined; ;) {
+        const page = await index.range(prefix, `${companyId}0`, RECONCILE_PAGE, after);
+        rows.push(...page);
+        if (page.length < RECONCILE_PAGE) break;
+        after = page[page.length - 1].key;
+      }
+      const settled = (r: { updated_at: string }) => now - Date.parse(r.updated_at) > RECONCILE_GRACE_MS;
+      const fixes: FileFix[] = [];
+      const seen = new Set<string>();
+      for (const row of rows) {
+        seen.add(row.key);
+        if (!settled(row)) continue;
+        const size = inR2.get(row.key);
+        if (size === undefined) fixes.push({ key: row.key, was: row.updated_at, size: null });
+        else if (size !== Number(row.size)) fixes.push({ key: row.key, was: row.updated_at, size });
+      }
+      for (const [key, size] of inR2) if (!seen.has(key)) fixes.push({ key, add: size });
+      for (let i = 0; i < fixes.length; i += RECONCILE_PAGE) await index.fix(fixes.slice(i, i + RECONCILE_PAGE));
+      fixed = fixes.length;
+    }
+    try {
+      // A large one: once a day (by when whoever decides last counted it),
+      // and one per run
+      if (!tooMany || !large) {
+        const r = await index.recount(tooMany ? RECOUNT_LARGE_MS : 0, now);
+        if (!r.skipped) {
+          if (tooMany) large++;
+          if (r.off) console.error(JSON.stringify({ file_total_off: companyId, files: r.off.files, bytes: r.off.bytes }));
+        }
+      }
+    } catch (e) {
+      // (before migration 0120: no totals.) The files were checked: the
+      // company is done, the next ones still get their turn
+      if (!noFileTotal(e)) console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
+    }
+    await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at").bind(companyId, new Date(now).toISOString()).run();
+    if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));
+    out.push({ company: companyId, fixed });
+  }
+  return out;
+}
+
+/** One page of an app's files copied to the same app in another company
+ *  (same paths, type and bytes; the usage row counts for the new company).
+ *  onlyChanged: a later pass copies only what is missing there or newer
+ *  here (written during the copy). The old company's files stay (its trash
+ *  deletes them after 7 days). Bypasses the daily limits: a move is one
+ *  operation of the platform, checked against the quota before it starts. */
+export async function copyAppFilesPage(
+  env: FilesBindings,
+  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
+): Promise<{ copied: number; bytes: number; cursor: string | null }> {
+  if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
+  const fromPrefix = cleanupPrefix(o.from, o.fromApp);
+  const toPrefix = cleanupPrefix(o.to, o.app);
+  const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
+  let copied = 0;
+  let bytes = 0;
+  const index = fileIndex(env, o.to);
+  for (const head of list.objects) {
+    const key = toPrefix + head.key.slice(fromPrefix.length);
+    if (o.onlyChanged) {
+      const there = await env.FILES.head(key);
+      // Copied already, or written there since (never overwritten by an older one)
+      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
+    }
+    const obj = await env.FILES.get(head.key);
+    if (!obj) continue;
+    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+    await index.put([{ key, size: obj.size, ver: newVer() }]);
+    copied++;
+    bytes += obj.size;
+  }
+  return { copied, bytes, cursor: list.truncated ? list.cursor : null };
+}

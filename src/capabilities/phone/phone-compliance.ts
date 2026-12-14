@@ -241,7 +241,7 @@ async function document(env: PhoneEnv, companyId: string, creds: TwilioCreds, in
     return { documentSid: x.sid, status: x.status };
   }
   if (!env.FILES) return { error: "Files aren't available here." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: "paid", scope: { kind: "company" } });
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier: "paid", scope: { kind: "company" } });
   const got = await files.get(String(input.file)).catch((e) => ({ error: String((e as Error).message) }) as const);
   if (!got || "error" in got) return { error: `No file ${input.file} in the company's files (listFiles).` };
   if (got.size > MAX_FILE) return { error: "The file is larger than 5 MB (Twilio's limit)." };
