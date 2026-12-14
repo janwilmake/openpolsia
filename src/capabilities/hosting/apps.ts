@@ -498,7 +498,7 @@ export const FREE_PLAN_NOTE =
   "Free plan: static files (HTML, CSS, JS) only. The free trial adds code on the server (index.js), a database, AI in the app (env.AI: Claude, GPT, Gemini and open models, no API key), payments and the founder's own domain. If the app needs one of these, offer the founder the trial (whoami gives the link) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
 /** deployApp and listApps while an app has no live version */
 export const NOT_LIVE_NOTE =
-  "Nothing is live yet: the preview address is secret and for the founder only. To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
+  "Nothing is live yet: the preview address is secret and for the founder only (its emails do reach real recipients). To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
 
 /** testApp reads this much of a page for its SEO check (app-seo.ts) */
 const SEO_READ_BYTES = 64 * 1024;
@@ -1004,7 +1004,9 @@ export function ensureAppTables(sql: any) {
     ["app_cron_run", "slot", "INTEGER"],
     ["app_cron_run", "reported", "INTEGER"],
     // The app's name where it came from (app-move.ts); NULL: the same
-    ["app_move_in", "from_app", "TEXT"]
+    ["app_move_in", "from_app", "TEXT"],
+    // Which environment sent it (app-mail.ts); rows from before are live
+    ["app_mail_rcpt", "env", "TEXT NOT NULL DEFAULT 'production'"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -3753,7 +3755,7 @@ export class CompanyApps {
         ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
       previewUrl: this.address(name, slug, "preview", this.app(name)?.preview_token),
-      previewNote: "The preview address is secret: give it only to the founder.",
+      previewNote: "The preview address is secret: give it only to the founder. Its emails reach real recipients (example.com addresses: logged, not sent).",
       version: { id, created_at: now, files: files.length, bytes, runtime: this.runtimes.current }
     };
     // Free: say what the trial adds before the agent builds around it (an

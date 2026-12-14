@@ -12,7 +12,7 @@ With the founder: who may edit (their email addresses), and which blocks: a shor
 
 1. In each page, put `{{name}}` where a block goes: `<h1>{{headline}}</h1>`, `<p>{{hours}}</p>`, `<img src="{{photo}}" alt="The shop">`. Text is shown as typed (no HTML; line breaks kept).
 2. apps/site/lib.js from lib.md, apps/site/index.js below (change only the lines above `IMAGE_TYPES`), and `"email": true` and `"auth": true` in apps/site/openpolsia.json (keep what is already there).
-3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /auth/login), `testAppWrite` POST /auth/email with an editor's address: the sign-in email reaches the founder (in the preview every email does; `appLogs emails` env preview).
+3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /auth/login), `testAppWrite` POST /auth/email with the founder's or an example.com address (the preview really emails it; example.com is logged, not sent): `appLogs emails` env preview shows the sign-in email.
 4. Show the founder the preview; `promoteApp` "site" after their yes. Tell them: the client edits at <site>/admin; edits in the preview stay in the preview.
 
 ## apps/site/index.js

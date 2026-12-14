@@ -19,7 +19,7 @@ Rules:
 ## 1. Build and test
 
 1. Ask in one message: who may open the books (their address from `whoami`; their accountant too, if they like), the currency of their Stripe balance (`stripeStatus` shows the revenue's currency), whether their sales prices include VAT and at what rate (or null), who gets the CSV on the 1st (they, and their accountant only with their yes), and the expense categories they want (defaults are fine).
-2. Write the three files to apps/books/ and fill in config.js. `deployApp` "books". `testApp` "/" gives a 303 to /auth/login. `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<an admin address>`: `appLogs emails` env preview shows the sign-in email. `runAppCron` app "books", name "stripe", env preview reads the test-mode payments; `runAppCron` name "monthly" sends last month's email with the CSV (from the preview too).
+2. Write the three files to apps/books/ and fill in config.js. `deployApp` "books". `testApp` "/" gives a 303 to /auth/login. `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<an admin address>`: `appLogs emails` env preview shows the sign-in email. `runAppCron` app "books", name "stripe", env preview reads the test-mode payments; `runAppCron` name "monthly" sends last month's email with the CSV (the preview really sends it: test with the founder's or an example.com address only).
 3. Show the founder the preview (they sign in with the link). With their yes: `promoteApp` "books", and give them the live address.
 
 ## 2. Expenses

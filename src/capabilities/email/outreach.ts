@@ -329,6 +329,12 @@ async function ownOrTeam(s: OutreachSender, key: string, founder: string): Promi
   );
 }
 
+/** ownOrTeam for app email (app-mail.ts): whether a preview's email goes to
+ *  the company's own people, the founder or its team. */
+export function companyPerson(db: D1Database, companyId: string, founder: string, address: string): Promise<boolean> {
+  return ownOrTeam({ sql: null, db, companyId }, addressKey(address), founder).catch(() => false);
+}
+
 /** Why the company knows this address, or
  *  null: an authenticated person wrote to it, a live Stripe buyer who paid, or a
  *  confirmed newsletter subscriber. */

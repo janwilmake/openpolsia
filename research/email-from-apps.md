@@ -61,7 +61,7 @@ Safety, limits, from-address, suppression, logs and test mode are the same work 
 
 **Test mode (preview).** Preview mail is never sent outside. It is stored in the log with its full body, and one copy goes to the founder's own address (subject `[Preview → visitor@x.com] ...`), at most 20 a day. The agent reads the confirm link from `appEmailLog` and follows it in `testApp`. Eval companies: the same as preview (`mailDryRun`).
 
-**Changed 14 Dec 2026 (Jan):** preview mail goes to the real recipient, through every live check and limit, plus its own cap of 20 a day; an address on example.com (RFC 2606/6761 names) is logged, not sent; the body stays kept. Apps see env.APP_ENV ("preview" or "production"). See src/capabilities/email/app-mail.ts.
+**Changed 14 Dec 2026 (Jan):** preview mail goes to the real recipient, through every live check, with its own cap of 20 a day instead of the live daily limit (per minute and per recipient a preview counts live sends too, live doesn't count the preview's; no one-click unsubscribe to the founder or team); an address on example.com (RFC 2606/6761 names) is logged, not sent; the body stays kept. Apps see env.APP_ENV ("preview" or "production"). See src/capabilities/email/app-mail.ts.
 
 **Limits** (reserved before the send, given back on failure, like `reserveMailQuota`):
 - Per company per day, app mail separate from the AI's 20: free 50, paid 500 (`mail_quota` kind `app_mail`).
