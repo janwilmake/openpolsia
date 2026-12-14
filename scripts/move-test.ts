@@ -720,7 +720,8 @@ await test("/dashboard/:id/domain stays the domain page: Cloudflare's result and
   // Back from Cloudflare with a waiting question (state): the page and its script, which asks /pending
   const back = await page("/dashboard/c1/domain?app=site&env=production&domain_cf=ask&state=s123");
   assert.equal(back.status, 200);
-  assert.match(back.html, /<div class="page-title">Your own domain<\/div>/);
+  assert.match(back.html, /<h1>Website<small>domains<\/small><\/h1>/);
+  assert.ok(back.html.includes('<div class="card"><h2>Address</h2><div class="domain-panel" data-company="c1" data-app="site" data-env="production"'), "the address panel in its card");
   assert.ok(back.html.includes("/api/domains/cloudflare/pending?state="), "the replace question is asked from the page");
   assert.ok(back.html.includes("q.get('domain_cf')"), "the result is read from the address");
   // The website's page has the email section (mail_cf results land here)
