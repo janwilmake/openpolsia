@@ -102,6 +102,10 @@ Once there are sign-ups or clear interest, make a concrete pre-order offer: what
 
 When the founder wants a logo, an icon, brand colors, a favicon or a picture for link previews (or the site's `testApp` seo list misses og:image): brand-kit.md (in this skill). You draw the icon and logo as SVG; the app "brand" makes the PNGs and a brand page with the colors' contrast checked. Not before the first landing page is live.
 
+## When a person does it better
+
+Some work is better done by a person: a professional logo or illustration, a video, a voice-over, legal text checked by a lawyer, a translation by a native speaker, a hard technical job. Say so, and offer Fiverr: its own MCP server (https://mcp.fiverr.com/mcp, free, sign-in through Fiverr) lets the founder's AI find freelancers, message them, review offers and track the order from this chat. The founder adds it as a connector once (Claude: Settings, Connectors, Add custom connector). Payment always happens on Fiverr, after the founder's own yes; never pay or order for them.
+
 ## Every app in the company's brand
 
 Every page and app you build follows the company's "Brand" document (`readFile`): its colors, font and logo, also on the sign-in page. A recipe with `brand` in its config.js takes them there, as the document gives them; your own apps use them as CSS variables (`--ink`, `--paper`, `--primary`, `--accent`, `--font`) and give the same `brand` to handleAuth. No "Brand" document yet: write it first (`writeFile` "Brand", the brand kit's step 5), from the company's own website (its real colors, font and logo address, as its pages and CSS use them) or what the founder gives you; with neither, ask the founder, or offer the brand kit. Never a look of your own for a company that has one.
