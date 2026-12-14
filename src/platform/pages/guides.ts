@@ -47,7 +47,6 @@ import {
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
 import { cloudflarePage } from "./cloudflare";
-import { mkbPage } from "./mkb";
 import { forSmbPage } from "./for-smb";
 import { forAgenciesPage } from "./for-agencies";
 import { cofounderPage } from "./cofounder";
@@ -450,8 +449,6 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/capabilities": capabilitiesPage(FOOTER),
   // Moving Workers from your own Cloudflare account: comparison and steps (cloudflare.ts)
   "/cloudflare": cloudflarePage(FOOTER),
-  // For Dutch MKB teams, in Dutch (mkb.ts); not linked from the landing page
-  "/mkb": mkbPage(FOOTER),
   // For small businesses: AI-native first, then what replacing their tools saves (for-smb.ts)
   "/for/smb": forSmbPage(FOOTER),
   // For agencies and builders: a company per client, the handover, the builder share (for-agencies.ts)
@@ -464,7 +461,9 @@ export const GUIDE_PAGES: Record<string, string> = {
  *  (worker.ts). Not in GUIDE_PAGES, so not in the sitemap. */
 export const GUIDE_REDIRECTS: Record<string, string> = {
   // The older Polsia comparison; /alternatives/polsia has what was still true
-  "/vs/polsia": "/alternatives/polsia"
+  "/vs/polsia": "/alternatives/polsia",
+  // The Dutch page for MKB teams; /for/smb says it in English, for everyone
+  "/mkb": "/for/smb"
 };
 
 /** Every page of the brand sites for search engines: the static pages in
