@@ -242,7 +242,10 @@ await test("deploy: \"places\" only with our key set, only for worker apps; the 
     const off: any = await c.apps.deploy({ name: "shop" }, "acme");
     assert.match(off.error, /isn't available yet/);
     c.workerEnv.GOOGLE_MAPS_KEY = REAL;
-    assert.ok(!((await c.apps.deploy({ name: "shop" }, "acme")) as any).error);
+    const d: any = await c.apps.deploy({ name: "shop" }, "acme");
+    assert.ok(!d.error, d.error);
+    assert.match(d.places, /X-Goog-FieldMask.*place_id.*google-places\.md/);
+    assert.ok(!JSON.stringify(d).includes(REAL));
     const got = (name: string) => c.apps.test({ name, path: "/" }, "acme").then((r: any) => JSON.parse(r.body).key);
     assert.equal(await got("shop"), APP_PLACES_KEY);
     c.write("apps/plain/index.js", SHOP);

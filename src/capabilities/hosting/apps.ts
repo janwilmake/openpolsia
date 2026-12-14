@@ -3562,6 +3562,7 @@ export class CompanyApps {
     let appAuth = false;
     let appMeet: MeetAppSettings | null = null;
     let appPhone: PhoneAppSettings | null = null;
+    let appPlaces = false;
     const settings = byPath.get(settingsName);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings, settingsName);
@@ -3585,6 +3586,7 @@ export class CompanyApps {
       appMeet = parsed.meet || null;
       if (parsed.places && kind !== "worker") return { error: `${prefix}${settingsName} asks for "places", but only worker apps (index.js) get the key: a static app's files are public. Make it a worker app, or remove "places".` };
       if (parsed.places && !this.o.env?.GOOGLE_MAPS_KEY) return { error: `${prefix}${PLACES_OFF} Remove "places" from ${settingsName}, or use a Google key of your own (a secret).` };
+      appPlaces = !!parsed.places;
       const asked = Object.keys(appUses);
       if (asked.length && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
@@ -3842,6 +3844,9 @@ export class CompanyApps {
       ...secretsMissing,
       ...(appUses.ai
         ? { ai: `env.AI.run(model, inputs): text (stream: true, tools), embeddings, speech-to-text and vision models, and Claude, GPT and Gemini (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        : {}),
+      ...(appPlaces
+        ? { places: `fetch places.googleapis.com/v1 with X-Goog-Api-Key env.GOOGLE_MAPS_API_KEY and an X-Goog-FieldMask (it sets the price: Google's + 10%, from the monthly budget; at most ${PLACES_LIMITS.perMinute} calls a minute per app, $${PLACES_LIMITS.dailyUsd} a day per company). Store only place_id; show Google's attribution. Skill start-my-business, google-places.md.` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
