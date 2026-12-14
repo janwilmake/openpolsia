@@ -192,7 +192,7 @@ So that's what I hope Firmkit does for me: I think about the idea, and spend les
 
 So I'm looking for a co-founder who loves exactly the part I don't: distribution, sales and marketing. Someone to get Firmkit to its first hundred paying customers, and then a lot more. If that's you, [tell me](/cofounder).
 
-I'm moving the Workers worth keeping to Firmkit, so every slow page annoys me first.
+I'm moving the Workers worth keeping to Firmkit, so every slow page annoys me first. How I move them, step by step: [Moving from Cloudflare to Firmkit](/blog/moving-from-cloudflare-to-firmkit).
 
 It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took a walk to work.
 

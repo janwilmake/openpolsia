@@ -521,6 +521,7 @@ export function llmsTxt(origin: string): string {
 - Prices: https://openpolsia.com/pricing
 - Docs: https://openpolsia.com/docs
 - Security: https://openpolsia.com/security
+- Moving a Cloudflare Worker here: https://openpolsia.com/blog/moving-from-cloudflare-to-firmkit
 - Source: https://github.com/janwilmake/openpolsia
 `,
     brand
