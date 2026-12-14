@@ -82,6 +82,11 @@ function fakeDb(companies: { id: string; slug: string; brand?: string | null; in
   return { queries, db: { prepare: (sql: string) => stmt(sql), batch: async () => [] } };
 }
 
+/** A page without its addresses for search engines, which name openpolsia.com
+ *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
+ *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
+const withoutSeoTags = (html: string) => html.replace(/<link rel="canonical" href="https:\/\/openpolsia\.com[^"]*" \/>|<link rel="alternate" hreflang="[^"]+" href="https:\/\/openpolsia\.com[^"]*" \/>|<meta property="og:url" content="https:\/\/openpolsia\.com[^"]*" \/>|"(?:url|@id|item|mainEntityOfPage)":"https:\/\/openpolsia\.com[^"]*"/g, "");
+
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
 function envWith(db: ReturnType<typeof fakeDb>) {
   return { DB: db.db, BETTER_AUTH_URL: "https://openpolsia.com", BETTER_AUTH_SECRET: "x".repeat(32) } as any;
@@ -465,7 +470,7 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   const home = await r.text();
   assert.match(home, /<a class="cta" href="\/start">Get started<\/a>/);
   // openpolsia.com only in its addresses for search engines (site-seo.ts)
-  assert.doesNotMatch(home.replace(/<link rel="(?:canonical|alternate)"[^>]*>|<meta property="og:url"[^>]*>/g, ""), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
+  assert.doesNotMatch(withoutSeoTags(home), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
   assert.ok(home.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
   r = await get(env, "https://firmkit.ai/pricing");
   assert.equal(r.status, 200);
@@ -575,8 +580,7 @@ await test("the guides (/agents, /claude, ..., /vs/polsia, /vs/diy) on both bran
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/, path);
     // Email stays on openpolsia.app for every brand (brand.ts); openpolsia.com
     // only in the addresses for search engines (site-seo.ts)
-    const seo = /<link rel="(?:canonical|alternate)"[^>]*>|<meta property="og:url"[^>]*>|"(?:url|@id|item|mainEntityOfPage)":"https:\/\/openpolsia\.com[^"]*"/g;
-    assert.doesNotMatch(html.replace(seo, ""), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/, path);
+    assert.doesNotMatch(withoutSeoTags(html), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/, path);
   }
   for (const g of CLIENT_GUIDES) {
     const html = await (await get(env, `https://firmkit.ai${g.path}`)).text();

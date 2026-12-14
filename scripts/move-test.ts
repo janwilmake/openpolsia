@@ -199,6 +199,11 @@ const page = async (path: string, cookie = founder) => {
 };
 // What "/" serves: public/mcp.html with its shared parts (pages/landing.ts)
 const mcpHtml = landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8"));
+/** A page without its addresses for search engines, which name openpolsia.com
+ *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
+ *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
+const withoutSeoTags = (html: string) =>
+  html.replace(/<link rel="canonical" href="https:\/\/openpolsia\.com[^"]*" \/>|<link rel="alternate" hreflang="[^"]+" href="https:\/\/openpolsia\.com[^"]*" \/>|<meta property="og:url" content="https:\/\/openpolsia\.com[^"]*" \/>|"(?:url|@id|item|mainEntityOfPage)":"https:\/\/openpolsia\.com[^"]*"/g, "");
 
 // ---------- The signed-in pages: the menu, /dashboard, a company, /mcp, /account ----------
 
@@ -1599,10 +1604,12 @@ await test("Firmkit: firmkit.ai serves the landing page in Firmkit (the same log
     const res = await call(FK + path, { headers: { accept: "text/html" } });
     assert.equal(res.status, 200, path);
     const html = await res.text();
-    assert.equal(html, brandText(mcpHtml, BRANDS.firmkit), path);
-    assert.doesNotMatch(html, /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
+    // brandText's page, but for its addresses for search engines: on openpolsia.com (site-seo.ts)
+    const seoBack = (h: string) => h.replace(/(<link rel="(?:canonical|alternate)"[^>]*href="|<meta property="og:url" content=")https:\/\/firmkit\.ai/g, "$1https://openpolsia.com");
+    assert.equal(html, seoBack(brandText(mcpHtml, BRANDS.firmkit)), path);
+    assert.doesNotMatch(withoutSeoTags(html), /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
-    assert.ok(html.includes('<link rel="canonical" href="https://firmkit.ai/" />'));
+    assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
     assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "Source: the same repo");
   }
   assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
