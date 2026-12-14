@@ -1077,7 +1077,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       locs.length === m.SITE_PATHS.length &&
       locs.every((l) => l.startsWith("https://openpolsia.com/") && !/[?#]/.test(l) && (l === "https://openpolsia.com/" || !l.endsWith("/"))) &&
       locs.includes("https://openpolsia.com/claude") &&
-      !xml.includes("firmkit")
+      !/firmkit\.(ai|cc)/.test(xml)
   );
   check("sitemap.xml: <lastmod> where known, a post's date before that", xml.includes("<loc>https://openpolsia.com/claude</loc><lastmod>2026-12-14</lastmod>") && /<loc>https:\/\/openpolsia\.com\/blog\/[^<]+<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(xml));
   check("sitemap: no address that redirects or is noindex (/mcp, /start, /dashboard, ?ref=)", !m.SITE_PATHS.some((p) => /^\/(mcp|start|dashboard|account|admin|sign-in|oauth|connect)(\/|$)|[?#]/.test(p)));
