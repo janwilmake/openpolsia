@@ -13,7 +13,7 @@
 //   (inbox.ts) and never logged.
 import type { Env } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
-import { registerInboxProvider, InboxError, type InboxProvider } from "./inbox-providers";
+import { InboxError, type InboxProvider } from "./inbox-providers";
 import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { bearer, call, hostAndToken, instanceInfo, markReconnect, mastodonTooLong } from "./social-mastodon";
 import { hasScope, type AccountRow } from "./social";
@@ -78,7 +78,7 @@ async function postStatus(env: Env, row: AccountRow, msg: SocialMessage, text: s
   return { url };
 }
 
-const mastodon: InboxProvider = {
+export const mastodonInbox: InboxProvider = {
   network: "mastodon",
   async poll(env, row, since) {
     if (!mayRead(row)) {
@@ -144,4 +144,3 @@ const mastodon: InboxProvider = {
     return postStatus(env, row, msg, text, "direct");
   }
 };
-registerInboxProvider(mastodon);

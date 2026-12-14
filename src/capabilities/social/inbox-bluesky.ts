@@ -15,7 +15,7 @@
 //   never logged; a failure logs the status only.
 import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
-import { registerInboxProvider, InboxError, type InboxProvider } from "./inbox-providers";
+import { InboxError, type InboxProvider } from "./inbox-providers";
 import { metaOf, setInboxNote, type InboxMessage } from "./inbox";
 import { blueskyHandle, blueskyRef, blueskyReplyPost, blueskySession, call, markReconnect, publicHttpsOrigin, tokenName, type AccountRow } from "./social";
 
@@ -171,7 +171,7 @@ async function sendDm(s: Session, convoId: string, text: string): Promise<void> 
   throw new InboxError(`Bluesky didn't take the DM (${r.status || "no answer"}): approve again to retry.`);
 }
 
-const bluesky: InboxProvider = {
+export const blueskyInbox: InboxProvider = {
   network: "bluesky",
   pollEveryMs: 30 * 60_000,
   async poll(env, row, since) {
@@ -195,7 +195,7 @@ const bluesky: InboxProvider = {
     return all.map((m) => ({ ...m, meta: { ...m.meta, cursor } }));
   },
   async reply(env, row, msg, text) {
-    if (msg.kind === "dm") return bluesky.dm!(env, row, msg, text);
+    if (msg.kind === "dm") return blueskyInbox.dm!(env, row, msg, text);
     const meta = metaOf(msg);
     const parent = typeof meta.cid === "string" && CID.test(meta.cid) ? blueskyRef(msg.external_id, meta.cid) : null;
     const root = typeof meta.root === "string" ? meta.root : parent;
@@ -218,4 +218,3 @@ const bluesky: InboxProvider = {
     return {};
   }
 };
-registerInboxProvider(bluesky);

@@ -429,8 +429,12 @@ export async function colleagueDecide(
   action: "approve" | "reject",
   who: string,
   post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
-  seen?: string
+  seen?: string,
+  /** An answer to a comment or DM on their account: inbox.ts decideSocialReplyForColleague */
+  answer?: (id: string, channels: string[], action: "approve" | "reject") => Promise<{ status: string; result: string | null } | { error: string }>
 ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
+  const kind = ([...sql.exec("SELECT kind FROM card WHERE id = ?", String(id))][0] as { kind?: string } | undefined)?.kind;
+  if (kind === "social_reply") return answer ? answer(String(id), channels, action) : { error: "This answer can't be decided here." };
   const out = await decidePostForAccounts(sql, slug, String(id), channels, action, who, post, seen);
   if ("error" in out) return { error: out.error, ...(out.changed ? { changed: true as const } : {}) };
   return { status: out.card.status, result: out.card.result };

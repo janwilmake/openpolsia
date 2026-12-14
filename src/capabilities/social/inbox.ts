@@ -5,6 +5,9 @@
 // - Messages live in the company's DO (social_message, made here on first
 //   use: CREATE TABLE IF NOT EXISTS), one row per network message
 //   (UNIQUE network + external_id: a message seen twice is stored once).
+//   A message sent again with another text or meta (an edited comment, a
+//   review whose stars changed) is updated in place and marked edited
+//   (edited_at), and counts as news again.
 //   Each network's provider (inbox-providers.ts, inbox-<network>.ts) reads
 //   them: by the poll cron (pollSocialInboxes, every 15 minutes, each
 //   network at most every pollEveryMs) or by its webhook (Telegram), both
@@ -38,7 +41,7 @@ import { createCard, formatCard, wrapUntrusted, type CardActionDone, type CardAc
 import { routineEvent } from "../../mcp/routine-triggers";
 import { emailColleagues } from "./social-team";
 import { INBOX_PROVIDERS, InboxError, type InboxProvider } from "./inbox-providers";
-import "./inbox-all";
+import { loadInboxProviders } from "./inbox-all";
 import {
   NETWORK_LABEL,
   accountByKey,
@@ -46,7 +49,6 @@ import {
   accountLabel,
   companyAccounts,
   isSocialNetwork,
-  onAccountGone,
   postTooLong,
   socialAvailable,
   type AccountRow,
@@ -107,6 +109,8 @@ export interface SocialMessage {
   reply_card_id: string | null;
   window_ends_at: string | null;
   meta: string | null;
+  /** When the network sent it again changed (an edit), or null */
+  edited_at: string | null;
 }
 
 /** The meta of a stored message, parsed ({} when none) */
@@ -140,6 +144,7 @@ export const SOCIAL_MESSAGE_SQL = `CREATE TABLE IF NOT EXISTS social_message (
   reply_card_id TEXT,
   window_ends_at TEXT,
   meta TEXT,
+  edited_at TEXT,
   UNIQUE (network, external_id)
 )`;
 /** The most messages a company keeps (the oldest go first) */
@@ -212,11 +217,12 @@ export function cleanInboxMessage(m: InboxMessage): (InboxMessage & { meta: Reco
   };
 }
 
-/** In the company's DO: new messages stored (a known one, by network and
- *  external id, is skipped); what was new. */
-export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string; network: string; kind: InboxKind }[] {
+/** In the company's DO: new messages stored; a known one (by network and
+ *  external id) updated when its text or meta changed (edited: true), else
+ *  skipped. What was new or edited. */
+export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string; network: string; kind: InboxKind; edited?: true }[] {
   ensureInboxTable(sql);
-  const added: { id: string; network: string; kind: InboxKind }[] = [];
+  const added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
   for (const raw of (Array.isArray(msgs) ? msgs : []).slice(0, MAX_INGEST)) {
     const m = cleanInboxMessage(raw);
     if (!m) continue;
@@ -224,7 +230,11 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
     const rows = [
       ...sql.exec(
         `INSERT INTO social_message (id, network, account_key, kind, external_id, thread_ref, parent_ref, post_ref, author_id, author_name, author_handle, body, url, received_at, window_ends_at, meta)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(network, external_id) DO NOTHING RETURNING id`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(network, external_id) DO UPDATE SET body = excluded.body, meta = excluded.meta, received_at = excluded.received_at,
+           author_name = excluded.author_name, url = COALESCE(excluded.url, url), window_ends_at = COALESCE(excluded.window_ends_at, window_ends_at), edited_at = ?
+         WHERE social_message.body IS NOT excluded.body OR social_message.meta IS NOT excluded.meta
+         RETURNING id, edited_at`,
         id,
         m.network,
         m.accountKey,
@@ -240,10 +250,11 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
         m.url ?? null,
         m.receivedAt,
         m.windowEndsAt ?? null,
-        Object.keys(m.meta).length ? JSON.stringify(m.meta) : null
+        Object.keys(m.meta).length ? JSON.stringify(m.meta) : null,
+        new Date().toISOString()
       )
-    ];
-    if (rows.length) added.push({ id, network: m.network, kind: m.kind });
+    ] as { id: string; edited_at: string | null }[];
+    if (rows.length) added.push({ id: rows[0].id, network: m.network, kind: m.kind, ...(rows[0].edited_at ? { edited: true as const } : {}) });
   }
   if (added.length) {
     const n = ([...sql.exec("SELECT COUNT(*) AS n FROM social_message")][0] as { n: number }).n;
@@ -256,16 +267,17 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
 
 /** What the worker calls on the company's DO (company-do.ts) */
 export interface InboxStub {
-  socialInboxIngest(msgs: InboxMessage[]): Promise<{ id: string; network: string; kind: InboxKind }[]>;
+  socialInboxIngest(msgs: InboxMessage[]): Promise<{ id: string; network: string; kind: InboxKind; edited?: true }[]>;
 }
 
 /** Messages that came in (a poll, a webhook): stored in the company's DO
- *  (deduplicated there), and the routine event "social" for what is new.
- *  How many were new. Never throws. */
+ *  (deduplicated there; one sent again changed is updated and marked
+ *  edited), and the routine event "social" for what is new or edited. How
+ *  many were new or edited. Never throws. */
 export async function ingestSocialMessages(env: Env, companyId: string, msgs: InboxMessage[]): Promise<number> {
   const list = (Array.isArray(msgs) ? msgs : []).map(cleanInboxMessage).filter((m): m is NonNullable<typeof m> => !!m);
   if (!list.length || !env?.COMPANY_DO || !companyId) return 0;
-  let added: { id: string; network: string; kind: InboxKind }[] = [];
+  let added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
   try {
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as InboxStub;
     added = await stub.socialInboxIngest(list);
@@ -276,8 +288,11 @@ export async function ingestSocialMessages(env: Env, companyId: string, msgs: In
   if (!added.length) return 0;
   const nets = [...new Set(added.map((a) => NETWORK_LABEL[a.network as SocialNetwork] || a.network))].join(", ");
   const kinds = [...new Set(added.map((a) => a.kind))].join(", ");
+  const edited = added.filter((a) => a.edited).length;
+  const fresh = added.length - edited;
+  const what = [fresh ? `${fresh} new` : "", edited ? `${edited} edited` : ""].filter(Boolean).join(", ");
   await routineEvent(env, companyId, "social", {
-    line: `${added.length} new social message${added.length === 1 ? "" : "s"} (${kinds}) on ${nets}`,
+    line: `${what} social message${added.length === 1 ? "" : "s"} (${kinds}) on ${nets}`,
     ids: { messageId: added[added.length - 1].id, count: String(added.length) }
   }).catch(() => {});
   return added.length;
@@ -352,14 +367,9 @@ export async function companyInboxOn(db: D1Database, companyId: string): Promise
   return !s || !!s.enabled;
 }
 
-// An account disconnected: its inbox state goes (social.ts disconnectAccount)
-onAccountGone.push(async (env, companyId, row) => {
-  try {
-    await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(companyId, row.account_key).run();
-  } catch (e) {
-    tableMissing(e);
-  }
-});
+// An account disconnected (social.ts disconnectAccount): its social_inbox
+// row goes there, and a Telegram bot's webhook to us (social-telegram.ts
+// telegramDropWebhook), before the token is revoked.
 
 // ---------- The poll (cron, every 15 minutes) ----------
 
@@ -383,6 +393,7 @@ export function cursorAfter(msgs: InboxMessage[]): string | null {
  *  pollEveryMs), within its daily reads. What it did. */
 export async function pollSocialInboxes(env: Env, now = Date.now()): Promise<{ polled: number; added: number }> {
   const out = { polled: 0, added: 0 };
+  loadInboxProviders();
   const pollers = Object.values(INBOX_PROVIDERS).filter((p): p is InboxProvider => !!p?.poll);
   if (!pollers.length || !env?.DB) return out;
   let rows: PollRow[] = [];
@@ -465,12 +476,14 @@ export function dmRefusal(sql: any, msg: Pick<SocialMessage, "network" | "accoun
 
 /** Why this answer can't be sent (null: it can), for the mode. */
 export function answerRefusal(sql: any, msg: SocialMessage, mode: ReplyMode, now = Date.now()): string | null {
+  loadInboxProviders();
   const p = INBOX_PROVIDERS[msg.network];
   const label = NETWORK_LABEL[msg.network as SocialNetwork] || msg.network;
   if (!p) return `Answering on ${label} isn't available yet: answer in ${label} itself.`;
+  // A private reply answers a public comment: its own gate only (no DM rules)
   if (mode === "private_reply") {
     if (!p.privateReply) return `${label} has no private reply here: use mode dm (when they messaged the account) or reply.`;
-    return p.canDm?.(msg) ?? null;
+    return p.canPrivateReply?.(msg) ?? null;
   }
   if (mode === "dm" || msg.kind === "dm") {
     if (mode === "dm" && !p.dm) return `DMs on ${label} aren't available here: answer in public (mode reply).`;
@@ -536,7 +549,7 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
     sent = await send.call(p, env, account, msg, text);
   } catch (e) {
     await releaseDailyAmount(env.DB, key, 1, day);
-    if (e instanceof InboxError) return { error: e.message.slice(0, 500) };
+    if (e instanceof InboxError) return { error: e.message.slice(0, 500), ...(e.close ? { close: true } : {}) };
     console.log("social reply failed", account.network, String((e as Error)?.name || "error").slice(0, 60));
     return { error: `${label} didn't take the answer: approve again to retry (check ${label} first: it may have gone out).` };
   }
@@ -633,12 +646,14 @@ function shown(m: SocialMessage, accounts: Map<string, { label: string }>, sql: 
     ...(m.url ? { url: m.url } : {}),
     receivedAt: m.received_at,
     replied: m.replied_at,
+    ...(m.edited_at ? { edited: m.edited_at } : {}),
     ...(pending ? { answerCard: pending.id } : {}),
     ...(m.window_ends_at ? { dmWindowEnds: m.window_ends_at } : {})
   };
 }
 
 export function socialInboxTools(ctx: ToolContext) {
+  loadInboxProviders();
   const sql = ctx.sql;
   const db = ctx.db;
   return {
@@ -763,7 +778,7 @@ export function socialInboxTools(ctx: ToolContext) {
         const out: Record<string, unknown> = {
           card: made.card.id,
           status: "pending",
-          note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : "It waits for the founder: pendingApprovals, then decideApproval on their word.",
+          note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : "It waits for the founder: listApprovals, then decideApproval on their word.",
           ...(old ? { replaced: old.id } : {})
         };
         if (account.owner_kind === "colleague") {

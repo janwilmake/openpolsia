@@ -958,14 +958,10 @@ export class CompanyDO extends DurableObject<Env> {
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
   }
 
-  /** Comments, mentions and DMs a poll or webhook read (social/inbox.ts
-   *  ingestSocialMessages): stored once each; what was new. */
-  async socialInboxIngest(msgs: unknown[]): Promise<{ id: string; network: string; kind: string }[]> {
-    const { storeInboxMessages } = await late();
+  /** Social messages a poll or webhook read (social/inbox.ts) */
+  async socialInboxIngest(msgs: unknown[]) {
     await this.ensureInit();
-    const added = storeInboxMessages(this.ctx.storage.sql, (Array.isArray(msgs) ? msgs : []) as any);
-    if (added.length) this.onTaskData("social");
-    return added;
+    return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
   }
 
   /** The pending post cards for a colleague's accounts (the invite email's
@@ -989,19 +985,11 @@ export class CompanyDO extends DurableObject<Env> {
   ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
     const { colleagueDecide, companyRequest, decideSocialReplyForColleague } = await late();
     await this.ensureInit();
-    // An answer to a comment or DM on their account (social/inbox.ts), not a post
-    const kind = ([...this.ctx.storage.sql.exec("SELECT kind FROM card WHERE id = ?", String(id))][0] as { kind?: string } | undefined)?.kind;
-    if (kind === "social_reply") {
-      const out = await decideSocialReplyForColleague(this.env, this.ctx.storage.sql, company.id, String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve");
-      if ("status" in out) markDecidedBy(this.ctx.storage.sql, String(id), String(who).slice(0, 40), "colleague link");
-      this.onTaskData("card");
-      return out;
-    }
     const deps = await this.founderCardDeps(companyRequest(company));
     const out = await colleagueDecide(this.ctx.storage.sql, await deps.site(), String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve", String(who).slice(0, 40), {
       publisher: deps.publisher!,
       site: deps.site
-    }, typeof seen === "string" ? seen : "");
+    }, typeof seen === "string" ? seen : "", (i, ch, a) => decideSocialReplyForColleague(this.env, this.ctx.storage.sql, company.id, i, ch, a));
     // Who decided it: the colleague, by name (cards.ts)
     if ("status" in out) markDecidedBy(this.ctx.storage.sql, String(id), String(who).slice(0, 40), "colleague link");
     if ("status" in out && out.status === "scheduled") await this.ensureAlarm();

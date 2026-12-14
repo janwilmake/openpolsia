@@ -18,7 +18,7 @@
 //   on connect already (social.ts SOCIAL_SCOPES.x).
 import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
 import type { Env } from "../../platform/types";
-import { registerInboxProvider, InboxError, type InboxProvider } from "./inbox-providers";
+import { InboxError, type InboxProvider } from "./inbox-providers";
 import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, xReplyPost, type AccountRow } from "./social";
 
@@ -66,7 +66,7 @@ async function readMentions(env: Env, row: AccountRow, since: string | null, ret
   return r.json;
 }
 
-const x: InboxProvider = {
+export const xInbox: InboxProvider = {
   network: "x",
   pollEveryMs: 60 * 60_000,
   async poll(env, row, since) {
@@ -127,4 +127,3 @@ const x: InboxProvider = {
     return { url: p.url };
   }
 };
-registerInboxProvider(x);

@@ -22,9 +22,9 @@ import { companyBrand } from "../../platform/brand";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { readCapped } from "../../platform/net-guard";
 import type { Env } from "../../platform/types";
-import { registerInboxProvider, InboxError, type InboxProvider } from "./inbox-providers";
+import { InboxError, type InboxProvider } from "./inbox-providers";
 import { companyInboxOn, ingestSocialMessages, metaOf, setInboxNote, updateInboxState, type InboxMessage, type SocialMessage } from "./inbox";
-import { onAccountGone, accountByKey, call, markReconnect, type AccountRow } from "./social";
+import { accountByKey, call, markReconnect, type AccountRow } from "./social";
 import { TELEGRAM_TOKEN } from "./social-telegram";
 
 export const TELEGRAM_HOOK_PATH = "/webhooks/telegram/";
@@ -148,7 +148,7 @@ async function send(env: Env, row: AccountRow, body: Record<string, unknown>, ch
   throw new InboxError(`Telegram didn't take the answer (${code || "no answer"}): approve again to retry.`);
 }
 
-const telegram: InboxProvider = {
+export const telegramInbox: InboxProvider = {
   network: "telegram",
   pollEveryMs: 60 * 60_000,
   async poll(env, row) {
@@ -169,14 +169,7 @@ const telegram: InboxProvider = {
     return /^\d{1,20}$/.test(msg.author_id) ? null : "A channel or group can't get a DM: answer in the chat (mode reply).";
   }
 };
-registerInboxProvider(telegram);
 
-// Disconnected: the bot stops sending us its updates (before its token goes)
-onAccountGone.push(async (env, _companyId, row) => {
-  if (row.network !== "telegram") return;
-  const token = await open(env.BETTER_AUTH_SECRET, row.company_id, "social:telegram:token", row.token_enc).catch(() => null);
-  if (token && TELEGRAM_TOKEN.test(token)) await tg(token, "deleteWebhook", {});
-});
 
 /** POST /webhooks/telegram/<id>: a bot's update (its secret checked). */
 export async function handleTelegramWebhook(request: Request, env: Env, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {

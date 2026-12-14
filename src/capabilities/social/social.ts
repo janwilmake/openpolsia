@@ -117,6 +117,7 @@ import {
   revokeMoreUnstored,
   type MoreNetwork
 } from "./social-more";
+import { telegramDropWebhook } from "./social-telegram";
 import {
   X_MEDIA_RECONNECT,
   altOf,
@@ -2006,15 +2007,13 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     .catch(() => null);
   if (!gone) return false;
   if (env) {
-    // Before the token is revoked: what else holds the account (the social inbox's state, a Telegram webhook)
-    for (const f of onAccountGone) await f(env, companyId, { ...row, ...(gone as Partial<AccountRow>) } as AccountRow).catch(() => {});
+    // Before the token is revoked: the social inbox's state (migration 0141) and a Telegram bot's webhook to us
+    if (row.network === "telegram") await telegramDropWebhook(env, { ...row, ...(gone as Partial<AccountRow>) } as AccountRow).catch(() => {});
+    await db.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(companyId, row.account_key).run().catch(() => {});
     await revokeSealed(env, companyId, row.network, gone);
   }
   return true;
 }
-
-/** Run when an account is disconnected (inbox.ts registers its own) */
-export const onAccountGone: ((env: Env, companyId: string, row: AccountRow) => Promise<void>)[] = [];
 
 /** What disconnecting tells (where the founder or colleague can also remove access) */
 export function disconnectNote(network: SocialNetwork): string {

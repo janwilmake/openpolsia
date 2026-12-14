@@ -1,6 +1,19 @@
-// Every social inbox provider, loaded for its registerInboxProvider call
-// (inbox-providers.ts). A new network's module: one import line here.
-import "./inbox-bluesky";
-import "./inbox-mastodon";
-import "./inbox-telegram";
-import "./inbox-x";
+// Every social inbox provider (inbox-providers.ts). A new network: export
+// its provider from its module (inbox-<network>.ts, no top-level side
+// effects) and add it to the list below. loadInboxProviders registers them
+// once; inbox.ts calls it before it looks a provider up. (A module that
+// registers itself on import is a side effect esbuild can't move: with
+// the Worker's two parts it wraps modules in lazy inits, and the first part
+// grows: check:app-part.)
+import { registerInboxProvider } from "./inbox-providers";
+import { blueskyInbox } from "./inbox-bluesky";
+import { mastodonInbox } from "./inbox-mastodon";
+import { telegramInbox } from "./inbox-telegram";
+import { xInbox } from "./inbox-x";
+
+let loaded = false;
+export function loadInboxProviders(): void {
+  if (loaded) return;
+  loaded = true;
+  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox]) registerInboxProvider(p);
+}

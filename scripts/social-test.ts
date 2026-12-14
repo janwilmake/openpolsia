@@ -364,7 +364,7 @@ await test("X: opening the link goes straight to X (302, no page between, never 
   assert.equal(to.origin + to.pathname, "https://x.com/i/oauth2/authorize");
   assert.equal(to.searchParams.get("client_id"), "x-client");
   assert.equal(to.searchParams.get("redirect_uri"), "https://openpolsia.com/connect/x/callback");
-  assert.equal(to.searchParams.get("scope"), "tweet.read tweet.write users.read offline.access media.write");
+  assert.equal(to.searchParams.get("scope"), "tweet.read tweet.write users.read offline.access media.write dm.read dm.write");
   assert.equal(to.searchParams.get("response_type"), "code");
   assert.equal(to.searchParams.get("code_challenge_method"), "S256");
   xState = to.searchParams.get("state")!;
