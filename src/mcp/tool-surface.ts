@@ -360,6 +360,9 @@ export const SURFACE: readonly Listed[] = [
       network: "linkedin: the founder's profile; linkedin_page: a company page; instagram: a professional account; facebook: a Page. disconnect: the founder's own account there"
     }
   },
+  // Comments, mentions and DMs (social/inbox.ts): reading apart from answering
+  { name: "socialInbox", title: "Social Inbox", intro: "", ...one("socialInbox") },
+  { name: "replySocial", title: "Answer a Comment or DM", intro: "", ...one("replySocial") },
   {
     name: "changePost",
     title: "Reschedule or Delete a Post",

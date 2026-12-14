@@ -44,7 +44,7 @@ import {
 } from "../src/capabilities/social/inbox";
 import { INBOX_PROVIDERS, InboxError, registerInboxProvider } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
-import { answerRefusal } from "../src/capabilities/social/inbox";
+import { answerRefusal, updateInboxState } from "../src/capabilities/social/inbox";
 import { mastodonText } from "../src/capabilities/social/inbox-mastodon";
 import { mentionsOnPurpose, X_DM_RULE, X_REPLY_RULE } from "../src/capabilities/social/inbox-x";
 import { telegramUpdate } from "../src/capabilities/social/inbox-telegram";
@@ -500,11 +500,12 @@ await test("pollSocialInboxes: each account due is read once (its turn and curso
   assert.equal(r2.polled, 1);
   assert.equal(sent(M + "/api/v1/notifications").length, 1);
   // Off: nothing read
-  assert.equal((await tool("socialInbox", { action: "off" })).json.inbox, "off");
+  await updateInboxState(DB, "c1", "*", "", { enabled: 0 });
+  assert.equal((await tool("socialInbox", { action: "list" })).json.inbox, "off");
   seen.length = 0;
   assert.equal((await pollSocialInboxes(env, t0 + 5 * 3600_000)).polled, 0);
   assert.equal(seen.length, 0);
-  assert.equal((await tool("socialInbox", { action: "on" })).json.inbox, "on");
+  await updateInboxState(DB, "c1", "*", "", { enabled: 1 });
 });
 
 await test("pollSocialInboxes: a day's reads per account reached reads nothing more", async () => {
