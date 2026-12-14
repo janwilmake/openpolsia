@@ -662,6 +662,7 @@ ${o.body}
         { path: "/blog", name: "Blog" },
         { path: "/vs/polsia", name: "vs Polsia" },
         { path: "/vs/diy", name: "vs DIY" },
+        { path: "/alternatives", name: "Alternatives" },
         { path: "/capabilities", name: "Compared" },
         { path: "/works-with", name: "Works with" },
         { path: "/for/smb", name: "For SMBs" },

@@ -1,0 +1,262 @@
+// /alternatives and /alternatives/<x>: OpenPolsia as an alternative to
+// Polsia, Lovable and Base44, for people who search their names. Comparison
+// only: their names as words (nominative use), no logo, nothing that looks
+// like their site; only facts from their own public pages, with the day we
+// read them on the page. A fact we couldn't find there is left out.
+//
+// Our side: the code and the other pages (compare.ts, capabilities.ts,
+// public/pricing.html; the {{...}} markers are filled by price-pages.ts),
+// 14 Dec 2026. Ads are built, not yet open to every company: "opening soon".
+//
+// Their side, read 14 Dec 2026:
+//   Polsia: polsia.com (home page text and its meta description),
+//     polsia.com/terms (version 2026-09-17: 1.C subdomains, 1.D and 3.F ads,
+//     1.E outbound email, 1.H infrastructure and scheduled operations,
+//     3 subscriptions, 4.C-D the 3% fee, 31-day settlement, Stripe Connect
+//     Express, 5.B license of inputs), polsia.com/llms.txt (agents on
+//     Claude Agent SDK, daily cycles; Gmail and Instagram connections).
+//     polsia.com/pricing doesn't exist; the pages above list no plan price.
+//   Lovable: lovable.dev/pricing (plans in EUR as shown in the Netherlands:
+//     Free €0, Pro €25 and Business €50 a month, yearly "2 months free";
+//     its FAQ: 5 build credits a day up to 30 a month, 20 Cloud credits),
+//     docs.lovable.dev: integrations/lovable-mcp-server (ChatGPT, Claude,
+//     Cursor; all plans), features/cloud, features/custom-domain-buy (Pro
+//     and up), features/custom-emails, features/payments (Stripe or Paddle,
+//     Pro and up, "costs the same as setting up the provider directly";
+//     Paddle 5.0% + 50¢), integrations/twilio (your own Twilio account),
+//     features/growth-tools (Google, Facebook, Instagram ads from your own
+//     ad accounts, no fee on spend; social posts are drafts you publish),
+//     integrations/git-sync-overview.
+//   Base44: base44.com/pricing (monthly: Free $0, Starter $20, Builder $50,
+//     Pro $100, Elite $200; yearly $16/$40/$80/$160, "saves 20%"; Free: 25
+//     message credits, up to 5 apps; domain from Starter, GitHub from
+//     Builder; FAQ: third-party services bill you directly),
+//     docs.base44.com: developers/backend/overview/mcp-server (Builder plan
+//     or higher), Setting-up-your-app/Buying-a-domain-with-Wix (Starter and
+//     up, free first-year voucher on yearly plans),
+//     Setting-up-your-app/Buying-a-business-email (Google Workspace),
+//     Setting-up-your-app/setting-up-wix-payments (Wix's service fees),
+//     documentation/setting-up-your-app/setting-up-payments (your own
+//     Stripe), Setting-up-your-app/setting-up-paypal,
+//     promoting-your-app/google-ads-campaigns and meta-ads-campaigns (15%
+//     service fee on spend), superagents/connecting-channels (a phone
+//     number for its Superagent), Building-your-app/building-from-your-phone.
+// Read them again before changing a row: prices change.
+//
+// Written naming OpenPolsia (brandText renames it on firmkit.ai; "Polsia"
+// alone stays). Never write "Open Polsia" with a space for us here.
+
+import { SITE, appLd, faqBlock, faqLd, page, type FooterLinks } from "./site-kit";
+
+/** The day their side was read, as the page says it */
+export const ALTERNATIVES_CHECKED = "14 December 2026";
+
+const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
+
+/** What it costs here, in the table (markers: price-pages.ts) */
+const OUR_PRICE = "Companies free. Usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}. Your AI's own plan is separate";
+/** And in a FAQ answer (no tags: the JSON-LD strips them) */
+const OUR_COST_FAQ: [string, string] = ["What does OpenPolsia cost?", "{{COST_LINE}} On sales: {{FEE_SALES}}. Domains at Cloudflare's price + 10%."];
+
+/** Our side of every table */
+const OURS = {
+  build: "In your own AI: Claude, Grok or another app that takes a connector (MCP), on your phone too. You ask, it builds and runs",
+  hosting: "Website and apps at name.openpolsia.app or your domain: preview, rollback, a database per app",
+  domain: "Buy one (Cloudflare's price + 10%) or bring yours; site, email and SSL set up",
+  email: "A company inbox your AI reads and answers, email from your apps, a newsletter to sign-ups",
+  payments: "A Stripe account per company, in your name; every live change waits for your click",
+  phone: "A business number forwarded to your mobile, voicemail by email (Twilio's price + 10%)",
+  ads: "Opening soon: Google, Meta, Microsoft, Snapchat from our ad accounts; spend + 10%; you approve each campaign",
+  social: "From your own accounts (LinkedIn, X, Bluesky, Threads and more); each post waits for your OK",
+  code: 'The platform is open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0</a>; your apps live in Git repos you can clone'
+};
+
+export interface Alternative {
+  /** /alternatives/<slug> */
+  slug: string;
+  name: string;
+  title: string;
+  description: string;
+  /** The one-line answer under the H1 */
+  answer: string;
+  /** A line more, only where it is needed (Polsia: where we come from) */
+  note?: string;
+  /** [what, theirs, ours] */
+  rows: [string, string, string][];
+  /** Who should choose them: where they are the better pick */
+  choose: string[];
+  faq: [string, string][];
+}
+
+export const ALTERNATIVES: Alternative[] = [
+  {
+    slug: "polsia",
+    name: "Polsia",
+    title: "Polsia alternative: OpenPolsia, open source, in your own AI",
+    description: "Polsia vs OpenPolsia: features and pricing side by side. OpenPolsia runs your company in your own AI (Claude, Grok), is open source, and companies are free.",
+    answer: "Both run a company with AI. With OpenPolsia, your own AI does the work, the code is open, and companies are free.",
+    note: "OpenPolsia started as an open-source take on the same idea.",
+    rows: [
+      ["What it is", "An autonomous AI system that plans, codes and markets your company", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "Polsia's own agents (on Claude's Agent SDK) work in daily cycles; ads and outreach run on a schedule you allow once", OURS.build],
+      ["Website", "A yourcompany.polsia.app landing page; it can set up GitHub, Neon, Render and Expo under Polsia's accounts, unless you connect your own", OURS.hosting],
+      ["Email", "Sends outreach emails for you, with follow-ups; connects your Gmail", OURS.email],
+      ["Payments", "Payment and subscription links on Stripe; paid out through Stripe Connect Express after a 31-day settlement period", OURS.payments],
+      ["Ads", "Meta ads from its shared ad account; 20% fee on ad spend", OURS.ads],
+      ["Social posts", "Posts for you (X, Instagram)", OURS.social],
+      ["Your input", "Licensed to Polsia, also to train its AI models", "Yours; your AI provider's terms apply to your chats"],
+      ["Code", "You own the code and data in the resources it creates", OURS.code],
+      ["Price", "Free to start, no card. 3% of customer payments plus Stripe's fees; 20% of ad spend; paid subscriptions renew automatically. No plan prices on its public pages", OUR_PRICE],
+      ["Pick it if", "You want AI that works without you on a schedule, ads included, without an AI app of your own", "You want your own AI to do the work, code you can read, and free companies"]
+    ],
+    choose: [
+      "You want the AI to work on its own, every day, without asking you first.",
+      "You want Meta ads running now, from its ad account, without one of your own.",
+      "You don't use Claude, Grok or another AI app, and don't want to."
+    ],
+    faq: [
+      ["How much does Polsia cost?", `Polsia is free to start, without a card. Its terms name a 3% fee on customer payments (plus Stripe's fees) and a 20% fee on ad spend. Its public pages list no plan prices. Checked ${ALTERNATIVES_CHECKED}.`],
+      ["Is OpenPolsia part of Polsia?", "No. OpenPolsia started as an open-source take on the same idea and is not affiliated with Polsia."],
+      ["What's different?", "Your own AI does the work, in the app you already use. The code is open source (AGPL-3.0), companies are free, and every live payment change waits for your click."],
+      OUR_COST_FAQ
+    ]
+  },
+  {
+    slug: "lovable",
+    name: "Lovable",
+    title: "Lovable alternative: OpenPolsia runs the whole company in your own AI",
+    description: "Lovable vs OpenPolsia, side by side: building, hosting, domain, email, payments, phone, ads and pricing. OpenPolsia works in the AI you already use.",
+    answer: "Lovable builds apps in its own editor. OpenPolsia gives the AI you already use a whole company: site, inbox, domain, Stripe, phone.",
+    rows: [
+      ["What it is", "An AI app builder: you chat, it builds websites and web apps", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "In Lovable's editor; also from ChatGPT, Claude or Cursor through its MCP server (all plans)", OURS.build],
+      ["Hosting", "Publishes to lovable.app; a built-in backend: database, sign-in, storage, functions", OURS.hosting],
+      ["Domain", "Your own domain on Pro and up; buy one in Lovable", OURS.domain],
+      ["Email", "Sign-up and app emails from your own domain, set up for you", OURS.email],
+      ["Payments", "Built-in Stripe or Paddle on Pro and up, at the provider's own price (Paddle 5% + 50¢)", OURS.payments],
+      ["Phone", "Through your own Twilio account", OURS.phone],
+      ["Ads", "Google, Facebook and Instagram ads from your own ad accounts; no Lovable fee on spend", OURS.ads],
+      ["Social posts", "Drafts posts for you to publish", OURS.social],
+      ["Code", "Two-way sync with GitHub, GitLab or Bitbucket; you own the code", OURS.code],
+      ["Price", "Free: 5 build credits a day, up to 30 a month. Pro €25 and Business €50 a month (shown to us in euros); yearly: 2 months free", OUR_PRICE],
+      ["Pick it if", "You want a visual app builder with a deep toolkit, and no fee on your sales", "You want your own AI to run the company around the app, from your phone too"]
+    ],
+    choose: [
+      "You want a visual editor built for making apps, with design systems, Figma import and team roles.",
+      "You sell a lot: its payments cost what Stripe or Paddle charge, with no fee of its own on sales.",
+      "You run ads from your own ad accounts and want no fee on the spend."
+    ],
+    faq: [
+      ["How much does Lovable cost?", `Free with 5 build credits a day, up to 30 a month. Pro is €25 a month and Business €50, as its pricing page showed them to us in euros on ${ALTERNATIVES_CHECKED}; paying yearly gives 2 months free.`],
+      ["Can I use Lovable from Claude?", "Yes. Lovable has an MCP server for ChatGPT, Claude and Cursor, on all plans. It builds and publishes Lovable projects."],
+      ["What does OpenPolsia add?", "A company around the app, in the same AI: an inbox your AI answers, a domain, a Stripe account in your name, a phone number and posts from your own accounts."],
+      OUR_COST_FAQ
+    ]
+  },
+  {
+    slug: "base44",
+    name: "Base44",
+    title: "Base44 alternative: OpenPolsia runs the whole company in your own AI",
+    description: "Base44 vs OpenPolsia, side by side: building, hosting, domain, email, payments, ads and pricing. OpenPolsia works in Claude, Grok and other AI apps.",
+    answer: "Base44 builds apps in its own editor. OpenPolsia lets your own AI start and run the company: site, inbox, domain, Stripe, phone.",
+    rows: [
+      ["What it is", "A no-code AI app builder: describe it, it builds frontend, backend, database, sign-in and payments", "A connector that lets your own AI start and run a company with you"],
+      ["How you build", "In Base44's editor, its phone and Mac apps, or WhatsApp, Telegram and iMessage; from ChatGPT, Claude or Cursor through its MCP server (Builder and up)", OURS.build],
+      ["Hosting", "Backend and database on every plan; up to 5 apps free, unlimited from Starter", OURS.hosting],
+      ["Domain", "Connect one from Starter; buy one through Wix (first year free on yearly plans)", OURS.domain],
+      ["Email", "App emails from your own domain; Google Workspace business email, bought in Base44", OURS.email],
+      ["Payments", "Base44 Payments (by Wix, with Wix's fees), your own Stripe, or PayPal", OURS.payments],
+      ["Phone", "A phone number for its Superagent assistant", OURS.phone],
+      ["Ads", "Google and Meta campaigns; 15% service fee on ad spend", OURS.ads],
+      ["Code", "Two-way GitHub sync from Builder; you own code and data", OURS.code],
+      ["Price", "Free: 25 message credits a month. Starter $20, Builder $50, Pro $100, Elite $200 a month; 20% less yearly. Stripe and other services bill you directly", OUR_PRICE],
+      ["Pick it if", "You want one builder app for everything, with chat apps, PayPal and Google Workspace email", "You want your own AI to run the company, open source, with free companies"]
+    ],
+    choose: [
+      "You want one app to build in, on your computer, your phone or in WhatsApp.",
+      "You want Google Workspace email, PayPal or many ready-made integrations in the same place.",
+      "You sell a lot through your own Stripe: its pricing names no fee of its own on sales."
+    ],
+    faq: [
+      ["How much does Base44 cost?", `Free with 25 message credits a month. Starter $20, Builder $50, Pro $100 and Elite $200 a month, or 20% less paid yearly. Checked ${ALTERNATIVES_CHECKED}.`],
+      ["Can I use Base44 from Claude?", "Yes, from the Builder plan: its MCP server lets ChatGPT, Claude and Cursor create and change Base44 projects."],
+      ["What does OpenPolsia add?", "A company around the app, in the AI you already use: an inbox your AI answers, a domain, a Stripe account in your name, a phone number and posts from your own accounts."],
+      OUR_COST_FAQ
+    ]
+  }
+];
+
+/** The line every page ends with */
+export const trademarkLine = (name: string) => `${name} is a trademark of its owner, named only to compare; OpenPolsia is not affiliated with it.`;
+
+const CSS = `
+.alt-top{padding:72px 0 0}
+.alt-top h1{font-size:clamp(34px,4.6vw,54px);line-height:1.06;max-width:22ch}
+.alt-top .ctas{margin-top:24px}
+.alt-top .checked{color:var(--muted);font-size:13.5px;margin-top:14px}
+.alt table{table-layout:fixed;min-width:620px}
+.alt th:first-child,.alt td:first-child{width:20%}
+.alt td{font-size:14.5px}
+.alt td a{color:var(--forest)}
+.alt tr.price td{background:var(--leaf)}
+.alt-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:28px}
+.alt-list a{padding:18px;border-radius:16px;background:var(--card);border:1px solid var(--rule);text-decoration:none;font-weight:600}
+.alt-list a:hover{border-color:var(--forest)}
+@media (max-width:720px){.alt-list{grid-template-columns:1fr}}
+`;
+
+function alternativePage(a: Alternative, footer: FooterLinks): string {
+  const path = `/alternatives/${a.slug}`;
+  const rows = a.rows
+    .map(([what, theirs, ours]) => `<tr${what === "Price" ? ' class="price"' : ""}><td>${what}</td><td>${theirs}</td><td>${ours}</td></tr>`)
+    .join("");
+  const body = `
+  <section class="alt-top"><div class="wrap">
+    <h1>${a.name} alternative: OpenPolsia</h1>
+    <p class="sec-sub">${a.answer}${a.note ? ` ${a.note}` : ""}</p>
+    <div class="ctas">${GET_STARTED}</div>
+  </div></section>
+  <section class="sec alt"><div class="wrap">
+    <h2>${a.name} and OpenPolsia</h2>
+    <div class="tbl"><div class="tbl-scroll"><table><tr><th></th><th>${a.name}</th><th>OpenPolsia</th></tr>${rows}</table></div></div>
+    <p class="legal">${a.name}'s side: its own public pages, checked ${ALTERNATIVES_CHECKED}. Prices change: check theirs before you buy.</p>
+  </div></section>
+  <section class="sec"><div class="wrap">
+    <h2>Who should choose ${a.name}</h2>
+    <div class="prose"><ul>${a.choose.map((c) => `<li>${c}</li>`).join("")}</ul></div>
+  </div></section>
+  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
+  <section class="band"><div class="wrap"><div><h2>Try it in your own AI</h2><p>Companies are free.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
+  <div class="wrap"><p class="legal">${trademarkLine(a.name)}</p></div>`;
+  return page({ path, title: a.title, description: a.description, body, footer, css: CSS, ld: [appLd(path, a.description), faqLd(a.faq)] });
+}
+
+function alternativesIndex(footer: FooterLinks): string {
+  const description = "OpenPolsia next to Polsia, Lovable and Base44: how you build, what's included and what it costs, from their own pages.";
+  const body = `
+  <section class="alt-top"><div class="wrap">
+    <h1>OpenPolsia as an alternative</h1>
+    <p class="sec-sub">Side by side with the tools people compare it with.</p>
+    <nav class="alt-list" aria-label="Alternatives">${ALTERNATIVES.map((a) => `<a href="/alternatives/${a.slug}">${a.name} alternative</a>`).join("")}</nav>
+    <p class="note" style="margin-top:20px">Per tool (Vercel, Stripe, Twilio and more): <a href="/capabilities">compared</a>.</p>
+    <div class="ctas" style="margin-top:28px">${GET_STARTED}</div>
+  </div></section>
+  <div class="wrap"><p class="legal">${ALTERNATIVES.map((a) => trademarkLine(a.name)).join(" ")}</p></div>`;
+  return page({
+    path: "/alternatives",
+    title: "OpenPolsia as an alternative to Polsia, Lovable and Base44",
+    description,
+    body,
+    footer,
+    css: CSS,
+    ld: [appLd("/alternatives", description), { "@type": "ItemList", itemListElement: ALTERNATIVES.map((a, i) => ({ "@type": "ListItem", position: i + 1, name: `${a.name} alternative`, url: `${SITE}/alternatives/${a.slug}` })) }]
+  });
+}
+
+/** Path → page, for GUIDE_PAGES (guides.ts) */
+export function alternativesPages(footer: FooterLinks): Record<string, string> {
+  return {
+    "/alternatives": alternativesIndex(footer),
+    ...Object.fromEntries(ALTERNATIVES.map((a) => [`/alternatives/${a.slug}`, alternativePage(a, footer)]))
+  };
+}

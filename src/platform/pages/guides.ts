@@ -48,6 +48,7 @@ import { mkbPage } from "./mkb";
 import { forSmbPage } from "./for-smb";
 import { forAgenciesPage } from "./for-agencies";
 import { cofounderPage } from "./cofounder";
+import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS } from "./blog-posts";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
@@ -456,6 +457,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/phone": phonePage(),
   "/vs/polsia": vsPolsia,
   "/vs/diy": vsDiy,
+  // OpenPolsia next to Polsia, Lovable and Base44, for who searches them (alternatives.ts)
+  ...alternativesPages(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
@@ -520,6 +523,7 @@ export function llmsTxt(origin: string): string {
 
 - Prices: https://openpolsia.com/pricing
 - Docs: https://openpolsia.com/docs
+- Compared with Polsia, Lovable and Base44: https://openpolsia.com/alternatives
 - Security: https://openpolsia.com/security
 - Source: https://github.com/janwilmake/openpolsia
 `,

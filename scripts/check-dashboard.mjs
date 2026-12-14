@@ -801,7 +801,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     } catch {}
     const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
-    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder") {
+    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
       const shown = (html.match(/<details/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
@@ -961,6 +961,33 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !agents.includes("Each guide: the steps")
   );
   check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
+
+  // /alternatives (alternatives.ts): Polsia, Lovable and Base44, each with its H1, the table, who should choose them, the FAQ (FAQPage), the trademark line, the date checked, one CTA (Get started); the index lists them; the footer and llms.txt link it
+  const altPaths = ["/alternatives/polsia", "/alternatives/lovable", "/alternatives/base44"];
+  const altNames = { "/alternatives/polsia": "Polsia", "/alternatives/lovable": "Lovable", "/alternatives/base44": "Base44" };
+  check("/alternatives: the index and the three pages exist, in the sitemap", ["/alternatives", ...altPaths].every((p) => paths.includes(p) && m.SITE_PATHS.includes(p)));
+  for (const p of altPaths) {
+    const html = m.GUIDE_PAGES[p];
+    const name = altNames[p];
+    const ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])["@graph"];
+    check(
+      `${p}: title, H1, table, who should choose, FAQPage, trademark line, date checked`,
+      html.includes(`<title>${name} alternative: OpenPolsia`) &&
+        html.includes(`<h1>${name} alternative: OpenPolsia</h1>`) &&
+        html.includes(`<tr><th></th><th>${name}</th><th>OpenPolsia</th></tr>`) &&
+        html.includes('<tr class="price"><td>Price</td>') &&
+        html.includes(`<h2>Who should choose ${name}</h2>`) &&
+        ld.some((x) => x["@type"] === "FAQPage") &&
+        html.includes(`${name} is a trademark of its owner, named only to compare; OpenPolsia is not affiliated with it.`) &&
+        html.includes("checked 14 December 2026")
+    );
+    check(`${p}: one CTA, Get started to /start (top and bottom), no logo of theirs`, (html.match(/class="btn /g) || []).length === 2 && (html.match(/<a class="btn btn-ink" href="\/start">Get started<\/a>/g) || []).length === 2 && !/<(svg|img)[^>]*(aria-label|alt)="(Polsia|Lovable|Base44)/i.test(html));
+    check(`${p}: links the index and /capabilities`, html.includes('href="/alternatives"') && html.includes('href="/capabilities"'));
+  }
+  const altIndex = m.GUIDE_PAGES["/alternatives"];
+  check("/alternatives: links each page, every trademark line, Get started", altPaths.every((p) => altIndex.includes(`href="${p}"`)) && Object.values(altNames).every((n) => altIndex.includes(`${n} is a trademark of its owner`)) && altIndex.includes('href="/start">Get started</a>'));
+  check("/alternatives: in every guide's footer and in llms.txt", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/alternatives">Alternatives</a>')) && m.llmsTxt("https://openpolsia.com").includes("https://openpolsia.com/alternatives\n"));
+  check("/alternatives/polsia: says where OpenPolsia comes from", m.GUIDE_PAGES["/alternatives/polsia"].includes("OpenPolsia started as an open-source take on the same idea."));
 
   // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
   const docs = m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs", { toc: true });
