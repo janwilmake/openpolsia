@@ -247,7 +247,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
   for (const c of await paysFor(env, userId).catch(() => [])) notices.push(`You pay for ${c.name}: that stops. It runs on its owner's wallet for ${PAYER_GRACE_DAYS} days.`);
 
   const w = await walletNumbers(db, userId).catch(() => ({ balance: 0, reserved: 0, available: 0 }));
-  if (w.balance < 0) blockers.push(`Your usage wallet is ${money(-w.balance / MICROS)} below zero: top it up first (ask your AI: topUpLink).`);
+  if (w.balance < 0) blockers.push(`Your usage wallet is ${money(-w.balance / MICROS)} below zero: top it up first (ask your AI: walletSettings topUp).`);
   else if (w.balance >= CENT) {
     const back = (await walletRefundPlan(db, userId, env).catch(() => ({ micros: 0 }))).micros;
     notices.push(
@@ -292,7 +292,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     else if (r.state === "checkout") blockers.push(`A checkout for ${r.domain} is open: pay it or wait an hour.`);
     else blockers.push(`${r.domain} is being registered: try again in an hour.`);
   }
-  if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: members invite with role owner).");
+  if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: manageTeam invite with role owner).");
   return { email: u.email, brand, companies, teams, blockers, notices };
 }
 
@@ -374,7 +374,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     version: 1,
     createdAt: nowIso(now),
     about:
-      "Your account and the companies you own. Left out: secret values and tokens, email bodies (readMail has them), who is on a newsletter list (a count only), registrant contacts. Download files with fileLink and repos with repoCloneLink. Invoices: the links in invoices.",
+      "Your account and the companies you own. Left out: secret values and tokens, email bodies (listMail with an id has them), who is on a newsletter list (a count only), registrant contacts. Download files with listFiles path and repos with listRepos clone. Invoices: the links in invoices.",
     account: {
       user: clean(u as unknown as Record<string, unknown>),
       signIns: await rows(db, `SELECT "providerId" AS provider, "createdAt" AS created_at FROM "account" WHERE "userId" = ?`, userId),

@@ -705,7 +705,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 {
   const paths = Object.keys(m.GUIDE_PAGES);
   const appSource = readFileSync(join(root, "src/mcp/mcp-apps.ts"), "utf8");
-  const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1])]);
+  // The tools that do the work, and the names an AI sees (tool-surface.ts)
+  const surfaceSource = readFileSync(join(root, "src/mcp/tool-surface.ts"), "utf8");
+  const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1]), ...[...surfaceSource.matchAll(/\bname: "(\w+)",(?: title:|$)/gm)].map((x) => x[1])]);
   const clientPaths = m.CLIENT_GUIDES.map((g) => g.path);
   const capPaths = m.CAPABILITIES.map((k) => k.path);
   check(
@@ -811,7 +813,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const prompts = m.CLIENT_GUIDES.flatMap((g) => g.uses.map((u) => u.prompt));
   const faqs = m.CLIENT_GUIDES.flatMap((g) => g.faq.map((f) => f[0]));
   check("client pages: their own prompts and questions (no copy with the name swapped)", new Set(m.CLIENT_GUIDES.map((g) => g.h1)).size === m.CLIENT_GUIDES.length && new Set(m.CLIENT_GUIDES.map((g) => g.usesSub)).size === m.CLIENT_GUIDES.length && new Set(faqs).size > faqs.length * 0.85 && new Set(prompts).size > prompts.length * 0.75);
-  check("/chatgpt: says stripeRead, stripeWrite and billing aren't there", /Not in ChatGPT: <code>stripeRead<\/code>, <code>stripeWrite<\/code> and <code>billing<\/code>/.test(m.GUIDE_PAGES["/chatgpt"]));
+  check("/chatgpt: says stripeRead, stripeWrite and the wallet tools aren't there", /Not in ChatGPT: <code>stripeRead<\/code>, <code>stripeWrite<\/code>, <code>wallet<\/code> and <code>walletSettings<\/code>/.test(m.GUIDE_PAGES["/chatgpt"]));
   check("/copilot: says the cloud agent can't use it", /cloud agent[^<]*can't use OpenPolsia/.test(m.GUIDE_PAGES["/copilot"]));
 
   // Capability pages

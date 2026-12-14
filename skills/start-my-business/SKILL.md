@@ -30,7 +30,7 @@ One question, then build. Ask which one fits:
 - **I already have a business.** What they sell and its website, if there is one. Don't invent a new business: you grow the one they have.
 - **Surprise me.** Ask for a link about them (a profile or personal site) or their skills and interests. Many people share a name: only use facts from sources that clearly belong to this person (the same email, username or a linked profile), never guess where they live or what they do, and say which source you used. If you can't find them with confidence, work from what they told you and say so. Pick one business that fits them and say it in three lines.
 
-Then `createCompany`: method "idea", "existing" or "surprise", with the founder's own words. Only when this business has no company yet. A project that grew inside another company of theirs (an app, its repo, a domain) gets its own company with `createCompany`, then `move` brings each piece over with its data, one at a time (a dry run first says what moves and what stays).
+Then `createCompany`: method "idea", "existing" or "surprise", with the founder's own words. Only when this business has no company yet. A project that grew inside another company of theirs (an app, its repo, a domain) gets its own company with `createCompany`, then `moveToCompany` brings each piece over with its data, one at a time (a dry run first says what moves and what stays).
 
 The business is for someone else (a client, a friend, the person they are meeting): also follow for-someone-else.md (in this skill). It says what to leave out and how to hand it over.
 
@@ -45,7 +45,7 @@ Only for a company you just made with `createCompany` in this conversation, stra
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
 7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change." Don't stop at a preview: its address is secret, so nobody else sees the page until it is live.
-8. Money, once, in this same session, when `whoami` autoCharge isn't ready: ask in one short message what they want done (only the website, apps, a phone number, ads, emails) and what they can spend a month. Then propose a monthly top-up that fits, in one line with its link (`wallet` monthlyTopUp "propose" with amount): the website and an app about $10; with a phone number about $10 more; with more apps, AI or email more. Ads come from their own ad balance (the ad budget + 10%), apart from the top-up: say both amounts. No view on a budget: $50. The link goes straight to Stripe's checkout: they confirm there, the card is saved ($5 bonus on the first card) and the first charge comes as the tool's note says (usually after 3 days, or when the bonus is used up); they can change, pause or stop it any time. No is fine: go on with step 3 with what works without a card.
+8. Money, once, in this same session, when `whoami` autoCharge isn't ready: ask in one short message what they want done (only the website, apps, a phone number, ads, emails) and what they can spend a month. Then propose a monthly top-up that fits, in one line with its link (`walletSettings monthlyTopUp` with step "propose" and amount): the website and an app about $10; with a phone number about $10 more; with more apps, AI or email more. Ads come from their own ad balance (the ad budget + 10%), apart from the top-up: say both amounts. No view on a budget: $50. The link goes straight to Stripe's checkout: they confirm there, the card is saved ($5 bonus on the first card) and the first charge comes as the tool's note says (usually after 3 days, or when the bonus is used up); they can change, pause or stop it any time. No is fine: go on with step 3 with what works without a card.
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
 
@@ -55,11 +55,20 @@ Once the page is live (for a company that already existed: after step 0), `busin
 
 ## During the trial
 
-`whoami` trial shows when it ends and the three steps that make it worth keeping. Do the open ones on day 1, with the founder: their own domain on the website (`setupDomain`, `domainSteps`), a Stripe test payment on the website (the launch skill, test mode), and a first real sign-up (share the live link: the grow skill). Mention when the trial ends once, when under a day is left.
+`whoami` trial shows when it ends and the three steps that make it worth keeping. Do the open ones on day 1, with the founder: their own domain on the website (`setupDomain`, `domainStatus steps`), a Stripe test payment on the website (the launch skill, test mode), and a first real sign-up (share the live link: the grow skill). Mention when the trial ends once, when under a day is left.
 
 ## 3. The business profile and the plan
 
-Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "Business Profile": who it's for, their problem, the offer (what the customer gets, and a first price), why this founder, and the 2-3 channels most likely to bring the first customers. For an existing business also: where customers come from now and what probably holds growth back. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
+Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "Business Profile":
+
+- **What and for whom**: who it's for, their problem, the offer (what the customer gets, and a first price), why this founder.
+- **Stage**: by default idea → prototype → live → first sign-ups → first paying customer → 10 → 100 → 1,000 paying customers. The founder may use their own milestones.
+- **How it's run**: who works on it, and how much goes through OpenPolsia (a company with its own team may do most of its work elsewhere).
+- **Channels**: each planned, running or stopped, and whether OpenPolsia can do it (yes, not yet, outside OpenPolsia). Start with the 2-3 most likely to bring the first customers.
+- **KPIs**: by default visitors, sign-ups, paying customers, revenue; the founder may choose others.
+- For an existing business also: where customers come from now and what probably holds growth back.
+
+Every fact with its source and date ("founder, 14 Dec"); what isn't known stays "unknown", never a guess. The founder may change its shape or split it into more documents. Then save the short version with `updateCompany`: `oneLiner`, `stage` and `kpis` (real values only). Keep both up to date without being asked, from what the founder says or what you change; a chat that only reads writes nothing. If the name or slug from step 2 doesn't fit any more, change it now with `updateCompany`, while few people have the address.
 
 Then the document "30-Day Growth Plan": for each week, 3 concrete actions of about 15 minutes for the channels above, with ready-to-use texts. Specific to this business and its place. The grow skill picks it up later.
 
@@ -69,18 +78,18 @@ With the profile done, propose the improved page in six lines: the design direct
 
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds), and show the founder the preview address.
-- A confirmation email to each new sign-up (worker apps, Company plan): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appEmailLog` env preview shows it after `testAppWrite` on /signup; in the preview it goes to the founder only.
+- A confirmation email to each new sign-up (worker apps, Company plan): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appLogs emails` env preview shows it after `testAppWrite` on /signup; in the preview it goes to the founder only.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.
 
 ## 5. The email address
 
-The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, the profile, the plan) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainSteps` gives the records to add at their provider and what is still missing, and `setupMailDomain` moves the company's email to it (hello@their domain by default; once verified, any address there works for `sendMail` from and for apps, and mail to any address there arrives; `mailDomainStatus` checks the records, `setMailRoute` forwards or drops mail per address). No domain yet and they want one: when `checkDomain` takes a name, check one that fits the company (it suggests free endings when taken), say the price, and give them its buy link; they pay there, and it goes on the website by itself.
+The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, the profile, the plan) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainStatus steps` gives the records to add at their provider and what is still missing, and `setupEmail domain` moves the company's email to it (hello@their domain by default; once verified, any address there works for `sendMail` from and for apps, and mail to any address there arrives; `emailSetupStatus` checks the records, `setupEmail address` forwards or drops mail per address). No domain yet and they want one: when `domainStatus` has price, check one that fits the company (it suggests free endings when taken), say the price, and give them its buy link; they pay there, and it goes on the website by itself.
 
 ## 6. The first customers
 
 Pick one channel from the growth plan and do its first action today, together:
 
-- **A post.** Write the exact text with the page's link, as a card (`proposeCard` kind post). The founder's approval posts it from the accounts they connected (`connectSocial`, once per network), with the link tagged per network (?ref=linkedin); other channels get links they post by hand; never say you posted before the card's result has the post's link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`, on X, LinkedIn, Bluesky and the rest.
+- **A post.** Write the exact text with the page's link, as a card (`requestApproval` kind post). The founder's approval posts it from the accounts they connected (`connectSocial`, once per network), with the link tagged per network (?ref=linkedin); other channels get links they post by hand; never say you posted before the card's result has the post's link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`, on X, LinkedIn, Bluesky and the rest.
 - **Personal outreach email.** Business contacts only. Each one personal and relevant to that recipient, never a mass mailing: say who you are, why you write to them and where you found their address. The law differs per country (some require consent even from businesses): the founder checks theirs first. OpenPolsia sends no cold email (`sendMail` with contactedVia is only for someone who contacted the founder first): show the founder the drafts, and after their yes they go from the founder's own mailbox, through their own Google or Microsoft connection in this chat, or copied by hand. The grow skill's Outreach section has the rest.
 
 The grow skill runs the weekly experiments from here.
@@ -105,7 +114,11 @@ When the product itself needs AI (answers from the company's documents, summarie
 
 When customers need their own page (a client portal, a course, a membership, a SaaS account, their orders), read customer-login.md (in this skill): Google, Microsoft and email sign-in links in a few lines, and user.team for who may do what, no passwords and no setup for the founder.
 
-Apps you build give you JSON routes for what their team does, listed in the recipe's "For Claude" section: `callApp` does those actions as the founder (signed in, the app's own rules apply), `queryAppDb` reads; `runAppScript` only for bulk fixes and imports.
+Apps you build give you JSON routes for what their team does, listed in the recipe's "For Claude" section: `useAppAsFounder` does those actions as the founder (signed in, the app's own rules apply), `queryAppDb` reads; `changeAppData script` only for bulk fixes and imports.
+
+## The tools in detail
+
+What each tool takes and does, beyond its short description: apps.md (deploy, test, logs, data, crons, files, secrets), domains-and-email.md (domains, DNS, the company's email addresses) and account-and-team.md (companies, the team, handovers, moving things between companies, secrets, the founder's account), in this skill.
 
 ## Done
 

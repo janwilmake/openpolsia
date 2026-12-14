@@ -9,6 +9,8 @@ import type { Env } from "./types";
 import { firstHere } from "./fresh-server";
 import { late } from "../late";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
+import { ensureLog } from "./company-log-table";
+import type { PassMaterial, passWrite } from "./context-pass";
 
 import {
   visitorHash,
@@ -716,7 +718,7 @@ export class CompanyDO extends DurableObject<Env> {
     const title = "Your company's email is paused";
     const line = `Email from your apps, newsletters and email to sign-ups stopped: ${reason} Answers to people who wrote still go. This protects the delivery of your email and everyone's on OpenPolsia.`;
     const next =
-      "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appEmailLog). Once it is fixed, write to OpenPolsia and we turn it back on.";
+      "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appLogs emails). Once it is fixed, write to OpenPolsia and we turn it back on.";
     try {
       asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
@@ -1078,6 +1080,35 @@ export class CompanyDO extends DurableObject<Env> {
     };
   }
 
+  // --- The one-time context pass (context-pass.ts), after admin.ts checked
+  // the admin: the Business Profile's path, the material, the write ---
+
+  /** A light read for a list of many companies: no init, no alarm */
+  async passProfile(): Promise<string | null> {
+    if (this.inTrash()) return null;
+    return (await late()).profilePath(this.ctx.storage.sql);
+  }
+
+  async passMaterial(): Promise<PassMaterial> {
+    await this.ensureInit();
+    let apps: { name: string; kind?: string | null; production?: unknown; preview?: unknown; disabled?: unknown }[] = [];
+    try {
+      apps = this.apps.list(await this.storedSlug());
+    } catch {}
+    return (await late()).passMaterial(this.ctx.storage.sql, apps);
+  }
+
+  async passWrite(o: { profileMarkdown?: string; did: string }): Promise<ReturnType<typeof passWrite>> {
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    const { passWrite, pushMomentum } = await late();
+    const out = passWrite(sql, o);
+    if ("conflict" in out) return out;
+    if (out.document) this.onTaskData("document");
+    if (!("error" in out.log)) await pushMomentum(this.env.DB, sql, await this.companyIdNow());
+    return out;
+  }
+
   /** The owner's funnel per source (source-funnel.ts): has an app been
    *  live, has a live app taken a sign-up. Reads only; a DO without apps
    *  (never used, or wiped) isn't set up for this. */
@@ -1102,17 +1133,19 @@ export class CompanyDO extends DurableObject<Env> {
         n += sql.exec(`UPDATE card SET ${col} = 'deleted account' WHERE lower(${col}) = ?`, e).rowsWritten;
       } catch {}
     }
-    return n;
+    // ... and the log entries they wrote (company-log.ts)
+    return n + (await late()).forgetLogPerson(sql, e);
   }
 
   /** The company's part of its owner's data export (account.ts): document
    *  titles and texts (up to docBudget characters in all; past it, titles
    *  only), email metadata (no bodies), cards, tasks, apps, repos, the
-   *  trash, secret names (never values), and how many list subscribers (not
-   *  who). Reads only; a wiped DO (no app table) answers nothing. */
+   *  trash, secret names (never values), how many list subscribers (not
+   *  who), and the company log. Reads only; a wiped DO (no app table)
+   *  answers nothing. */
   async accountExport(docBudget: number): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { empty: true };
-    const { listRepos } = await late();
+    const { listRepos, logExport } = await late();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
     const all = (q: string, ...args: unknown[]): Record<string, unknown>[] => {
@@ -1151,7 +1184,8 @@ export class CompanyDO extends DurableObject<Env> {
       secrets = listSecrets(sql).map((x) => x.name);
     } catch {}
     const subscribers = Number(all("SELECT COUNT(*) AS n FROM list_subscriber")[0]?.n) || 0;
-    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers };
+    // The whole log, oldest first (company-log.ts)
+    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers, log: logExport(sql) };
   }
 
   /** A note in the chat about an account tool's write over MCP
@@ -1424,6 +1458,8 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(DOC_REV_SQL);
     // What an agent deleted, kept for 7 days (trash.ts)
     sql.exec(TRASH_SQL);
+    // What the team meant, did and how it went (company-log.ts)
+    ensureLog(sql);
     // (Dropped on 30 Nov 2026: the tables site_day, site_visitor, site_ref,
     // site_migration, lead and signup_ip; the columns task.assigned_to and
     // company_secret.hosts.)
@@ -1602,7 +1638,7 @@ export class CompanyDO extends DurableObject<Env> {
       "",
       ...shown.flatMap((f) => [...(one ? [] : [`- ${f.title}`]), f.error, ""]),
       ...(failures.length > shown.length ? [`And ${failures.length - shown.length} more.`, ""] : []),
-      `${one ? "It waits" : "They wait"} in your approvals again: in Claude, ask Open Polsia for your approvals (pendingApprovals) to check and post ${one ? "it" : "them"}.`,
+      `${one ? "It waits" : "They wait"} in your approvals again: in Claude, ask Open Polsia for your approvals (listApprovals) to check and post ${one ? "it" : "them"}.`,
       "",
       "OpenPolsia"
     ].join("\n");
@@ -1665,6 +1701,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM chat_message");
       sql.exec("DELETE FROM email");
       sql.exec("DELETE FROM card");
+      sql.exec("DELETE FROM company_log");
       sql.exec("DELETE FROM mail_quota");
       // How its email arrived stays in D1 for 90 days (mail-record.ts): the last counts
       // first (D1 failing doesn't stop the delete)

@@ -9,14 +9,14 @@ import { z } from "zod/v4";
 import { createCard } from "../../platform/cards";
 import { siteOf, type ToolContext } from "../../mcp/tools/context";
 
-const NO_IMPORT = "Only double-opt-in subscribers from the company's own sign-up forms; no imported lists.";
+const NO_IMPORT = "Only double-opt-in subscribers from the company's own forms; no imported lists.";
 
 export function newsletterTools(ctx: ToolContext) {
   const list = () => ctx.apps?.newsletter;
   const noApps = { error: "This company has no apps yet: the list starts with a sign-up form (the grow skill's list.md)." };
   return {
     listSubscribers: tool({
-      description: `The company's newsletter list: whether it is on, counts by status and by source (?ref), the newest subscribers, the newsletters and the Turnstile site key for forms. ${NO_IMPORT}`,
+      description: `Who is on the newsletter list: whether it is on, counts by status and source, the newest subscribers, the newsletters, the Turnstile key for forms. ${NO_IMPORT}`,
       inputSchema: z.object({}),
       execute: async () => {
         const l = list();
@@ -26,10 +26,10 @@ export function newsletterTools(ctx: ToolContext) {
     }),
 
     draftNewsletter: tool({
-      description: `Save a newsletter draft (a subject and a Markdown body), or change one (id). Sends nothing. The footer (postal address, Unsubscribe) is added. ${NO_IMPORT}`,
+      description: `Save a draft (subject, Markdown body) or change one (id); sends nothing. The footer with the postal address and Unsubscribe is added. ${NO_IMPORT}`,
       inputSchema: z.object({
         subject: z.string().describe("The subject line"),
-        markdown: z.string().describe("The body in Markdown: headings, paragraphs, lists, bold, italic, links"),
+        markdown: z.string().describe("The body in Markdown"),
         id: z.string().optional().describe("A draft to change")
       }),
       execute: async ({ subject, markdown, id }) => {
@@ -43,11 +43,13 @@ export function newsletterTools(ctx: ToolContext) {
 
     sendToList: tool({
       description:
-        "test: true emails the founder only; stop: true stops a send. Otherwise it never sends: it makes a card (subject, count, preview) in the founder's approvals; only an approval sends it, 10% first. Needs a tested version and the postal address (updateCompany). " +
-        NO_IMPORT,
+        "A newsletter to the list (no imported lists).\n" +
+        "[test] Emails it to the founder only.\n" +
+        "[send] Makes a card (subject, count, preview); only the founder's approval sends it, 10% first. Needs a test and the postal address (updateCompany).\n" +
+        "[stop] Stops a send under way.",
       inputSchema: z.object({
-        id: z.string().describe("The newsletter (draftNewsletter)"),
-        test: z.boolean().optional().describe("Email a test to the founder's own address"),
+        id: z.string().describe("The newsletter (sendNewsletter draft)"),
+        test: z.boolean().optional().describe("A test to the founder's own address"),
         stop: z.boolean().optional().describe("Stop sending it now")
       }),
       execute: async ({ id, test, stop }) => {

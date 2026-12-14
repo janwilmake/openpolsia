@@ -189,9 +189,9 @@ export function heroMock(o: { client: string; logo: LogoSpec; ui: ClientUi; ask:
   const rows: MockRow[] = o.rows || [
     ["site", "deployApp", "Website live", `${o.slug}.openpolsia.app`, "ok"],
     ["domain", "setupDomain", "Domain connected", o.domain || "", "ok"],
-    ["mail", "setupMailDomain", "Email ready", `hello@${o.domain}`, "ok"],
+    ["mail", "setupEmail", "Email ready", `hello@${o.domain}`, "ok"],
     ["pay", "setupPayments", "Stripe checkout", "€29 · test mode", "ok"],
-    ["social", "proposeCard", "LinkedIn + X post", "Waiting for your OK", "wait"]
+    ["social", "requestApproval", "LinkedIn + X post", "Waiting for your OK", "wait"]
   ];
   const cards = rows
     .map(

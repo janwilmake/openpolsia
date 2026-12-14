@@ -20,24 +20,28 @@ const ACTIONS = ["list", "dns", "addRecord", "updateRecord", "deleteRecord", "au
 export const DOMAINS_TOOL: McpToolDef = {
   name: "domains",
   description:
-    `The domains bought (or moved) here, in every company the founder owns. "list": each domain, its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it; company null: that company was deleted, the domain ends on its date (transferOut still works). ` +
-    `"dns" (domain): its DNS records with ids; records the platform needs (an app's address, the company's email: DKIM, SPF, MX) are marked neededFor and are never changed or deleted here. "addRecord" (domain, type A/AAAA/CNAME/TXT/MX/SRV/CAA, name: @ or a label, content (SRV: "priority weight port target"; CAA: 'flags tag "value"'), priority for MX, proxied), "updateRecord" (domain, id, the fields to change; not SRV or CAA: delete and add again), "deleteRecord" (domain, id). ` +
-    `A domain registered elsewhere whose DNS moved here (setupDomain firmkitDns; list: dnsHere) has dns, addRecord, updateRecord and deleteRecord only. ` +
-    `"autoRenew" (domain, on): off = the founder cancels: the domain ends on its date and isn't renewed (website and email on it stop). On needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). ` +
-    `"move" (domain, company: another company of the founder's; app: the app there): as the move tool with kind "domain" (with every address on it, no downtime; use move for single addresses and for apps and repos). "transferOut" (domain): to another registrar: the auth code is emailed within 5 days (not in the first 60 days). ` +
-    "Writes only on the founder's word. Buying a domain: checkDomain with a name. Putting an app on it: setupDomain.",
+    `The domains bought (or moved) here.\n` +
+    `[list] Every domain bought or moved here, in all the founder's companies: end date, auto-renew, renewal price (Cloudflare's + 10%).\n` +
+    `[dns] Its DNS records, with ids; neededFor: the platform's own.\n` +
+    `[addRecord] priority only for MX.\n` +
+    `[updateRecord] Not SRV or CAA: delete and add again.\n` +
+    `[deleteRecord] By id.\n` +
+    `[records] Records only on the founder's word, only where the DNS is here; neededFor ones never change.\n` +
+    `[autoRenew] Only on the founder's word. false: it ends on its date, with the website and email on it. true needs a saved card, charged 35 days before the end.\n` +
+    `[transferOut] Only on the founder's word: the auth code is emailed within 5 days (not in the first 60 days).\n` +
+    `[move] To another company of the founder's (company; app: the app there), as moveToCompany does with kind "domain".`,
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: [...ACTIONS], description: "Default list" },
       domain: { type: "string", description: "e.g. example.com" },
-      id: { type: "string", description: "updateRecord, deleteRecord: the record's id (dns)" },
+      id: { type: "string", description: "The record's id (domainStatus records)" },
       type: { type: "string", enum: ["A", "AAAA", "CNAME", "TXT", "MX", "SRV", "CAA"] },
-      name: { type: "string", description: '"@" (the domain itself), a label (www), or the full name' },
-      content: { type: "string", description: "The value: an address, a host name or the text" },
+      name: { type: "string", description: '"@", a label (www) or the full name' },
+      content: { type: "string", description: "The value: an address, a host name or text" },
       priority: { type: "integer", minimum: 0, maximum: 65535, description: "MX only (default 10)" },
       proxied: { type: "boolean", description: "A, AAAA, CNAME: through Cloudflare's proxy (default off)" },
-      on: { type: "boolean", description: "autoRenew: true on, false off" },
+      on: { type: "boolean", description: "true: on; false: off" },
       company: { type: "string", description: "Slug or id" },
       app: { type: "string", description: "move: the app there that its addresses serve (site is the website)" }
     },
@@ -56,14 +60,14 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const a: Record<string, any> = { ...args, action: args.action ?? "list" };
   const userId = state.grant.user_id;
   if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
-  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. checkDomain with a name checks one to buy." });
+  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
   if (a.action === "list") {
     const list = await listOwnerDomains(env, userId, state.origin);
     const dnsHere = await ownerDnsZones(env.DB, userId);
     return answer({
       domains: list,
       ...(dnsHere.length ? { dnsHere, dnsHereNote: "Registered elsewhere, DNS here (Use Firmkit DNS): dns, addRecord, updateRecord and deleteRecord work on them." } : {}),
-      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. checkDomain with a name checks one to buy; a domain at another provider is connected with setupDomain." })
+      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. domainStatus price checks one to buy; a domain at another provider is connected with setupDomain." })
     });
   }
   if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");

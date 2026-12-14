@@ -9,6 +9,7 @@
 // /dashboard also shows each company's connected social accounts (each to
 // its profile on the network: social.ts accountProfile; never a token).
 // Its MCP calls this week, traffic, phone numbers and this month's revenue and cost: overview-numbers.ts.
+// Its stage, one-liner and this week's momentum: company-context.ts.
 // A few D1 reads for the whole account (and the user's own placements,
 // company-tree.ts: /dashboard shows a company under the one they put it
 // under), nothing from the company DOs: fast with dozens of companies.
@@ -21,6 +22,7 @@ import { repoPageUrl } from "../capabilities/git/repos";
 import { SITE_NONE } from "../capabilities/git/repo-index";
 import { NETWORK_LABEL, accountProfile, isSocialNetwork } from "../capabilities/social/social";
 import { companyExtras, type OverviewMoney, type OverviewPhone, type OverviewTraffic } from "./overview-numbers";
+import { readContexts } from "./company-context";
 
 export interface OverviewDomain {
   hostname: string;
@@ -133,6 +135,17 @@ export interface OverviewCompany {
   phones?: OverviewPhone[];
   /** /dashboard only, the owner's own: this month's revenue and cost (overview-numbers.ts) */
   money?: OverviewMoney;
+  /** /dashboard only: what it is, its stage and this week's momentum (company-context.ts) */
+  context?: OverviewContext;
+}
+
+/** A company's context as /dashboard shows it: only what is set */
+export interface OverviewContext {
+  stage: string | null;
+  oneLiner: string | null;
+  /** Log entries done this ISO week: by the founder and team, and by routines */
+  team: number;
+  engine: number;
 }
 
 type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; apps: string | null; site?: number | null; people: string | null };
@@ -326,7 +339,12 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
     return { ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [], ...(x ? { traffic: x.traffic, phones: x.phones, money: x.money, ...(x.mcpCalls ? { mcpCalls: x.mcpCalls } : {}) } : {}) };
   });
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
-  return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
+  // What each is, its stage and momentum (company-context.ts): none before migration 0134
+  const contexts = await readContexts(db, list.map((c) => c.id), now);
+  return treeOrder(list, parents).map(({ item, depth }) => {
+    const x = contexts.get(item.id);
+    return { ...item, depth, ...(x ? { context: { stage: x.stage, oneLiner: x.oneLiner, team: x.momentum.founderAndTeam, engine: x.momentum.engine } } : {}) };
+  });
 }
 
 /** Domains bought here whose company the user deleted: theirs until they end. */

@@ -46,15 +46,13 @@ export function composeLink(channel: string, url: string, text: string, title: s
 export function shareLinksTool(ctx: ToolContext) {
   return tool({
     description:
-      "Share links for a launch or a post: the live address of the website (or an app, or one of its pages) with ?ref=<channel> per channel, so getAnalytics shows which channel brought visitors and sign-ups; and for networks that have one, a link that opens the post filled in (text plus the tagged link). Nothing is posted: give the founder the links, they post. Default channels: " +
-      SHARE_CHANNELS.join(", ") +
-      ". Any other channel name works too (a newsletter, a directory, a podcast): you get its tagged link.",
+      "Links the founder posts by hand: the live page with ?ref=<channel> per channel, and a link that opens the post filled in where a network has one. Nothing is posted. channels: any names (default x, linkedin, producthunt and more).",
     inputSchema: z.object({
-      app: z.string().optional().describe('The app; leave out for the website ("site"). It must be live.'),
+      app: z.string().optional().describe('A live app (default the website, "site")'),
       path: z.string().max(200).optional().describe('A page of it, e.g. "/pricing"; default "/"'),
-      text: z.string().max(2000).optional().describe("The post, without the link (it is added, tagged per channel)"),
-      title: z.string().max(300).optional().describe("A headline for Reddit, Hacker News and email; default the text's first line"),
-      channels: z.array(z.string()).max(30).optional().describe("Channel names as they should show in analytics, lowercase (e.g. x, linkedin, producthunt, newsletter)")
+      text: z.string().max(2000).optional().describe("The post, without the link (added per channel)"),
+      title: z.string().max(300).optional().describe("Headline for Reddit, Hacker News, email (default: first line)"),
+      channels: z.array(z.string()).max(30).optional().describe("Lowercase names as analytics shows them, e.g. x, newsletter")
     }),
     execute: async ({ app, path, text, title, channels }) => {
       const apps = ctx.apps;

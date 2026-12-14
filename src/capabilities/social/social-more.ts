@@ -180,7 +180,7 @@ export function moreProfileOf(n: MoreNetwork, row: Pick<AccountRow, "handle" | "
 /** listSocialAccounts: what to ask the founder before a post card there. */
 export const MORE_ASK: Partial<Record<MoreNetwork, string>> = {
   youtube:
-    'Before a YouTube post card (payload.video, a company file): ask the founder who can see it, public, unlisted or private (youtube.privacyStatus; never choose it for them, there is no default), the title (youtube.title, 100 characters) and, if they say, whether it is made for kids (youtube.madeForKids). Show them the video (fileLink). A vertical video under a minute goes up as a Short.',
+    'Before a YouTube post card (payload.video, a company file): ask the founder who can see it, public, unlisted or private (youtube.privacyStatus; never choose it for them, there is no default), the title (youtube.title, 100 characters) and, if they say, whether it is made for kids (youtube.madeForKids). Show them the video (a link from listFiles with its path). A vertical video under a minute goes up as a Short.',
   reddit:
     "Before a Reddit post card: the founder names the subreddit (reddit.subreddit) and reads its rules (https://www.reddit.com/r/<name>/about/rules); many ban self-promotion or AI-written posts, so never pick one for them. Without a subreddit Reddit stays a link they post by hand. A link post with the card's link, else a text post (reddit.kind).",
   pinterest: "A Pinterest post card needs one JPEG or PNG image (payload.media); the Pin links to the card's link and goes on the board the founder picked when connecting (connect again for another board).",

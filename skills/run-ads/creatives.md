@@ -97,3 +97,13 @@ Next: <one change, or "keep it running", or "stop it">
 ```text
 <date> <campaign> on <network>: <status>. $<network cost> + $<fee> of $<total cap>; <clicks> clicks, $<cost per click> a click; <visits> visits, <sign-ups> sign-ups (ref <ref>). <paused: why | card: what | nothing>
 ```
+
+## What `adCampaign` draft checks
+
+- headlines: Google 3 to 15, at most 30 characters; Meta 1 to 3, at most 40 (one ad per variation); Snapchat 1, at most 34.
+- longHeadlines (Performance Max): 1 to 5, at most 90. descriptions: Google 2 to 4, at most 90 (Performance Max 2 to 5, one of at most 60); Meta 1 to 3 ad texts, at most 500 (125 show before "more"); Snapchat none or 1.
+- keywords: Google Search 1 to 50; Performance Max up to 25, optional (search themes).
+- images: JPEG or PNG company files (`listFiles`) or uploads (`uploadLink`). Performance Max a landscape 1.91:1 (1200x628) and a square 1:1 (1200x1200), up to 10, portrait 4:5 too; Meta 1 to 3, one ad each (1080x1080, 1080x1350, 1200x628); Snapchat 1 (1080x1920). logo: square, at least 128x128.
+- videos (Meta, Snapchat, instead of images): Meta 1 to 3, MP4 or MOV (H.264 or HEVC), 1.91:1 to 4:5 or 9:16 and taller, at least 600x314, 1 to 1200 seconds, up to 100 MB; Snapchat 1, MP4 or MOV (H.264), 9:16 at 1080x1920, 3 to 180 seconds, up to 100 MB. A wrong one is refused with the reason.
+- automated (Google, Meta): default true up to $50 a day; Google Performance Max shows on Search, YouTube, Gmail, Display and Maps, Meta uses Advantage+ audience (youngest age 25 at most). false: Google Search on the keywords; Meta everyone in the countries from ageMin.
+- dailyBudgetUsd is what the network may spend a day; the company pays network spend + 10% + VAT where it applies. totalCapUsd includes fee and VAT, is reserved from the ad balance at launch, and the unused part goes back.

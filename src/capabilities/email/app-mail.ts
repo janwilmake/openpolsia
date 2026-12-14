@@ -460,7 +460,7 @@ export async function handleAppMailApi(request: Request, env: Env, p: { companyI
   const path = u.pathname.replace(/\/+$/, "") || "/";
   const method = request.method.toUpperCase();
   if (path === "/emails/batch") return reply(fail(403, "restricted_api_key", "OpenPolsia sends one email per request: POST /emails once for each recipient."));
-  if (method === "GET" && /^\/emails\/[^/]+$/.test(path)) return reply(fail(403, "restricted_api_key", "Reading emails back isn't available through OpenPolsia: the agent's appEmailLog shows each email's status."));
+  if (method === "GET" && /^\/emails\/[^/]+$/.test(path)) return reply(fail(403, "restricted_api_key", "Reading emails back isn't available through OpenPolsia: the agent's appLogs emails shows each email's status."));
   if (method !== "POST" || path !== "/emails") return reply(fail(403, "restricted_api_key", `OpenPolsia's app email only sends: POST https://api.resend.com/emails (not ${method} ${path.slice(0, 80)}).`));
   const tooLarge = () => reply(fail(422, "validation_error", `The email is too large: html and text together at most ${APP_MAIL_LIMITS.bodyBytes / 1024} KB.`));
   if (Number(request.headers.get("content-length") || 0) > APP_MAIL_LIMITS.requestBytes) return tooLarge();
@@ -1382,7 +1382,7 @@ export class CompanyAppMail {
     if (env === "preview") {
       if (!facts.founderEmail) return refuse(fail(422, "validation_error", "Preview email goes to the founder only, and the founder's address isn't known."));
       if (!reserveDailyCount(this.sql, "app_mail_preview", APP_MAIL_LIMITS.previewDaily)) {
-        return refuse(fail(429, "daily_quota_exceeded", `Preview email: at most ${APP_MAIL_LIMITS.previewDaily} copies a day go to the founder. Try again tomorrow, or read the emails already sent with appEmailLog.`));
+        return refuse(fail(429, "daily_quota_exceeded", `Preview email: at most ${APP_MAIL_LIMITS.previewDaily} copies a day go to the founder. Try again tomorrow, or read the emails already sent with appLogs emails.`));
       }
       undo.push(() => releaseDailyCount(this.sql, "app_mail_preview"));
     } else {
@@ -1597,7 +1597,7 @@ export class CompanyAppMail {
         ? { emails: wrapUntrusted(`emails the app ${input.app} sent (${env}), newest first`, rows.map(formatEmailLine).join("\n")) }
         : { note: `No emails from ${input.app} (${env}) yet.` }),
       ...(await this.status()),
-      ...(env === "preview" ? { previewNote: "Preview emails went to the founder only. appEmailLog with an id shows one in full (its body: find a confirm link there and open it with testApp)." } : {})
+      ...(env === "preview" ? { previewNote: "Preview emails went to the founder only. appLogs emails with an id shows one in full (its body: find a confirm link there and open it with testApp)." } : {})
     };
   }
 
@@ -1638,5 +1638,5 @@ function formatEmailLine(r: EmailRow & { has_body?: number }): string {
 /** testApp's `emails`: what the request sent. */
 export function testEmails(app: string, rows: EmailRow[]): { emails?: string } {
   if (!rows.length) return {};
-  return { emails: wrapUntrusted(`emails the app ${app} sent during this request (preview: copies to the founder; appEmailLog with the id shows one in full)`, rows.map(formatEmailLine).join("\n")) };
+  return { emails: wrapUntrusted(`emails the app ${app} sent during this request (preview: copies to the founder; appLogs emails with the id shows one in full)`, rows.map(formatEmailLine).join("\n")) };
 }

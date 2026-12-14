@@ -23,7 +23,7 @@ Ask in one message, with defaults: the room's name ("Call with <business>"), who
 
 1. Write the four files to apps/meet/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js: `business`, `title`, `hosts` (lowercase addresses).
 2. `deployApp` "meet". `testApp` "/" (the join form). `testAppWrite` POST /api/join with contentType application/json and body `{"name":"Test"}`: a 200 with a token (a guest, who would wait in the waiting room). `appLogs` when something fails.
-3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google, Microsoft or an email link; `appEmailLog` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop. A preview call holds 3 people.
+3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google, Microsoft or an email link; `appLogs emails` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop. A preview call holds 3 people.
 4. With their yes: `promoteApp` "meet". It answers with the live address: that is the room.
 
 ## /meet on the website
@@ -49,8 +49,8 @@ With the booking page (the add-booking skill): its config.js `meet: { url: "<the
 Only what was recorded is transcribed, never what was said before. Within half an hour of the call:
 
 - the document meetings/<date>-<title>.md (summary, then transcript, written by AI: "Speaker 1", "Speaker 2" instead of names; `readFile`), and a line in the company's timeline document when it keeps one;
-- a follow-up email draft to the guest who gave an address, in `pendingApprovals` (nothing is sent until the founder approves it);
-- the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`, `fileLink`); audio and video are deleted after 30 days.
+- a follow-up email draft to the guest who gave an address, in `listApprovals` (nothing is sent until the founder approves it);
+- the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`; with a path: a download link); audio and video are deleted after 30 days.
 
 Who joined: `queryAppDb` env production, `SELECT name, email, host, datetime(created_ms / 1000, 'unixepoch') AS at FROM joined ORDER BY created_ms DESC LIMIT 50`.
 
@@ -60,6 +60,6 @@ Billed to the company's monthly budget (`appUsage`), at RealtimeKit's price + 10
 
 Add a line to the privacy text (the launch skill's legal pages): calls run on Cloudflare RealtimeKit; a call is recorded, and that recording transcribed and summarized by AI, only when the host turns it on, which everyone in it sees; recordings are kept 30 days, transcripts and summaries in the company's files.
 
-A meet app whose page.js says "the notes cover the whole call" is from before 12 December 2026. Its new transcripts hold only the recording already, but its texts are wrong: copy the bar's line and the Record question from template.md (TEXT; translated when the site is), `deployApp`, `promoteApp` with the founder's yes. Tell the founder that transcripts and notes from before that day can hold what was said before recording began; `deleteFile` and `deleteDocuments` remove them.
+A meet app whose page.js says "the notes cover the whole call" is from before 12 December 2026. Its new transcripts hold only the recording already, but its texts are wrong: copy the bar's line and the Record question from template.md (TEXT; translated when the site is), `deployApp`, `promoteApp` with the founder's yes. Tell the founder that transcripts and notes from before that day can hold what was said before recording began; `deleteFile` removes them.
 
 To add or remove a host: edit `hosts` in config.js, `deployApp`, `promoteApp` with the founder's yes (a removed host is out at once). A lost laptop: `setAppEnabled` app "meet", enabled true, signOutUsers "production".

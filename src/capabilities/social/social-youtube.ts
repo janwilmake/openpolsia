@@ -226,11 +226,11 @@ export function youtubeTitle(text: string, payload: Record<string, unknown>): st
 /** Why the card can't go on YouTube as it is (title, description), or null. */
 export function youtubeTooLong(text: string, payload: Record<string, unknown>): string | null {
   const title = youtubeTitle(text, payload);
-  if (!title) return "YouTube needs a title: youtube.title (decideCard), or payload.title.";
-  if ([...title].length > 100) return `YouTube's title takes 100 characters, this one has ${[...title].length}: shorten youtube.title (decideCard) and approve again.`;
-  if (/[<>]/.test(title + text)) return "YouTube refuses < and > in a title or description: take them out of the text (decideCard text) and approve again.";
+  if (!title) return "YouTube needs a title: youtube.title (decideApproval), or payload.title.";
+  if ([...title].length > 100) return `YouTube's title takes 100 characters, this one has ${[...title].length}: shorten youtube.title (decideApproval) and approve again.`;
+  if (/[<>]/.test(title + text)) return "YouTube refuses < and > in a title or description: take them out of the text (decideApproval text) and approve again.";
   const bytes = new TextEncoder().encode(text).byteLength;
-  if (bytes > 5000) return `Too long for YouTube's description: ${bytes} of 5000 bytes. Shorten the text (decideCard text) and approve again.`;
+  if (bytes > 5000) return `Too long for YouTube's description: ${bytes} of 5000 bytes. Shorten the text (decideApproval text) and approve again.`;
   return null;
 }
 
@@ -280,7 +280,7 @@ export async function publishYouTube(
   docs?: DocLookup
 ): Promise<Posted> {
   const y = youtubeSettingsOf(payload.youtube);
-  if (!y.privacyStatus) return { error: 'YouTube needs the founder\'s choice of who can see it: decideCard youtube.privacyStatus "public", "unlisted" or "private", then approve.' };
+  if (!y.privacyStatus) return { error: 'YouTube needs the founder\'s choice of who can see it: decideApproval youtube.privacyStatus "public", "unlisted" or "private", then approve.' };
   const long = youtubeTooLong(text, payload);
   if (long) return { error: long };
   const video = await openMedia(env, row.company_id, String(payload.video || ""), docs);

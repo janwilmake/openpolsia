@@ -129,7 +129,7 @@ export async function reservePurchase(
   const ready = await db.prepare(`SELECT ${AUTO_CHARGE_READY_SQL("?1")} AS r`).bind(o.userId).first<{ r: number }>();
   const failed = await db.prepare(`SELECT recharge_failed_at AS f FROM wallet WHERE user_id = ?`).bind(o.userId).first<{ f: string | null }>().catch(() => null);
   if (failed?.f) return { ok: false, reason: "not_ready", text: "The founder's last auto-recharge failed: nothing is bought on the card until it is paid (their billing page has the payment link).", limits };
-  if (ready?.r !== 1) return { ok: false, reason: "not_ready", text: "No saved card with auto-recharge on: the founder pays on the page instead (or adds a card once: topUpLink with saveCard: true, then autoRecharge on).", limits };
+  if (ready?.r !== 1) return { ok: false, reason: "not_ready", text: "No saved card with auto-recharge on: the founder pays on the page instead (or adds a card once: walletSettings topUp with saveCard: true, then walletSettings autoRecharge on).", limits };
   const most = o.yes ? AGENT_SPEND.maxCents : limits.purchaseCents;
   if (cents > most) {
     return { ok: false, reason: "purchase_limit", text: `${usdText(cents)} is above the founder's limit for one purchase by their AI (${usdText(most)}): the founder confirms it on the page instead.`, limits };
@@ -174,7 +174,7 @@ export async function sendReceipt(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: s
         `Your AI bought ${claimed.what}${o.companyName ? ` for ${o.companyName}` : ""}: ${usdText(claimed.cents)}, paid ${how}.`,
         "",
         `This month you spent ${usdText(limits.spentCents)} of your ${usdText(limits.monthCents)} monthly limit. One purchase by your AI may be at most ${usdText(limits.purchaseCents)}; above that, you confirm it yourself.`,
-        "To change the limits, ask your AI (setWalletCap) and confirm the link it gives you. Not you? Reply to this email.",
+        "To change the limits, ask your AI (walletSettings limits) and confirm the link it gives you. Not you? Reply to this email.",
         "",
         "OpenPolsia"
       ].join("\n"),

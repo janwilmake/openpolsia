@@ -48,7 +48,10 @@ const hashOf = walletLinkHash;
 export const WALLET_TOOLS: McpToolDef[] = [
   {
     name: "wallet",
-    description: `The founder's usage wallet: prepaid credit (USD, one for all their companies) for usage above the free allowance. Shows the balance, this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger. monthlyTopUp: "propose" (amount: a link; the founder confirms on Stripe's checkout to start it, or on their billing page to raise or resume it), "lower" (amount), "pause", "stop" (at once).`,
+    description:
+      `The founder's usage wallet.\n` +
+      `[status] See how much credit the founder has left and what it paid for: the balance (USD, one wallet for all their companies, for usage above the free allowance), this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger.\n` +
+      `[monthlyTopUp] step "propose" (amount): a link the founder confirms to start it (or raise or resume it). "lower" (amount), "pause", "stop": at once.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -60,7 +63,7 @@ export const WALLET_TOOLS: McpToolDef[] = [
   },
   {
     name: "topUpLink",
-    description: `A Stripe Checkout link for the founder to add credit to the wallet. amount: USD, ${WALLET.topUpMin} to ${WALLET.topUpMax}. saveCard: true keeps the card for autoRecharge. Only a link: the founder pays on Stripe's page, the credit arrives when Stripe confirms it.`,
+    description: `A Stripe Checkout link for the founder to add credit (USD ${WALLET.topUpMin} to ${WALLET.topUpMax}); it arrives once they paid. saveCard: true keeps the card for walletSettings autoRecharge.`,
     inputSchema: {
       type: "object",
       properties: { amount: { type: "number", minimum: WALLET.topUpMin, maximum: WALLET.topUpMax, description: "USD" }, saveCard: { type: "boolean" } },
@@ -72,7 +75,7 @@ export const WALLET_TOOLS: McpToolDef[] = [
     name: "setWalletCap",
     // Getters: AGENT_SPEND is read on use (an import cycle through mail.ts
     // leaves it undefined while this module loads)
-    get description() { return `The founder's money limits. company + amount: the most the wallet pays for one company's apps in a month (USD, 0 to ${WALLET.capMax}; default ${WALLET.capDefault}). purchaseLimit: the most one purchase you make on your own may cost (domain, phone number; USD, default ${AGENT_SPEND.purchaseCents / 100}). monthlyLimit: the monthly spending limit, everything the founder's account spends in a month (USD, default ${AGENT_SPEND.monthCents / 100}). Lowering is at once; raising gives a confirm link the founder opens signed in and clicks: you can never raise a limit yourself.`; },
+    get description() { return `Lowering is at once; raising only gives the founder a confirm link: you never raise a limit. company + amount: most for that company's apps a month (USD 0 to ${WALLET.capMax}, default ${WALLET.capDefault}); purchaseLimit: one purchase you make (domain, phone number; default ${AGENT_SPEND.purchaseCents / 100}); monthlyLimit: the whole account a month (default ${AGENT_SPEND.monthCents / 100}).`; },
     get inputSchema() {
       return {
         type: "object",
@@ -88,7 +91,7 @@ export const WALLET_TOOLS: McpToolDef[] = [
   } as McpToolDef,
   {
     name: "autoRecharge",
-    description: `Auto-recharge with the card a top-up saved (topUpLink saveCard): when the available credit falls below \`below\` (default $${WALLET.autoBelow}), charge \`amount\` (default $${WALLET.autoAmount}), at most \`monthMax\` a month (default $${WALLET.autoMonthMax}, up to $${WALLET.autoMonthMaxLimit}). Off by default. Raising monthMax gives a confirm link for the founder.`,
+    description: `Charge the card a top-up saved when credit falls below \`below\` (default $${WALLET.autoBelow}): \`amount\` (default $${WALLET.autoAmount}), at most \`monthMax\` a month (default $${WALLET.autoMonthMax}, max $${WALLET.autoMonthMaxLimit}). Raising monthMax needs the founder's confirm link.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -145,7 +148,7 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
         ...(others.length ? { paysFor: others.map((o) => ({ company: o.slug, name: o.name, limitUsd: o.limitCents / 100, page: `${c.origin}${PAYER_PATH}${o.id}` })) } : {}),
         ...(monthly ? { monthlyTopUp: monthly } : {}),
         ...(expiring ? { expiringSoon: { usd: expiring.usd, firstOn: expiring.firstOn, note: `Credit is valid ${expiring.validMonths} months; the oldest is used first.` } } : {}),
-        ...(view.balanceUsd <= 0 ? { next: "topUpLink gives the founder a link to add credit." } : {})
+        ...(view.balanceUsd <= 0 ? { next: "walletSettings topUp gives the founder a link to add credit." } : {})
       });
     }
 
@@ -252,7 +255,7 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
         amountUsd: after.amountCents / 100,
         monthMaxUsd: maxAfter / 100,
         card: after.card,
-        ...(after.autoOn && !after.paymentMethod ? { needsCard: "No saved card yet: a top-up with saveCard: true (topUpLink) saves one; auto-recharge starts after it." } : {}),
+        ...(after.autoOn && !after.paymentMethod ? { needsCard: "No saved card yet: a top-up with saveCard: true (walletSettings topUp) saves one; auto-recharge starts after it." } : {}),
         ...(link ? { url: link.url, expiresInMinutes: MINUTES, note: `Give the founder this link to raise the monthly maximum to ${money(monthMax! / 100)} (signed in, ${MINUTES} minutes, once). Until then it stays ${money(maxAfter / 100)}.` } : {}),
         ...(onLink
           ? {

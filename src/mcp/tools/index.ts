@@ -39,6 +39,7 @@ import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "
 import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
 import { readSkillTool } from "./skill";
+import { companyLogTool, LOG_TOOL } from "./log";
 import { phoneTools } from "../../capabilities/phone/phone-tools";
 import { adsTools } from "../../capabilities/ads/ads-tools";
 
@@ -102,6 +103,7 @@ export const MCP_TOOL_NAMES = [
   "checkDomain",
   "assignDomain",
   "updateCompany",
+  LOG_TOOL,
   "stripeRead",
   "stripeWrite",
   "stripeBranding",
@@ -195,6 +197,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     businessFit: businessFitTool(ctx),
     // The skills as a tool, for clients that don't load them (skill.ts)
     readSkill: readSkillTool(ctx),
+    // What was meant, done and how it turned out (log.ts, company-log.ts)
+    [LOG_TOOL]: companyLogTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),
@@ -226,11 +230,11 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     out.repoCloneLink = {
       ...t,
       description:
-        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token; setRepoPublic makes a repo public.',
+        'A read-only copy for the founder: a public repo\'s clone address, or its page where they click Clone (for: always "founder"). You never get a link with a token.',
       execute: async (input: { for?: string }, opts: unknown) =>
         input?.for === "founder"
           ? t.execute(input, opts)
-          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder clones it and shares a copy, or, when the founder wants the code public, setRepoPublic.` }
+          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder clones it and shares a copy, or, when the founder wants the code public, manageRepo visibility.` }
     };
   }
   return out;

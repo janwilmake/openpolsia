@@ -78,7 +78,8 @@ import { billingState, statementOf } from "../capabilities/payments/billing-cycl
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, onboardingForAgent } from "../platform/onboarding";
-import { checkPlacement, effectiveParents, placementRows, savePlacement } from "../platform/company-tree";
+import { checkPlacement, effectiveParents, nestedTree, placementRows, savePlacement } from "../platform/company-tree";
+import { contextShown, readContexts } from "../platform/company-context";
 import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
@@ -316,7 +317,7 @@ async function setConnectionCompany(db: D1Database, grant: Grant, companyId: str
 function sessionlessNote(c: Pick<McpCompany, "id" | "name">, lost = false): string {
   const pass = `pass company "${c.id}" (its id, which stays when the slug changes) to every company tool call for "${c.name}"`;
   return lost
-    ? `The company this connection worked on is gone: changes without company are refused in every chat on it until switchCompany with connectionDefault: true. Until then ${pass}.`
+    ? `The company this connection worked on is gone: changes without company are refused in every chat on it. So ${pass}.`
     : `This chat has no MCP session, and the founder has more than one company, so every call names its company: ${pass}. A call without company is refused.`;
 }
 
@@ -326,7 +327,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "listCompanies",
     description:
-      "The founder's companies: id, slug, name, which one this session works on (current; none in a chat without an MCP session when there are more) and under (the slug of the company the founder put it under: updateCompany parent). Also the plan: companies are free; the card gate (autoCharge) and the allowance.",
+      "All the founder's companies as on their dashboard (companies: the ones under each): id, slug, name, current (this chat's), oneLiner, stage, kpis, momentum. Also the card gate (autoCharge) and the free allowance.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -346,14 +347,14 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "createCompany",
     description:
-      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): parent (the founder\'s agency company) shows it under that one on their own dashboard; when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). Companies are free and unlimited.',
+      'Start a new company for the founder. method "idea" or "existing" (text: the founder\'s words; an existing business with its website) or "surprise" (link: a page about the founder, optional). Ask the founder first, unless whoami has their choice (onboarding). This session works on it from then on; a chat without a session passes its id as company. Nothing runs by itself: go on with the start-my-business skill. For a client: parent (the founder\'s agency company), then readSkill start-my-business for-someone-else.md. Companies are free and unlimited.',
     inputSchema: {
       type: "object",
       properties: {
         method: { type: "string", enum: ["idea", "existing", "surprise"] },
         text: { type: "string", description: '"idea" and "existing": the founder\'s words' },
         link: { type: "string", description: '"surprise": a page about the founder (optional)' },
-        parent: { type: "string", description: "Optional: another company of the founder's (id or slug) to show the new one under on their own dashboard, e.g. their agency's for a client's company" }
+        parent: { type: "string", description: "Optional: the founder's company (id or slug) to show it under, e.g. their agency" }
       },
       required: ["method"],
       additionalProperties: false
@@ -373,7 +374,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "billing",
     description:
-      'The founder\'s OpenPolsia billing (not the company\'s own Stripe). Companies are free: there is no plan to subscribe to. action "portal": a link to Stripe\'s billing portal (invoices, the card, an old subscription still running). The card and money limits: topUpLink (saveCard), autoRecharge, setWalletCap, wallet. Every answer has settings: the founder\'s billing page at /billing on this site (card, auto-recharge, limits).',
+      'The founder\'s invoices and card: Stripe\'s billing portal (their page: /billing). Not the company\'s own Stripe.',
     inputSchema: {
       type: "object",
       properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
@@ -384,23 +385,23 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "listConnections",
     description:
-      "The agents connected to the founder's OpenPolsia account (this one included, marked current): id, client, when connected and last used. Each reaches all the founder's companies.",
+      "The AI assistants connected to the founder's account (this one marked current): id, client, when connected and last used. Each reaches all their companies.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
     name: "revokeConnection",
     description:
-      "Disconnect an agent from the founder's account (id from listConnections): its access stops at once. Only when the founder asks. Revoking this connection (current) ends your own access: the founder has to connect again.",
+      "Disconnect an AI assistant (id from listConnections); this one (current) ends your own access. Only when the founder asks.",
     inputSchema: { type: "object", properties: { id: { type: "string", description: "From listConnections" } }, required: ["id"], additionalProperties: false }
   },
   {
     name: "deleteCompany",
-    description: `Delete one of the founder's companies (slug or id), in two calls. The first, without code, deletes nothing: it answers what would go, what can't come back, and a code. Show the founder that list and ask; after their own yes in this chat, call again with the code (15 minutes, one use). A domain or phone number bought here: the founder also chooses, boughtHere "move" (with moveTo) or "delete". It stops at once and is kept ${TRASH_DAYS} days: restoreFromTrash brings it back.`,
+    description: `Delete one of the founder's companies, in two calls. The first, without code, deletes nothing: it lists what would go and what can't come back, and gives a code. Show the founder that list and ask; only after their own yes in this chat, call again with the code (one use, 15 minutes). A domain or phone number bought here: the founder chooses boughtHere "move" (with moveTo) or "delete". It stops at once and is kept ${TRASH_DAYS} days: restoreFromTrash brings it back.`,
     inputSchema: {
       type: "object",
       properties: {
         company: { type: "string", description: "Slug or id" },
-        code: { type: "string", description: "From the first call's answer, after the founder said yes to it" },
+        code: { type: "string", description: "From the first answer, after the founder's yes" },
         boughtHere: { type: "string", enum: ["move", "delete"], description: "The founder's choice, when the first answer has boughtHere" },
         moveTo: { type: "string", description: "With boughtHere move: the id of the company it goes to" }
       },
@@ -411,17 +412,17 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "connectionToken",
-    description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until revokeConnection. Only when the founder asks for it; never ask for the token in the chat.`,
+    description: `An API token for a tool that can't sign in (e.g. Genspark, Vapi): a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) the founder opens signed in. The token reaches their whole account for a year. Only when the founder asks; never ask for the token in the chat.`,
     inputSchema: { type: "object", properties: { label: { type: "string", description: "The app it is for, e.g. Genspark (1-40 characters)" } }, required: ["label"], additionalProperties: false }
   },
   {
     name: "exportAccount",
-    description: `Email the founder a copy of their account's data (their right of access and portability): one JSON file with the account, its sign-ins, connections and their tool-call log, the plan, invoices, the wallet, and every company they own (settings, domains, team, files list, apps, repos, documents, email metadata, cards, activity, ads, phone). Secrets, tokens and email bodies are left out. The download link goes only to the founder's own email address (never to you) and works ${EXPORT_TTL_MS / 86400_000} days. ${EXPORTS_PER_DAY} a day. Only when the founder asks.`,
+    description: `Email the founder all their data as one JSON file (no secrets or email bodies); the link goes only to their own address, never to you (${EXPORT_TTL_MS / 86400_000} days; ${EXPORTS_PER_DAY} a day). Only when the founder asks.`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
     name: "deleteAccount",
-    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own for good (no 7 days to undo), takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest exportAccount before.`,
+    description: `Delete the founder's whole account, when they ask: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes). Every company they own goes for good, no 7 days to undo. blockers: what stops it now; help clear those first.`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
@@ -588,21 +589,29 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const deleting = await beingDeleted(db).catch(() => new Set<string>());
       // Without a session and with more than one: this chat works on none
       const current = !state.sessionHash && !isBoundGrant(state.grant) && all.length > 1 ? null : state.company;
-      // Where the founder put each one (company-tree.ts): the parent's slug
-      const parents = effectiveParents(await placementRows(db, userId), new Set(all.map((c) => c.id)));
+      // (a bound grant: only its company)
+      const shown = all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id);
+      // Where the founder put each one (company-tree.ts): the parent's slug,
+      // and the same tree as their dashboard (nestedTree)
+      const [rows, contexts] = await Promise.all([placementRows(db, userId), readContexts(db, shown.map((c) => c.id))]);
+      const parents = effectiveParents(rows, new Set(shown.map((c) => c.id)));
       const slugOf = new Map(all.map((c) => [c.id, c.slug]));
       return answer({
-        // (a bound grant: only its company)
-        companies: all.filter((c) => !isBoundGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
-          ...companyView(c),
-          ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
-          active: true,
-          current: c.id === current?.id,
-          // A delete of it runs now (company-lock.ts)
-          ...(deleting.has(c.id) ? { deleting: true } : {}),
-          // Someone else's company: the caller's role there (members)
-          ...(c.role !== "owner" ? { role: c.role } : {})
-        })),
+        companies: nestedTree(
+          shown.map((c) => ({
+            ...companyView(c),
+            ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
+            active: true,
+            current: c.id === current?.id,
+            // A delete of it runs now (company-lock.ts)
+            ...(deleting.has(c.id) ? { deleting: true } : {}),
+            // Someone else's company: the caller's role there (members)
+            ...(c.role !== "owner" ? { role: c.role } : {}),
+            // What it is, its stage, KPIs, this week's momentum (company-context.ts)
+            ...contextShown(contexts.get(c.id))
+          })),
+          parents
+        ),
         plan: await v3Plan(env, userId, plan.subscribed),
         workingOn: current ? current.slug : null,
         // Their own deleted ones: restoreFromTrash {id} brings one back
@@ -751,7 +760,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
         url: state.origin + TOKEN_LINK_PATH + token,
         label,
         expiresInMinutes: TOKEN_LINK_TTL_MS / 60_000,
-        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until revokeConnection.`
+        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until it is revoked (account disconnect).`
       });
     }
 
@@ -888,7 +897,7 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
   if (!made) {
     // Not used up: the founder revokes one and opens the same link again
     await env.DB.prepare(`UPDATE mcp_token_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(hash, userId).run();
-    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, revokeConnection), then open this link again.", 409);
+    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, account disconnect), then open this link again.", 409);
   }
   return new Response(tokenShownPageHTML(used.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }

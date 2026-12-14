@@ -84,6 +84,7 @@ const TESTS = {
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   bash: ["bash-test", "bash-workerd-test"], // the bash tool: what a command does to documents and stored files (text, images, R2), one undo, conflicts, odd titles, limits, the same as real bash; in workerd: the isolate, time and CPU limits, the transaction
   trash: ["trash-test"],
+  "tool-search": ["tool-search-test", "tool-surface-test"], // the MCP tools' descriptions: how they open, their length, and whether a search finds the right tool for what founders ask (research/tool-findability.md)
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (recurring, payments, wallet use, sales, the CSV)
   ads: ["ads-test"], // first-party ads: drafts, the card, the wallet reservation and release, Google, Meta and Snapchat faked, the tick, caps, kill switch, currency, Snap sign-in
@@ -102,6 +103,7 @@ const TESTS = {
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
   "sign-in": ["sign-in-test"], // sign-in (sign-in.ts, auth.ts): the page (Google, Microsoft, an emailed link), founder pages to it and back (the next allow-list), Microsoft (state, PKCE, nonce, verified email, linking), the emailed link (hashed, 15 minutes, once, any browser, the old session ended), the rate limits, same-origin only, admin Google-only; the real worker, D1 on SQLite
+  "company-context": ["company-context-test"], // the company's context and log (company-context.ts, company-log.ts, migration 0134): updateCompany oneLiner, stage, kpis and their caps, companyLog add, resolve, list, momentum per mode and ISO week, the central fields after a log write, companyOverview, listCompanies' nested tree, the dashboard, /admin/context, dailyIdeas, the export, a deleted company; the real worker, every migration
   "company-tree": ["company-tree-test"], // a company under another, per person (company-tree.ts): set, clear, move, the depth limit, loops, others' companies, per person, lost access, a handover; updateCompany and createCompany parent, listCompanies under; the company page's Under form (same origin); /dashboard's tree; the real worker, D1 on SQLite
   payer: ["payer-test"], // someone in the team pays for a company (payer.ts): the right, accepting, the switch in a month, the owner's 7 days, failures, leaks; the real worker and CompanyDO
   "founder-intro": ["founder-intro-test"], // who the founder is (founder-intro.ts): founderIntro, saveFounderIntro, /account, the question; the real worker, D1 on SQLite
@@ -122,7 +124,7 @@ if (!TESTS[name]) {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Inside node_modules, so the bundle finds its packages (stripe,
-// miniflare and esbuild stay external: Node loads them as they are)
+// miniflare, esbuild and typescript stay external: Node loads them as they are)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
@@ -145,7 +147,7 @@ try {
       // Minified as it is deployed (wrangler.json), names kept as wrangler does
       minify: true,
       keepNames: true,
-      external: ["stripe", "miniflare", "esbuild", "sharp"],
+      external: ["stripe", "miniflare", "esbuild", "sharp", "typescript"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },

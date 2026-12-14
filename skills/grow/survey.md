@@ -15,7 +15,7 @@ Rules:
 
 1. Agree on the questions with the founder. Each is `{ id, label, type, required }`, with `options` for choice and multi, `min` and `max` for scale. Types: short (one line), text (a paragraph), email, choice (pick one), multi (pick any), scale (a number from min to max). Ids are lowercase words, unique; never change or reuse one after answers came in (it is the answer's name in the database).
 2. Write the two files to apps/survey/ and fill in config.js. `notify`: the founder's address for an email per answer (with "email": true in openpolsia.json; the reply goes to the person's address when they gave one); empty: no email, no openpolsia.json needed.
-3. `deployApp` "survey". `testApp` "/" (the form). `testAppWrite` POST / with contentType application/x-www-form-urlencoded and a body that answers every required question (for multi, repeat the id: `tools=a&tools=b`): a 303 to /thanks. A required question left out answers 400 with the form again. `queryAppDb` env preview shows the answer; `appEmailLog` env preview the email.
+3. `deployApp` "survey". `testApp` "/" (the form). `testAppWrite` POST / with contentType application/x-www-form-urlencoded and a body that answers every required question (for multi, repeat the id: `tools=a&tools=b`): a 303 to /thanks. A required question left out answers 400 with the form again. `queryAppDb` env preview shows the answer; `appLogs emails` env preview the email.
 4. Show the founder the preview. With their yes: `promoteApp` "survey", and a link to it from the website or the email it goes in, with ?ref=.
 
 ## Answers

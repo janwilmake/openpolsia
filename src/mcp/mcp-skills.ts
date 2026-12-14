@@ -32,6 +32,9 @@ import startBrandKit from "../../skills/start-my-business/brand-kit.md";
 import startLandingPage from "../../skills/start-my-business/landing-page.md";
 import startCustomerLogin from "../../skills/start-my-business/customer-login.md";
 import startForSomeoneElse from "../../skills/start-my-business/for-someone-else.md";
+import startApps from "../../skills/start-my-business/apps.md";
+import startDomainsAndEmail from "../../skills/start-my-business/domains-and-email.md";
+import startAccountAndTeam from "../../skills/start-my-business/account-and-team.md";
 import weeklySkill from "../../skills/weekly-review/SKILL.md";
 import growSkill from "../../skills/grow/SKILL.md";
 import growList from "../../skills/grow/list.md";
@@ -44,6 +47,7 @@ import growPipeline from "../../skills/grow/pipeline.md";
 import growPipelineApp from "../../skills/grow/pipeline-app.md";
 import growPipelineViews from "../../skills/grow/pipeline-views.md";
 import growPipelineApi from "../../skills/grow/pipeline-api.md";
+import growSocial from "../../skills/grow/social.md";
 import emailSkill from "../../skills/answer-email/SKILL.md";
 import launchSkill from "../../skills/launch/SKILL.md";
 import launchPayments from "../../skills/launch/payments.md";
@@ -88,9 +92,9 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 
 /** Each skill's files: path in the skill -> text (SKILL.md first). */
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
-  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse, "brand-kit.md": startBrandKit },
+  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse, "brand-kit.md": startBrandKit, "apps.md": startApps, "domains-and-email.md": startDomainsAndEmail, "account-and-team.md": startAccountAndTeam },
   "weekly-review": { "SKILL.md": weeklySkill },
-  grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp, "pipeline.md": growPipeline, "pipeline-app.md": growPipelineApp, "pipeline-views.md": growPipelineViews, "pipeline-api.md": growPipelineApi },
+  grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp, "pipeline.md": growPipeline, "pipeline-app.md": growPipelineApp, "pipeline-views.md": growPipelineViews, "pipeline-api.md": growPipelineApi, "social.md": growSocial },
   "answer-email": { "SKILL.md": emailSkill },
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads, "shop.md": launchShop, "shop-app.md": launchShopApp },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },

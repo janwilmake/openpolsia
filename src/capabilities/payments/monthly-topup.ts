@@ -587,7 +587,7 @@ export async function changeMonthly(env: MonthlyEnv, userId: string, op: { lower
 export async function monthlyView(db: D1Database, userId: string, origin: string): Promise<Record<string, unknown>> {
   const r = await monthlyOf(db, userId);
   if (!r || !live(r.status))
-    return { on: false, propose: `wallet monthlyTopUp "propose" with amount (default $${MONTHLY.defaultUsd}): a link straight to Stripe's checkout; the founder confirms there.` };
+    return { on: false, propose: `walletSettings monthlyTopUp with step "propose" and amount (default $${MONTHLY.defaultUsd}): a link straight to Stripe's checkout; the founder confirms there.` };
   return {
     on: r.status !== "paused",
     amountUsd: r.amount_cents / 100,

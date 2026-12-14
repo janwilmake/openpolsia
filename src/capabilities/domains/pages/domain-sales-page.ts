@@ -220,7 +220,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
     seen.add(r.view.domain);
     return regSection(i.company.id, r, first && (r.view.state === "failed" || r.view.state === "refunded"));
   });
-  const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (checkDomain).</p>`;
+  const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (domainStatus price).</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
 <title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}${ACCOUNT_NAV_CSS}.opn{margin:-24px -16px 20px}</style></head>

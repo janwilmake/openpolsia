@@ -229,7 +229,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     wildcards.push({
       name: s.name,
       live: s.live,
-      status: s.live ? "live: assignDomain puts apps on subdomains here" : s.verified ? "waiting for the record" : "waiting for the ownership record",
+      status: s.live ? "live: setupDomain address puts apps on subdomains here" : s.verified ? "waiting for the record" : "waiting for the ownership record",
       records: s.live
         ? undefined
         : own
@@ -306,11 +306,11 @@ export function mcpDashboardTools(ctx: ToolContext) {
   return {
     setAppEnabled: tool({
       description:
-        "Turn an app off (visitors get \"This app is turned off\", its crons and payment keys stop; nothing is deleted) or back on. Only an app the founder turned off can be turned back on here; one OpenPolsia turned off stays off. signOutUsers also signs everyone out of the app's customer login (\"auth\" in its openpolsia.json) in that environment: every session and unused email link stops working.",
+        "Turn an app off (visitors see that it is off, its crons and payment keys stop; nothing is deleted) or back on. One OpenPolsia turned off stays off. signOutUsers signs everyone out of the app's customer login.",
       inputSchema: z.object({
         app: z.string().describe('App name ("site" is the website)'),
-        enabled: z.boolean().describe("false: turn it off; true: turn it back on (or keep it on)"),
-        signOutUsers: z.enum(["preview", "production"]).optional().describe("Also sign out everyone signed in to the app in this environment")
+        enabled: z.boolean().describe("false: off; true: on"),
+        signOutUsers: z.enum(["preview", "production"]).optional().describe("Also sign everyone out of the app in this environment")
       }),
       execute: async ({ app, enabled, signOutUsers }) => {
         if (!ctx.apps?.hasApp(app)) return { error: `No app named "${app}".` };
@@ -324,7 +324,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
     }),
 
     listRepos: tool({
-      description: "The company's Git repos: name, folder, last commit, public or private, and its page (where the founder revokes links or deletes it at once). repoHistory lists a repo's commits; setRepoPublic makes one public or private.",
+      description: "The company's repos: folder, last commit, public or private, and its page.",
       inputSchema: z.object({}),
       execute: async () => {
         const site = linkSite(ctx.mcp?.origin).brand.siteDomain;
@@ -339,9 +339,9 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     domainSteps: tool({
       description:
-        "The domain page for one of the company's own domains, as text: each address on it (app, live or not, what is wrong), the records to add at the domain's provider (steps), what DNS shows now, the other one of www and the bare domain (bareDomain or wwwAddress: it redirects to the address), \"*\" and email on it, and a Connect with Cloudflare link when the domain is at Cloudflare. Use it after setupDomain and whenever the founder asks how to connect a domain or why it isn't live.",
+        "The domain page as text: each address and what is wrong, the records to add, what DNS shows. Use it after setupDomain.",
       inputSchema: z.object({
-        domain: z.string().optional().describe("e.g. example.com or www.example.com; leave out when the company has one domain"),
+        domain: z.string().optional().describe("e.g. example.com; leave out when the company has one domain"),
         share: z.boolean().default(false).describe("Also a link with only the steps, for whoever manages the domain")
       }),
       execute: async ({ domain, share }) => {
@@ -357,25 +357,25 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupDomain: tool({
       description:
-        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. env: \"preview\" puts the app's preview on exactly the subdomain typed (test.example.com) and sets up nothing else: no www, bare domain or email; whoever has that address sees the preview. An app can have several addresses, as a Cloudflare Worker has several custom domains: a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect: e.g. api.example.com for webhooks next to example.com); the first is its main address (links, emails; the others name it as canonical), primary: true makes this one main; removeDomain removes one. www.example.com and example.com on one app: a page load on the one that isn't main goes on to the main one (301), anything else is served there; never a separate www app. A domain bought here is set up on example.com, with www.example.com redirecting to it; a domain from elsewhere on www.example.com, with example.com redirecting. To choose www for a bought one, on the founder's word: domain www.example.com (already redirecting? removeDomain www.example.com first), primary: true. A domain that should only send visitors to another site: an app whose openpolsia.json is {\"redirect\": \"https://example.com\"}, with the domain connected to it. Answers with the steps (domainSteps): the founder adds the records at the provider. When the domain's DNS is here (bought here, or firmkitDns active) nobody goes to a provider: we make the record of a preview (env preview) ourselves, and the records of the others go in with the domains tool.",
+        'www, the bare domain, "*", email and a preview: a switch each. Answers with the records the founder adds at their provider. More: readSkill start-my-business, file domains-and-email.md.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
         env: z
           .enum(["production", "preview"])
           .default("production")
-          .describe("production (the live version, default), or preview: the app's preview on exactly the subdomain in domain, e.g. test.example.com (not example.com or www); www, bare, preview, wildcard and email don't count then"),
+          .describe("production (default) or preview: the preview on exactly the subdomain in domain, nothing else"),
         www: z.boolean().default(true),
-        bare: z.boolean().default(true).describe("example.com itself. With www: one redirects to the other (example.com to www; www to example.com for a domain bought here)"),
-        preview: z.boolean().default(false).describe("Also the preview, on a name we pick: preview.example.com (preview-shop.example.com next to shop.example.com). For a name of your own: env preview"),
+        bare: z.boolean().default(true).describe("example.com itself; with www, one redirects to the other"),
+        preview: z.boolean().default(false).describe("Also the preview, on preview.example.com (preview-shop. for shop.)"),
         wildcard: z.boolean().default(false).describe('"*": apps on subdomains without a step for the founder'),
-        email: z.boolean().default(false).describe("Email on the domain (website only); setupMailDomain does the same with a chosen address"),
-        primary: z.boolean().default(false).describe("Make this the app's main address (default: only when it has none yet); its other addresses keep serving it"),
+        email: z.boolean().default(false).describe("Email on the domain (website only)"),
+        primary: z.boolean().default(false).describe("Make this the app's main address (default: only its first)"),
         firmkitDns: z
           .boolean()
           .default(false)
           .describe(
-            "Only this: move the DNS of a domain registered elsewhere to Firmkit. We make its zone, copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, usual names, the addresses connected here) and answer with 2 nameservers: the founder sets those at the registrar, nothing else changes. Once active (minutes to a day) the domain is the company's here: the catch-all (assignDomain *.example.com) works on it. Asked again: the status"
+            "Alone: move the DNS of a domain registered elsewhere here; answers with 2 nameservers the founder sets at the registrar. Again: the status"
           )
       }),
       execute: async ({ app, domain, env: version, www, bare, preview, wildcard, email, primary, firmkitDns }) => {
@@ -403,7 +403,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     removeDomain: tool({
       description:
-        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app keeps its other addresses, the oldest becoming main when this was the main one; with none left it goes back to its openpolsia.app address), only the one that redirects (example.com of a www address, or www.example.com of a bare one), or \"*\" (*.example.com: apps already on subdomains keep them; it also stops the catch-all, assignDomain's *.example.com). Right away, no trash: setupDomain connects it again.",
+        "At once, no trash; *.example.com also stops the catch-all.",
       inputSchema: z.object({ hostname: z.string().describe("www.example.com, example.com, or *.example.com") }),
       execute: async ({ hostname }) => {
         if (!ctx.env) return noEnv;
@@ -440,7 +440,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
             app,
             env: row.env || "production",
             ...(main ? { mainAddress: main.hostname } : {}),
-            ...(left?.state === "there" ? { note: `Its record stays in ${left.zone}'s DNS here: delete it too when nothing should answer there, or when the catch-all should (domains, actions dns and deleteRecord).` } : {})
+            ...(left?.state === "there" ? { note: `Its record stays in ${left.zone}'s DNS here: delete it too when nothing should answer there, or when the catch-all should (domainStatus records, setupDomain deleteRecord).` } : {})
           });
         }
         const alias = await ctx.db.prepare(`SELECT * FROM domain_alias WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<{ primary_hostname: string }>();
@@ -450,17 +450,17 @@ export function mcpDashboardTools(ctx: ToolContext) {
           if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
           return done({ removed: h, what: h.startsWith("www.") ? "www address" : "bare domain", stillUsed: alias.primary_hostname });
         }
-        return { error: `${h} isn't one of this company's domains (domainSteps shows them).` };
+        return { error: `${h} isn't one of this company's domains (domainStatus steps shows them).` };
       }
     }),
 
     setupMailDomain: tool({
       description:
-        "Email on one of the company's own domains (Company plan, active company; a few domains per company, mailDomainStatus says how many), as the domain page does: once the records are in, the company sends from any address at the domain and receives mail to every address there (listMailRoutes decides where it goes). Answers with the records the founder adds at the provider (mailDomainStatus checks them). The first domain is the default: sendMail and apps send from <localPart>@<default domain> when they ask for no other address. For a domain already set up: localPart changes its default address, makeDefault makes it the default domain.",
+        "Once the founder adds the records at their provider (emailSetupStatus checks), the company sends and receives at every address there; the first domain is the default. Set up: localPart, makeDefault change it.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
-        localPart: z.string().optional().describe('The default part before the @ on this domain (default "hello")'),
-        makeDefault: z.boolean().optional().describe("Make this the company's default sending domain")
+        localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),
+        makeDefault: z.boolean().optional().describe("Make it the default sending domain")
       }),
       execute: async ({ domain, localPart, makeDefault }) => {
         if (!ctx.env) return noEnv;
@@ -469,7 +469,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
         if (mine && mine.status !== "failed") {
-          if (localPart === undefined && !makeDefault) return { error: `Email on ${mine.domain} is already set up (mailDomainStatus shows it).` };
+          if (localPart === undefined && !makeDefault) return { error: `Email on ${mine.domain} is already set up (emailSetupStatus shows it).` };
           if (localPart !== undefined) {
             const r = await setLocalPart(ctx.db, ctx.companyId, localPart, mine.domain);
             if (!r.ok) return { error: r.error };
@@ -501,7 +501,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     mailDomainStatus: tool({
       description:
-        "The company's own email domains (or one): for each the default address, whether it is the default domain, verified, receiving, and each record (ok or not) the founder adds at the provider; and the address the company sends from when it asks for none. Checks the records at the mail provider first (at most every 20 seconds per domain). Includes a Connect with Cloudflare link when that adds them.",
+        "Each email domain: verified and receiving or not, each record the founder adds (ok or not), its default address, and the address mail goes out from by default.",
       inputSchema: z.object({ domain: z.string().optional().describe("One domain, e.g. example.com; leave out for all") }),
       execute: async ({ domain }) => {
         if (!ctx.env) return noEnv;
@@ -510,8 +510,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const rows = want ? [await getMailDomain(ctx.db, ctx.companyId, want)].filter((r): r is MailDomainRow => !!r) : await listMailDomains(ctx.db, ctx.companyId);
         if (!rows.length) {
           return want
-            ? { error: `${want} isn't one of this company's email domains (mailDomainStatus without a domain lists them).` }
-            : { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupMailDomain sets one up (Company plan)." };
+            ? { error: `${want} isn't one of this company's email domains (emailSetupStatus without a domain lists them).` }
+            : { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupEmail domain sets one up (Company plan)." };
         }
         const { eligible } = await planOf(ctx);
         const out = [];
@@ -533,8 +533,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     removeMailDomain: tool({
       description:
-        "Stop email on one of the company's own domains, with its routing rules. Right away; when it was the default, the oldest other domain becomes the default (with none left, the company sends from its shared address again). setupMailDomain sets it up again (the records are checked again).",
-      inputSchema: z.object({ domain: z.string().optional().describe("e.g. example.com; may be left out only when the company has one email domain") }),
+        "Stops email on one domain with its rules, at once; the oldest other becomes the default.",
+      inputSchema: z.object({ domain: z.string().optional().describe("e.g. example.com; needed when the company has more than one") }),
       execute: async ({ domain }) => {
         if (!ctx.env) return noEnv;
         const rows = await listMailDomains(ctx.db, ctx.companyId);
@@ -549,17 +549,17 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     listMailRoutes: tool({
       description:
-        "Where inbound mail to each address on the company's own email domains goes, like Cloudflare Email Routing: the rules (an exact address: inbox, forward to an outside address, or drop) and each domain's catch-all for every other address (inbox by default). Also the outside addresses mail is forwarded to, and whether each confirmed. Mail arrives only on domains that are receiving (mailDomainStatus).",
+        "Where mail to each address goes (inbox, forward or drop), each domain's catch-all, and whether each forward address confirmed.",
       inputSchema: z.object({ domain: z.string().optional().describe("One domain; leave out for all") }),
       execute: async ({ domain }) => listMailRoutes(ctx.db, ctx.companyId, domain ? cleanDomain(domain)?.replace(/^www\./, "") : null)
     }),
 
     setMailRoute: tool({
       description:
-        'Set where inbound mail to one address on an own email domain goes: inbox (the company inbox), forward (to one outside address: it first gets an email with a link its owner must click to confirm; until then the mail goes to the inbox) or drop (not kept, no bounce). address "*" sets the catch-all for every address without a rule. Up to 5 outside addresses per company; forwarded mail is plain text, sent only for mail that passed the sender checks, at most 100 a day (the rest goes to the inbox). Replies from the inbox go out from the address the mail was sent to.',
+        'inbox, forward (to an outside address once its owner confirms; at most 5 of them, 100 mails a day) or drop. "*": every address without a rule.',
       inputSchema: z.object({
-        domain: z.string().describe("One of the company's email domains, e.g. example.com"),
-        address: z.string().describe('The address (sales@example.com or just sales), or "*" for every address without a rule'),
+        domain: z.string().describe("e.g. example.com"),
+        address: z.string().describe('sales@example.com or sales; "*": every address without a rule'),
         action: z.enum(["inbox", "forward", "drop"]),
         forwardTo: z.string().optional().describe("With forward: the outside address")
       }),
@@ -576,10 +576,10 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setReplyCopy: tool({
       description:
-        "For an address on an own email domain that keeps its own mailbox (not receiving here, e.g. Google Workspace or Microsoft 365, such as each salesperson's lisa@example.com): replies to mail sent from it also go to that mailbox itself, besides the company inbox (two Reply-To addresses; the recipient sees both). The company inbox keeps the reply. Off by default.",
+        "An address with its own mailbox elsewhere (Google Workspace, Microsoft 365): replies to its mail also go there. Off by default.",
       inputSchema: z.object({
         address: z.string().describe("The sending address, e.g. lisa@example.com"),
-        on: z.boolean().describe("true: replies also to this address; false: only the company inbox")
+        on: z.boolean().describe("true: replies also go there; false: only the company inbox")
       }),
       execute: async ({ address, on }) => {
         const p = await planOf(ctx);
@@ -590,7 +590,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
     }),
 
     removeMailRoute: tool({
-      description: 'Remove the rule of one address on an own email domain: its mail follows the domain\'s catch-all again. address "*" sets the catch-all back to the inbox.',
+      description: 'Its mail follows the catch-all again ("*": the catch-all goes back to the inbox).',
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         address: z.string().describe('sales@example.com, sales, or "*"')

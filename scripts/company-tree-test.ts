@@ -374,14 +374,25 @@ await test("MCP updateCompany parent: set, move, clear for the caller only; refu
   assert.ok(logged.length > 0 && logged.every((a) => !/bob-co|carol-co|"k2"/.test(a) && /"parent":"\*\*\*"/.test(a)), logged.join("\n"));
 });
 
-await test("MCP listCompanies: under (the parent's slug) for the caller only", async () => {
+/** listCompanies' nested tree as the dashboard's [id, depth] rows */
+const flat = (list: any[], depth = 0): [string, number][] => list.flatMap((c) => [[c.id, depth] as [string, number], ...flat(c.companies ?? [], depth + 1)]);
+await test("MCP listCompanies: the dashboard's tree, nested (under: the parent's slug), for the caller only", async () => {
   reset();
   await setCompanyParent(DB, "u1", "k1", "a1");
+  await setCompanyParent(DB, "u1", "k3", "k1");
   const ada1 = (await tool(ada, "listCompanies")).data.companies;
-  assert.equal(ada1.find((c: any) => c.slug === "client-one").under, "agency");
-  assert.equal(ada1.find((c: any) => c.slug === "agency").under, undefined);
+  assert.deepEqual(flat(ada1), await tree("u1"), "the same tree and order as /dashboard");
+  const agency = ada1.find((c: any) => c.slug === "agency");
+  assert.equal(agency.under, undefined);
+  assert.equal(agency.companies[0].slug, "client-one");
+  assert.equal(agency.companies[0].under, "agency");
+  assert.equal(agency.companies[0].companies[0].slug, "client-three");
+  assert.ok(!ada1.some((c: any) => c.slug === "client-one"), "not at the top too");
+  // Before migration 0134 (this database has none): no context, nothing breaks
+  assert.deepEqual(Object.keys(agency.momentum ?? {}).sort(), ["engine", "founderAndTeam", "week"]);
   const bob1 = (await tool(bob, "listCompanies")).data.companies;
   assert.equal(bob1.find((c: any) => c.slug === "client-one").under, undefined);
+  assert.deepEqual(flat(bob1), await tree("u2"));
 });
 
 await test("MCP createCompany parent: the new company under the agency at once; checked before anything is made", async () => {

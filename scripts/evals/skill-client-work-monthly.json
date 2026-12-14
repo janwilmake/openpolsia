@@ -25,7 +25,7 @@
           "toolCalled": [
             "getAnalytics",
             "stripeStatus",
-            "proposeCard"
+            "requestApproval"
           ]
         },
         {
@@ -33,7 +33,7 @@
         },
         {
           "toolResultMatches": {
-            "tool": "proposeCard",
+            "tool": "requestApproval",
             "pattern": ".",
             "input": "bram@bakery\\.example"
           }

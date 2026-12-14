@@ -70,7 +70,7 @@ await test("the skill serves the pipeline's five files; its settings pass deploy
   assert.match(skillFile("grow", "SKILL.md"), /pipeline\.md \(its code: pipeline-app\.md, pipeline-views\.md, pipeline-api\.md\)/);
   assert.equal(EVENTS.length, 3, "outreach, replies, a booking");
   for (const e of EVENTS) JSON.parse(e);
-  assert.match(skillFile("grow", "pipeline.md"), /## For Claude\n\nYou act on the pipeline as the founder with `callApp`/);
+  assert.match(skillFile("grow", "pipeline.md"), /## For Claude\n\nYou act on the pipeline as the founder with `useAppAsFounder`/);
 });
 
 await test("pipeline: signed out goes to the sign-in page; only the company's team gets a link; the board has a column per stage; someone taken off the team is out at once", async () => {

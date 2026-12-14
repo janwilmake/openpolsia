@@ -112,7 +112,7 @@
     return true;
   }
   function load() {
-    request("tools/call", { name: "overview", arguments: companyRef ? { company: companyRef } : {} }).then(got).catch(function () {});
+    request("tools/call", { name: "companyOverview", arguments: companyRef ? { company: companyRef } : {} }).then(got).catch(function () {});
   }
 
   function el(tag, cls, text) {

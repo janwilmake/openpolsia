@@ -30,12 +30,10 @@ import {
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
-  endCompanyAds,
-  videoSpecText
+  endCompanyAds
 } from "./ads";
 
 const noEnv = { error: "Ads aren't available here." };
-const VIDEO_HINT = `Each video is its own ad. Meta 1 to 3: ${videoSpecText("meta")}. Snapchat 1, full screen: ${videoSpecText("snapchat")}. A wrong format, size, length or shape is refused with the reason.`;
 
 export function adsTools(ctx: ToolContext) {
   // The company's image documents are read here, in its DO (loadImage)
@@ -52,11 +50,16 @@ export function adsTools(ctx: ToolContext) {
   return {
     ads: tool({
       description:
-        `Paid ads for the company, run by ${ADS_SELLER.name} on its own ad accounts (Google, Meta, Snapchat, Microsoft; TikTok later), paid from the company's ad balance (adBalance): network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies. status: the networks, whether ads are live, and the campaigns. report: spend (network cost and fee apart), impressions, clicks, conversions (one campaign or all). pause, resume, stop: one campaign (stop ends it; what it didn't use goes back to the ad balance once the network's numbers are final). Skill run-ads.`,
+        `Paid ads for the company.\n` +
+        `[status] The networks, whether ads are live, and the campaigns. Run by ${ADS_SELLER.name} on its own ad accounts, paid from the ad balance: network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies. Skill run-ads.\n` +
+        `[report] Spend (network cost and fee apart), impressions, clicks, conversions.\n` +
+        `[pause] Stops a campaign for now.\n` +
+        `[resume] Goes on with a paused campaign.\n` +
+        `[stop] Ends a campaign; what is unused goes back to the ad balance.`,
       inputSchema: z.object({
         action: z.enum(["status", "report", "pause", "resume", "stop"]).optional().describe("Default status"),
         campaign: z.string().optional().describe("report (optional), pause, resume, stop: the campaign's id (adc_...)"),
-        month: z.string().optional().describe("report: one month, YYYY-MM (default: lifetime); per network: network cost apart from our fee, impressions, clicks, the network's account id")
+        month: z.string().optional().describe("report: one month, YYYY-MM (default: lifetime)")
       }),
       execute: async ({ action, campaign, month }) => {
         const e = env();
@@ -64,7 +67,7 @@ export function adsTools(ctx: ToolContext) {
         if (!action || action === "status") return adsStatus(e, company());
         if (action === "report") return adsReport(e, ctx.companyId, campaign || undefined, month && /^\d{4}-\d{2}$/.test(month) ? month : undefined);
         const r = await row(campaign);
-        if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
+        if (!r) return { error: "campaign: the id of one of this company's campaigns (adsStatus lists them)." };
         try {
           const out = action === "pause" ? await pauseCampaign(e, r, "founder") : action === "resume" ? await resumeCampaign(e, r) : await stopCampaign(e, r, "founder");
           if (!out.ok) return { error: out.error };
@@ -79,30 +82,35 @@ export function adsTools(ctx: ToolContext) {
 
     adCampaign: tool({
       description:
-        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), images from the company's files (Google Performance Max, Meta, Snapchat) or videos instead (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+        "An ad campaign, for the founder's approval.\n" +
+        "[draft] A new campaign, or a change before approval (specs: readSkill run-ads, creatives.md).\n" +
+        "[propose] A card and a confirm link for the founder; only their confirmation approves and launches it.\n" +
+        "[launch] Again, when the launch after approval failed.\n" +
+        "[discard] A draft or proposal.\n" +
+        "[rules] Never for political or social-issue ads, gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Texts from the company's site and documents; never claim what the business doesn't offer.",
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
-        campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
-        network: z.enum(AD_NETWORKS).optional().describe("draft: where it runs (ads status says which are available)"),
-        name: z.string().optional().describe("draft: a short name for the founder"),
-        countries: z.array(z.string()).optional().describe("draft: two-letter country codes it shows in, e.g. [\"NL\", \"BE\"]"),
-        landingUrl: z.string().optional().describe("draft: the https page people land on (the company's site)"),
-        automated: z.boolean().optional().describe(`draft, Google and Meta: the network's AI picks who sees it (Google Performance Max: Search, YouTube, Gmail, Display, Maps; Meta Advantage+ audience). Default: true up to $${ADS.automatedMaxDailyUsd} a day (Meta: youngest age 25 at most). false: Google Search on the keywords; Meta everyone in the countries from ageMin`),
-        headlines: z.array(z.string()).optional().describe("draft: Google 3 to 15 of up to 30 characters; Meta 1 to 3 of up to 40 (one ad per variation); Snapchat 1 of up to 34"),
-        longHeadlines: z.array(z.string()).optional().describe("draft, Google Performance Max: 1 to 5 of up to 90 characters"),
-        descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters (Performance Max 2 to 5, one of at most 60); Meta 1 to 3 ad texts (up to 500; 125 show before 'more'); Snapchat none or 1"),
-        keywords: z.array(z.string()).optional().describe("draft, Google: Search 1 to 50 phrases people search for; Performance Max up to 25, optional (search themes)"),
-        images: z.array(z.string()).optional().describe("draft: JPEG or PNG company files (listFiles) or uploaded images (uploadLink). Google Performance Max: a landscape 1.91:1 (1200x628) and a square 1:1 (1200x1200), up to 10, portrait 4:5 too; Meta 1 to 3, one ad each (1080x1080, 1080x1350, 1200x628); Snapchat 1 (1080x1920)"),
-        videos: z.array(z.string()).optional().describe(`draft, Meta and Snapchat, instead of images: MP4 or MOV company files (listFiles) or uploaded videos (uploadLink). ${VIDEO_HINT}`),
-        logo: z.string().optional().describe("draft, Google Performance Max: the business's square logo (at least 128x128), a company file"),
+        campaign: z.string().optional().describe("The campaign's id; draft: to change one"),
+        network: z.enum(AD_NETWORKS).optional().describe("draft: where it runs (adsStatus: which are available)"),
+        name: z.string().optional().describe("draft: a short name"),
+        countries: z.array(z.string()).optional().describe("draft: two-letter codes, e.g. [\"NL\"]"),
+        landingUrl: z.string().optional().describe("draft: the https page on the company's site"),
+        automated: z.boolean().optional().describe(`draft, Google and Meta: the network's AI picks who sees it (default true up to $${ADS.automatedMaxDailyUsd} a day). false: Google Search on keywords; Meta all from ageMin`),
+        headlines: z.array(z.string()).optional().describe("draft: Google 3-15 (30 chars); Meta 1-3 (40); Snapchat 1 (34)"),
+        longHeadlines: z.array(z.string()).optional().describe("draft, Performance Max: 1-5 (90 chars)"),
+        descriptions: z.array(z.string()).optional().describe("draft: Google 2-4 (90 chars; Performance Max 2-5, one of 60); Meta 1-3 (500); Snapchat 0-1"),
+        keywords: z.array(z.string()).optional().describe("draft, Google: Search 1-50 phrases; Performance Max up to 25, optional"),
+        images: z.array(z.string()).optional().describe("draft: JPEG or PNG company files (sizes: creatives.md)"),
+        videos: z.array(z.string()).optional().describe("draft, Meta and Snapchat, instead of images: MP4 or MOV company files (formats: creatives.md)"),
+        logo: z.string().optional().describe("draft, Performance Max: square logo (128x128 or more), a company file"),
         image: z.string().optional().describe("draft: one image (as images with one)"),
-        dailyBudgetUsd: z.number().optional().describe(`draft: what the network may spend a day (USD); the company pays network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies`),
-        totalCapUsd: z.number().optional().describe("draft: the most the campaign costs in total, fee and VAT included (USD); reserved from the ad balance at launch, the unused part goes back"),
+        dailyBudgetUsd: z.number().optional().describe(`draft: USD a day at the network; the company pays it + ${ADS_FEE_BPS / 100}% + VAT`),
+        totalCapUsd: z.number().optional().describe("draft: USD in total, fee and VAT included; reserved at launch"),
         startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),
         endDate: z.string().optional().describe("draft: YYYY-MM-DD (default: until the cap)"),
-        ageMin: z.number().optional().describe("draft: youngest age to show to, 18 or more (default 18)"),
-        category: z.enum(["job", "housing", "credit", "none"]).optional().describe("draft: a job, housing or credit ad (it then reaches all adults, 18+, no other age limit)"),
-        notRestricted: z.boolean().optional().describe("draft: true once you checked it isn't for anything in the list above")
+        ageMin: z.number().optional().describe("draft: youngest age, 18 or more (default 18)"),
+        category: z.enum(["job", "housing", "credit", "none"]).optional().describe("draft: a job, housing or credit ad (then all adults 18+)"),
+        notRestricted: z.boolean().optional().describe("draft: true once you checked it isn't in the list above")
       }),
       execute: async (a) => {
         const e = env();
@@ -116,7 +124,7 @@ export function adsTools(ctx: ToolContext) {
           return { campaign: campaignView(out.row), next: "Show the founder what it says, then adCampaign propose." };
         }
         const r = await row(a.campaign);
-        if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
+        if (!r) return { error: "campaign: the id of one of this company's campaigns (adsStatus lists them)." };
         if (a.action === "discard") {
           const out = await discardCampaign(e.DB, ctx.companyId, r.id);
           if (!out.ok) return { error: out.error };
@@ -152,34 +160,41 @@ export function adsTools(ctx: ToolContext) {
         ctx.onDataChange?.("card");
         if (!(await markProposed(e.DB, ctx.companyId, r.id, card.card.id, r.spec_hash))) {
           closeCard(card.card.id, "Closed: the campaign changed meanwhile.");
-          return { error: "The campaign changed meanwhile; read it again (ads) and propose again." };
+          return { error: "The campaign changed meanwhile; read it again (adsStatus) and propose again." };
         }
         const link = ctx.mcp?.grantId
           ? await makeApprovalLink(ctx.db, { grantId: ctx.mcp.grantId, userId: ctx.mcp.userId || "", origin: ctx.mcp.origin || "", companyId: ctx.companyId, cardId: card.card.id })
-          : { error: "No confirm link from here: the founder confirms it from pendingApprovals." };
+          : { error: "No confirm link from here: the founder confirms it from listApprovals." };
         return {
           card: card.card.id,
           ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : { note: link.error }),
           next: "url" in link
             ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url} They open it signed in, check the campaign and click Confirm; it is then approved and launched. Until then nothing is reserved or made.`
-            : "The card waits in pendingApprovals; approving it there gives the founder a confirm link."
+            : "The card waits in listApprovals; approving it there gives the founder a confirm link."
         };
       }
     }),
 
     adBalance: tool({
       description:
-        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd, method: ask how they pay; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the payment it came from. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer). verify: the founder's identity check, once before the first campaign (a link for them).`,
+        `The company's ad balance.\n` +
+        `[status] The ad balance: how much money for ads is left, what is refundable, the business's numbers.\n` +
+        `[topup] A payment link for the founder (ask how they pay); at most $${AD_BALANCE.capPerFounderUsd} held per founder account.\n` +
+        `[refund] What is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the payment it came from.\n` +
+        `[end] Ends the ads service (campaigns stop, the rest refunded once closed); only with the founder's yes.\n` +
+        `[business] The registration and VAT numbers, as the founder gives them.\n` +
+        `[verify] The founder's identity check, once before the first campaign (a link for them).\n` +
+        `[rules] The ad balance is held with ${ADS_SELLER.name}, apart from the usage wallet, which never pays for ads.`,
       inputSchema: z.object({
         action: z.enum(["status", "topup", "refund", "end", "business", "verify"]).optional().describe("Default status"),
         amountUsd: z.number().optional().describe(`topup: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}`),
         method: z
           .enum(["ideal", "bank_transfer", "card"])
           .optional()
-          .describe("topup: ideal (Dutch banks; iDEAL | Wero) or bank_transfer (any SEPA bank, 1 to 2 working days), both in euros with no limit of their own; card (3D Secure, no prepaid cards) only up to the account's card limit (status shows it). Default: ideal in the Netherlands, bank_transfer elsewhere in Europe, else card"),
+          .describe("topup: ideal (Dutch banks), bank_transfer (SEPA, 1-2 days) or card (up to the card limit). Default: ideal in NL, bank_transfer elsewhere in Europe, else card"),
         confirm: z.boolean().optional().describe("end: true, once the founder said yes"),
-        registrationNumber: z.string().optional().describe("business: the business register number, as the founder gives it"),
-        vatNumber: z.string().optional().describe("business: the VAT number with its country code, as the founder gives it")
+        registrationNumber: z.string().optional().describe("business: as the founder gives it"),
+        vatNumber: z.string().optional().describe("business: with its country code, as the founder gives it")
       }),
       execute: async (a) => {
         const e = env() as BalanceEnv | null;

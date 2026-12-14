@@ -258,7 +258,7 @@ export async function catchallBlocks(db: D1Database, hostname: string, companyId
 type SetResult = { ok: true; zone: string; app: string; live: boolean; problem?: string } | { ok: false; error: string; status: number };
 
 const NOT_OURS = (zone: string) =>
-  `${zone} isn't a domain bought or moved here, so its DNS isn't ours: the catch-all needs that (buy it with checkDomain, or ask support to move it here).`;
+  `${zone} isn't a domain bought or moved here, so its DNS isn't ours: the catch-all needs that (buy it with buyDomain, or ask support to move it here).`;
 
 /**
  * Every subdomain of the zone to one app of the company (production). The

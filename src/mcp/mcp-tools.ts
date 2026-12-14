@@ -222,7 +222,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   assignDomain: (_a, out) => (out?.catchAll ? `sent every subdomain of ${q(String(out.catchAll).slice(2))} to ${q(out?.app)}` : `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`),
   // (parent, the caller's own dashboard, and the details: no note)
   updateCompany: (a) => {
-    const what = [a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean);
+    const what = [a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : "", a.oneLiner !== undefined ? "one-liner" : "", a.stage !== undefined ? "stage" : "", a.kpis !== undefined ? "KPIs" : ""].filter(Boolean);
     return what.length ? `changed the company's ${what.join(", ")}` : null;
   },
   // Method and path only: never the body or the query (stripeRead changes

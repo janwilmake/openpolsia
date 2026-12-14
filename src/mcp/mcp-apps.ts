@@ -13,7 +13,8 @@
 // - stripeRule: revoke a kind of live Stripe request for apps (changeAppRule,
 //   stripe-connect.ts); allow asks the founder again (a card and a confirm
 //   link), since an app the model wrote could otherwise move live money.
-// - overview: one view of the session's company: apps, visitors, sign-ups,
+// - overview: one view of the session's company: what it is (company-context.ts),
+//   its latest log entries (company-log.ts), apps, visitors, sign-ups,
 //   errors, revenue this month, cards and mail waiting, domains, usage
 //   against the month's budget, the plan. The same data the dashboard's
 //   panels read (apps.list, analyticsSummary, signupSummary, usageStatus,
@@ -87,6 +88,8 @@ import { linkSite } from "../platform/brand";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
+import { LOG_SHOWN, contextDocs, listEntries, type LogEntry } from "../platform/company-log";
+import { contextShown, readContexts, type Kpi } from "../platform/company-context";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
@@ -212,8 +215,8 @@ const CARD_SCHEMA = obj(
     status: { type: "string", description: "pending, or sending (being sent now)" },
     approve: CHOICE,
     reject: CHOICE,
-    text: { type: ["object", "null"], description: "The editable text (decideCard text)", properties: { label: STR, value: STR }, required: ["label", "value"] },
-    answer: { type: "boolean", description: "Takes an answer (decideCard answer)" },
+    text: { type: ["object", "null"], description: "The editable text (decideApproval text)", properties: { label: STR, value: STR }, required: ["label", "value"] },
+    answer: { type: "boolean", description: "Takes an answer (decideApproval answer)" },
     confirm: BOOL,
     confirmReject: BOOL,
     money: { type: "boolean", description: "It moves money or changes live payments" },
@@ -305,7 +308,8 @@ const OVERVIEW_OUTPUT = obj({
       costsMost: orNull("string")
     },
     required: ["month", "usd", "budgetUsd", "warn", "reached", "resetsAt", "topApps", "costsMost"]
-  }
+  },
+  context: { type: "object", description: "oneLiner, stage, kpis, this week's momentum, the latest log entries, documents that look like its context" }
 });
 
 const TOOLS: McpToolDef[] = [
@@ -313,7 +317,7 @@ const TOOLS: McpToolDef[] = [
     name: "pendingApprovals",
     title: "Approvals",
     description:
-      "The cards waiting for the founder's approval, oldest first: live Stripe requests and payment rules for apps, email reply drafts, posts, decisions, keys to add, Stripe verification, database restores, clone links. Each says what approving and rejecting do, and what text can be edited. Shown one at a time as an app where the client supports MCP apps (the founder approves, edits or rejects there); text otherwise. Decide one with decideCard only when the founder says so for that card.",
+      "See what waits for the founder's yes, oldest first: live Stripe requests and payment rules for apps, email reply drafts, posts, decisions, keys to add, Stripe verification, database restores, clone links. Each says what approving does. Decide one with decideApproval only when the founder says so for that card.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: APPROVALS_OUTPUT,
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -323,24 +327,28 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. tiktok: the founder\'s own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed; youtube: who can see a YouTube video (and its title), the founder\'s choice; reddit: the subreddit the founder named. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
+      "One card from the founder's approvals.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, posts the post, restores the database. A live Stripe request or rule only gets a confirm link for the founder (one use, 15 minutes): only their click runs it.\n" +
+      "[reject] Closes the card.\n" +
+      "[edit] Saves text without deciding.\n" +
+      "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string", description: "The card's id (pendingApprovals)" },
+        id: { type: "string", description: "The card's id (listApprovals)" },
         decision: { type: "string", enum: ["approve", "reject", "edit"] },
         text: { type: "string", description: "The edited text (approve or edit)" },
         answer: { type: "string", description: "The founder's answer to a decision or other card" },
         scheduledAt: {
           type: "string",
           description:
-            'A post: when approving posts it, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"; at most 90 days ahead): approve then schedules it, and it goes out at that time. "" clears it (approving posts at once). Only the time the founder said.'
+            'A post: when it goes out, ISO with offset, at most 90 days ahead; "" posts at once. Only the time the founder said'
         },
-        timeZone: { type: "string", description: "The founder's IANA time zone (e.g. Europe/Amsterdam), so the time reads in it" },
+        timeZone: { type: "string", description: "The founder's time zone, e.g. Europe/Amsterdam" },
         tiktok: {
           type: "object",
           description:
-            "A post on TikTok: the founder's own choices (approve or edit; only what changes). Ask them, never choose for them. TikTok shows the founder's audience options in listSocialAccounts.",
+            "TikTok: the founder's own choices (only what changes). Ask, never choose; options in socialMedia accounts",
           properties: {
             privacy_level: { type: "string", enum: [...TIKTOK_PRIVACY], description: "Who can see it: one of the account's options (no default)" },
             allow_comment: { type: "boolean", description: "Comments on (off unless the founder turns it on)" },
@@ -354,7 +362,7 @@ const TOOLS: McpToolDef[] = [
         },
         youtube: {
           type: "object",
-          description: "A post on YouTube: the founder's own choices (approve or edit; only what changes). Ask them, never choose for them.",
+          description: "YouTube: the founder's own choices (only what changes). Ask, never choose",
           properties: {
             privacyStatus: { type: "string", enum: [...YOUTUBE_PRIVACY], description: "Who can see the video (no default)" },
             title: { type: "string", description: "The video's title (100 characters)" },
@@ -364,7 +372,7 @@ const TOOLS: McpToolDef[] = [
         },
         reddit: {
           type: "object",
-          description: "A post on Reddit: the subreddit the founder named (they follow its rules), and link or text post",
+          description: "Reddit: the subreddit the founder named, link or text post",
           properties: {
             subreddit: { type: "string", description: 'The subreddit\'s name, e.g. "SaaS"' },
             kind: { type: "string", enum: ["link", "self"], description: "link: the card's link; self: a text post" }
@@ -381,11 +389,13 @@ const TOOLS: McpToolDef[] = [
     name: "stripeRule",
     title: "Live Stripe rule",
     description:
-      'The kinds of live Stripe requests the founder allowed for apps, or refused (stripeStatus lists them under appApprovals, each with its stripeRule kind). action "revoke" with an allowed kind: that kind from that app needs approval again. action "allow" with a refused kind: nothing is allowed here; it makes a card and gives a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on; only then does that kind go through. Revoke is direct. Only on the founder\'s word.',
+      "The kinds of live Stripe requests the founder allowed for apps, or refused.\n" +
+      "[stopAllowing] Stop an app from charging or refunding customers on its own: that kind needs approval again, at once. Only on the founder's word.\n" +
+      "[allowAgain] A kind the founder refused: only a confirm link for the founder (one use, 15 minutes); only their click allows it. Only on the founder's word.",
     inputSchema: {
       type: "object",
       properties: {
-        kind: { type: "string", description: "The kind's id from stripeStatus (stripeRule kind ...)" },
+        kind: { type: "string", description: "From stripeStatus appApprovals" },
         action: { type: "string", enum: ["allow", "revoke"] }
       },
       required: ["kind", "action"],
@@ -397,7 +407,7 @@ const TOOLS: McpToolDef[] = [
     name: "overview",
     title: "Overview",
     description:
-      "One view of this session's company: its apps (live or only a preview, addresses, visitors, page views and errors visitors hit in the last 7 days, sign-ups), revenue this month, cards waiting for the founder, customer email waiting for a reply, own domains, this month's usage against the budget, and the plan. An app where the client supports MCP apps; the same as text otherwise.",
+      "See the whole company at a glance: what it is, its stage, KPIs and latest log; its apps (live or preview, addresses, visitors, errors and sign-ups of 7 days), revenue this month, what waits for the founder, email waiting for a reply, own domains, usage against the budget.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: OVERVIEW_OUTPUT,
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -439,6 +449,10 @@ export interface DoOverview {
   social: ReturnType<typeof networkSummary>;
   usage: { month: string; usd: number; budgetUsd: number | null; warn: boolean; reached: boolean; resetsAt: string; topApps: { app: string; usd: number }[]; costsMost: string | null } | null;
   tier: "paid" | "free" | null;
+  /** The latest log entries, newest first (company-log.ts) */
+  log?: LogEntry[];
+  /** Document titles that look like the company's context (the Business Profile, ...) */
+  contextDocs?: string[];
 }
 
 export interface AppLine {
@@ -512,7 +526,15 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
           costsMost: u.metrics[0] && u.metrics[0].usd > 0 ? u.metrics[0].label : null
         }
       : null,
-    tier: tier === "paid" || tier === "free" ? tier : null
+    tier: tier === "paid" || tier === "free" ? tier : null,
+    log: (() => {
+      try {
+        return listEntries(o.sql, { limit: LOG_SHOWN });
+      } catch {
+        return [];
+      }
+    })(),
+    contextDocs: contextDocs(o.sql)
   };
 }
 
@@ -786,7 +808,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       confirm: false,
       details: [
         ...shown(["text", "channels", "tiktok", "media", ...MORE_SETTING_KEYS, "scheduledAt", "timeZone", "thread", "firstComment"]),
-        ...(when ? ([["Posts", `${when.label}${when.zoneKnown ? "" : " (the founder's time zone isn't known: decideCard timeZone)"}`]] as [string, string][]) : []),
+        ...(when ? ([["Posts", `${when.label}${when.zoneKnown ? "" : " (the founder's time zone isn't known: decideApproval timeZone)"}`]] as [string, string][]) : []),
         ...(thread.length ? ([["Thread", thread.map((t, i) => `${i + 2}/ ${t}`).join("\n")]] as [string, string][]) : []),
         ...(firstComment ? ([["First comment", firstComment]] as [string, string][]) : []),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
@@ -820,10 +842,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       case ADS_CAMPAIGN_ACTION:
         return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there reserves the total cap from the company's ad balance and launches the campaign.`, { money: true });
       case STRIPE_APP_RULE_ACTION:
-        return a("Live Stripe rule", "Allow", `Opens a confirm page on ${linkSite(origin).host} (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (stripeRule).`, {
+        return a("Live Stripe rule", "Allow", `Opens a confirm page on ${linkSite(origin).host} (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (decideApproval stopAllowing).`, {
           confirmReject: true,
           money: true,
-          reject: { label: "Refuse", does: "Refused: not asked again for 7 days (stripeRule can still allow it)." }
+          reject: { label: "Refuse", does: "Refused: not asked again for 7 days (decideApproval allowAgain can still allow it)." }
         });
       case STRIPE_BRANDING_ACTION:
         return a("Stripe branding", "Approve", "Applies this branding to the live Stripe pages and receipts.");
@@ -879,7 +901,7 @@ function cardText(v: CardView, n?: number): string {
   const lines = [`${n ? `${n}. ` : ""}[${v.tag}] ${v.title} (id ${v.id})${v.from !== "OpenPolsia" ? ` from ${v.from}` : ""}${v.proposedBy ? `, proposed by ${v.proposedBy}` : ""}${v.status === "sending" ? ", being sent now" : ""}`];
   if (v.body) lines.push(v.body);
   for (const [k, val] of v.details) lines.push(`${k}: ${val}`);
-  if (v.text && v.kind !== "decision" && v.kind !== "other") lines.push(`${v.text.label} (editable, decideCard text):\n${v.text.value}`);
+  if (v.text && v.kind !== "decision" && v.kind !== "other") lines.push(`${v.text.label} (editable, decideApproval text):\n${v.text.value}`);
   if (v.preview) lines.push(`Preview: ${v.preview}`);
   for (const l of v.links) lines.push(`${l.label}: ${l.url}`);
   lines.push(`${v.approve.label}: ${v.approve.does} ${v.reject.label}: ${v.reject.does}`);
@@ -986,7 +1008,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
             ? ' The founder works as an admin here: cards marked "Only the owner approves it" go to the owner (rejecting is fine).'
             : "";
       const text = views.length
-        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
+        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
       return answer(text, { company: { name: company.name }, cards: views }, editableMeta(cards));
     }
@@ -1013,7 +1035,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // YouTube's and Reddit's settings (post-settings.ts), like TikTok's
   const settings = Object.fromEntries(MORE_SETTING_KEYS.filter((k) => a[k] && typeof a[k] === "object" && !Array.isArray(a[k])).map((k) => [k, a[k] as Record<string, unknown>]));
   const hasSettings = !!tiktok || Object.keys(settings).length > 0;
-  if (!id) return fail("id is required (pendingApprovals lists the cards).");
+  if (!id) return fail("id is required (listApprovals lists the cards).");
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
     return fail("text and answer can't contain the UNTRUSTED INPUT markers: give only the words themselves (the marker lines are for reading, not part of the text).");
@@ -1022,15 +1044,15 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // The card, from this company's open cards only (a card of another
   // company is never in this company's DO)
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
-  if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
+  if (!card) return fail("No card with this id waits for the founder (listApprovals lists them).");
   const action = actionOf(card);
   // Who may approve or edit it (cardApprover): money and the live Stripe
   // account only the owner; anyone else who decides cards may reject it
   if (decision !== "reject" && cardApprover(card) === "owner" && x.company.role !== "owner") {
     return fail(
       action === ADS_CAMPAIGN_ACTION
-        ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideCard). You can reject it."
-        : "This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideCard). You can reject it."
+        ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideApproval). You can reject it."
+        : "This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideApproval). You can reject it."
     );
   }
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
@@ -1145,7 +1167,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
     if ("error" in link) return fail(link.error);
     x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`, x.actor).catch(() => {}));
     return answer(
-      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. The card waits in pendingApprovals (id ${card.cardId}).`,
+      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. The card waits in listApprovals (id ${card.cardId}).`,
       { kind: id, action: act, app: rule.app, allows: rule.allows, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
     );
   }
@@ -1159,7 +1181,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
 const monthStart = (now = new Date()) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 
 async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpCallAnswer> {
-  const [inDo, domains, payments, plan] = await Promise.all([
+  const [inDo, domains, payments, plan, contexts] = await Promise.all([
     x.stub.mcpAppData(company, "overview", x.origin),
     storedDomainSummaries(x.env.DB, company.id).catch(() => []),
     // As the old dashboard's Payments section: a mode whose webhook events
@@ -1168,7 +1190,9 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       ? paymentsSummary(x.env, company.id, { fromStripe: true, waitMs: 1_500, waitUntil: x.waitUntil, since: monthStart() }).catch(() => null)
       : Promise.resolve(null),
     // The company's plan is its owner's (members.ts)
-    getPlan(x.env, x.company.owner_id || x.userId)
+    getPlan(x.env, x.company.owner_id || x.userId),
+    // What it is, its stage, KPIs and momentum (company-context.ts)
+    readContexts(x.env.DB, [company.id])
   ]);
   // The trial's end, while trialing (paywall.ts)
   const trialEndsAt = plan.subscribed ? await trialEndsAtOf(x.env.DB, x.company.owner_id || x.userId) : null;
@@ -1204,7 +1228,12 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
     social: inDo.social || [],
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
-    usage: inDo.usage
+    usage: inDo.usage,
+    context: {
+      ...contextShown(contexts.get(company.id)),
+      log: inDo.log ?? [],
+      documents: inDo.contextDocs ?? []
+    }
   };
   // While trialing: the price Stripe charges after it (stripe.ts planPriceText)
   return answer(overviewText(data, trialEndsAt && x.env ? await planPriceText(x.env) : PLAN_PRICE), data);
@@ -1221,7 +1250,20 @@ function overviewText(d: any, price = PLAN_PRICE): string {
       ? `on the trial (${ends}; then ${price}, or without a card with auto-recharge apps with code pause)`
       : "subscribed"
     : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
-  const lines = [`${d.company.name} (${d.company.slug}) · ${plan}`, "", "Apps (last 7 days):"];
+  const c = d.context ?? {};
+  const m = c.momentum;
+  const lines = [
+    `${d.company.name} (${d.company.slug}) · ${plan}`,
+    ...(c.oneLiner || c.stage ? [[c.oneLiner, c.stage ? `stage: ${c.stage}` : ""].filter(Boolean).join(" · ")] : []),
+    ...(c.kpis?.length ? [`KPIs: ${c.kpis.map((k: Kpi) => `${k.name} ${k.value}${k.period ? ` (${k.period})` : ""}${k.asOf ? ` as of ${k.asOf}` : ""}`).join("; ")}`] : []),
+    ...(m ? [`Done this week (${m.week}): ${m.founderAndTeam} by the founder and team, ${m.engine} by routines`] : []),
+    ...(c.log?.length
+      ? ["Log, latest first:", ...c.log.map((e: LogEntry) => `- #${e.id} ${e.at.slice(0, 10)} ${e.mode} ${e.who}: ${e.intention}${e.did ? ` → ${e.did}` : ""} [${e.result}${e.note ? `: ${e.note}` : ""}${e.resolvedBy && e.resolvedBy.toLowerCase() !== e.who.toLowerCase() ? `; resolved by ${e.resolvedBy}` : ""}]`)]
+      : ["Log: nothing yet."]),
+    ...(c.documents?.length ? [`Context documents: ${c.documents.join(", ")}`] : []),
+    "",
+    "Apps (last 7 days):"
+  ];
   for (const a of d.apps as AppLine[]) {
     const state = a.state === "live" ? "live" : a.state === "preview" ? "preview only" : a.state === "off" ? "turned off" : "not made yet";
     const nums =
@@ -1238,7 +1280,7 @@ function overviewText(d: any, price = PLAN_PRICE): string {
       : r.liveRevenue.length
         ? `Revenue this month (live): ${money(r.liveRevenue)}.${r.brackets.length ? ` Platform fee by the brackets: ${r.brackets.map((b: { text: string }) => b.text).join(" ")}` : ""}`
         : `Revenue this month: none live${r.live === "none" ? " (live payments not set up: setupPayments)" : r.live === "setting_up" ? " (Stripe verification not finished)" : ""}${r.testRevenue.length ? `; test mode: ${money(r.testRevenue)}` : ""}.`,
-    `Waiting: ${d.waiting.cards} card${d.waiting.cards === 1 ? "" : "s"} (pendingApprovals), ${d.waiting.mail} customer email${d.waiting.mail === 1 ? "" : "s"} to answer (listMail).`,
+    `Waiting: ${d.waiting.cards} card${d.waiting.cards === 1 ? "" : "s"} (listApprovals), ${d.waiting.mail} customer email${d.waiting.mail === 1 ? "" : "s"} to answer (listMail).`,
     ...(d.social?.length ? [`Posts, last 30 days: ${d.social.map((s: { line: string }) => s.line).join("; ")}.`] : []),
     `Domains: ${d.domains.length ? d.domains.map((x: any) => `${x.hostname} (${x.app}${x.env === "preview" ? " preview" : ""}, ${x.live ? "live" : x.problem || "setting up"})`).join("; ") : "none"}.`,
     d.usage

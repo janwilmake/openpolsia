@@ -13,7 +13,7 @@ Rules:
 ## Build and test
 
 1. Ask the founder in one message: the product's name and one line on it, what joining early gets (or nothing), how many places a confirmed friend is worth (default 3; 0 turns referrals off), and what happens at launch (the address the invite sends people to). Write the three files to apps/waitlist/ and fill in config.js; `invite` stays 0 until launch.
-2. `deployApp` "waitlist". `testApp` "/". `testAppWrite` POST /join with contentType application/x-www-form-urlencoded and body `email=test%40example.com`: a 303 to /check. `appEmailLog` env preview with the email's id shows the confirm link (preview email goes to the founder); `testApp` its path (/me/<token>) shows the Confirm button; `testAppWrite` POST that path confirms (a 303), and `testApp` it again shows place 1 and the share link. A join through the share link (`testAppWrite` POST /join with `email=friend%40example.com&r=<code>`) and its confirm moves the first one up.
+2. `deployApp` "waitlist". `testApp` "/". `testAppWrite` POST /join with contentType application/x-www-form-urlencoded and body `email=test%40example.com`: a 303 to /check. `appLogs emails` env preview with the email's id shows the confirm link (preview email goes to the founder); `testApp` its path (/me/<token>) shows the Confirm button; `testAppWrite` POST that path confirms (a 303), and `testApp` it again shows place 1 and the share link. A join through the share link (`testAppWrite` POST /join with `email=friend%40example.com&r=<code>`) and its confirm moves the first one up.
 3. Show the founder the preview. With their yes: `promoteApp` "waitlist", and a "Join the waitlist" button on the website to its live address with ?ref=<channel> links where it is shared.
 
 ## The list

@@ -448,7 +448,7 @@ const WAITING_SQL = `SELECT 1 FROM mail_domain m JOIN "company" c ON c.id = m.co
 const pendingFirst = (domain: string) =>
   ({
     ok: false,
-    error: `${domain} is still waiting for its DNS records: one email domain is set up at a time. Finish it (mailDomainStatus) or remove it first (removeMailDomain).`,
+    error: `${domain} is still waiting for its DNS records: one email domain is set up at a time. Finish it (emailSetupStatus) or remove it first (setupEmail removeDomain).`,
     status: 409
   }) as const;
 
@@ -477,7 +477,7 @@ export async function createMailDomain(
   if (!env.RESEND_API_KEY) return { ok: false, error: UNAVAILABLE, status: 503 };
   const cap = mailDomainCap(env);
   const busy = () => ({ ok: false, error: `Email on ${domain} is already being set up for this company.`, status: 409 }) as const;
-  const full = (n: number) => ({ ok: false, error: `This company has ${n} email domains, the most it can have. Remove one first (removeMailDomain).`, status: 409 }) as const;
+  const full = (n: number) => ({ ok: false, error: `This company has ${n} email domains, the most it can have. Remove one first (setupEmail removeDomain).`, status: 409 }) as const;
 
   const mine = await getMailDomain(env.DB, companyId, domain);
   if (mine && mine.status !== "failed") return busy();

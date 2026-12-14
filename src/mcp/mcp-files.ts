@@ -163,11 +163,10 @@ export function mcpFileTools(ctx: ToolContext) {
   return {
     listFiles: tool({
       description:
-        "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id or path) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the bytes the company's files use (a limit only without a card; with one, storage is billed per MB per day). " +
-        "The paths work in payload.media, copyFile and deleteFile; fileLink downloads a file.",
+        "See the company's files and documents in a folder (an app's files: apps/<app>/preview/ or production/), with their paths and sizes, and the storage they use. readFile reads a document.",
       inputSchema: z.object({
-        folder: z.string().default("").describe('A folder ending in "/", "" for the top, or apps/<app>/production/ for a live app\'s files'),
-        cursor: z.string().optional().describe("From an earlier answer, for the next page of files")
+        folder: z.string().default("").describe('A folder ending in "/" ("" for the top)'),
+        cursor: z.string().optional().describe("The last answer's cursor, for the next page")
       }),
       execute: async ({ folder, cursor }) => {
         const f = String(folder || "").trim().replace(/^\/+/, "");
@@ -207,8 +206,8 @@ export function mcpFileTools(ctx: ToolContext) {
       }
     }),
     fileLink: tool({
-      description: `A download link for one company file or app file (a path from listFiles; app files as apps/<app>/<env>/<path>): give it to the founder, or download it with curl -sSfLo <name> '<url>'. Valid ${FILE_LINK_TTL_MS / 60_000} minutes, at most ${FILE_LINK_USES} downloads.`,
-      inputSchema: z.object({ path: z.string().describe('e.g. "reports/q3.pdf" or "apps/shop/production/videos/intro.mp4"') }),
+      description: `path: a download link for that file instead, for the founder or your curl (${FILE_LINK_TTL_MS / 60_000} minutes, at most ${FILE_LINK_USES} downloads).`,
+      inputSchema: z.object({ path: z.string().describe('e.g. "reports/q3.pdf"') }),
       execute: async ({ path }) => {
         if (!ctx.env?.FILES || !ctx.mcp) return noFiles;
         if (!ctx.env.BETTER_AUTH_SECRET) return { error: "Download links aren't available here." };
@@ -227,11 +226,11 @@ export function mcpFileTools(ctx: ToolContext) {
     }),
     copyFile: tool({
       description:
-        "Copy one company file, app file or document to another path, on the server (any size). The way to put a file into a live app: uploads land in an app's preview files and promoteApp copies no files, " +
-        "so copy apps/<app>/preview/<path> to apps/<app>/production/<path> (e.g. a product the app sells). A document copies to another document path (e.g. to rename an upload: copy, then deleteFile the old path), or into an app's files. Whatever is at `to` goes to the trash first (restoreFromTrash puts it back).",
+        "Copy a file or document to another path (any size). The way to put an uploaded file into a live app: from apps/<app>/preview/<path> to apps/<app>/production/<path> (promoteApp copies no files). " +
+        "Whatever is at `to` goes to the trash first.",
       inputSchema: z.object({
-        from: z.string().describe('A file from listFiles, e.g. "apps/shop/preview/products/guide.pdf" or "products/guide.pdf"'),
-        to: z.string().describe('e.g. "apps/shop/production/products/guide.pdf"')
+        from: z.string().describe('A path from listFiles, e.g. "apps/shop/preview/guide.pdf"'),
+        to: z.string().describe('e.g. "apps/shop/production/guide.pdf"')
       }),
       execute: async ({ from, to }) => {
         const f = String(from || "").trim().replace(/^\/+/, "");
@@ -278,8 +277,8 @@ export function mcpFileTools(ctx: ToolContext) {
     }),
     deleteFile: tool({
       description:
-        "Delete one company file, app file or document by its path (as listFiles shows it): it goes to the trash for 7 days (a file still counts, and is billed as storage, until then); restoreFromTrash puts it back. The live app's own files are its data: delete one only when the founder asked.",
-      inputSchema: z.object({ path: z.string().describe('e.g. "posts/test-image.png", "reports/q3.pdf" or "apps/shop/preview/old.zip"') }),
+        "Delete a file or document by its path: it stays in the trash 7 days (restoreFromTrash). A live app's own files are its data: only when the founder asked.",
+      inputSchema: z.object({ path: z.string().describe('As listFiles shows it, e.g. "reports/q3.pdf"') }),
       execute: async ({ path }) => {
         const p = String(path || "").trim().replace(/^\/+/, "");
         const docs = documentsAt(ctx.sql, p);
@@ -296,7 +295,7 @@ export function mcpFileTools(ctx: ToolContext) {
         }
         if (!docs.length) {
           if (!ctx.env?.FILES) return { error: `No document ${p} (listFiles shows a folder).` };
-          return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteDocuments takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
+          return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteFile takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
         }
         // The document(s) at the path, into the trash as deleteDocuments does
         const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai");
@@ -402,14 +401,14 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   } catch {
     return fail(404, "This link doesn't work.");
   }
-  if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (fileLink).");
+  if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (listFiles with its path).");
   const grant = await liveGrant(env.DB, String(d.g));
   // Its maker still in the company (any role: members.ts); the plan is the owner's
   const owner = grant && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), grant.user_id, "member", "c.user_id"));
   if (!grant || !owner) return fail(404, "This link doesn't work any more.");
   // Downloads are counted per link, on the day it was made (a link that
   // crosses midnight keeps its count); HEAD only answers headers, uncounted
-  if (request.method === "GET" && !(await useFileLink(env.DB, m[2], d.e - FILE_LINK_TTL_MS))) return fail(410, "This link was used up: ask for a new one (fileLink).");
+  if (request.method === "GET" && !(await useFileLink(env.DB, m[2], d.e - FILE_LINK_TTL_MS))) return fail(410, "This link was used up: ask for a new one (listFiles with its path).");
   const t = parseFilesTarget(apiPath(String(d.p)));
   if ("error" in t || t.folder) return fail(404, "This link doesn't work.");
   if (!env.FILES) return fail(503, "Files aren't available right now.");

@@ -173,7 +173,7 @@ export function resolveFrom(
   if (companyAddresses(slug).includes(a)) return { address: a, replyTo: null, custom: true };
   if (isSharedMailDomain(domain)) {
     const own = companyAddresses(slug).find((x) => x.endsWith("@" + domain));
-    return { error: `On ${domain} the company sends only from ${own || platform}: other addresses need the company's own domain (setupMailDomain).` };
+    return { error: `On ${domain} the company sends only from ${own || platform}: other addresses need the company's own domain (setupEmail domain).` };
   }
   const row = verified.find((r) => r.domain === domain);
   if (!row && rows.paused?.domains.includes(domain)) {
@@ -183,7 +183,7 @@ export function resolveFrom(
   }
   if (!row) {
     const own = verified.map((r) => r.domain);
-    return { error: `${domain} isn't a verified email domain of this company${own.length ? ` (verified: ${own.join(", ")})` : ""}. mailDomainStatus shows them; setupMailDomain adds one.` };
+    return { error: `${domain} isn't a verified email domain of this company${own.length ? ` (verified: ${own.join(", ")})` : ""}. emailSetupStatus shows them; setupEmail domain adds one.` };
   }
   const lp = checkLocalPart(a.slice(0, at));
   if ("error" in lp) return lp;
@@ -315,7 +315,7 @@ export function setReplyCopy(
   if (isSharedMailDomain(domain)) return { error: `${r.address} is the company's shared address: replies to it already reach the company inbox. Use an address on the company's own email domain.` };
   if (!r.replyTo) {
     return {
-      error: `Mail to ${r.address} already comes to the company inbox (${domain} receives here). To get it in another mailbox instead, forward it: setMailRoute with forward.`
+      error: `Mail to ${r.address} already comes to the company inbox (${domain} receives here). To get it in another mailbox instead, forward it: setupEmail address with forward.`
     };
   }
   sql.exec(REPLY_COPY_SQL);

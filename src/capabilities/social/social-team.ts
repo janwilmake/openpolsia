@@ -579,12 +579,12 @@ export function teamTools(ctx: ToolContext) {
   return {
     inviteSocial: tool({
       description:
-        "Get an invite link for a colleague to connect their own social accounts (e.g. their personal LinkedIn or X) to this company, so you can draft posts for them. They open it in a browser (no account here needed) and sign in at the network themselves; the page first tells them that the company owner and their AI can draft posts for the account, that a post goes out only after they or the founder approve it (you approve only on the founder's word), and that you can delete those posts. With email, we email them the invite too: using it confirms the email, and from then on every post card for their account emails them a link to approve or reject it; the founder can always decide it too (decideCard). Works 7 days, each network once; TikTok isn't offered (TikTok wants the creator to choose each post's audience themselves). listSocialAccounts then shows their accounts (owner: their name, account: the id a post card's channels take) and the open invites (invite: the id). revoke: an invite's id withdraws it (accounts already connected stay: disconnectSocial).",
+        "An invite link (7 days) for a colleague to connect their own accounts, so you can draft posts for them; no TikTok. Their posts go out only after they or the founder approve (you approve only on the founder's word). With email we email it and their approval links. revoke withdraws an invite.",
       inputSchema: z.object({
-        name: z.string().optional().describe("The colleague's name, as cards show it (e.g. Anna)"),
-        email: z.string().optional().describe("Their email: we send the invite there; approval links for posts on their accounts go there once they used it"),
-        networks: z.array(networkEnum).optional().describe("The networks to offer (default: every network that is available, but TikTok)"),
-        revoke: z.string().optional().describe("Withdraw this invite instead (its id: listSocialAccounts invites)")
+        name: z.string().optional().describe("The colleague's name, as cards show it"),
+        email: z.string().optional().describe("Their email: for the invite and their approval links"),
+        networks: z.array(networkEnum).optional().describe("Networks to offer (default: all available but TikTok)"),
+        revoke: z.string().optional().describe("An invite's id to withdraw (socialMedia accounts)")
       }),
       execute: async ({ name, email, networks, revoke }) => {
         if (!ctx.mcp) return { error: "Invite links are for connected agents (MCP) only." };
@@ -593,8 +593,8 @@ export function teamTools(ctx: ToolContext) {
             .prepare(`UPDATE social_invite SET revoked_at = ? WHERE id = ? AND company_id = ? AND revoked_at IS NULL RETURNING name, email`)
             .bind(Date.now(), String(revoke).trim(), ctx.companyId)
             .first<{ name: string | null; email: string | null }>();
-          if (!gone) return { error: "No open invite with this id (listSocialAccounts lists them)." };
-          return { revoked: true, name: inviteLabel(gone), note: "The link works no more, also a sign-in started from it. Accounts already connected through it stay (disconnectSocial)." };
+          if (!gone) return { error: "No open invite with this id (socialMedia accounts lists them)." };
+          return { revoked: true, name: inviteLabel(gone), note: "The link works no more, also a sign-in started from it. Accounts already connected through it stay (connectSocial disconnect)." };
         }
         const label = cleanLabel(name);
         let to: string | null = null;
@@ -630,7 +630,7 @@ export function teamTools(ctx: ToolContext) {
           .first();
         if (!added) {
           await releaseDailyAmount(ctx.db, `social_invites:${ctx.mcp.grantId}`, 1, capDay());
-          return { error: `${MAX_OPEN_INVITES} invites are open, the most at once: withdraw some (inviteSocial revoke) or wait until they are used or expire.` };
+          return { error: `${MAX_OPEN_INVITES} invites are open, the most at once: withdraw some (connectSocial invite revoke) or wait until they are used or expire.` };
         }
         // On a site registered with the networks (social.ts SOCIAL_SITES): the
         // invite's page sets its cookie there and its connect links stay there
@@ -650,7 +650,7 @@ export function teamTools(ctx: ToolContext) {
           networks: offered,
           expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
           ...(to ? { emailed } : {}),
-          note: `Give ${who} this link (the founder sends it). They connect their own accounts there; listSocialAccounts shows them as owner "${who}". ${
+          note: `Give ${who} this link (the founder sends it). They connect their own accounts there; socialMedia accounts shows them as owner "${who}". ${
             to
               ? emailed
                 ? `We emailed them the invite too: once they use that email's link, post cards for their accounts email them an approval link (until then the founder approves, or they open the invite email again).`

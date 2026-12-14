@@ -241,7 +241,7 @@ async function availableUsd(db: D1Database, userId: string): Promise<number> {
 }
 
 const walletShort = (have: number, need: number) =>
-  `The usage wallet has ${money(Math.max(0, have))} available; phone needs at least ${money(need)} there (calls and texts are charged after they happen). Add credit with topUpLink (or autoRecharge), then try again.`;
+  `The usage wallet has ${money(Math.max(0, have))} available; phone needs at least ${money(need)} there (calls and texts are charged after they happen). Add credit with walletSettings topUp (or walletSettings autoRecharge), then try again.`;
 
 /** Tell the company DO that its phone key changed (apps.ts phoneChanged). */
 export async function notifyPhoneChanged(env: PhoneEnv, companyId: string): Promise<void> {
@@ -546,7 +546,7 @@ export async function setDailyCap(env: PhoneEnv, companyId: string, cents: numbe
   // own click raises (setWalletCap): an agent can't lift phone's spending alone
   const monthCap = await companyCap(env.DB, companyId);
   if (cents > Math.round(monthCap * 100)) {
-    return { ok: false, error: `The daily cap can't be above the company's monthly wallet cap (${money(monthCap)}): raise that first with setWalletCap (a confirm link for the founder).` };
+    return { ok: false, error: `The daily cap can't be above the company's monthly wallet cap (${money(monthCap)}): raise that first with walletSettings limits (a confirm link for the founder).` };
   }
   await updateAccount(env.DB, row, { daily_cap_cents: cents }, now);
   const creds = await subCreds(env, row);
@@ -616,9 +616,9 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   const releaseDay = dayOf(now + PHONE.graceDays * DAY_MS);
   const lines =
     reason === "cap"
-      ? [`Calls and texts of your company's phone stopped for today: it reached its daily spend cap (${money(row.daily_cap_cents / 100)}). They start again tomorrow (UTC) by themselves.`, "To change the cap, ask your AI (the phone tool)."]
+      ? [`Calls and texts of your company's phone stopped for today: it reached its daily spend cap (${money(row.daily_cap_cents / 100)}). They start again tomorrow (UTC) by themselves.`, "To change the cap, ask your AI (setupPhone cap)."]
       : reason === "month"
-        ? ["Calls and texts of your company's phone stopped for this month: they reached the company's monthly wallet cap.", "They start again next month, or within 15 minutes once you raise the cap (ask your AI: setWalletCap gives you a confirm link)."]
+        ? ["Calls and texts of your company's phone stopped for this month: they reached the company's monthly wallet cap.", "They start again next month, or within 15 minutes once you raise the cap (ask your AI: walletSettings limits gives you a confirm link)."]
       : reason === "wallet"
         ? [
             "Calls and texts of your company's phone stopped: your usage wallet is empty.",
@@ -752,7 +752,7 @@ const cleanNumber = (n: unknown) => (typeof n === "string" && /^\+[1-9]\d{6,14}$
 
 async function activeAccount(env: PhoneEnv, companyId: string): Promise<{ row: PhoneAccountRow; creds: TwilioCreds } | { error: string }> {
   const row = await phoneAccount(env.DB, companyId);
-  if (!row || row.status === "setup") return { error: 'Phone isn\'t on for this company yet: the phone tool with action "on" turns it on.' };
+  if (!row || row.status === "setup") return { error: 'Phone isn\'t on for this company yet: setupPhone on turns it on.' };
   if (row.status === "closed") return { error: "Phone was closed for this company." };
   if (row.status === "suspended") return { error: `Phone is paused (${row.suspend_reason === "cap" ? "today's spend cap reached" : row.suspend_reason === "wallet" ? "the wallet is empty" : row.suspend_reason === "plan" ? "the company isn't on the plan" : "by support"}).` };
   const creds = await subCreds(env, row);
@@ -807,13 +807,13 @@ export async function searchNumbers(env: PhoneEnv, companyId: string, q: { count
       place: [n.locality, n.region].filter(Boolean).join(", ") || undefined,
       voice: !!(caps.voice ?? caps.Voice),
       sms: !!(caps.sms ?? caps.SMS),
-      needs: need === "none" ? (country === "US" || country === "CA" ? null : "a regulatory bundle may be needed (phoneCompliance requirements)") : `an address (${need}) first: phoneCompliance address`
+      needs: need === "none" ? (country === "US" || country === "CA" ? null : "a regulatory bundle may be needed (phoneStatus requirements)") : `an address (${need}) first: setupPhone address`
     };
   });
   const notes = [
     ...(numbers.length ? [] : [`None free right now${params.AreaCode || params.Contains ? ": try without areaCode or contains, or other digits" : ": try another type or later"}.`]),
-    ...(country === "US" && type === "local" ? ["US local numbers for calls need no paperwork. Texting US numbers needs A2P 10DLC (phoneCompliance brand, then campaign)."] : []),
-    ...(country !== "US" && country !== "CA" && numbers.length ? [`Before buying, phoneCompliance requirements (country ${country}, type ${type}) says the documents ${country}'s ${type} numbers need.`] : [])
+    ...(country === "US" && type === "local" ? ["US local numbers for calls need no paperwork. Texting US numbers needs A2P 10DLC (setupPhone a2p, then campaign)."] : []),
+    ...(country !== "US" && country !== "CA" && numbers.length ? [`Before buying, phoneStatus requirements (country ${country}, type ${type}) says the documents ${country}'s ${type} numbers need.`] : [])
   ];
   return { country, type, monthly: money(price / MICROS), numbers, ...(notes.length ? { note: notes.join(" ") } : {}) };
 }
@@ -883,7 +883,7 @@ export async function buyNumber(
   // Not auto-charge ready (a subscriber still running, a card in its
   // grace): the wallet pays as before, without a recharge
   if (!r.ok && r.reason !== "not_ready") {
-    const raise = r.reason === "purchase_limit" ? " To buy it, the founder raises purchaseLimit (setWalletCap gives a confirm link they click)." : r.reason === "month_limit" ? " To buy it, the founder raises monthlyLimit (setWalletCap gives a confirm link they click)." : "";
+    const raise = r.reason === "purchase_limit" ? " To buy it, the founder raises purchaseLimit (walletSettings limits gives a confirm link they click)." : r.reason === "month_limit" ? " To buy it, the founder raises monthlyLimit (walletSettings limits gives a confirm link they click)." : "";
     return { ok: false, error: r.text.replace(/: the founder confirms it on the page instead\.$/, ".") + raise };
   }
   if (r.ok) spend = r.id;
@@ -910,10 +910,10 @@ export async function buyNumber(
       await settleAgentPurchase(env.DB, spend, "fallback", { reason: "wallet short, the saved card not charged" });
       return {
         ok: false,
-        error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} and the saved card couldn't be charged now (declined, or the bank wants the founder to confirm). Nothing was bought. Give the founder a payment page (topUpLink), then try again.`
+        error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} and the saved card couldn't be charged now (declined, or the bank wants the founder to confirm). Nothing was bought. Give the founder a payment page (walletSettings topUp), then try again.`
       };
     }
-    return { ok: false, error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} available. Add credit with topUpLink, then try again.` };
+    return { ok: false, error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} available. Add credit with walletSettings topUp, then try again.` };
   }
   let bought: any;
   try {
@@ -992,7 +992,7 @@ export async function assignNumber(env: PhoneEnv, companyId: string, o: { number
   const a = await activeAccount(env, companyId);
   if ("error" in a) return { ok: false as const, error: a.error };
   const row = await ownNumber(env, companyId, o.number);
-  if (!row) return { ok: false as const, error: "Not one of the company's numbers (the phone tool lists them)." };
+  if (!row) return { ok: false as const, error: "Not one of the company's numbers (phoneStatus lists them)." };
   if (o.app && !o.routes) return { ok: false as const, error: `The live version of ${o.app} doesn't ask for "phone" (openpolsia.json).` };
   try {
     await twilio(a.creds, "POST", `${acct(a.creds.user)}/IncomingPhoneNumbers/${row.sid}.json`, { FriendlyName: o.app ? `app ${o.app}` : "unassigned", ...(await numberUrls(env, companyId, o.app || null, o.routes || null)) });
@@ -1019,7 +1019,7 @@ export async function pointAtCompany(env: PhoneEnv, companyId: string, app: stri
 /** Release a number at Twilio (no refund of the month). */
 export async function releaseNumber(env: PhoneEnv, companyId: string, number: unknown, now = Date.now()) {
   const row = await ownNumber(env, companyId, number);
-  if (!row) return { ok: false as const, error: "Not one of the company's numbers (the phone tool lists them)." };
+  if (!row) return { ok: false as const, error: "Not one of the company's numbers (phoneStatus lists them)." };
   const acc = await phoneAccount(env.DB, companyId);
   const creds = acc ? await subCreds(env, acc) : null;
   if (!creds) return { ok: false as const, error: "Phone's credentials couldn't be read." };
@@ -1296,7 +1296,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
     return {
       on: false,
       available: phoneConfigured(env),
-      how: `action "on" turns phone on: a phone account for the company, billed to the usage wallet (Twilio's price + ${PHONE_MARKUP_BPS / 100}%). Then search and buy a number, and an app with "phone": true in openpolsia.json takes its calls and texts (skill add-phone).`
+      how: `setupPhone on turns the phone on: a phone account for the company, billed to the usage wallet (Twilio's price + ${PHONE_MARKUP_BPS / 100}%). Then find one (phoneStatus search) and buy it (buyPhoneNumber), and an app with "phone": true in openpolsia.json takes its calls and texts (skill add-phone).`
     };
   }
   const numbers = await liveNumbers(env.DB, companyId);
@@ -1307,8 +1307,8 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
   return {
     on: row.status !== "closed",
     status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
-    ...(row.status === "setup" ? { setup: 'not finished: action "on" again continues it' } : {}),
-    ...(row.status === "closed" ? { how: row.suspend_reason === "admin" ? "closed by OpenPolsia support: ask support to open it again" : 'closed, its numbers released: action "on" starts phone afresh (a new account; numbers bought again)' } : {}),
+    ...(row.status === "setup" ? { setup: 'not finished: setupPhone on again continues it' } : {}),
+    ...(row.status === "closed" ? { how: row.suspend_reason === "admin" ? "closed by OpenPolsia support: ask support to open it again" : 'closed, its numbers released: setupPhone on starts phone afresh (a new account; numbers bought again)' } : {}),
     dailyCap: money(row.daily_cap_cents / 100),
     chargedThisMonth: money(Math.max(0, Number(spent?.m) || 0) / MICROS),
     numbers: numbers.map((n) => ({

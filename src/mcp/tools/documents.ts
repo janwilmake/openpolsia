@@ -184,9 +184,9 @@ export function documentTools(ctx: ToolContext) {
   };
   return {
     readFile: tool({
-      description: "Read a document by its ID or its path (title, e.g. apps/site/index.html)",
+      description: "Read a document by its id or path (e.g. apps/site/index.html).",
       inputSchema: z.object({
-        id: z.string().describe("The document's ID or path")
+        id: z.string().describe("The document's id or path")
       }),
       execute: async ({ id }) => {
         // An id, else a path (the newest document there, the one a deploy uses)
@@ -204,13 +204,13 @@ export function documentTools(ctx: ToolContext) {
 
     writeFile: tool({
       description:
-        "Create a document, or replace its whole text (to change a part: editFile). With id, updates that document; without id, updates the document at that path (title) if there is one, else creates it. One document per path: older copies at the same path go to the trash.",
+        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash.",
       inputSchema: z.object({
         id: z
           .string()
           .optional()
-          .describe("Document ID to update (omit: the document at this path, or a new one)"),
-        title: z.string().describe("Document title: its path, e.g. apps/site/index.html"),
+          .describe("The document to update (default: the one at this path)"),
+        title: z.string().describe("Its path, e.g. apps/site/index.html"),
         content: z.string().describe("Document content")
       }),
       execute: (input) => save(input)
@@ -218,21 +218,21 @@ export function documentTools(ctx: ToolContext) {
 
     editFile: tool({
       description:
-        "Change parts of a text document without sending the rest: a word, a price, a section. Choose it over writeFile unless most of the text changes. Each edit replaces oldText, copied exactly from the document, with newText; all edits or none are made. The answer shows the changed lines.",
+        "Change a word, a price or a section in a document without sending the rest (writeFile only when most of it changes). Each edit replaces oldText, copied exactly, with newText; all edits or none.",
       inputSchema: z.object({
-        title: z.string().optional().describe("The document's path, e.g. apps/site/index.html (or give id)"),
-        id: z.string().optional().describe("The document's ID"),
+        title: z.string().optional().describe("The document's path (or give id)"),
+        id: z.string().optional().describe("The document's id"),
         edits: z
           .array(
             z.object({
-              oldText: z.string().min(1).describe("The text to replace; it must occur once: add text around it if it doesn't"),
+              oldText: z.string().min(1).describe("The text to replace, found once (add text around it if not)"),
               newText: z.string().describe('The text in its place ("" deletes it)'),
               replaceAll: z.boolean().optional().describe("Replace every place oldText occurs")
             })
           )
           .min(1)
           .max(50)
-          .describe("Made in order, each on the result of the one before")
+          .describe("In order, each on the result of the one before")
       }),
       execute: async ({ title, id, edits }) => {
         if (!id && !title) return { error: "Give the document's path (title) or its id." };

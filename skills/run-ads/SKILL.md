@@ -9,7 +9,7 @@ You are the founder's own Claude, working through the OpenPolsia connector. Here
 
 Rules:
 
-- Nothing runs without the founder's click. `adCampaign` "propose" gives a confirm link. The founder opens it signed in, checks the campaign and clicks Confirm. Never say a campaign is live before `ads` says "active".
+- Nothing runs without the founder's click. `adCampaign` "propose" gives a confirm link. The founder opens it signed in, checks the campaign and clicks Confirm. Never say a campaign is live before `adsStatus` says "active".
 - Money: the total cap (fee and VAT included) is reserved from the ad balance at launch, and the campaign never costs more. What it doesn't use goes back after it stops. Say the daily budget and the total cap in the same message as the link.
 - Never for gambling, political or social-issue ads (anywhere), medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Political means anything about elections, referendums, laws, parties, candidates or a social issue (EU Regulation 2024/900): the founder also declares it isn't, on the confirm page. Not sure: ask the founder. If it is one of these, don't make the ad.
 - Job, housing and credit ads reach all adults: `category` "job", "housing" or "credit" (18+, no other age limit).
@@ -19,10 +19,10 @@ Rules:
 
 ## 1. Before the first campaign
 
-1. `ads` (status): which networks are available, whether ads are live, the fee.
+1. `adsStatus` (status): which networks are available (Google, Meta, Snapchat, Microsoft; TikTok later), whether ads are live, the fee. `adsStatus report` (campaign, month YYYY-MM; default the whole life) gives per network the network's cost apart from our fee, impressions, clicks and the network's account id.
 2. The founder verifies who they are, once: `adBalance` "verify" gives them a link (an ID document and a selfie at Stripe; a verified Stripe account of theirs counts too). Ads aren't possible for people or businesses in Russia, Belarus, Iran, North Korea or Syria, nor for anyone on a sanctions list.
 3. The company's identity must have its legal name (organization) and country: every ad names whose it is (EU law). `whoami` shows it; ask the founder and save it with `updateCompany` identity when it's missing.
-4. The ad balance needs the total cap (`adBalance`; `adBalance` "topup" gives the founder a payment link: a deposit, VAT is invoiced monthly on what ran). Unused money goes back to the card within 14 days of adding it (`adBalance` "refund"), or when the founder ends the ads service (`adBalance` "end"); never otherwise. The business's registration and VAT numbers: `adBalance` "business", with the founder's facts.
+4. The ad balance needs the total cap (`adBalance`; `adBalance` "topup" gives the founder a payment link: a deposit, VAT is invoiced monthly on what ran). Unused money goes back to the card within 14 days of adding it (`adBalance` "refund"), or when the founder ends the ads service (`adBalance` "end"); never otherwise. The business's registration number (KvK and the like) and VAT number with its country code: `adBalance` "business", with the founder's facts; a company without a VAT number is treated as a consumer. At most $5000 is held per founder account. How they pay (`method`, ask): "ideal" (Dutch banks; iDEAL | Wero) or "bank_transfer" (any SEPA bank, 1 to 2 working days), both in euros with no limit of their own; "card" (3D Secure, no prepaid cards) only up to the account's card limit (`adsStatus balance` shows it). Default: ideal in the Netherlands, bank_transfer elsewhere in Europe, else card. The ad balance is apart from the usage wallet, which never pays for ads.
 5. Ask in one message: what the ad should get (visits, sign-ups, sales), for whom and in which countries, the daily budget and the total cap. Start small: $5 to $20 a day and a total cap of $50 to $200 for a first test.
 
 ## 2. Pick a network
@@ -31,7 +31,7 @@ Rules:
 - **Meta** (Facebook, Instagram): people who don't know they need it yet. Best for consumer products and anything visual.
 - **Snapchat**: young audiences (18 to 34), a full-screen portrait image or video (1080x1920).
 
-One network per test. If `ads` says a network isn't available, say so and pick another.
+One network per test. If `adsStatus` says a network isn't available, say so and pick another.
 
 **Let the network's AI pick the audience.** Small budgets have too little data to target by hand, so up to $50 a day this is the default (`automated`, left out):
 
@@ -43,7 +43,7 @@ Say which one in the message with the link, in one line.
 
 ## 3. Write the campaign
 
-Read the site first (`readFile`, `screenshotPage`). Write the texts with creatives.md: Google's headlines are at most 30 characters, long headlines and descriptions 90; Meta's headline 40; Snapchat's 34. The landing page is the company's own page that the ad promises (with ?ref= from `shareLinks` when it helps measure).
+Read the site first (`readFile`, `screenshotPage`). Write the texts with creatives.md: Google's headlines are at most 30 characters, long headlines and descriptions 90; Meta's headline 40; Snapchat's 34. The landing page is the company's own page that the ad promises (with ?ref= from `socialMedia shareLinks` when it helps measure).
 
 **2 to 3 variations per ad**, each a different angle (creatives.md), so the network can find the one that works. Google mixes all headlines, descriptions and images. Meta makes one ad per variation: the 1st headline with the 1st text and 1st image or video, and so on (up to 3).
 
@@ -57,27 +57,27 @@ Videos work on Meta and Snapchat, instead of images (`videos`). Each video is it
 
 1. Show the founder the campaign in a few lines: network and format (who picks the audience), countries, the variations, daily budget, total cap (network spend + 10%).
 2. `adCampaign` "propose". Give the founder the link it returns (one use, 15 minutes).
-3. After they confirm, `ads` shows it: "active" (it runs), or "paused" with the reason. "waiting" means it is made at the network and waits until we enable ads for everyone: tell the founder, and `ads` "resume" it once ads are live.
-4. When the launch after the click didn't go through, `ads` shows the last error: fix it (often the ad balance), then `adCampaign` "launch".
-5. A video ad waits until the network has processed the video. Meanwhile `ads` shows it "approved", with "still processing". It launches by itself within 15 minutes. Don't launch it again yourself.
+3. After they confirm, `adsStatus` shows it: "active" (it runs), or "paused" with the reason. "waiting" means it is made at the network and waits until we enable ads for everyone: tell the founder, and `adCampaign` "resume" it once ads are live.
+4. When the launch after the click didn't go through, `adsStatus` shows the last error: fix it (often the ad balance), then `adCampaign` "launch".
+5. A video ad waits until the network has processed the video. Meanwhile `adsStatus` shows it "approved", with "still processing". It launches by itself within 15 minutes. Don't launch it again yourself.
 
 ## 5. Between weeks
 
 Each time the founder asks about ads, or starts an idea about them, once the first campaign runs:
 
-- **read** `ads` (status and report per campaign), `adBalance`, `getAnalytics` (the ad's ?ref=, 1 and 7 days) and `listCards`;
-- **pause** a campaign without asking (`ads` "pause": it only stops spend, no card) only on clear waste: it spent at least 2 days of its daily budget with no click, or its landing page doesn't load (`screenshotPage`);
+- **read** `adsStatus` (status, report per campaign, balance), `getAnalytics` (the ad's ?ref=, 1 and 7 days) and `listApprovals` with decided: true;
+- **pause** a campaign without asking (`adCampaign` "pause": it only stops spend, no card) only on clear waste: it spent at least 2 days of its daily budget with no click, or its landing page doesn't load (`screenshotPage`);
 - **propose** at most one change a day as a card, only after 3 days of numbers: a new version without the weakest variation, a budget moved to the better campaign, or a stop (also when clicks bring no visits or sign-ups from its ?ref=). A new version is `adCampaign` draft and propose; the old one stops only with the founder's yes;
 - never resume, launch, raise a budget, top up or stop without their yes;
 - write one line to the document "Ads log".
 
 ## 6. Every week
 
-`ads` "report": network cost and fee apart, impressions, clicks, click rate, cost per click, conversions. Compare with `getAnalytics` (visits and sign-ups from the ad's ?ref=). Write the weekly lines with the pattern in creatives.md, and tell the founder:
+`adsStatus` "report": network cost and fee apart, impressions, clicks, click rate, cost per click, conversions. Compare with `getAnalytics` (visits and sign-ups from the ad's ?ref=). Write the weekly lines with the pattern in creatives.md, and tell the founder:
 
 - what it cost and what it brought (visits, sign-ups, sales);
 - one change: better texts, other keywords or countries, a lower or higher budget, or stop.
 
-A change to the texts or targeting is a new campaign: draft, propose, and stop the old one with the founder's yes. `ads` "pause" and "stop" need no card. Stopping releases what the campaign didn't use, a few days later, when the network's numbers are final.
+A change to the texts or targeting is a new campaign: draft, propose, and stop the old one with the founder's yes. `adCampaign` "pause" and "stop" need no card. Stopping releases what the campaign didn't use, a few days later, when the network's numbers are final.
 
 Numbers come from the network every 15 minutes and can be a few hours behind. Never invent or estimate them.

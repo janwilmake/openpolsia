@@ -435,7 +435,7 @@ interface AccountFact {
 }
 /** Why the company's storage can't grow this month (apps.ts guardStorage). */
 const STORAGE_FULL_TEXT =
-  "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete data first. Nothing is deleted.";
+  "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (walletSettings), or delete data first. Nothing is deleted.";
 /** Why the apps stopped (usage.ts BudgetStop), in words for the AI. */
 const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
   included: "the included amount is used",
@@ -1359,7 +1359,7 @@ function authDeployNote(brand: string): Record<string, unknown> {
     signOutEveryone: 'setAppEnabled with signOutUsers "production" or "preview"',
     providers: `Google's and Microsoft's screens name ${brand}, the sign-in service. Only the email address, name and picture are asked for.`,
     recipe: "skill start-my-business, customer-login.md",
-    check: "testAppWrite POST /auth/email with email=<the founder's address>; appEmailLog shows the link (preview email goes to the founder). callApp shows what getUser gives the founder."
+    check: "testAppWrite POST /auth/email with email=<the founder's address>; appLogs emails shows the link (preview email goes to the founder). useAppAsFounder shows what getUser gives the founder."
   };
 }
 
@@ -1463,7 +1463,7 @@ function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<st
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
     ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
     ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object: about 1,000 calls a second, every read current, billed as its requests, rows and storage)`),
-    ...(c.d1 || []).map((n) => `${n}: D1 database (prepare/bind/first/all/run/raw, batch as one transaction, exec, withSession and getBookmark; D1's result shapes and errors; one Durable Object with its own SQLite, up to 10 GB, one primary: every read current; billed as its requests, rows and storage; read it with queryAppDb className "${n}", change it with runAppScript className "${n}"; its data from Cloudflare: importAppData from "d1")`),
+    ...(c.d1 || []).map((n) => `${n}: D1 database (prepare/bind/first/all/run/raw, batch as one transaction, exec, withSession and getBookmark; D1's result shapes and errors; one Durable Object with its own SQLite, up to 10 GB, one primary: every read current; billed as its requests, rows and storage; read it with queryAppDb className "${n}", change it with changeAppData script className "${n}"; its data from Cloudflare: importAppData from "d1")`),
     ...Object.entries(c.r2 || {}).map(([n, b]) => `${n}: R2 bucket ${b} on env.FILES (folder r2/${b}/; get, head, put, delete, list; only contentType is kept of httpMetadata, no customMetadata; keys follow file names: letters, digits, spaces and . _ - ( ) + , = @ ~ and /; env.FILES' limits)`),
     ...Object.entries(c.queues?.producers || {}).map(([n, p]) => `${n}: queue ${p.queue} (send, sendBatch; contentType v8, json, text or bytes; a message up to ${QUEUE_LIMITS.messageBytes / 1000} KB, a batch ${QUEUE_LIMITS.batchMessages} messages and ${QUEUE_LIMITS.batchBytes / 1000} KB, delaySeconds up to ${QUEUE_LIMITS.maxDelaySeconds / 3600} h${p.delay ? `, ${p.delay} s by default` : ""}; kept ${QUEUE_LIMITS.retentionMs / 86_400_000} days)`),
     ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
@@ -1682,7 +1682,7 @@ export function scriptEnv(env: Record<string, unknown>, reserved: string[] = [])
 
 /** deployApp's note about the app scripts it left out. */
 function scriptsNote(scripts: string[]): Record<string, unknown> {
-  return scripts.length ? { scripts, scriptsNote: "App scripts aren't deployed (never served or run on deploy): run them with runAppScript." } : {};
+  return scripts.length ? { scripts, scriptsNote: "App scripts aren't deployed (never served or run on deploy): run them with changeAppData script." } : {};
 }
 
 /** Founder-only card: put an app's live database back to a restore point. */
@@ -1912,11 +1912,11 @@ export class CompanyApps {
     const key = await this.phoneKey().catch(() => null);
     return {
       env: ["TWILIO_ACCOUNT_SID", "TWILIO_API_KEY", "TWILIO_API_SECRET", "PHONE_URL", "PHONE_SECRET"],
-      ...(key ? {} : { off: 'Phone isn\'t on for this company yet: the phone tool (action "on"), then phoneNumber. Until then only PHONE_URL and PHONE_SECRET are set.' }),
-      calls: `Numbers assigned to ${name} (phoneNumber buy or assign, app "${name}") send calls to ${routes.voice ?? "(no voice path)"} and texts to ${routes.sms ?? "(no sms path)"} of the live version; answer with TwiML.`,
+      ...(key ? {} : { off: 'Phone isn\'t on for this company yet: setupPhone on, then buyPhoneNumber. Until then only PHONE_URL and PHONE_SECRET are set.' }),
+      calls: `Numbers assigned to ${name} (buyPhoneNumber or setupPhone assign, app "${name}") send calls to ${routes.voice ?? "(no voice path)"} and texts to ${routes.sms ?? "(no sms path)"} of the live version; answer with TwiML.`,
       check: 'Every request from Twilio comes through the platform: first in the handler, const p = await phoneRequest(request, env) (import { phoneRequest } from "./__openpolsia.js"); null means it isn\'t from Twilio: answer 403. p is Twilio\'s parameters (From, To, CallSid, ...).',
       urls: "For Twilio to call the app back (a call's Url, StatusCallback, recordingStatusCallback, transcribeCallback, <Gather action>): env.PHONE_URL + \"/your/path\" (absolute), or a relative path without a leading slash.",
-      api: "Twilio's REST API with Basic auth TWILIO_API_KEY:TWILIO_API_SECRET at https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/...: calls, conferences, recordings, transcriptions, messages, Lookup. Buying or changing numbers is the platform's (phoneNumber).",
+      api: "Twilio's REST API with Basic auth TWILIO_API_KEY:TWILIO_API_SECRET at https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/...: calls, conferences, recordings, transcriptions, messages, Lookup. Buying or changing numbers is the platform's (buyPhoneNumber, setupPhone assign).",
       recipe: "skill add-phone"
     };
   }
@@ -1938,7 +1938,7 @@ export class CompanyApps {
       preview: "to the founder's own address only (subject [Preview → recipient])",
       production: "sent to the recipient",
       how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); any other address goes out from the company\'s default address (from).',
-      check: "appEmailLog shows what was sent (preview: with the body)."
+      check: "appLogs emails shows what was sent (preview: with the body)."
     };
   }
 
@@ -2878,7 +2878,7 @@ export class CompanyApps {
       ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
       ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
       reached: s.reached,
-      ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (members says who)" : STOP_WORDS[s.stop] } : {}),
+      ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (team says who)" : STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: usageAppLabel(a.app), cost: usd(a.usd) })),
       ...(companyDb ? { companyDatabase: `${(companyDb / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB, not billed yet` } : {}),
@@ -2892,9 +2892,9 @@ export class CompanyApps {
         (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         `Once a day OpenPolsia compares its count of the apps' Durable Objects with Cloudflare's own numbers for the complete days; ${cloudEnforced(this.o.env) ? "the cost is the higher of the two" : "the cost stays OpenPolsia's count"}. ` +
         (s.wallet
-          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (members says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
+          ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (team says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
-          : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (wallet).`).trim(),
+          : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (walletSettings).`).trim(),
     };
   }
 
@@ -3463,7 +3463,7 @@ export class CompanyApps {
       if (missing.length) {
         const have = [...resolveSecrets(this.sql, account, name).values()].map((r) => (r.level === "company" ? r.name : `${r.name} (${levelText(r.level)})`));
         const offHere = missing.filter((n) => !account.on && account.rows.some((r) => r.name === n));
-        const offNote = offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others are or were in it, or it changed owner); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with moveSecret.` : "";
+        const offNote = offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others are or were in it, or it changed owner); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with manageSecret move.` : "";
         // Live needs them all; a preview may wait for them (a move: they
         // come from the old worker through the move kit, after this deploy)
         if (input.goLive) {
@@ -3802,7 +3802,7 @@ export class CompanyApps {
       ...(seo.length ? { seo } : {}),
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
-      note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; rollbackApp brings the previous version back if something is wrong.`
+      note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
     };
   }
 
@@ -6019,7 +6019,7 @@ export class CompanyApps {
           app: a.name,
           env,
           table: "signups",
-          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs the Company plan)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; deleteSignups deletes some.`,
+          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs the Company plan)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
           total: s.total,
           ...(staticSignupCount(this.sql) >= cap ? { full: true } : {}),
           rows: s.rows
@@ -6047,7 +6047,7 @@ export class CompanyApps {
       // beside its own database, never moved into it
       const before = which.object ? { total: 0, rows: [] } : readStaticSignups(this.sql, a.name, env, 50);
       const saved = before.total
-        ? { savedWhileStatic: { note: "Sign-ups saved while this app was served as files (not in its own database), newest first. deleteSignups deletes them.", total: before.total, rows: before.rows } }
+        ? { savedWhileStatic: { note: "Sign-ups saved while this app was served as files (not in its own database), newest first. changeAppData deleteSignups deletes them.", total: before.total, rows: before.rows } }
         : {};
       return { app: a.name, env, ...which, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>), ...saved };
     } catch (e) {
@@ -6138,7 +6138,7 @@ export class CompanyApps {
     if (env === "production") {
       const pv = this.version(a.preview_version);
       if (!pv || !(objTag ? this.metaOf(pv).classes.includes(obj.cls) : pv.has_app_class)) {
-        return { error: `${a.name} has no preview database. Deploy a preview (deployApp) and run the script there first (runAppScript env "preview"), then on production.` };
+        return { error: `${a.name} has no preview database. Deploy a preview (deployApp) and run the script there first (changeAppData script env "preview"), then on production.` };
       }
       const since = new Date(Date.now() - PROOF_DAYS * 86400_000).toISOString();
       const proved = [...this.sql.exec(
@@ -6160,7 +6160,7 @@ export class CompanyApps {
               : last.started_at < since
                 ? `Its preview run is older than ${PROOF_DAYS} days.`
                 : "The preview runs another version of the app than live, and a JS script runs with the app's code: promote the preview first, or run it on preview again once both are the same version.";
-        return { error: `Run this exact script on the preview first (runAppScript with env "preview"). ${why} Production only runs what ran OK on preview.`, preview_required: true };
+        return { error: `Run this exact script on the preview first (changeAppData script with env "preview"). ${why} Production only runs what ran OK on preview.`, preview_required: true };
       }
       // Without a restore point: only with the founder's OK for this proof
       if (input.withoutUndo) {
@@ -6363,11 +6363,11 @@ export class CompanyApps {
     if (error) out.error = wrapUntrusted(`error of the script ${path}`, error);
     if (ok && env === "production") {
       out.restorePoint = backupId
-        ? `Made before the run (run ${id}). If this turns out wrong, restoreAppDb {app, run} asks the founder to put the live database back.`
+        ? `Made before the run (run ${id}). If this turns out wrong, changeAppData undoScript {app, run} asks the founder to put the live database back.`
         : "None (withoutUndo).";
     }
     out.next = noBackup
-      ? "Nothing ran: no restore point could be made. To run it without one, call runAppScript again with withoutUndo: true; that asks the founder with a card first, and runs only once they approved."
+      ? "Nothing ran: no restore point could be made. To run it without one, call changeAppData script again with withoutUndo: true; that asks the founder with a card first, and runs only once they approved."
       : !ok
         ? "Nothing was changed: the whole script was rolled back. Fix it (appLogs shows its console output) and run it on preview again."
         : env === "preview"
@@ -6421,7 +6421,7 @@ export class CompanyApps {
       id,
       id
     )] as ScriptRunRow[];
-    if (r.length !== 1) return { refused: r.length ? "More than one run starts with that id: give the full run id (appScriptRuns)." : `No script run ${id} for ${app} (appScriptRuns lists them).`, close: true };
+    if (r.length !== 1) return { refused: r.length ? "More than one run starts with that id: give the full run id (appLogs scriptRuns)." : `No script run ${id} for ${app} (appLogs scriptRuns lists them).`, close: true };
     const run = r[0];
     if (run.env !== "production") return { refused: "Only production runs have a restore point (a preview database can be fixed with another script).", close: true };
     if (run.ok !== 1) return { refused: "That run didn't change anything (it failed and was rolled back).", close: true };
@@ -6472,7 +6472,7 @@ export class CompanyApps {
     );
     if ("error" in out) return out;
     this.changed();
-    return { cardId: out.card.id, note: "The founder decides it in pendingApprovals; nothing changes until they approve. Tell them why you propose it." };
+    return { cardId: out.card.id, note: "The founder decides it in listApprovals; nothing changes until they approve. Tell them why you propose it." };
   }
 
   /** The founder allowed one script run without a restore point: the
@@ -7210,7 +7210,7 @@ export class CompanyApps {
       token = (await this.appSecretValues(a.name, [name]))[name] || "";
       if (!token) {
         return {
-          error: `No secret ${name}. Better without a token: the move kit on the old worker (from "move-kit" with exportUrl) reads the binding itself. Else ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (deleteSecret).`
+          error: `No secret ${name}. Better without a token: the move kit on the old worker (from "move-kit" with exportUrl) reads the binding itself. Else ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (manageSecret delete).`
         };
       }
       if (!HEX32.test(String(input.accountId || ""))) return { error: "accountId is the Cloudflare account's id (32 hex characters, in the dashboard's URL or wrangler whoami)." };
@@ -7425,7 +7425,7 @@ export class CompanyApps {
         const headroom = this.storageHeadroom();
         const now = Date.now();
         const grow = Math.max(0, bytes - own) * USAGE_PRICES.storage_byte_ms * (nextMonthStart(now) - now);
-        if (headroom !== null && grow > headroom) return `with its ${mb(bytes)} this company's storage would cost more this month than its budget can still pay (${usd(Math.max(0, headroom))} left): the founder tops up the wallet or raises its cap (wallet), or delete data first.`;
+        if (headroom !== null && grow > headroom) return `with its ${mb(bytes)} this company's storage would cost more this month than its budget can still pay (${usd(Math.max(0, headroom))} left): the founder tops up the wallet or raises its cap (walletSettings), or delete data first.`;
         return null;
       },
       state: (ref) => {
@@ -7498,7 +7498,7 @@ export class CompanyApps {
       const token = await readSecret(name);
       if (!token) {
         return {
-          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with Account > Workers Scripts > Read; one with only KV or R2 read gets "Authentication error") with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete it after the import (deleteSecret).`
+          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with Account > Workers Scripts > Read; one with only KV or R2 read gets "Authentication error") with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete it after the import (manageSecret delete).`
         };
       }
       const script = String(input.script || "").trim();
@@ -7528,7 +7528,7 @@ export class CompanyApps {
           "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: tables its code makes then make the import need \"replace\": true.",
           `importAppData {"from": "d1", "env": "preview", "binding": "${binding}", "exportUrl": "https://<the old worker's host>"}; call again with the answer's cursor until done (pages of about 2 MB). Production: promoteApp first (an import needs the environment's version), then the same with "env": "production". Each D1 binding is its own call.`,
           `The last changes: setupDomain the domain to this app (move mode: it keeps reaching the old worker until its record changes); deploy the old worker with --var FIRMKIT_FREEZE:1 (and FIRMKIT_FREEZE_PATHS for an app that writes on GET); importAppData again with "onlyChanged": true (copied again only when the database changed); run it once more right before the switch: it should come back unchanged; then switch the record. A database here with data the import didn't bring (or that the app wrote to since) is never replaced unasked: the call fails until you pass "replace": true.`,
-          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}), and deleteSecret ${MOVE_TOKEN_SECRET} here. The D1 database on Cloudflare stays until you delete it (wrangler d1 delete), once the app here has run a while.`
+          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}), and manageSecret delete ${MOVE_TOKEN_SECRET} here. The D1 database on Cloudflare stays until you delete it (wrangler d1 delete), once the app here has run a while.`
         ]
       };
     }
@@ -7543,7 +7543,7 @@ export class CompanyApps {
           `Before the first import, list the objects with data: importAppData {"from": "durable-object", "binding": "${binding}", "list": true, "accountId": "<32 hex>", "script": "<the old worker's name>"}. It needs a Cloudflare API token with Account > Workers Scripts > Read (secret CLOUDFLARE_IMPORT_TOKEN; a token with only KV or R2 read gets "Authentication error"). The names in the code (idFromName) can miss objects made another way: "objects" alone copies only the names given.`,
           `importAppData {"from": "durable-object", "env": "preview", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]} (the names the old code passes to idFromName), or "ids" from the list. Production: promoteApp first (an import needs the environment's version), then the same with "env": "production".`,
           `The last changes: setupDomain the domain to this app (it waits in move mode and keeps reaching the old worker until its record changes, so it can stay the exportUrl until then); deploy the old worker with --var FIRMKIT_FREEZE:1 (POST, PUT, PATCH and DELETE get 503; skip its crons while set); importAppData again with "onlyChanged": true (only objects whose data changed are copied again); then switch the record. Does the old app write on GET (a GET that creates a user or counts a visit)? Check its code: FIRMKIT_FREEZE:1 doesn't stop those. Also set --var FIRMKIT_FREEZE_PATHS:/path1,/path2 (prefixes frozen for every method, kit 1.1), and don't trust the freeze: run the "onlyChanged" import once more right before the switch; every object should come back unchanged (one copied again: a write got through). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
-          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}: it has no --force), and deleteSecret ${MOVE_TOKEN_SECRET} (and CLOUDFLARE_IMPORT_TOKEN) here. Deploying the old worker again (to remove the kit, or to restore it): its wrangler config still lists the domain in routes or custom_domains, and a plain wrangler deploy takes the domain back. Deploy it with a config without routes and custom_domains, workers_dev true or false as needed.`
+          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}: it has no --force), and manageSecret delete ${MOVE_TOKEN_SECRET} (and CLOUDFLARE_IMPORT_TOKEN) here. Deploying the old worker again (to remove the kit, or to restore it): its wrangler config still lists the domain in routes or custom_domains, and a plain wrangler deploy takes the domain back. Deploy it with a config without routes and custom_domains, workers_dev true or false as needed.`
         ],
         secrets: `The worker's own secret values move with the kit too: uploadSecretLink {"names": [...]} gives one link per name and the request to send to the old worker's /__firmkit/secrets. Third-party keys: better make new ones at the provider and paste them with uploadSecretLink.`
       };
@@ -7606,7 +7606,7 @@ export class CompanyApps {
               done: true,
               next: r.failed.length
                 ? "Fix what failed and import those objects again (a new call without cursor copies them from the start)."
-                : `Before the switch: FIRMKIT_FREEZE on the old worker, then this call again with "onlyChanged": true. After it: deleteSecret ${tokenName}.`
+                : `Before the switch: FIRMKIT_FREEZE on the old worker, then this call again with "onlyChanged": true. After it: manageSecret delete ${tokenName}.`
             })
       };
     } catch (e) {
@@ -7823,7 +7823,7 @@ export class CompanyApps {
   private async importStorageStop(): Promise<string | null> {
     const resume = " Then resume: the same importAppData call with bulk: true goes on where it stopped.";
     const st = await this.usageStatus();
-    if (st.stop) return `This company's monthly budget has stopped its apps (${STOP_WORDS[st.stop]}): the founder tops up the wallet or raises its cap (wallet).${resume}`;
+    if (st.stop) return `This company's monthly budget has stopped its apps (${STOP_WORDS[st.stop]}): the founder tops up the wallet or raises its cap (walletSettings).${resume}`;
     if (this.storageFull()) return STORAGE_FULL_TEXT + resume;
     return null;
   }
@@ -8681,7 +8681,7 @@ export class CompanyApps {
     if (!a) return { error: noApp(input.name) };
     if (a.disabled_at) return { error: `${a.name} is turned off (setAppEnabled).` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    if (!v) return { error: env === "production" ? `${a.name} isn't live yet: callApp env "preview", or promoteApp first.` : `${a.name} has no preview: deployApp first.` };
+    if (!v) return { error: env === "production" ? `${a.name} isn't live yet: useAppAsFounder env "preview", or promoteApp first.` : `${a.name} has no preview: deployApp first.` };
     if (!this.authOn(v)) return { error: `${a.name} has no sign-in ("auth": true in its ${this.settingsName(v)}), so it can't know who calls. testApp and testAppWrite reach its preview; queryAppDb reads its data.` };
     const path = String(input.path || "/");
     if (path.length > CALL_APP_LIMITS.pathChars) return { error: `The path is over ${CALL_APP_LIMITS.pathChars} characters: send the data in the body.` };

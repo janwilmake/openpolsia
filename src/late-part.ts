@@ -22,6 +22,9 @@ export { runMoveStep } from "./platform/move-steps";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
 export { companyFunnelFacts } from "./platform/source-funnel";
+// The company log's and the one-time pass's work in the company's object (company-log.ts, context-pass.ts)
+export { forgetLogPerson, logExport, pushMomentum } from "./platform/company-log";
+export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
 
 // The app builder (apps.ts): a deploy, and an app's scripts
 export { badImports, buildApp, missingImports, moduleGraph, scriptSource } from "./capabilities/hosting/app-build";

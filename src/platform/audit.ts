@@ -90,14 +90,15 @@ export interface ActivityRow {
 export async function readActivity(
   db: D1Database,
   companyId: string,
-  opts: { onlyActor?: string | null; limit?: number; before?: number | null; action?: string | null; okOnly?: boolean } = {}
+  opts: { onlyActor?: string | null; limit?: number; before?: number | null; actions?: string[] | null; okOnly?: boolean } = {}
 ): Promise<ActivityRow[] | null> {
   const limit = Math.max(1, Math.min(ACTIVITY_MAX, Math.floor(opts.limit ?? 50)));
   const where = ["a.company_id = ?"];
   const binds: unknown[] = [companyId];
   if (typeof opts.onlyActor === "string") (where.push("a.actor_id = ?"), binds.push(opts.onlyActor));
   if (typeof opts.before === "number" && Number.isFinite(opts.before)) (where.push("a.id < ?"), binds.push(Math.floor(opts.before)));
-  if (typeof opts.action === "string" && opts.action) (where.push("a.action = ?"), binds.push(opts.action.slice(0, 64)));
+  const actions = (opts.actions ?? []).slice(0, 20).map((a) => a.slice(0, 64));
+  if (actions.length) (where.push(`a.action IN (${actions.map(() => "?").join(", ")})`), binds.push(...actions));
   if (opts.okOnly) where.push("a.ok = 1");
   try {
     const { results } = await db

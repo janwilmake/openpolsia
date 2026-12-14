@@ -38,6 +38,7 @@ import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { mailNumbers, mailNumbersForAi } from "../../capabilities/email/mail-numbers";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
+import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { invitedFor } from "../../platform/invite-why";
@@ -58,8 +59,8 @@ export function companyInfoTools(ctx: ToolContext) {
   return {
     listSecrets: tool({
       description:
-        "List the secrets (API keys) apps here can get, never a value: each with its level (\"account\": the owner's own, for every company they own; \"company\"; \"app:<name>\": one app's), its date and the apps that get it from there; and per app, the level each name it lists comes from (missing: none). " +
-        'A worker app names the ones it needs in its openpolsia.json ({"secrets": ["NAME"]}) and reads env.NAME; the same name may be on several levels, the most specific wins (app > company > account). uploadSecretLink adds or replaces one, moveSecret moves or copies one to another level.',
+        "See which API keys (secrets) the apps can use, never a value: each with its level (account: the owner's, for all their companies; company; app:<name>), its date and the apps that get it, and per app where each name it lists comes from (missing: none). " +
+        "An app gets only the names its openpolsia.json lists; the most specific level wins (app > company > account). uploadSecretLink adds one.",
       inputSchema: z.object({}),
       execute: async () => {
         const account = await accountOf(ctx);
@@ -75,7 +76,7 @@ export function companyInfoTools(ctx: ToolContext) {
           ...(apps.length ? { apps: apps.map((a) => ({ app: a.app, secrets: Object.fromEntries(Object.entries(a.secrets).map(([n, l]) => [n, l ?? "missing"])) })) } : {}),
           accountSecrets: account.on
             ? `on: the owner's account secrets reach this company's apps${account.shared ? " (the owner turned them on here)" : " (the owner made it and nobody else was ever in it)"}`
-            : `off: others are or were in this company (or it changed owner), so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with moveSecret' : ""}`,
+            : `off: others are or were in this company (or it changed owner), so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with manageSecret move' : ""}`,
           howTo: 'In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
           note: "A key that isn't here: uploadSecretLink (a one-time link where the founder pastes it). Never ask for a key in the chat, never print or store one."
         };
@@ -112,14 +113,16 @@ export function companyInfoTools(ctx: ToolContext) {
     // The founder's own domain, or a name to buy here (domain-sales.ts)
     checkDomain: tool({
       description:
-        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
-        `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page. With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
+        "A domain for an app: its state, or one to buy.\n" +
+        "[check] Why the founder's own domain on an app isn't live, and what they change at their provider (you can't).\n" +
+        "[price] Whether a name is free here, its price a year (Cloudflare's + 10%) and buyUrl, where the founder pays.\n" +
+        "[buy] Only after the founder said yes to the name, years and price: paid with their saved card, within their limits. Above a limit, or the card refused: the answer has Stripe's page for them.",
       inputSchema: z.object({
-        app: z.string().optional().describe('App name; leave out for the main website ("site")'),
-        env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
-        name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
-        years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)"),
-        buy: z.boolean().optional().describe("With name: buy it now on the founder's saved card (only after they said yes)")
+        app: z.string().optional().describe("App name; default the website"),
+        env: z.enum(["production", "preview"]).optional().describe("production (default) or preview"),
+        name: z.string().max(253).optional().describe("A domain to buy or bought here, e.g. mybakery.com"),
+        years: z.number().int().min(1).max(10).optional().describe("Years (default 1)"),
+        buy: z.boolean().optional().describe("Buy it now (only after the founder's yes)")
       }),
       execute: async ({ app, env, name, years, buy }: { app?: string; env?: "production" | "preview"; name?: string; years?: number; buy?: boolean }) =>
         name && !ctx.env
@@ -133,13 +136,13 @@ export function companyInfoTools(ctx: ToolContext) {
 
     assignDomain: tool({
       description:
-        'Put an app on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. An app can have several addresses (e.g. example.com and api.example.com): a new one is added next to the ones it has and serves the same app directly (GET and POST, no redirect); its first address stays its main one (links; its openpolsia.app address redirects there once it is secured, within minutes). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider). ' +
-        'Catch-all: hostname "*.example.com" sends EVERY subdomain of a domain bought or moved here (anything.example.com, one level deep only: not a.b.example.com, not www, not example.com itself) to this app\'s live version, at once; an address given to an app of its own still goes there. The app reads which subdomain was asked from request.url or the Host header. Only on the founder\'s word; again with another app switches it; removeDomain "*.example.com" stops it.',
+        'An app on shop.example.com, no step for the founder; needs "*" on the domain. Unasked only for a new app\'s approved live version; tell the founder. ' +
+        '"*.example.com": the catch-all, every subdomain (one level deep only) to this app; only on the founder\'s word.',
       inputSchema: z.object({
         app: z.string().describe('App name ("site" is the website)'),
-        hostname: z.string().describe("The full address, e.g. shop.example.com; *.example.com for the catch-all"),
-        env: z.enum(["production", "preview"]).default("production").describe("production (the live app, default) or its preview address"),
-        replace: z.boolean().default(false).describe("Make this the app's main address instead of the one it has. That one is removed, without a redirect: only after the founder said yes; the answer says how to put it back")
+        hostname: z.string().describe("e.g. shop.example.com; *.example.com: the catch-all"),
+        env: z.enum(["production", "preview"]).default("production").describe("production (default) or preview"),
+        replace: z.boolean().default(false).describe("Make it the main address; the old one goes without a redirect: only on the founder's yes")
       }),
       execute: async ({ app, hostname, env, replace }) => {
         if (!ctx.env) return { error: "Domains can't be changed from here." };
@@ -156,7 +159,7 @@ export function companyInfoTools(ctx: ToolContext) {
             live: c.live,
             note: c.live
               ? `Every subdomain of ${c.zone} (one level, e.g. https://anything.${c.zone}) now goes to ${c.app}, within a minute; addresses given to other apps keep theirs.`
-              : `Saved, not live yet: ${c.problem} We retry by ourselves; checkDomain or domainSteps shows when it is live.`
+              : `Saved, not live yet: ${c.problem} We retry by ourselves; domainStatus or domainStatus steps shows when it is live.`
           };
         }
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
@@ -172,7 +175,7 @@ export function companyInfoTools(ctx: ToolContext) {
           ...(r.main !== r.hostname ? { mainAddress: r.main } : {}),
           ...(r.replaced ? { replaced: r.replaced } : {}),
           note:
-            (r.live ? `https://${r.hostname} is live.` : `https://${r.hostname} is being secured (padlock), usually a few minutes; check with checkDomain.`) +
+            (r.live ? `https://${r.hostname} is live.` : `https://${r.hostname} is being secured (padlock), usually a few minutes; check with domainStatus.`) +
             (r.main !== r.hostname
               ? ` It serves ${r.app} next to its main address ${r.main} (links keep naming that one).`
               : r.live
@@ -184,11 +187,11 @@ export function companyInfoTools(ctx: ToolContext) {
 
     getAnalytics: tool({
       description:
-        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (5xx, app crashes included, are the real errors; 4xx such as 404s, per path) and app crashes, and scanner probes (requests for /.env, /wp-admin and the like: never visitors or errors). Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. With app "site" also the email sent in the last 30 days, per kind: people mailed, delivered, bounced, replied, marked as spam, unsubscribed. Never invent or estimate numbers: if there is no traffic, say so.',
+        'How the website or an app is doing: visitors, page views, forms sent, sources, top pages, AI assistants, errors (5xx are the real ones), for 7 or 30 days with the period before; the website also its email. Scanner probes are never visitors. Never invent or estimate numbers; no traffic: say so. The sign-ups themselves: queryAppDb.',
       inputSchema: z.object({
-        app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
+        app: z.string().default(MAIN_APP).describe('App name; "site" is the website'),
         range: z.enum(["7d", "30d"]).default("7d"),
-        env: z.enum(["production", "preview"]).default("production").describe("Keep production: the live app. preview = its test version; only when the founder asks about the preview")
+        env: z.enum(["production", "preview"]).default("production").describe("production; preview only when the founder asks about it")
       }),
       execute: async ({ app, range, env }) => {
         if (!validAnalyticsApp(app)) return { error: `"${app}" isn't a valid app name. Use "site" for the website.` };
@@ -243,24 +246,22 @@ export function companyInfoTools(ctx: ToolContext) {
 
     updateCompany: tool({
       description:
-        "Update the company's name, slug (URL handle), description and/or postal address (every newsletter's footer shows it). " +
-        `The slug must be unique across all companies (lowercase letters and digits, words joined by single hyphens like "acme-bakery", max ${MAX_CHOSEN_SLUG_LENGTH} chars; no underscores). It changes the website's address and the email address at once; the old ones stop working. ` +
-        "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative. " +
-        "identity: the company's details (the registrant of domains bought here; later ads and invoices): fields given replace the saved ones; the result must be complete (name, email, phone with country code, street, city, postalCode, state or province, two-letter country). Only from what the founder told you. clearIdentity deletes them. " +
-        `parent: put this company under another of the founder's (a client under their agency, a sub-company; id or slug; null or "": the top) on their own dashboard only, up to ${MAX_NESTING} levels deep; any member may, for themselves.`,
+        "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis. " +
+        "A new slug changes the website's and email address at once; the old ones stop working. identity only from what the founder told you. " +
+        "Context: update it unasked, only from what the founder said or what was changed in this chat; reads alone write nothing.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
         slug: z
           .string()
           .optional()
           .describe(
-            `New URL slug (lowercase letters and digits, words joined by single hyphens, max ${MAX_CHOSEN_SLUG_LENGTH} chars). Must be unique.`
+            `Unique; lowercase letters and digits, single hyphens, max ${MAX_CHOSEN_SLUG_LENGTH} chars (taken: the answer lists others)`
           ),
         description: z
           .string()
           .optional()
           .describe("New company description"),
-        postalAddress: z.string().optional().describe("The company's postal address (street and number, postcode, city, country), from the founder"),
+        postalAddress: z.string().optional().describe("Street and number, postcode, city, country, from the founder"),
         identity: z
           .object({
             name: z.string().optional().describe("Full name of the person (or the legal name)"),
@@ -274,19 +275,43 @@ export function companyInfoTools(ctx: ToolContext) {
             country: z.string().optional().describe("Two-letter code, e.g. NL")
           })
           .optional()
-          .describe("The company's details, from the founder: the registrant of new domains"),
+          .describe("From the founder: replaces the fields given; complete, with a two-letter country"),
         clearIdentity: z.boolean().optional().describe("Delete the saved company details"),
         accountSecrets: z
           .boolean()
           .optional()
-          .describe("The owner only, given alone: true lets the owner's account secrets reach this company's apps although others are or were in it, or it changed owner (everyone who can deploy here can then read the ones an app lists); false: only in a company the owner made and always had alone"),
+          .describe("Owner only, alone: true lets the owner's account secrets reach this company's apps though others are or were in it (all who deploy here can read them); false: undo"),
         parent: z
           .string()
           .nullable()
           .optional()
-          .describe('Another company of the founder\'s (id or slug) to show this one under on their dashboard; null or "": at the top. Only the calling founder\'s view')
+          .describe(`Show it under another of the founder's companies (id or slug; null or "": the top), up to ${MAX_NESTING} deep; only in their own list (any member may)`),
+        oneLiner: z.string().nullable().optional().describe(`What it is and for whom, one line (max ${LINE_MAX})`),
+        stage: z.string().nullable().optional().describe("e.g. idea, prototype, live, first sign-ups, first paying customer, 10 paying customers, or the founder's own milestone"),
+        kpis: z
+          .array(z.object({ name: z.string(), value: z.union([z.number(), z.string()]).optional(), period: z.string().optional(), asOf: z.string().optional().describe("YYYY-MM-DD, default today"), remove: z.boolean().optional() }))
+          .optional()
+          .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
+        source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent, oneLiner, stage, kpis, source }) => {
+        // The company's context (company-context.ts): checked first, saved
+        // after the rest went through
+        const context = oneLiner !== undefined || stage !== undefined || kpis !== undefined ? contextChange({ oneLiner, stage, kpis }) : null;
+        if (context && "error" in context) return { error: context.error };
+        if (accountSecrets !== undefined && context) return { error: "Give accountSecrets alone." };
+        const applyContext = async (): Promise<Record<string, unknown>> => {
+          if (!context) return {};
+          const owner = (ctx.mcp?.role ?? "owner") === "owner";
+          const saved = await saveContext(ctx.db, ctx.companyId, context, sourceOf(source, owner, owner && !ctx.mcp?.build));
+          if ("error" in saved) return { contextError: saved.error };
+          return { context: contextShown((await readContexts(ctx.db, [ctx.companyId])).get(ctx.companyId)) };
+        };
+        if (context && !name && !slug && !description && !postalAddress && !identity && !clear && parent === undefined) {
+          const out = await applyContext();
+          if (out.contextError) return { error: out.contextError };
+          return { updated: true, companyId: ctx.companyId, ...out };
+        }
         // Under another company (company-tree.ts): the calling founder's own
         // dashboard only; checked before anything else changes, saved last
         let placement: { parent: { id: string; name: string; slug: string } | null } | null = null;
@@ -310,7 +335,7 @@ export function companyInfoTools(ctx: ToolContext) {
         if (placement && !name && !slug && !description && !postalAddress && !identity && !clear) {
           const out = await applyPlacement();
           if (out.parentError) return { error: out.parentError };
-          return { updated: true, companyId: ctx.companyId, ...out };
+          return { updated: true, companyId: ctx.companyId, ...out, ...(await applyContext()) };
         }
         if (accountSecrets !== undefined) {
           if (name || slug || description || postalAddress || identity || clear) return { error: "Give accountSecrets alone." };
@@ -329,7 +354,7 @@ export function companyInfoTools(ctx: ToolContext) {
           };
         }
         if (!name && !slug && !description && !postalAddress && !identity && !clear) {
-          return { error: "At least one of name, slug, description, postalAddress, identity, clearIdentity or parent is required" };
+          return { error: "At least one of name, slug, description, postalAddress, identity, clearIdentity, parent, oneLiner, stage or kpis is required" };
         }
         // The company identity (company-identity.ts): the founder's session only (this tool), never an app
         // Checked now, saved only once the other changes went through (a taken slug saves nothing)
@@ -350,7 +375,7 @@ export function companyInfoTools(ctx: ToolContext) {
           }
           return {};
         };
-        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()) };
+        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()), ...(await applyContext()) };
         let postal: string | undefined;
         if (postalAddress) {
           const p = postalAddressOf(postalAddress);
@@ -440,7 +465,8 @@ export function companyInfoTools(ctx: ToolContext) {
           description: description || undefined,
           ...(postal ? { postalAddress: postal } : {}),
           ...identityOut,
-          ...placementOut
+          ...placementOut,
+          ...(await applyContext())
         };
       }
     }),
@@ -453,7 +479,7 @@ async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promis
   if (!ctx.env) return { error: "Domains can't be bought from here." };
   // Only the owner's own connection: the purchase goes on the owner's card
   const m = ctx.mcp;
-  if (!m?.userId || (m.role ?? "owner") !== "owner" || (m.ownerId && m.ownerId !== m.userId)) return { error: "Only the owner's own AI buys on the owner's card: give the founder buyUrl (checkDomain with name) instead." };
+  if (!m?.userId || (m.role ?? "owner") !== "owner" || (m.ownerId && m.ownerId !== m.userId)) return { error: "Only the owner's own AI buys on the owner's card: give the founder buyUrl (domainStatus price) instead." };
   const userId = m.userId;
   if (!userId || !ctx.userEmail) return { error: "The founder's account couldn't be read. Try again in a minute." };
   return agentBuyDomain(ctx.env, { userId, userEmail: ctx.userEmail, companyId: ctx.companyId, domain: name, years, origin: platformOrigin(ctx), brand: await companyBrand(ctx.db, ctx.companyId) });
@@ -465,7 +491,7 @@ async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promis
 export function whoamiTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill) and its documents (id and title, for readFile). Call it first (with company, when the founder has more than one). listCompanies shows the others.",
+      "The company at a glance, first thing in a chat: name, slug, addresses (website, email), the founder's email, this month's app budget, its stage with the skill that fits (nextSkill), and its documents (ids for readFile).",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
@@ -473,12 +499,13 @@ export function whoamiTool(ctx: ToolContext) {
       const liveWebsite = !!site?.production;
       // A preview that never went live (research/drop-off.md): say so
       const previewOnly = !liveWebsite && !!site?.preview;
-      const [usage, own, signups, live, weekly] = await Promise.all([
+      const [usage, own, signups, live, weekly, context] = await Promise.all([
         apps ? apps.usageStatus().catch(() => null) : null,
         apps ? apps.ownDomains().catch(() => ({})) : {},
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
         getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
-        weeklyReviewState(ctx.db, ctx.companyId)
+        weeklyReviewState(ctx.db, ctx.companyId),
+        readContexts(ctx.db, [ctx.companyId])
       ]);
       let forms = 0;
       try {
@@ -518,10 +545,12 @@ export function whoamiTool(ctx: ToolContext) {
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
         stage,
+        // What it is, its stage, KPIs and this week's momentum (company-context.ts)
+        context: contextShown(context.get(ctx.companyId)),
         ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
         ...(needCard.length
           ? {
-              domainRenewals: `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); checkDomain with the name says the date.`
+              domainRenewals: `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); domainStatus price says the date.`
             }
           : {}),
         nextSkill: nextSkill(stage),
@@ -552,7 +581,7 @@ export function whoamiTool(ctx: ToolContext) {
           ? `This call works on "${ctx.companyName}" (its company argument).`
           : ctx.mcp?.inSession === false
             ? `Calls without company work on "${ctx.companyName}". A new one: createCompany. With more than one company, every call names its company (this chat has no MCP session).`
-            : `This session works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
+            : `This session works on "${ctx.companyName}". Another company: pass its company (listCompanies) to every call. A new one: createCompany.`,
         companyArgument:
           ctx.mcp?.inSession === false
             ? `Pass company "${ctx.companyId}" to every company tool call for this company: with more than one company, a call without it is refused.`
@@ -565,7 +594,7 @@ export function whoamiTool(ctx: ToolContext) {
 }
 
 const levelInput = {
-  level: z.string().optional().describe('"company" (default), "account" (the owner\'s own, for every company they own) or "app" (with app)'),
+  level: z.string().optional().describe('"company" (default), "account" (owner only) or "app" (with app)'),
   app: z.string().optional().describe('The app, for level "app"')
 };
 
@@ -573,7 +602,7 @@ const levelInput = {
  *  value is never in an answer. */
 export function deleteSecretTool(ctx: ToolContext) {
   return tool({
-    description: "Delete a secret by name at one level (default the company's; listSecrets shows each one's level), right away. Apps that list it then get it from the next level that has it, else not at all.",
+    description: "Delete a secret at one level (default the company's), right away; apps that list it then get it from the next level, else not at all.",
     inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY"), ...levelInput }),
     execute: async ({ name, level: rawLevel, app }) => {
       const n = String(name).trim().toUpperCase();
@@ -605,14 +634,13 @@ export function deleteSecretTool(ctx: ToolContext) {
 export function moveSecretTool(ctx: ToolContext) {
   return tool({
     description:
-      'Move a secret to another level, or copy it there (copy: true), without its value: it is never shown or typed again. Levels: "account" (the owner\'s own, for every company they own; the owner only), "company", "app:<name>" (one app\'s; or "app" with app). ' +
-      "Apps keep getting only the names their openpolsia.json lists; the most specific level that has a name wins (app > company > account). A secret of that name at the target with another value is never overwritten.",
+      'Move or copy (copy: true) a secret to another level without its value: "account" (the owner\'s, for all their companies; owner only), "company" or "app:<name>". The most specific level wins (app > company > account). Another value at the target is never overwritten.',
     inputSchema: z.object({
       name: z.string().describe("The secret's name, e.g. OPENAI_API_KEY"),
-      from: z.string().describe('Its level now: "account", "company" or "app:<name>" (listSecrets)'),
-      to: z.string().describe('The level it goes to: "account", "company" or "app:<name>"'),
+      from: z.string().describe("Its level now (listSecrets)"),
+      to: z.string().describe('"account", "company" or "app:<name>"'),
       app: z.string().optional().describe('The app, where from or to is just "app"'),
-      copy: z.boolean().optional().describe("Keep it at from too (default: moved, gone from from)")
+      copy: z.boolean().optional().describe("Keep it at from too")
     }),
     execute: async ({ name, from: rawFrom, to: rawTo, app, copy }) => {
       const from = parseLevel(rawFrom, app);

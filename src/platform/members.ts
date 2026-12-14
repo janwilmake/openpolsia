@@ -237,6 +237,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   businessFit: "member",
   readSkill: "member",
   overview: "member",
+  // The company log (log.ts): what the team meant, did and how it went
+  companyLog: "member",
   pendingApprovals: "member",
   // The work
   uploadLink: "member",
@@ -316,6 +318,9 @@ export const TOOL_ROLES: Record<string, Need> = {
   adBalance: "owner"
 };
 
+/** updateCompany's context arguments (company-context.ts) */
+const CONTEXT_ARGS = ["oneLiner", "stage", "kpis", "source"];
+
 /** The least role one call needs: by tool, and for two tools by what it
  *  does (stripeWrite live and stripeRule allow move live money: the owner;
  *  test mode and revoking a rule don't). Unknown: the owner. */
@@ -342,6 +347,9 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   // Where the company shows on the caller's own dashboard (company-tree.ts):
   // theirs alone, so any member
   if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent")) return "member";
+  // What the company is, its stage and KPIs (company-context.ts): knowledge
+  // anyone in the team may keep up to date
+  if (name === "updateCompany" && Object.keys(args).length && Object.keys(args).every((k) => CONTEXT_ARGS.includes(k))) return "member";
   return Object.prototype.hasOwnProperty.call(TOOL_ROLES, name) ? TOOL_ROLES[name] : "owner";
 }
 
@@ -700,7 +708,7 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
 /*
  * handOver: hand a company over, once: the result when this call did it, else null.
  * Two ways lead here, with one link each: a transfer (members transfer, to
- * someone in the team: completeTransfer) and an owner invite (members invite
+ * someone in the team: completeTransfer) and an owner invite (manageTeam invite
  * with role owner, to anyone by email: completeOwnerInvite). One D1 batch (a
  * transaction), each step only where this very handover happened:
  * - the company's owner becomes the new one, only while nothing blocks it
@@ -832,7 +840,7 @@ export async function completeTransfer(db: D1Database, companyId: string, tokenH
   return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now });
 }
 
-/** Accept an owner invite (members invite with role owner, /invite/<token>),
+/** Accept an owner invite (manageTeam invite with role owner, /invite/<token>),
  *  once, for this signed-in user: their verified email must be the
  *  invite's, its inviter still the owner, a seat free for the inviter as an
  *  admin. See handOver. */

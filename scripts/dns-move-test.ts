@@ -750,7 +750,7 @@ await test("a live version in a zone that is here: we make no record; the usual 
   assert.deepEqual([w.wwwAddress.hostname, w.wwwAddress.added, w.bareDomain], ["www.bought.com", true, undefined]);
   assert.match(w.steps, /CNAME \| [^\n]*www[^\n]*fallback\.openpolsia\.com/);
   assert.equal(w.connectWithCloudflare, undefined);
-  assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with the domains tool[\s\S]*leave the MX and TXT records that are there alone/);
+  assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with setupDomain addRecord[\s\S]*leave the MX and TXT records that are there alone/);
   assert.match(w.steps, /TXT \| [^\n]*_openpolsia[^\n]*/, "the bare domain's proof");
   assert.doesNotMatch(free.note, /at the domain's provider/);
   // A site elsewhere: the two steps of a move
@@ -759,11 +759,11 @@ await test("a live version in a zone that is here: we make no record; the usual 
   a("www.bought.com", "192.0.2.50");
   const out = await m.t.setupDomain.execute({ ...setupArgs, bare: false, domain: "www.bought.com" });
   assert.deepEqual(recs("bought.com"), ["A www.bought.com 192.0.2.50"]);
-  assert.match(out.addresses.find((x: any) => x.hostname === "www.bought.com").steps, /domains tool[\s\S]*Move www\.bought\.com without downtime/);
+  assert.match(out.addresses.find((x: any) => x.hostname === "www.bought.com").steps, /setupDomain addRecord[\s\S]*Move www\.bought\.com without downtime/);
   // "*" alone: the calls, not a provider
   const s = boughtHereDb();
   const star = await s.t.setupDomain.execute({ ...setupArgs, www: false, bare: false, wildcard: true, domain: "bought.com" });
-  assert.match(star.wildcard[0].records.join(" "), /domains \{action: "addRecord", domain: "bought\.com"/);
+  assert.match(star.wildcard[0].records.join(" "), /setupDomain \{action: "addRecord", domain: "bought\.com"/);
   assert.doesNotMatch(star.note, /you can't/);
 });
 

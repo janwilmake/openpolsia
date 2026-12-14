@@ -93,7 +93,7 @@ export async function makeOwnRecord(env: Env, row: Row): Promise<OwnDns | null> 
 
 /** The domains tool's call that adds a record. */
 export const addRecordCall = (zone: string, type: string, name: string, content: string) =>
-  `domains {action: "addRecord", domain: "${zone}", type: "${type}", name: "${name}", content: "${content}"}`;
+  `setupDomain {action: "addRecord", domain: "${zone}", type: "${type}", name: "${name}", content: "${content}"}`;
 
 /** On top of a live version's steps when the DNS is here: where its records
  *  go in. `done`: nothing is left to do, so no steps below it (a record
@@ -102,10 +102,10 @@ export function liveHereText(d: OwnDns): { text: string; done: boolean } {
   if (d.state === "catchall") return { text: `${d.hostname} works through the catch-all *.${d.zone}. Nothing to do: add no record for it.`, done: true };
   return {
     text:
-      `${d.zone}'s DNS is here, not at a provider: put the records below in with the domains tool (the owner's): action "dns" lists them with their ids, addRecord adds one, updateRecord changes one, deleteRecord removes one. ` +
+      `${d.zone}'s DNS is here, not at a provider: put the records below in with setupDomain addRecord (the owner's): domainStatus records lists them with their ids, addRecord adds one, updateRecord changes one, deleteRecord removes one. ` +
       `Change only the A, AAAA or CNAME record at a name; leave the MX and TXT records that are there alone (email). ` +
       (d.state === "there" ? `${d.hostname} itself has the right record already: leave it. ` : "") +
-      `After each change run domainSteps. What the steps say about signing in somewhere doesn't apply.\n\n`,
+      `After each change run domainStatus steps. What the steps say about signing in somewhere doesn't apply.\n\n`,
     done: false,
   };
 }
@@ -114,7 +114,7 @@ export function liveHereText(d: OwnDns): { text: string; done: boolean } {
 export function ownDnsText(d: OwnDns, row: Pick<CustomDomainRow, "cf_id" | "verification">): string {
   const again = `setupDomain {domain: "${d.hostname}", env: "preview"}, with its app,`;
   if (d.state === "failed") return `We couldn't read or make the record of ${d.hostname}${d.why ? ` (${d.why})` : ""}. Run ${again} again in a minute.`;
-  if (d.state === "taken") return `${d.hostname} has other DNS records (${(d.at || []).join(", ")}), so we left it alone. Use another subdomain. Or, when the founder no longer needs what runs there, remove those records (domains, deleteRecord) and run ${again} again.`;
+  if (d.state === "taken") return `${d.hostname} has other DNS records (${(d.at || []).join(", ")}), so we left it alone. Use another subdomain. Or, when the founder no longer needs what runs there, remove those records (setupDomain deleteRecord) and run ${again} again.`;
   if (!row.cf_id) return `${d.hostname} isn't set up at Cloudflare yet${lastError(row)}. Run ${again} again in a few minutes.`;
   if (d.state === "catchall") return `${d.hostname} works through the catch-all *.${d.zone}. Nothing to do.`;
   if (d.state === "missing") return `${d.hostname} has no record yet. Run ${again} again: it makes the record.`;

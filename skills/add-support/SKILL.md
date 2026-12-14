@@ -24,7 +24,7 @@ Ask in one message, with defaults: who gets the messages (the founder's address 
 ## 2. Build and test
 
 1. Write the three files to apps/support/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js. `facts` empty: no assistant (then take "ai" out of openpolsia.json).
-2. `deployApp` "support". `testApp` "/" (the page). `testAppWrite` POST /contact with contentType application/x-www-form-urlencoded and body `topic=A%20question&name=Test&email=test%40example.com&message=Hello`: a 303 to /sent; `appEmailLog` env preview shows the email (in the preview it goes to the founder whatever `notify` says).
+2. `deployApp` "support". `testApp` "/" (the page). `testAppWrite` POST /contact with contentType application/x-www-form-urlencoded and body `topic=A%20question&name=Test&email=test%40example.com&message=Hello`: a 303 to /sent; `appLogs emails` env preview shows the email (in the preview it goes to the founder whatever `notify` says).
 3. The assistant: `testAppWrite` POST /api/chat with contentType application/json and body `{"messages":[{"role":"user","content":"<a question the facts answer>"}]}`, then one they don't answer: the second must answer "I don't know that…". Fix the facts, not the rules, when an answer is wrong. `appLogs` when something fails.
 4. Show the founder the preview. With their yes: `promoteApp` "support", and a "Help" or "Contact" link on the website (apps/site) to its live address; deploy, test, promote the site with their yes.
 

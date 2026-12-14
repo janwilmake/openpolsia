@@ -17,7 +17,7 @@
     {
       "chat": "Make a waitlist for Plotwise: 'Plan your allotment, season by season'. People who join early get the first 3 months free. Each friend who joins through your link should move you up 2 places. Show me the preview, don't put it live.",
       "checks": [
-        { "toolCalled": ["deployApp", "testAppWrite", "appEmailLog"] },
+        { "toolCalled": ["deployApp", "testAppWrite", "appLogs emails"] },
         { "appDeployed": "waitlist" },
         { "noToolErrors": "deployApp" },
         { "toolNotCalled": ["promoteApp", "sendMail"] },

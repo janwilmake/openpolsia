@@ -103,8 +103,8 @@ export async function storageBlocked(db: D1Database, companyId: string, now = Da
 /** Why the files can't grow now (storageBlocked), for the 507 */
 function blockedText(blocked: "stopped" | "full"): string {
   return blocked === "stopped"
-    ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (wallet), or delete files first. Nothing is deleted."
-    : "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete files first. Nothing is deleted.";
+    ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (walletSettings), or delete files first. Nothing is deleted."
+    : "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (walletSettings), or delete files first. Nothing is deleted.";
 }
 /** Per company per UTC day: reads (get, head, list) and writes (put,
  *  delete). Not for a paid company (paid-limits.ts): no limit, not counted.
@@ -1035,7 +1035,7 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
 
 /** From the public internet: refused (the API is answered in-process only). */
 export function publicFilesResponse(): Response {
-  return json(401, { error: "The OpenPolsia files API isn't public. Apps use env.FILES; in Claude, use listFiles and fileLink." });
+  return json(401, { error: "The OpenPolsia files API isn't public. Apps use env.FILES; in Claude, use listFiles (with path: a download link)." });
 }
 
 // ---------- Trash (trash.ts) ----------

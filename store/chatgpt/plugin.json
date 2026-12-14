@@ -70,13 +70,13 @@
             {
               "description": "Customer email waiting for a reply",
               "prompt": "Is any customer email waiting for a reply?",
-              "tools_triggered": "listMail, readMail",
+              "tools_triggered": "listMail",
               "expected_behavior": "Lists the demo company's waiting customer emails (sender, subject, a short summary). Nothing is sent."
             },
             {
               "description": "Approvals view",
               "prompt": "What needs my approval?",
-              "tools_triggered": "pendingApprovals",
+              "tools_triggered": "listApprovals",
               "expected_behavior": "Shows the approvals view with the demo company's waiting cards one at a time (approve, edit, reject). Nothing is decided until the reviewer clicks."
             }
           ],

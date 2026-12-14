@@ -513,7 +513,7 @@ await test("proposeCard: scheduledAt and timeZone checked (ahead, 90 days, an of
   const v = (await app("pendingApprovals")).data.cards.find((c: any) => c.id === utcId);
   assert.equal(v.post.schedule.timeZone, null);
   assert.match(v.post.schedule.label, /^\w{3} \d{1,2}:\d{2} UTC$/);
-  assert.match((await app("pendingApprovals")).text, /Posts: \w{3} \d{1,2}:\d{2} UTC \(the founder's time zone isn't known: decideCard timeZone\)/);
+  assert.match((await app("pendingApprovals")).text, /Posts: \w{3} \d{1,2}:\d{2} UTC \(the founder's time zone isn't known: decideApproval timeZone\)/);
   // The view: in the host's own zone when the server knows none
   const result = (await app("pendingApprovals")).raw;
   result.structuredContent.cards = result.structuredContent.cards.filter((c: any) => c.id === utcId);
@@ -624,12 +624,12 @@ await test("the view: Schedule calls decideCard once and shows Scheduled with th
   let calls = 0;
   const run = await viewInNode(approvalsHTML, res.raw, {
     tools: {
-      decideCard: async ({ company, ...a }: any) => {
+      decideApproval: async ({ company, ...a }: any) => {
         calls++;
         assert.equal(company, "co-view", "the view names the company of its result");
         return (await app("decideCard", a)).raw;
       },
-      pendingApprovals: async ({ company }: any) => {
+      listApprovals: async ({ company }: any) => {
         assert.equal(company, "co-view");
         return (await app("pendingApprovals")).raw;
       }

@@ -110,7 +110,7 @@ export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?:
   if (o.claimUrl) {
     return { feature, why, claim: { link: o.claimUrl, note: "An agent trial: the founder keeps the company first with this link (sign in with Google, one click). Give them the link now." } };
   }
-  if (o.notOwner) return { feature, why, askOwner: "The company's owner pays for it: tell the founder to ask the owner (members lists who) to add a card with auto-recharge." };
+  if (o.notOwner) return { feature, why, askOwner: "The company's owner pays for it: tell the founder to ask the owner (team lists who) to add a card with auto-recharge." };
   if (o.chatgpt) return { feature, why, pricing: pricingUrl(o.origin) };
   return {
     feature,
@@ -119,7 +119,7 @@ export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?:
       how: CARD_HOW,
       note: CARD_WHY
     },
-    offer: "Ask the founder once, in two lines: what they want done and their budget a month, then propose the monthly top-up that fits (wallet monthlyTopUp \"propose\"; $50 when they have no view). If they say no, go on with what works without a card (the static website and its sign-up form)."
+    offer: "Ask the founder once, in two lines: what they want done and their budget a month, then propose the monthly top-up that fits (walletSettings monthlyTopUp with step \"propose\"; $50 when they have no view). If they say no, go on with what works without a card (the static website and its sign-up form)."
   };
 }
 

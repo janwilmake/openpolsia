@@ -15,13 +15,13 @@ Rules:
 
 ## Gather
 
-1. `overview` first: each app (live or preview, visitors this week and the week before, sign-ups, errors visitors hit), revenue this month, and how many cards and customer emails wait. `whoami` for the founder's email and the documents (ids for `readFile`).
+1. `companyOverview` first: each app (live or preview, visitors this week and the week before, sign-ups, errors visitors hit), revenue this month, and how many cards and customer emails wait. `whoami` for the founder's email and the documents (ids for `readFile`).
 2. Growth: `readFile` the document "Growth log" (the grow skill writes it). Take the latest week in one or two lines: "Tried X, result Y". No log yet: say growth hasn't started and suggest the grow skill.
 3. Only what the overview leaves out:
    - `getAnalytics` (range 7d) for the website and each app with visitors: the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors (404s worth fixing).
    - New sign-ups and enquiries this week: `queryAppDb` on every table where an app stores form submissions (signups, enquiries, contacts, leads, submissions, or any with an email column; list them with SELECT name FROM sqlite_master WHERE type = 'table').
    - This week's payments: `stripeStatus` (the overview has the month).
-4. What waits, by name: the cards (`listCards`), the customer emails waiting for a reply (`listMail` with needsReply), and set-up left half done: a website that is only a preview (`whoami` stage previewOnly) or live payments "not finished" (`stripeStatus` liveMode), each with the one step that finishes it.
+4. What waits, by name: the cards (`listApprovals` with decided: true), the customer emails waiting for a reply (`listMail` with needsReply), and set-up left half done: a website that is only a preview (`whoami` stage previewOnly) or live payments "not finished" (`stripeStatus` liveMode), each with the one step that finishes it.
 
 ## Write
 
@@ -35,8 +35,12 @@ In this order, a few lines each:
 
 ## With the founder in the chat
 
-Show the review, then ask which action to do now, and do it with them. When cards wait, end by pointing at `pendingApprovals`: the founder approves, edits or rejects them there, one at a time. Decide a card with `decideCard` only on the founder's word for that card.
+Show the review, then ask which action to do now, and do it with them. When cards wait, end by pointing at `listApprovals`: the founder approves, edits or rejects them there, one at a time. Decide a card with `decideApproval` only on the founder's word for that card.
 
 ## In an older scheduled run
 
-Some founders still have a scheduled weekly review. It works as before: pass the company's id to every call, change nothing, check `listCards` first and put the actions on at most 3 new cards (`proposeCard`), and email the review with `sendWeeklyUpdate`, only to the founder's own address. Don't set up new ones: the one routine is daily ideas (the setup-routines skill).
+Some founders still have a scheduled weekly review. It works as before: pass the company's id to every call, change nothing, check `listApprovals` with decided: true first and put the actions on at most 3 new cards (`requestApproval`), and email the review to the founder's own address only (`whoami` has it): with the tool for the weekly update when your list still has it, else `sendMail`. Don't set up new ones: the one routine is daily ideas (the setup-routines skill).
+
+## getAnalytics in detail
+
+For the website (app "site") or one app, the last 7 or 30 days (UTC days, today included) with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got and app crashes, and scanner probes. 5xx (app crashes included) are the real errors; 4xx such as 404s are listed per path. Scanner probes (requests for /.env, /wp-admin and the like) are never visitors or errors. For "site" also the email sent in the last 30 days, per kind: people mailed, delivered, bounced, replied, marked as spam, unsubscribed. Use it when the founder asks how the website or an app is doing, and for updates. Keep env production unless they ask about the preview.

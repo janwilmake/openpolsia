@@ -17,15 +17,15 @@ Rules:
 ## 1. Look back
 
 - `whoami` for the documents and the website's address. `readFile` the "Growth log"; when it is missing, create it with `writeFile`, starting with "Started: <today's date>". The "30-Day Growth Plan" (if there is one) has the channels to try first.
-- Last 7 days: `overview` for every app's visitors (and the week before), sign-ups, errors and this month's revenue. Then `getAnalytics` (range 7d) for the website and each app with visitors: sources (the ?ref= tags show as sources), pages and form submissions.
+- Last 7 days: `companyOverview` for every app's visitors (and the week before), sign-ups, errors and this month's revenue. Then `getAnalytics` (range 7d) for the website and each app with visitors: sources (the ?ref= tags show as sources), pages and form submissions.
 - New sign-ups and enquiries: `queryAppDb` on every app table that holds form submissions (signups, enquiries, contacts, leads, or any with an email column; signups.ref is the source).
 - This week's sales: `stripeStatus`.
-- `listCards` shows which posts and emails the founder did (decided cards).
+- `listApprovals` with decided: true shows which posts and emails the founder did (decided cards).
 - Write last week's results into the log, next to last week's goal.
 
 ## 2. Choose
 
-One or two small experiments, each with a concrete goal, for example "10 sign-ups from LinkedIn this week" or "home page sign-up rate from 2% to 4%". Favour what worked. Every link you hand out gets ?ref=<channel> (https://<website>/?ref=linkedin): `shareLinks` makes them, with the post filled in.
+One or two small experiments, each with a concrete goal, for example "10 sign-ups from LinkedIn this week" or "home page sign-up rate from 2% to 4%". Favour what worked. Every link you hand out gets ?ref=<channel> (https://<website>/?ref=linkedin): `socialMedia shareLinks` makes them, with the post filled in.
 
 With the founder in the chat: propose them in two lines each and ask which one.
 
@@ -33,14 +33,14 @@ With the founder in the chat: propose them in two lines each and ask which one.
 
 - Yourself: small copy or page fixes (`writeFile`, `deployApp`, `testApp`, then `promoteApp`; tell the founder afterwards). Bigger changes (a redesign, a new offer or price, a new app) only after the founder's yes. Research with your own web search.
 - Images for a page or a post: the founder's own or ones you may use, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/. Give an image's URL for a post only after the next `deployApp` "site".
-- With the founder: a post (see Posting), outreach emails (see Outreach), a price or offer change, anything big. Cards from the scheduled runs wait in `pendingApprovals`: point the founder there, and use `decideCard` only on their word for that card.
+- With the founder: a post (see Posting), outreach emails (see Outreach), a price or offer change, anything big. Cards from the scheduled runs wait in `listApprovals`: point the founder there, and use `decideApproval` only on their word for that card.
 - Launch to your list: once the sign-up form has a newsletter box and ~20 people confirmed, a launch email to them (list.md: the form, the postal address, test, the founder's approval).
 - Search: OpenPolsia makes robots.txt and sitemap.xml and tells Bing about changed pages on `promoteApp`. Your part is the pages: fix what `testApp`'s `seo` lists (a title under 60 characters, a meta description, og:title and og:image for link previews, one h1). A page per thing people search for ("bakery in Utrecht", "gluten-free bread") beats one long page; a worker's own routes go in openpolsia.json `"sitemap": ["/menu"]`. Google takes weeks: measure search visitors (`getAnalytics` sources) after a month, not a week.
 - Getting paid: the site needs something to buy. If it has nothing, propose a concrete pre-order offer (what the buyer gets, when, for how much); the launch skill builds the payment link or checkout.
 
 ## Recipes for experiments
 
-Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan. Every app follows the company's "Brand" document (colors, font, logo): copy its `brand` line into config.js, where a recipe has one. No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand"). Apps give you JSON routes (a recipe's "For Claude"): `callApp` acts there as the founder, `queryAppDb` reads; `runAppScript` only for bulk fixes and imports.
+Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan. Every app follows the company's "Brand" document (colors, font, logo): copy its `brand` line into config.js, where a recipe has one. No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand"). Apps give you JSON routes (a recipe's "For Claude"): `useAppAsFounder` acts there as the founder, `queryAppDb` reads; `changeAppData script` only for bulk fixes and imports.
 
 - waitlist.md: a waitlist before launch (the app "waitlist"): confirmed places in line, a share link per person that moves them up when friends confirm, and the launch invites to the first places, a few at a time.
 - short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.
@@ -58,8 +58,8 @@ On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verd
 
 ## In an older scheduled run (nobody in the chat)
 
-- Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
-- What needs the founder becomes a card with `proposeCard` (check `listCards` first; at most 3 new): a post with the exact text (kind post), outreach drafts (kind decision: each prospect with why, the address's source and the email; the founder sends them from their own mailbox), a price or offer change or anything big (kind decision).
+- Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats).
+- What needs the founder becomes a card with `requestApproval` (check `listApprovals` with decided: true first; at most 3 new): a post with the exact text (kind post), outreach drafts (kind decision: each prospect with why, the address's source and the email; the founder sends them from their own mailbox), a price or offer change or anything big (kind decision).
 - Yourself only small copy or page fixes, tested with `testApp` before `promoteApp`. No email sent, no new apps, no live payments in this run.
 - With the app "pipeline": file the week's outreach replies and bookings as events (pipeline.md), then put its numbers and who to follow up in the log.
 
@@ -76,12 +76,14 @@ Cold email to find the first customers (B2B and services). Business contacts onl
 
 ## Posting
 
-- Once per network, the founder connects their own account: `connectSocial` (linkedin, linkedin_page for the company's LinkedIn page, x, bluesky, mastodon, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord) gives a one-time link they open in their browser, signed in. `listSocialAccounts` shows what is connected. "Not available yet" means that network still goes by links. A second account on a network (another X account): `connectSocial` with `add`.
-- Colleagues connect their own accounts (their personal LinkedIn, X; not TikTok): `inviteSocial` (their name and email) gives a link the founder sends them, and emails them the invite; they sign in at the network themselves. Their accounts show in `listSocialAccounts` with their name and an id (e.g. linkedin:3fa9c2d1e0). Approval emails start once they used our invite email. `inviteSocial` revoke withdraws an invite.
-- A post is a card: `proposeCard` kind post with the exact text, the website link and its channels (x, linkedin, linkedin_page, bluesky, mastodon, reddit, facebook, threads, instagram; tiktok, youtube, pinterest, telegram and discord only when named). A network in channels is the founder's own account there; an account's id is that account (a colleague's, or another of the founder's). Approving it posts it from the connected accounts, with ?ref=<network> on links to the website; the other channels get links the founder posts by hand. A post for a colleague's account emails them a link to approve it; the founder can approve it too. `decideCard` only on the founder's word for that card.
-- TikTok is a video: `video` is a company file (`listFiles`), the text its caption. Ask the founder what TikTok needs, from the options `listSocialAccounts` shows: who can see it (never choose for them), comments, duets and stitches (off unless they turn them on), and whether it promotes their own business or is a paid partnership. Show them the video (`fileLink`) and say "By posting, you agree to TikTok's Music Usage Confirmation" before they approve. Until TikTok reviews the app, only private posts from a private account go through.
+The details per network, colleagues' accounts, scheduling and deleting: social.md (in this skill).
+
+- Once per network, the founder connects their own account: `connectSocial` (linkedin, linkedin_page for the company's LinkedIn page, x, bluesky, mastodon, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord) gives a one-time link they open in their browser, signed in. `socialMedia accounts` shows what is connected. "Not available yet" means that network still goes by links. A second account on a network (another X account): `connectSocial` with `add`.
+- Colleagues connect their own accounts (their personal LinkedIn, X; not TikTok): `connectSocial invite` (their name and email) gives a link the founder sends them, and emails them the invite; they sign in at the network themselves. Their accounts show in `socialMedia accounts` with their name and an id (e.g. linkedin:3fa9c2d1e0). Approval emails start once they used our invite email. `connectSocial invite` revoke withdraws an invite.
+- A post is a card: `requestApproval` kind post with the exact text, the website link and its channels (x, linkedin, linkedin_page, bluesky, mastodon, reddit, facebook, threads, instagram; tiktok, youtube, pinterest, telegram and discord only when named). A network in channels is the founder's own account there; an account's id is that account (a colleague's, or another of the founder's). Approving it posts it from the connected accounts, with ?ref=<network> on links to the website; the other channels get links the founder posts by hand. A post for a colleague's account emails them a link to approve it; the founder can approve it too. `decideApproval` only on the founder's word for that card.
+- TikTok is a video: `video` is a company file (`listFiles`), the text its caption. Ask the founder what TikTok needs, from the options `socialMedia accounts` shows: who can see it (never choose for them), comments, duets and stitches (off unless they turn them on), and whether it promotes their own business or is a paid partnership. Show them the video (a link: `listFiles` with its path) and say "By posting, you agree to TikTok's Music Usage Confirmation" before they approve. Until TikTok reviews the app, only private posts from a private account go through.
 - YouTube is a video too (`video`, the text its description): ask who can see it, public, unlisted or private (`youtube.privacyStatus`, never choose for them), and the title (`youtube.title`). A vertical video under a minute goes up as a Short.
 - Reddit: the founder names the subreddit (`reddit.subreddit`) and reads its rules first; many ban self-promotion or AI-written posts, so never pick one for them. Without one, Reddit stays a link they post by hand. Pinterest takes one JPEG or PNG (`media`) and links the website. Telegram and Discord post the text (and one image or video) in the founder's channel.
 - Images: `media` takes paths as `listFiles` shows them (the founder drops one with `uploadFiles`; give `path` to name it, e.g. folder `posts/`, path `launch.png`), with `alt` text per image. X and Bluesky up to 4 images (Bluesky 1 MB each), LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again.
 - Write for the shortest channel: X takes 280 characters (a link counts 23), Bluesky 300, Mastodon usually 500 (the server's own limit), Threads 500, LinkedIn 3,000. One idea per post, plain words, no wall of hashtags.
-- Once approved, the card's result in `listCards` has each post's link: put it in the Growth log.
+- Once approved, the card's result in `listApprovals` with decided: true has each post's link: put it in the Growth log.

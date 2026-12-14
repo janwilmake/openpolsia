@@ -120,7 +120,7 @@ export function redditTooLong(text: string, payload: Record<string, unknown>): s
   const { title, body } = redditParts(text, payload);
   if (!title) return "Reddit needs a title: payload.title or the text's first line.";
   if ([...title].length > 300) return `Reddit's title takes 300 characters, this one has ${[...title].length}: shorten payload.title or the first line, and approve again.`;
-  if (body.length > 40_000) return `Too long for Reddit: ${body.length} of 40000 characters. Shorten the text (decideCard text) and approve again.`;
+  if (body.length > 40_000) return `Too long for Reddit: ${body.length} of 40000 characters. Shorten the text (decideApproval text) and approve again.`;
   const r = redditSettingsOf(payload.reddit);
   if ((r.kind || (payload.link ? "link" : "self")) === "link" && !payload.link) return 'A Reddit link post needs the card\'s link (payload.link), or reddit.kind "self".';
   return null;
@@ -132,14 +132,14 @@ function redditRefused(code: string, sr: string): string {
     case "RATELIMIT":
       return "Reddit says this account is posting too often right now. Approve again later.";
     case "SUBREDDIT_NOEXIST":
-      return `There is no r/${sr}: check reddit.subreddit (decideCard) and approve again.`;
+      return `There is no r/${sr}: check reddit.subreddit (decideApproval) and approve again.`;
     case "SUBREDDIT_NOTALLOWED":
     case "SUBREDDIT_NOTALLOWED_BANNED":
-      return `r/${sr} doesn't let this account post (private, restricted or banned). Pick another subreddit (decideCard reddit.subreddit).`;
+      return `r/${sr} doesn't let this account post (private, restricted or banned). Pick another subreddit (decideApproval reddit.subreddit).`;
     case "NO_LINKS":
-      return `r/${sr} takes text posts only: decideCard reddit.kind "self", then approve again.`;
+      return `r/${sr} takes text posts only: decideApproval reddit.kind "self", then approve again.`;
     case "NO_SELFS":
-      return `r/${sr} takes link posts only: decideCard reddit.kind "link" (with the card's link), then approve again.`;
+      return `r/${sr} takes link posts only: decideApproval reddit.kind "link" (with the card's link), then approve again.`;
     case "SUBMIT_VALIDATION_FLAIR_REQUIRED":
       return `r/${sr} requires a flair on every post: the founder posts this one by hand (the card's Reddit link).`;
     case "ALREADY_SUB":
@@ -157,7 +157,7 @@ function redditRefused(code: string, sr: string): string {
 
 export async function publishReddit(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, token: (force?: boolean) => Promise<string | { error: string }>): Promise<Posted> {
   const r = redditSettingsOf(payload.reddit);
-  if (!r.subreddit) return { error: "Reddit needs the subreddit the founder picked: decideCard reddit.subreddit, then approve." };
+  if (!r.subreddit) return { error: "Reddit needs the subreddit the founder picked: decideApproval reddit.subreddit, then approve." };
   const long = redditTooLong(text, payload);
   if (long) return { error: long };
   const { title, body } = redditParts(text, payload);

@@ -150,7 +150,7 @@
     <ul>
       <li>Two rules, because all conditions of one rule must match.</li>
       <li>The whole domain: one rule with <strong>[Apply to all messages]</strong>.</li>
-      <li>Works within 30 minutes. Ask your AI to list your mail (listMail, readMail).</li>
+      <li>Works within 30 minutes. Ask your AI to list your mail (listMail).</li>
       <li>Spam is copied too: rules run before Microsoft's spam filter.</li>
       <li>Copies bounce with 5.7.520: your outbound spam policy blocks forwarding to outside addresses. Microsoft Defender → Email &amp; collaboration → Policies &amp; rules → Threat policies → Anti-spam: in an outbound policy for you only, set <strong>Automatic forwarding rules</strong> to On.</li>
       <li>Not journal rules: they wrap each message in a report.</li>
@@ -158,12 +158,12 @@
     </ul>
 
     <h3 id="send">Send as you</h3>
-    <p><strong>Through OpenPolsia.</strong> Ask your AI to set up email on <code>yourcompany.com</code> (setupMailDomain). It adds DKIM and SPF records; your MX stays at Microsoft. Then it sends from <code>you@yourcompany.com</code>.</p>
+    <p><strong>Through OpenPolsia.</strong> Ask your AI to set up email on <code>yourcompany.com</code> (setupEmail domain). It adds DKIM and SPF records; your MX stays at Microsoft. Then it sends from <code>you@yourcompany.com</code>.</p>
     <ul>
       <li>Needs a saved card.</li>
       <li>The domain itself only, not a subdomain.</li>
       <li>Not when the domain is in another Resend account: remove it there, or use your own key (below).</li>
-      <li>Replies go to the company inbox. Reply copy (setReplyCopy) also sends them to Outlook.</li>
+      <li>Replies go to the company inbox. Reply copy (setupEmail replyCopy) also sends them to Outlook.</li>
       <li>What it sends isn't in Outlook.</li>
     </ul>
     <p><strong>Through your own Resend account</strong>, when the domain is verified there already:</p>

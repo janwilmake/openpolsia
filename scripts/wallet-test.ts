@@ -1021,7 +1021,7 @@ await test("wallet low (auto-recharge off): one email a month, only for a wallet
   await walletCheck(env, "u1");
   assert.equal(emails.length, 1);
   assert.match(emails[0].subject, /Your usage wallet is low: \$3\.00 left/);
-  assert.match(emails[0].text, /topUpLink/);
+  assert.match(emails[0].text, /walletSettings topUp/);
 });
 
 // ---------- The tools (wallet-tools.ts) ----------
@@ -1057,7 +1057,7 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   reconciledNow(db);
   let w = await call(env, caller(d1), "wallet", {});
   assert.equal(w.json.balanceUsd, 0);
-  assert.match(w.json.next, /topUpLink/);
+  assert.match(w.json.next, /walletSettings topUp/);
   assert.match(w.json.spending, /^on/);
   await credit(d1, 12);
   await drawHold(d1, "c1", monthOf(Date.now()), 2 * M);

@@ -437,17 +437,17 @@ export function socialPostTools(ctx: ToolContext) {
   const site = () => siteOf(ctx);
   const networks = z.enum(POST_CHANNELS);
   /** A channel of a card's: a network, or one account ("<network>:<key>") */
-  const channelOf = z.string().describe('A network (e.g. "linkedin": every account there), or one account\'s id (listSocialAccounts, e.g. "linkedin:3fa9c2d1e0")');
+  const channelOf = z.string().describe('A network (all its accounts) or an account id, e.g. "linkedin:3fa9c2d1e0"');
   return {
     listPosts: tool({
       description:
-        "The company's posts from approved post cards, per network: posted (link, time, and its numbers where the network gives them: views, likes, comments, shares; read at most once an hour), scheduled (when it goes out), failed (why) and deleted. Newest first, scheduled first; paged (cursor). Also one line per network for the last 30 days: posts, views, clicks and sign-ups that came with ?ref=<network>.",
+        "The posts per network (posted with link and numbers, scheduled, failed, deleted), and per network for 30 days: posts, views, clicks and sign-ups.",
       inputSchema: z.object({
-        network: networks.optional().describe("Only this network (all its accounts)"),
-        account: z.string().optional().describe("Only this account (its id, listSocialAccounts)"),
-        card: z.string().optional().describe("Only this post card (its id)"),
+        network: networks.optional().describe("Only this network"),
+        account: z.string().optional().describe("Only this account id"),
+        card: z.string().optional().describe("Only this post card"),
         status: z.enum(["posted", "scheduled", "failed", "deleted"]).optional(),
-        stats: z.boolean().default(true).describe("Read the posts' numbers (cached an hour); false: only what is cached"),
+        stats: z.boolean().default(true).describe("Read the numbers (cached an hour); false: cached only"),
         limit: z.number().int().min(1).max(50).default(20),
         cursor: z.string().optional().describe("next from the last page")
       }),
@@ -465,23 +465,23 @@ export function socialPostTools(ctx: ToolContext) {
           total: rows.length,
           last30Days: summary,
           ...(notes.length ? { notes } : {}),
-          ...(rows.some((r) => r.status === "scheduled" && /UTC$/.test(r.when || "")) ? { timeZone: "Times are UTC: the founder's time zone isn't known (reschedulePost timeZone, or proposeCard payload.timeZone)." } : {})
+          ...(rows.some((r) => r.status === "scheduled" && /UTC$/.test(r.when || "")) ? { timeZone: "Times are UTC: the founder's time zone isn't known (changePost reschedule timeZone, or requestApproval payload.timeZone)." } : {})
         };
       }
     }),
 
     deletePost: tool({
       description:
-        "Delete a published post at the network, with the thread replies and first comment posted with it (X, LinkedIn, a LinkedIn page, Bluesky, Mastodon, a Facebook Page, Telegram within 48 hours, Discord; Threads when the connection may delete), or cancel a scheduled post before it goes out. Instagram's and TikTok's APIs can't delete, YouTube, Reddit and Pinterest not from here yet: it says so (the founder deletes it in the app). Can't be undone: only when the founder clearly asks for this post to go.",
+        "Delete a published post at the network (with its thread and first comment), or cancel a scheduled one. Not on Instagram, TikTok, YouTube, Reddit or Pinterest: the founder deletes it there. Can't be undone: only when the founder clearly asks for this post to go.",
       inputSchema: z.object({
-        card: z.string().describe("The post card's id (listPosts)"),
-        network: channelOf.optional().describe("Only on this network (its every account on the card) or this account (default: everywhere it was posted on or is scheduled for)")
+        card: z.string().describe("The post card's id (socialMedia posts)"),
+        network: channelOf.optional().describe("Only there (default: everywhere it went or is scheduled)")
       }),
       execute: async ({ card, network }) => {
         const row = [...ctx.sql.exec("SELECT * FROM card WHERE id = ? AND kind = 'post'", card)][0] as any;
-        if (!row) return { error: "No post card with this id (listPosts lists them)." };
+        if (!row) return { error: "No post card with this id (socialMedia posts lists them)." };
         const p = parse(row.payload);
-        if (row.status === "sending") return { error: "This post is going out right now: try again in a minute (listPosts shows it)." };
+        if (row.status === "sending") return { error: "This post is going out right now: try again in a minute (socialMedia posts shows it)." };
         // A network names its every account on the card; an account's id, that one
         const matches = (ch: string) => !network || ch === network || channelNetwork(ch) === network;
         if (row.status === "scheduled") {
@@ -497,11 +497,11 @@ export function socialPostTools(ctx: ToolContext) {
               ...gone.map((ch) => `$._targets."${ch}"`),
               card
             )].length > 0;
-            if (!done) return { error: "This post changed just now: listPosts shows it." };
+            if (!done) return { error: "This post changed just now: socialMedia posts shows it." };
             return { cancelled: gone, stillScheduled: left, when: postSchedule(p)?.label };
           }
           const done = [...ctx.sql.exec("UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", new Date().toISOString(), "Cancelled before it was posted.", card)].length > 0;
-          if (!done) return { error: "This post changed just now: listPosts shows it." };
+          if (!done) return { error: "This post changed just now: socialMedia posts shows it." };
           ctx.onDataChange?.("schedule");
           return { cancelled: channels, note: "Cancelled: nothing was posted." };
         }
@@ -561,10 +561,10 @@ export function socialPostTools(ctx: ToolContext) {
 
     reschedulePost: tool({
       description:
-        'Move a scheduled post (listPosts status scheduled) to another time, or unschedule it (scheduledAt ""): it then waits in the approvals again, and approving posts it now or at a new time. A post a colleague approved for its time waits for approval again (theirs or the founder\'s). Only on the founder\'s word. timeZone: the founder\'s IANA zone (e.g. Europe/Amsterdam), so times read in it; remembered for the company.',
+        'Move a scheduled post to another time, or unschedule it (scheduledAt ""): then it waits for approval again. Only on the founder\'s word.',
       inputSchema: z.object({
-        card: z.string().describe("The post card's id (listPosts)"),
-        scheduledAt: z.string().describe('The new time, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"; at most 90 days ahead), or "" to unschedule'),
+        card: z.string().describe("The post card's id (socialMedia posts)"),
+        scheduledAt: z.string().describe('ISO with offset, at most 90 days ahead; "" unschedules'),
         timeZone: z.string().optional().describe("The founder's time zone, e.g. Europe/Amsterdam")
       }),
       execute: async ({ card, scheduledAt, timeZone }) => {
@@ -579,13 +579,13 @@ export function socialPostTools(ctx: ToolContext) {
           return {
             card,
             waitsForApproval: true,
-            note: `${out.reapprove} approved it for the old time, so the new time (${postSchedule(out.card.payload)?.label}) waits for approval again: theirs${sent.emailed.length ? " (emailed now)" : ""} or the founder's (pendingApprovals).`
+            note: `${out.reapprove} approved it for the old time, so the new time (${postSchedule(out.card.payload)?.label}) waits for approval again: theirs${sent.emailed.length ? " (emailed now)" : ""} or the founder's (listApprovals).`
           };
         }
         const when = postSchedule(out.card.payload);
         return when
           ? { card, scheduled: when.label, at: when.at, ...(when.zoneKnown ? {} : { note: "In UTC: give timeZone to show the founder's time." }) }
-          : { card, unscheduled: true, note: "It waits in the approvals (pendingApprovals) again." };
+          : { card, unscheduled: true, note: "It waits in the approvals (listApprovals) again." };
       }
     })
   };

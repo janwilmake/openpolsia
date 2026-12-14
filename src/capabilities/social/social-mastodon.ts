@@ -413,7 +413,7 @@ export function mastodonLength(text: string, urlChars = 23): number {
 export function mastodonTooLong(text: string, info: Pick<InstanceInfo, "maxChars" | "urlChars"> = DEFAULT_INFO): string | null {
   const n = mastodonLength(text, info.urlChars);
   return n > info.maxChars
-    ? `Too long for Mastodon: ${n} of ${info.maxChars} characters on this server (a link counts ${info.urlChars}). Shorten the text (decideCard text) and approve again.`
+    ? `Too long for Mastodon: ${n} of ${info.maxChars} characters on this server (a link counts ${info.urlChars}). Shorten the text (decideApproval text) and approve again.`
     : null;
 }
 

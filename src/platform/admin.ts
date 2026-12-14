@@ -25,6 +25,9 @@ import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types"
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
+import { adminContextResponse } from "./pages/admin-context";
+import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
+import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
@@ -190,6 +193,37 @@ async function takeChallenge(env: Env, id: string, userId: string, kind: string)
     .first<{ challenge: string }>();
   await env.DB.prepare(`DELETE FROM admin_challenge WHERE id = ?`).bind(id).run();
   return row?.challenge ?? null;
+}
+
+/** The context pass's body, at most */
+const PASS_BODY_MAX = 64_000;
+/** A request's body as text, or null past max bytes: by its length when
+ *  it says one, else read only up to max */
+async function cappedText(request: Request, max: number): Promise<string | null> {
+  const said = Number(request.headers.get("content-length"));
+  if (Number.isFinite(said) && said > max) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) all.set(p, at), (at += p.byteLength);
+  return new TextDecoder().decode(all);
+}
+
+async function emailOfUser(env: Env, userId: string): Promise<string | null> {
+  return (await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<string>("email").catch(() => null)) || null;
 }
 
 async function companyStub(env: Env, id: string) {
@@ -441,6 +475,57 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/metrics" && method === "GET") {
     await audit(env, actor, request);
     return adminMetricsResponse(env);
+  }
+  // Every company's context fields (company-context.ts): what it is, its stage, KPIs, momentum
+  if (path === "/admin/context" && method === "GET") {
+    await audit(env, actor, request);
+    return adminContextResponse(env.DB);
+  }
+  if (path === "/admin/api/context" && method === "GET") {
+    await audit(env, actor, request);
+    const rows = await allContexts(env.DB);
+    return rows ? json({ companies: rows }) : json({ error: "Not available (migration 0134 not applied, or the query failed)." }, 503);
+  }
+  // The one-time context pass (context-pass.ts): the companies a page at a
+  // time (?limit=1..200&after=<id>), one company's material, and the write
+  if (path === "/admin/api/context/companies" && method === "GET") {
+    await audit(env, actor, request);
+    const stubOf = (id: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as PassStub;
+    try {
+      return json(await passCompanies(env.DB, stubOf, { limit: Number(url.searchParams.get("limit")) || undefined, after: url.searchParams.get("after") || undefined }));
+    } catch (e) {
+      return json({ error: `Not available (migration 0134 not applied, or the query failed): ${String((e as Error)?.message || e).slice(0, 120)}` }, 503);
+    }
+  }
+  const passMatch = path.match(/^\/admin\/api\/context\/company\/([^/]+)$/);
+  if (passMatch && (method === "GET" || method === "POST")) {
+    const found = await companyStub(env, decodeURIComponent(passMatch[1]));
+    if (!found) return json({ error: "No such company" }, 404);
+    await audit(env, actor, request, found.company.id);
+    const stub = found.stub as unknown as PassStub;
+    const c = found.company;
+    if (method === "GET") {
+      const [material, numbers, team, parent] = await Promise.all([
+        stub.passMaterial(),
+        last30(env.DB, c.id),
+        teamOf(env.DB, c.id),
+        env.DB.prepare(`SELECT parent_id FROM company_parent WHERE user_id = ? AND company_id = ?`).bind(c.user_id, c.id).first<string>("parent_id").catch(() => null)
+      ]);
+      const ctxRow = await env.DB.prepare(`SELECT ${CONTEXT_COLUMNS} FROM "company" WHERE id = ?`).bind(c.id).first<Record<string, any>>().catch(() => null);
+      return json({
+        company: { id: c.id, slug: c.slug, name: c.name, description: c.description ?? null, ownerId: c.user_id, parent: parent ?? null, created: c.created_at },
+        context: contextOf(ctxRow),
+        team,
+        numbers,
+        ...material
+      });
+    }
+    const raw = await cappedText(request, PASS_BODY_MAX);
+    if (raw === null) return json({ error: "The body is too large (64 KB at most)." }, 413);
+    const body = passBody(jsonObject(raw));
+    if ("error" in body) return json(body, 400);
+    const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });
+    return json(out.body, out.status);
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {

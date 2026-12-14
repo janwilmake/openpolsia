@@ -28,7 +28,8 @@ import "../src/late-part";
 import { viewInChrome, viewInNode, type ViewPage } from "./mcp-app-view";
 import deletePanelHTML from "../src/mcp/mcp-apps/delete-company.html";
 import { DELETE_META } from "../src/mcp/delete-company";
-import { handleDeletePage, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
+import { resolveCall } from "../src/mcp/tool-surface";
+import { accountTools, handleDeletePage, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
 import { CompanyDO } from "../src/platform/company-do";
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
@@ -714,7 +715,7 @@ await test("a catch-all goes to the app that answers: the phone's move is refuse
   await w.account("c1", { app: "phone" });
   await w.phoneApp();
   w.run(`INSERT INTO domain_catchall (zone, company_id, app_name, account, zone_id, state, created_at, updated_at) VALUES ('example.org', 'c1', 'phone', 'registrar', 'z', 'live', 'x', 'x')`);
-  for (const dryRun of [true, false]) assert.match((await w.tool({ kind: "phone", name: NUMBER, dryRun })).body.error, /Every subdomain of example\.org goes to phone in acme.*removeDomain "\*\.example\.org"\) first\.$/);
+  for (const dryRun of [true, false]) assert.match((await w.tool({ kind: "phone", name: NUMBER, dryRun })).body.error, /Every subdomain of example\.org goes to phone in acme.*setupDomain remove "\*\.example\.org"\) first\.$/);
   assert.equal(w.q(`SELECT company_id FROM phone_number`)[0].company_id, "c1");
   w.run(`DELETE FROM domain_catchall`);
   assert.equal((await w.tool({ kind: "phone", name: NUMBER })).error, false);
@@ -1713,9 +1714,13 @@ await test("cut off before the company's row moved: the wallet's month is still 
 const panelTools = (w: World) => {
   const used: { name: string; args: any }[] = [];
   const state = { grant: { id: "g1", user_id: "u1", client_name: "Claude", scopes: "", company_id: null }, sessionHash: null, company: null, origin: ORIGIN, showsApps: true } as any;
-  const raw = (name: string, args: any) => (name === "restoreFromTrash" ? restoreCompanyCall(w.env, state.grant, args.id) : runAccountTool(w.env, { waitUntil: (p) => void w.waits.push(p) } as any, state, name, args)) as Promise<any>;
+  const raw = (asked: string, sent: any): Promise<any> => {
+    const { name, args } = resolveCall(asked, sent, accountTools());
+    return run(name, args);
+  };
+  const run = (name: string, args: any) => (name === "restoreFromTrash" ? restoreCompanyCall(w.env, state.grant, args.id) : runAccountTool(w.env, { waitUntil: (p) => void w.waits.push(p) } as any, state, name, args)) as Promise<any>;
   const tool = (name: string) => (args: any) => (used.push({ name, args: { ...args } }), raw(name, args));
-  return { used, raw, tools: Object.fromEntries(["deleteCompany", "listCompanies", "members", "restoreFromTrash"].map((n) => [n, tool(n)])) };
+  return { used, raw, tools: Object.fromEntries(["deleteCompany", "listCompanies", "team", "restoreFromTrash"].map((n) => [n, tool(n)])) };
 };
 const until = async (what: string, ok: () => boolean) => {
   for (let t = 0; t < 400 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
@@ -1776,6 +1781,28 @@ await test("panel: Delete is the same second call, once; then Undo; the model he
   await raw("deleteCompany", { company: "c1", code: two.code });
   w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
   for (const old of [first, second]) await viewInNode(deletePanelHTML, old, { tools, act: async (p) => (await until("gone", () => /^Gone/.test(p.text())), shows(p)) });
+}));
+
+await test("panel: a company under another (listCompanies nests it): Delete is there, and it deletes", using({ c1: "Agency", c2: "Client" }, async (w) => {
+  await w.env.DB.prepare(`INSERT INTO company_parent (user_id, company_id, parent_id, updated_at) VALUES ('u1', 'c2', 'c1', ?)`).bind(new Date().toISOString()).run();
+  const { raw, tools } = panelTools(w);
+  const listed = JSON.parse((await raw("listCompanies", {})).content[0].text).companies;
+  assert.ok(!listed.some((c: any) => c.id === "c2"), "not at the top");
+  assert.equal(listed.find((c: any) => c.id === "c1").companies[0].id, "c2", "under its parent");
+  const first = await raw("deleteCompany", { company: "c2" });
+  const run = await viewInNode(deletePanelHTML, first, {
+    tools,
+    act: async (p) => {
+      await shows(p, "Keep it", "Delete Client");
+      assert.doesNotMatch(p.text(), /Gone/);
+      assert.ok(p.click("Delete Client"));
+      await shows(p, "Undo");
+    }
+  });
+  assert.deepEqual(run.errors, []);
+  const left = JSON.parse((await raw("listCompanies", {})).content[0].text);
+  assert.ok(!JSON.stringify(left.companies).includes('"c2"'));
+  assert.ok(left.deleted.some((d: any) => d.name === "Client"));
 }));
 
 await test("panel: Keep it; a code that ran out or was used gets a new list by itself; a change shows the new list; nothing is deleted by any of them", using(undefined, async (w) => {

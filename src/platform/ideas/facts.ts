@@ -3,9 +3,11 @@
 // "read 4 emails", never an argument or a text beyond an app's name), the
 // numbers of 7 days and the 7 before, and what was started and not finished.
 // For the few companies it shows in full, also what only the company's
-// object knows (doFacts): its apps, cards and mail.
+// object knows (doFacts): its apps, cards and mail, its latest log entries
+// and the names of the documents that look like its context.
 import { moneyText } from "../../capabilities/payments/money";
 import type { DoOverview } from "../../mcp/mcp-apps";
+import type { LogEntry } from "../company-log";
 import type { Env } from "../types";
 
 const DAY = 86400_000;
@@ -214,7 +216,12 @@ export async function unfinishedOf(db: D1Database, userId: string, ids: string[]
 }
 
 /** What only the company's object knows. Null when it doesn't answer in time */
-export async function doFacts(env: Pick<Env, "COMPANY_DO">, company: { id: string; name: string; slug: string }, origin: string, ms = 8000): Promise<{ site: string; unfinished: string[]; waits: string[] } | null> {
+export async function doFacts(
+  env: Pick<Env, "COMPANY_DO">,
+  company: { id: string; name: string; slug: string },
+  origin: string,
+  ms = 8000
+): Promise<{ site: string; unfinished: string[]; waits: string[]; log: LogEntry[]; contextDocs: string[] } | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { mcpAppData(c: { id: string; name: string; slug: string }, what: "overview", origin: string): Promise<DoOverview> };
@@ -228,7 +235,10 @@ export async function doFacts(env: Pick<Env, "COMPANY_DO">, company: { id: strin
     return {
       site: site?.state === "live" ? `live${site.address ? `: ${site.address}` : ""}` : site?.state === "preview" ? "a preview only" : site?.state === "off" ? "turned off" : "none yet",
       unfinished,
-      waits: [...(o.mailWaiting ? [times(o.mailWaiting, "1 email waits for a reply", "# emails wait for a reply")] : []), ...(o.cards ? [times(o.cards, "1 card waits for the founder", "# cards wait for the founder")] : [])]
+      waits: [...(o.mailWaiting ? [times(o.mailWaiting, "1 email waits for a reply", "# emails wait for a reply")] : []), ...(o.cards ? [times(o.cards, "1 card waits for the founder", "# cards wait for the founder")] : [])],
+      // What the founder, the team and routines meant and did (company-log.ts)
+      log: o.log ?? [],
+      contextDocs: o.contextDocs ?? []
     };
   } catch (e) {
     console.error("ideas company not read", String((e as Error)?.message || e).slice(0, 160));
