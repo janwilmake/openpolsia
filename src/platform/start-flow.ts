@@ -195,8 +195,19 @@ interface Grant {
   client_name: string | null;
   created_at: string;
 }
+/** Their connections, the one they used last first (its last call, else
+ *  when it was made): with several, /start/done names the AI they use, not
+ *  the newest one (mcp_call_grant is on grant_id, at) */
 const liveGrants = async (db: D1Database, userId: string): Promise<Grant[]> =>
-  (await db.prepare(`SELECT client_id, client_name, created_at FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50`).bind(userId).all<Grant>()).results ?? [];
+  (
+    await db
+      .prepare(
+        `SELECT g.client_id, g.client_name, g.created_at FROM mcp_grant g WHERE g.user_id = ? AND g.revoked_at IS NULL
+         ORDER BY COALESCE((SELECT MAX(c.at) FROM mcp_call c WHERE c.grant_id = g.id), g.created_at) DESC LIMIT 50`
+      )
+      .bind(userId)
+      .all<Grant>()
+  ).results ?? [];
 
 const guideOfGrant = (g: Grant): ClientGuide | null => CLIENTS.find((c) => c.name.toLowerCase() === clientOf(g).toLowerCase()) ?? null;
 
