@@ -543,6 +543,10 @@ export async function disconnectUnipile(env: Env, row: Pick<UnipileRow, "account
     .first<UnipileRow>()
     .catch(() => null);
   if (!gone) return false;
+  // Its messages leave the inbox, as an official account's do (social.ts)
+  try {
+    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(gone.company_id)) as unknown as { socialInboxForget(key: string): Promise<number> }).socialInboxForget(gone.account_key);
+  } catch {}
   if (gone.unipile_id && !(await deleteAtUnipile(env, gone.unipile_id))) {
     await env.DB.prepare(`UPDATE unipile_account SET last_error = 'delete' WHERE account_key = ?`).bind(gone.account_key).run();
   }

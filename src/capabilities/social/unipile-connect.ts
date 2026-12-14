@@ -16,13 +16,14 @@
 // The webhooks answer 200 for anything they don't use; a message the inbox
 // couldn't take answers 500, so Unipile sends it again. The body is read as
 // text (Unipile's API-made webhooks send no Content-Type), at most 64 KB.
-// Messages go to the inbox only for a company with the inbox on, and only
-// 1:1 chats (a group's messages are other people's conversations).
+// Messages go to the inbox only as it reads any account (the company's inbox
+// and this account's on: inbox.ts inboxReads), and only 1:1 chats (a group's
+// messages are other people's conversations).
 import type { Env } from "../../platform/types";
 import { readCapped } from "../../mcp/mcp-secret";
 import { timingSafeEqual } from "../../platform/encode";
-import { companyInboxOn, ingestSocialMessages, type InboxMessage } from "./inbox";
-import { messageOfWebhook } from "./inbox-unipile";
+import { companyInboxOn, inboxReads, inboxState, ingestSocialMessages, type InboxMessage } from "./inbox";
+import { inboxRowOf, messageOfWebhook } from "./inbox-unipile";
 import { UNIPILE_HOOK_PATH, UNIPILE_LABEL, UNIPILE_NOTIFY_PATH, activateUnipile, notifySignature, unipileConfigured, type UnipileRow } from "./unipile";
 
 /** Unipile's POSTs: the notify URL of a sign-in, and its webhooks. null:
@@ -73,7 +74,10 @@ export async function handleUnipileHook(
     const row = await env.DB.prepare(`SELECT * FROM unipile_account WHERE unipile_id = ? AND status IN ('connected', 'unpaid')`).bind(b.account_id).first<UnipileRow>().catch(() => null);
     if (!row || isGroup(b)) return ok();
     const msg = messageOfWebhook(row, b);
-    if (!msg || !(await companyInboxOn(env.DB, row.company_id).catch(() => true))) return ok();
+    // As the inbox reads any account: the company's inbox on, and this account's (never a colleague's)
+    if (!msg) return ok();
+    const [on, state] = await Promise.all([companyInboxOn(env.DB, row.company_id).catch(() => true), inboxState(env.DB, row.company_id, row.account_key).catch(() => null)]);
+    if (!inboxReads(inboxRowOf(row), state?.enabled, on)) return ok();
     try {
       await ingest(env, row.company_id, [msg]);
     } catch (e) {

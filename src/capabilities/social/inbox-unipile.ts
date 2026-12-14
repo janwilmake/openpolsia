@@ -25,7 +25,7 @@
 import type { Env } from "../../platform/types";
 import { UNIPILE_ACCOUNT_DAY, reserveDailyLimit } from "../../platform/caps";
 import { SOCIAL_READS_PER_DAY } from "./inbox-caps";
-import { companyInboxOn, ingestSocialMessages, type InboxMessage, type SocialMessage } from "./inbox";
+import { companyInboxOn, inboxReads, inboxState, ingestSocialMessages, type InboxMessage, type SocialMessage } from "./inbox";
 import { InboxError, type InboxProvider } from "./inbox-providers";
 import type { AccountRow } from "./social";
 import {
@@ -33,7 +33,6 @@ import {
   UNIPILE_ID,
   UNIPILE_LABEL,
   UNIPILE_NETWORKS,
-  unipileAccount,
   unipileAccounts,
   unipileApi,
   unipileComment,
@@ -137,6 +136,9 @@ export async function pollUnipileComments(env: Env, companyId: string, network: 
   for (const row of await unipileAccounts(env.DB, companyId)) {
     if (row.network !== network || row.status !== "connected" || !row.unipile_id || !row.provider_user_id) continue;
     if (row.polled_at && Date.parse(row.polled_at) > now - UNIPILE.pollEveryMs) continue;
+    // This account's own switch (the company's: pollUnipileInboxes)
+    const state = await inboxState(env.DB, companyId, row.account_key).catch(() => null);
+    if (!inboxReads(inboxRowOf(row), state?.enabled, true)) continue;
     // One reader at a time: the time moves only from what was read
     const claimed = await env.DB.prepare(`UPDATE unipile_account SET polled_at = ? WHERE account_key = ? AND COALESCE(polled_at, '') = ? RETURNING account_key`)
       .bind(new Date(now).toISOString(), row.account_key, row.polled_at || "")
@@ -191,11 +193,9 @@ export async function pollUnipileInboxes(env: Env, now = Date.now()): Promise<nu
 }
 
 /** An account through Unipile in the inbox's AccountRow shape (no tokens:
- *  Unipile's API key is ours); null: none of the company's. */
-export async function unipileInboxAccount(env: Env, companyId: string, key: string, network: UnipileNetwork): Promise<AccountRow | null> {
-  if (!unipileConfigured(env)) return null;
-  const row = await unipileAccount(env.DB, companyId, key);
-  if (!row || row.network !== network || !row.unipile_id) return null;
+ *  Unipile's API key is ours). owner_kind founder: only the company's
+ *  owner or an admin connects one, never a colleague's personal account. */
+export function inboxRowOf(row: UnipileRow): AccountRow {
   return {
     company_id: row.company_id,
     network: UNIPILE_INBOX_NETWORK(row.network),
@@ -218,6 +218,12 @@ export async function unipileInboxAccount(env: Env, companyId: string, key: stri
   } as unknown as AccountRow;
 }
 
+/** The company's live accounts through Unipile on this network, for the inbox ([] when it isn't set up) */
+export async function unipileInboxAccounts(env: Env, companyId: string, network: UnipileNetwork): Promise<AccountRow[]> {
+  if (!unipileConfigured(env)) return [];
+  return (await unipileAccounts(env.DB, companyId)).filter((r) => r.network === network && r.unipile_id).map(inboxRowOf);
+}
+
 /** Our send's result as the inbox wants it: a url, or InboxError (our words) */
 const done = (s: Sent): { url?: string } => {
   // close: nothing to retry (the account gone here, the text too long)
@@ -231,7 +237,7 @@ export function unipileProvider(network: UnipileNetwork): InboxProvider {
   return {
     network: UNIPILE_INBOX_NETWORK(network),
     label: `${UNIPILE_LABEL[network]} (Unipile)`,
-    account: (env, companyId, key) => unipileInboxAccount(env, companyId, key, network),
+    accounts: (env, companyId) => unipileInboxAccounts(env, companyId, network),
     reply: async (env, account, msg: SocialMessage, text) => {
       if (msg.kind === "dm") return done(await unipileSendDm(env, account.company_id, account.account_key, { chatId: msg.thread_ref }, text));
       if (!msg.post_ref) throw new InboxError("The post it is on isn't known: answer on the network itself.");

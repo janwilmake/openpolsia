@@ -122,6 +122,7 @@ async function sessionCookie(userId: string): Promise<string> {
 const co = fakeCompany({ companyId: "c1" });
 co.sql.exec("CREATE TABLE IF NOT EXISTS chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
 const notes: string[] = [];
+const forgot: string[] = [];
 const UNIPILE_ENV = { UNIPILE_DSN: DSN, UNIPILE_API_KEY: API_KEY, UNIPILE_WEBHOOK_SECRET: HOOK_SECRET };
 const env: any = {
   DB,
@@ -131,7 +132,7 @@ const env: any = {
   GOOGLE_CLIENT_SECRET: "google-secret",
   COMPANY_DO: {
     idFromName: (n: string) => n,
-    get: (id: string) => ({ mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`) })
+    get: (id: string) => ({ mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`), socialInboxForget: async (key: string) => (forgot.push(`${id}:${key}`), 0) })
   }
 };
 const setUnipile = (on: boolean) => Object.assign(env, on ? UNIPILE_ENV : { UNIPILE_DSN: undefined, UNIPILE_API_KEY: undefined, UNIPILE_WEBHOOK_SECRET: undefined });
@@ -159,7 +160,7 @@ const acct = (key: string) => q("SELECT * FROM unipile_account WHERE account_key
 /** The inbox's provider of LinkedIn through Unipile, the account as it sees it, a stored message */
 loadInboxProviders();
 const P = () => INBOX_PROVIDERS["unipile_linkedin"]!;
-const inboxAccount = async (companyId = "c1") => (await P().account!(env, companyId, liKey))!;
+const inboxAccount = async (companyId = "c1") => (await P().accounts!(env, companyId)).find((a) => a.account_key === liKey)!;
 const sm = (o: Partial<SocialMessage> = {}): SocialMessage => ({
   id: "sm_test",
   network: "unipile_linkedin",
@@ -554,6 +555,11 @@ await test("webhooks: the Unipile-Auth header (missing, wrong: 401); a new messa
   await post(msg({ message_id: "msg-7" }));
   assert.equal(got.length, 1);
   main.prepare(`DELETE FROM social_inbox WHERE company_id = 'c1' AND account_key = '*'`).run();
+  // This account's own inbox off: nothing read either
+  main.prepare(`INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES ('c1', ?, 'unipile_linkedin', 0, 0)`).run(liKey);
+  await post(msg({ message_id: "msg-7b" }));
+  assert.equal(got.length, 1);
+  main.prepare(`DELETE FROM social_inbox WHERE company_id = 'c1' AND account_key = ?`).run(liKey);
   // The inbox couldn't take it: not 200, so Unipile sends it again
   const failing = async () => {
     throw new Error("DO down");
@@ -615,7 +621,7 @@ await test("the inbox's providers (unipile_<network>): a DM in its chat, a reply
   await p.dm!(env, a, comment, "Want a sample?");
   assert.deepEqual(sent("POST", "/api/v1/chats").at(-1)!.form, { account_id: "acc-li", attendees_ids: "ACoAAcarl", text: "Want a sample?" });
   // Company c2 has no such account; a forged row for c2 sends nothing
-  assert.equal(await p.account!(env, "c2", liKey), null);
+  assert.equal((await p.accounts!(env, "c2")).length, 0);
   assert.match(String(await refusal(() => p.reply(env, { ...a, company_id: "c2" }, sm(), "x"))), /^No such account through Unipile here/);
   // WhatsApp's provider: chats only
   const wa = INBOX_PROVIDERS["unipile_whatsapp"]!;
@@ -633,7 +639,7 @@ await test("through the inbox's core: replySocial makes a card, sendSocialReply 
   const [dmId, commentId] = added.map((x) => x.id);
   const list = (await tool("socialInbox", { action: "list" })).json;
   const shown = list.messages.find((m: any) => m.id === dmId);
-  assert.equal(shown.account, `LinkedIn (Unipile) (${liKey})`);
+  assert.match(shown.account, /^LinkedIn \(Unipile\)/);
   const card = await tool("replySocial", { messageId: dmId, text: "It's $20." });
   assert.equal(card.isError, false, card.text);
   const before = sent("POST", "/api/v1/chats/chat-9/messages").length;
@@ -782,6 +788,7 @@ await test("disconnectSocial: deleted at Unipile, its fee stops; Unipile down: r
   assert.equal(acct(key).status, "disconnected");
   assert.equal(accounts.has("acc-ig"), false);
   assert.ok(sent("DELETE", "/api/v1/accounts/acc-ig").length >= 1);
+  assert.ok(forgot.includes(`c1:${key}`), "its messages leave the inbox");
   await unipileTick(env, Date.now() + 40 * 86400_000);
   assert.equal(q("SELECT * FROM wallet_ledger WHERE kind = 'social'").length, charged, "no fee after disconnecting");
   assert.equal((await tool("disconnectSocial", { account: `instagram:${key}` })).isError, true);
