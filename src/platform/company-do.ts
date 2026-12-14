@@ -157,6 +157,11 @@ export class CompanyDO extends DurableObject<Env> {
     return this.fileIndexObject.fileIndexBackfill(companyId, o);
   }
 
+  /** Back to "D1 decides" (the rollback: file_index state reset). */
+  async fileIndexReset(companyId: string): Promise<{ ok: boolean; redo: number }> {
+    return this.fileIndexObject.fileIndexReset(companyId);
+  }
+
   /** An app's preview address now (it holds the preview's token: never in
    *  D1), for /dashboard's link to an app with only a preview, after the
    *  worker checked the session is in the company (worker.ts). null: no

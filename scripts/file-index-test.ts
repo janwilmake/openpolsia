@@ -21,7 +21,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, runFilesCleanup, reconcileFileUsage, copyAppFilesPage, appFilesSize, usedBytes, fileTrashHandler } from "../src/capabilities/files/files";
-import { FileIndexObject, fileIndex, moveFileIndexes, type FileIndexOp } from "../src/capabilities/files/file-index";
+import { BACKFILL_PAGE_SQL, FileIndexObject, fileIndex, moveFileIndexes, type FileIndexOp } from "../src/capabilities/files/file-index";
 import { forgetCounts } from "../src/platform/file-total";
 
 let failures = 0;
@@ -84,9 +84,9 @@ function d1(o: { index?: boolean } = {}) {
   raw.exec(readFileSync("migrations/0120_file_total.sql", "utf8"));
   raw.exec(readFileSync("migrations/0132_company_trash.sql", "utf8").split("-- The confirm links")[0]);
   if (o.index !== false) raw.exec(readFileSync("migrations/0148_file_index.sql", "utf8"));
-  const fail = { readBack: 0, all: false, copy: false, del: false, hang: null as null | { match: RegExp; release: Promise<void> } };
+  const fail = { readBack: 0, all: false, copy: false, del: false, delayMs: 0, hang: null as null | { match: RegExp; release: Promise<void> } };
   const tick = async (q = "") => {
-    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, fail.delayMs));
     const h = fail.hang;
     if (h && h.match.test(q)) {
       fail.hang = null;
@@ -115,7 +115,7 @@ function d1(o: { index?: boolean } = {}) {
     }
   });
   const batch = async (stmts: any[]) => {
-    await tick();
+    await tick(stmts.map((s) => s.q).join("\n"));
     if (fail.all) throw new Error("D1 down");
     if (fail.copy && stmts.some((s) => /^INSERT INTO file_object/.test(s.q))) throw new Error("D1 write failed");
     if (fail.readBack && stmts.every((s) => /^SELECT key, size, ver, updated_at FROM file_object WHERE key IN/.test(s.q))) {
@@ -159,14 +159,16 @@ function doSql() {
  *  door CompanyDO has (FileIndexObject). Calls are counted, background work
  *  kept to wait for. */
 function companies(db: any, turnMs?: number) {
-  const objects = new Map<string, { sql: ReturnType<typeof doSql>; stored?: string; destroyed: boolean; door: FileIndexObject; calls: number; pending: Promise<unknown>[]; broken: boolean }>();
+  const objects = new Map<string, { sql: ReturnType<typeof doSql>; stored?: string; destroyed: boolean; door: FileIndexObject; wake: () => void; calls: number; pending: Promise<unknown>[]; broken: boolean }>();
   const object = (name: string) => {
     let o = objects.get(name);
     if (!o) {
       const sql = doSql();
       const pending: Promise<unknown>[] = [];
       const rec: any = { sql, stored: name, destroyed: false, calls: 0, pending, broken: false };
-      rec.door = new FileIndexObject({ sql, db, storedCompanyId: async () => rec.stored, destroyed: async () => rec.destroyed, background: (p) => void pending.push(p), turnMs });
+      // (also after an eviction: a new object on the same storage)
+      rec.wake = () => (rec.door = new FileIndexObject({ sql, db, storedCompanyId: async () => rec.stored, destroyed: async () => rec.destroyed, background: (p: Promise<unknown>) => void pending.push(p), turnMs }));
+      rec.wake();
       objects.set(name, rec);
       o = rec;
     }
@@ -187,6 +189,11 @@ function companies(db: any, turnMs?: number) {
           o.calls++;
           if (o.broken) throw new Error("object unreachable");
           return o.door.fileIndexBackfill(c, opts);
+        },
+        fileIndexReset: async (c: string) => {
+          o.calls++;
+          if (o.broken) throw new Error("object unreachable");
+          return o.door.fileIndexReset(c);
         }
       };
     }
@@ -356,6 +363,14 @@ console.log("backfill");
   await files().put("next.txt", "y");
   await co.settle();
   ok(d1Rows(db, "c1").some((r: any) => r.key === "c1/files/while-d1-down.txt") && !o.sql.db.prepare("SELECT 1 FROM file_index_redo").get(), "the next copy to D1 carries the one that failed");
+  ok(Number((o.sql.db.prepare("SELECT d1_behind FROM file_index_state").get() as any).d1_behind) === 0, "and D1 caught up: the count of failed copies back to 0");
+  // The recount: the object's own time decides when a large one counts again
+  const idx = fileIndex(env, "c1");
+  const r1 = await idx.recount(86400_000);
+  o.sql.db.exec("UPDATE file_sum SET counted_at = '2026-01-01T00:00:00.000Z'");
+  const r2b = await idx.recount(86400_000);
+  const r3 = await idx.recount(86400_000);
+  ok(r1.skipped === true && !r2b.skipped && r3.skipped === true, "a large company's recount: once a day by the object's own time (D1's file_total no longer moves for it)", [r1, r2b, r3]);
   // Reconcile: the object's rows against R2, D1 follows
   r2.objects.delete("c1/files/after.txt");
   r2.objects.set("c1/files/only-in-r2", { bytes: new Uint8Array(7), uploaded: new Date() });
@@ -432,6 +447,143 @@ console.log("a turn that hangs");
   ok(b.mode === "do" && same(doRows(o), d1Rows(db, "c1")), "then through, exactly D1's rows", [doRows(o), d1Rows(db, "c1")]);
 }
 
+// ---------- The page query's plan ----------
+console.log("the page query walks the primary key");
+{
+  const db = d1();
+  const add = db.raw.prepare("INSERT INTO file_object VALUES (?, ?, ?, 'v', 'x')");
+  for (let i = 0; i < 3000; i++) add.run(`big/files/${String(i).padStart(5, "0")}`, "big", i % 7);
+  for (let i = 0; i < 300; i++) add.run(`small${i % 30}/files/${i}`, `small${i % 30}`, 1);
+  // (no ANALYZE: as on D1, without statistics)
+  const planOf = (q: string) => rowsOf(db.raw, "EXPLAIN QUERY PLAN " + q, "big/", "big0", "", "big", 500).map((r: any) => String(r.detail));
+  const plan = planOf(BACKFILL_PAGE_SQL);
+  ok(plan.some((d) => /USING (INTEGER )?PRIMARY KEY|sqlite_autoindex_file_object_1/.test(d)) && !plan.some((d) => /file_object_company|TEMP B-TREE/.test(d)), "a page walks the key (not file_object_company, no sort)", plan);
+  const plain = planOf(BACKFILL_PAGE_SQL.replace("+company_id", "company_id"));
+  ok(plain.some((d) => /file_object_company|TEMP B-TREE/.test(d)), "(with a plain company_id = ? it would take file_object_company and sort: what + avoids)", plain);
+}
+
+// ---------- A queue of writes (the turn's time counts from its start) ----------
+console.log("a queue of writes");
+{
+  const db = d1();
+  const r2 = new FakeR2();
+  const co = companies(db, 300);
+  const files = new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  for (let i = 0; i < 30; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v', 'x')").run(`c1/files/${String(i).padStart(3, "0")}`);
+  const o = co.object("c1");
+  await o.door.fileIndexBackfill("c1", { pages: 2, pageSize: 10 });
+  const cursor = (o.sql.db.prepare("SELECT cursor FROM file_index_state").get() as any).cursor;
+  // Each statement 20 ms: a write about 60 ms, the 40th waits about 2.4 s
+  db.fail.delayMs = 20;
+  const errors: string[] = [];
+  const err = console.error;
+  console.error = (...m: unknown[]) => void errors.push(String(m[0]));
+  await Promise.all(Array.from({ length: 40 }, (_, i) => fileIndex({ DB: db, COMPANY_DO: co.ns }, "c1").put([{ key: `c1/files/new-${i}`, size: 1, ver: "x" }])));
+  await new Promise((r) => setTimeout(r, 400));
+  console.error = err;
+  db.fail.delayMs = 0;
+  const s = o.sql.db.prepare("SELECT mode, cursor FROM file_index_state").get() as any;
+  ok(!errors.some((e) => e.includes("file_index_turn_late")) && s.mode === "copy" && s.cursor === cursor && !o.sql.db.prepare("SELECT 1 FROM file_index_redo").get(), "40 writes in a queue, each 60 ms, a turn of 300 ms: none late, nothing in redo, the copy goes on", [s, errors.filter((e) => e.includes("late")).length]);
+  ok(doRows(o).filter((r: any) => r.key.includes("new-")).length === 40, "and every one in the object");
+  void files;
+}
+
+// ---------- An eviction in the middle of a change ----------
+console.log("an eviction in the middle of a change");
+{
+  // "d1" mode: D1 has the change, the object is gone before it heard of it
+  const db = d1();
+  const r2 = new FakeR2();
+  const co = companies(db);
+  const files = new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  await files.put("a", "a");
+  const o = co.object("c1");
+  db.fail.hang = { match: /^SELECT key, size, ver, updated_at FROM file_object WHERE key IN/, release: new Promise<void>(() => {}) };
+  void files.put("b", "bb");
+  await new Promise((r) => setTimeout(r, 30));
+  o.wake();
+  ok(!!d1Rows(db, "c1").find((r: any) => r.key === "c1/files/b") && !doRows(o).find((r: any) => r.key === "c1/files/b") && !!o.sql.db.prepare("SELECT 1 FROM file_index_redo WHERE key = 'c1/files/b'").get(), "d1 mode: the key was noted before D1, so it waits in redo after the eviction");
+  let a = await o.door.fileIndexBackfill("c1", { pages: 5 });
+  ok(a.mode === "do" && same(doRows(o), d1Rows(db, "c1")), "the backfill sets it, then through", [doRows(o), d1Rows(db, "c1")]);
+  // "do" mode: the object has the change, D1's copy is cut off
+  o.pending.length = 0;
+  db.fail.hang = { match: /^INSERT INTO file_object/, release: new Promise<void>(() => {}) };
+  await files.put("c", "ccc");
+  await new Promise((r) => setTimeout(r, 30));
+  o.pending.length = 0;
+  o.wake();
+  ok(!d1Rows(db, "c1").find((r: any) => r.key === "c1/files/c") && !!o.sql.db.prepare("SELECT 1 FROM file_index_redo WHERE key = 'c1/files/c'").get(), "do mode: the change and its note for D1 together; the note outlives the eviction");
+  a = await o.door.fileIndexBackfill("c1", { pages: 1 });
+  await co.settle();
+  ok(a.mode === "do" && a.redo === 0 && same(doRows(o), d1Rows(db, "c1")), "the cron's call flushes it to D1", [a, doRows(o), d1Rows(db, "c1")]);
+  // The same for a cleanup of a prefix in "do" mode
+  r2.objects.clear();
+  db.fail.copy = true;
+  await fileIndex({ DB: db, COMPANY_DO: co.ns }, "c1").forgetPrefix("c1/files/", "9");
+  await co.settle();
+  db.fail.copy = false;
+  const behind = rowsOf(db.raw, "SELECT 1 FROM file_object WHERE company_id = 'c1'").length;
+  db.fail.all = true;
+  await co.settle();
+  db.fail.all = false;
+  a = await o.door.fileIndexBackfill("c1", { pages: 1 });
+  await co.settle();
+  ok(!doRows(o).length && !d1Rows(db, "c1").length && a.redo === 0, "a cleanup's D1 copy that failed is flushed later too", [behind, d1Rows(db, "c1")]);
+}
+
+// ---------- D1's own count before the switch ----------
+console.log("D1's own count before the switch");
+{
+  const db = d1();
+  const co = companies(db);
+  for (let i = 0; i < 9; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 2, 'v', 'x')").run(`c1/files/${i}`);
+  const o = co.object("c1");
+  await o.door.fileIndexBackfill("c1", { pages: 2, pageSize: 3 });
+  // Changed in D1 behind the object's back, in the part already copied
+  db.raw.exec("UPDATE file_object SET size = 50 WHERE key = 'c1/files/0'");
+  const errors: string[] = [];
+  const err = console.error;
+  console.error = (...m: unknown[]) => void errors.push(String(m[0]));
+  let a = await o.door.fileIndexBackfill("c1", { pages: 2, pageSize: 3 });
+  console.error = err;
+  ok(a.mode !== "do" && errors.some((e) => e.includes("file_index_count_off")) && mode(o) === "d1", "a difference with D1's count: no switch, the copy starts over", [a, errors]);
+  for (let i = 0; i < 10 && a.mode !== "do"; i++) a = await o.door.fileIndexBackfill("c1", { pages: 5, pageSize: 3 });
+  ok(a.mode === "do" && same(doRows(o), d1Rows(db, "c1")), "copied again: through, the same as D1");
+}
+
+// ---------- The rollback ----------
+console.log("the rollback (state reset)");
+{
+  const db = d1();
+  const r2 = new FakeR2();
+  const co = companies(db);
+  const env = { DB: db, COMPANY_DO: co.ns };
+  const files = new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } });
+  await files.put("a", "a");
+  await moveFileIndexes(env);
+  const o = co.object("c1");
+  ok(mode(o) === "do", "moved");
+  // D1's copies fail for a while: the reset waits for them
+  db.fail.copy = true;
+  await files.put("b", "bb");
+  await co.settle();
+  db.raw.exec("UPDATE file_index SET state = 'reset'");
+  let r = await moveFileIndexes(env);
+  await co.settle();
+  ok(r.some((x) => x.company === "c1" && x.mode === "reset") && mode(o) === "do" && rowsOf(db.raw, "SELECT state FROM file_index")[0].state === "reset", "D1 can't get what it lacks: the object keeps deciding, the reset waits", r);
+  db.fail.copy = false;
+  r = await moveFileIndexes(env);
+  await co.settle();
+  ok(mode(o) === "d1" && rowsOf(db.raw, "SELECT state FROM file_index")[0].state === "held" && same(d1Rows(db, "c1").map((x: any) => x.key), ["c1/files/a", "c1/files/b"]), "then: D1 has everything, the object is back to D1 deciding, held", [mode(o), rowsOf(db.raw, "SELECT state FROM file_index")]);
+  await files.put("c", "ccc");
+  ok(!!d1Rows(db, "c1").find((x: any) => x.key === "c1/files/c"), "writes go to D1 first again (a revert of the code is safe)");
+  await moveFileIndexes(env);
+  ok(mode(o) === "d1", "held: not copied again");
+  db.raw.exec("UPDATE file_index SET state = 'copying' WHERE state = 'held'");
+  await moveFileIndexes(env);
+  ok(mode(o) === "do" && same(doRows(o), d1Rows(db, "c1")), "set to copying by hand: copied again from the start, through");
+}
+
 // ---------- The cron ----------
 console.log("the cron (moveFileIndexes)");
 {
@@ -443,17 +595,22 @@ console.log("the cron (moveFileIndexes)");
   const db = d1();
   const co = companies(db);
   for (let i = 0; i < 30; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v', 'x')").run(`c1/files/${String(i).padStart(2, "0")}`);
-  db.raw.exec("INSERT INTO file_object VALUES ('c2/files/a', 'c2', 2, 'v', 'x'), ('gone1/files/a', 'gone1', 3, 'v', 'x'), ('broken/files/a', 'broken', 4, 'v', 'x')");
+  db.raw.exec("INSERT INTO file_object VALUES ('c2/files/a', 'c2', 2, 'v', 'x'), ('gone1/files/a', 'gone1', 3, 'v', 'x'), ('broken/files/a', 'broken', 4, 'v', 'x'), ('c3/files/a', 'c3', 5, 'v', 'x')");
   co.object("gone1").stored = undefined;
+  // c3 exists (the company table), but its object never stored its id
+  co.object("c3").stored = undefined;
   co.object("broken").broken = true;
   const env = { DB: db, COMPANY_DO: co.ns };
   let r = await moveFileIndexes(env, { pages: 4, perCompany: 2, pageSize: 5 });
-  const state = () => Object.fromEntries(rowsOf(db.raw, "SELECT company_id, state FROM file_index").map((x: any) => [x.company_id, x.state]));
+  const state = () => Object.fromEntries(rowsOf(db.raw, "SELECT company_id, state FROM file_index ORDER BY company_id").map((x: any) => [x.company_id, x.state]));
   ok(r.length >= 2 && state().broken === "failed" && state().c1 === "copying", "a budget of pages: c1 two pages, a broken object failed", [r, state()]);
   for (let i = 0; i < 10 && Object.values(state()).some((s) => s !== "done" && s !== "gone" && s !== "failed"); i++) r = await moveFileIndexes(env, { pages: 4, perCompany: 2, pageSize: 5 });
   co.object("broken").broken = false;
   for (let i = 0; i < 5 && state().broken !== "done"; i++) await moveFileIndexes(env, { pages: 4, perCompany: 2, pageSize: 5 });
-  ok(same(state(), { broken: "done", c1: "done", c2: "done", gone1: "gone" }), "in time: every company done, the deleted one gone", state());
+  ok(same(state(), { broken: "done", c1: "done", c2: "done", c3: "failed", gone1: "gone" }), "in time: every company done, the deleted one gone, one whose object doesn't know it failed (tried again)", state());
+  co.object("c3").stored = "c3";
+  await moveFileIndexes(env);
+  ok(state().c3 === "done", "and once it does: done");
   ok(!rowsOf(co.object("gone1").sql.db, "SELECT name FROM sqlite_master WHERE type = 'table'").length, "the deleted company's object got no tables");
   ok(same(doRows(co.object("c1")), d1Rows(db, "c1")) && rowsOf(db.raw, "SELECT files FROM file_index WHERE company_id = 'c1'")[0]?.files === 30, "c1's rows copied, its central row counts them");
   const calls = [...co.objects.values()].reduce((n, o) => n + o.calls, 0);

@@ -1300,10 +1300,14 @@ export async function reconcileFileUsage(env: FilesBindings, opts: { companies?:
       fixed = fixes.length;
     }
     try {
-      const at = await env.DB.prepare("SELECT counted_at FROM file_total WHERE company_id = ?").bind(companyId).first<{ counted_at: string }>();
-      if (!tooMany || !at || (now - Date.parse(at.counted_at) >= RECOUNT_LARGE_MS && !large++)) {
-        const off = await index.recount();
-        if (off) console.error(JSON.stringify({ file_total_off: companyId, files: off.files, bytes: off.bytes }));
+      // A large one: once a day (by when whoever decides last counted it),
+      // and one per run
+      if (!tooMany || !large) {
+        const r = await index.recount(tooMany ? RECOUNT_LARGE_MS : 0, now);
+        if (!r.skipped) {
+          if (tooMany) large++;
+          if (r.off) console.error(JSON.stringify({ file_total_off: companyId, files: r.off.files, bytes: r.off.bytes }));
+        }
       }
     } catch (e) {
       // (before migration 0120: no totals.) The files were checked: the
