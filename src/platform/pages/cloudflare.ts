@@ -26,7 +26,7 @@ export const CLOUDFLARE_STEPS: [string, string, string[]][] = [
   ["Data", "KV, R2, D1 and Durable Objects, with the move kit on the old Worker.", ["importAppData"]],
   ["Compare", "Old against new on every important path: status and body.", ["testApp"]],
   ["Go live", "Make it live, then copy the data once more.", ["promoteApp", "importAppData"]],
-  ["Switch", "One hostname at a time, certificate first, with a probe running.", ["setupDomain", "domainSteps"]],
+  ["Switch", "One hostname at a time, certificate first, with a probe running.", ["setupDomain", "domainStatus"]],
   ["Watch", "Errors and usage after a day, and after a week.", ["appLogs", "appUsage"]],
   ["Delete", "The old Worker after 7 clean days. Export KV first; drain or purge a queue before you delete it.", []]
 ];
