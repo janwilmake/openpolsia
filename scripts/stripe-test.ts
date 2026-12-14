@@ -4473,7 +4473,7 @@ await test("the pages say what is true now: VAT only once STRIPE_TAX is on, the 
       assert.match(t, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month/);
       assert.ok(!/at least €0\.30/.test(t) && !t.includes("{{FEE_FLAT_DATE}}"));
     }
-    // Any public page with a marker (the capability page, /vs/polsia)
+    // Any public page with a marker (the capability page, /alternatives/polsia)
     assert.equal(await renderPricePage("/payments", "<td>{{FEE_SALES}}</td>", flatEnv), "<td>10% of each payment (at least €0.30), Stripe's fees included</td>");
     assert.equal(await renderPricePage("/payments", "<td>{{FEE_SALES}}</td>", { ...env, FEE_FLAT_FROM: "" }), "<td>20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included</td>");
     assert.equal(await renderPricePage("/docs", "<p>no markers</p>", env), "<p>no markers</p>");

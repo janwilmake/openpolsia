@@ -566,7 +566,7 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
   assert.equal(op.status, 200);
 });
 
-await test("the guides (/agents, /claude, ..., /vs/polsia, /vs/diy) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.ai with its own connector URL", async () => {
+await test("the guides (/agents, /claude, ..., /alternatives/polsia, /vs/diy) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.ai with its own connector URL", async () => {
   const env = envWith(fakeDb([]));
   assert.ok(Object.keys(GUIDE_PAGES).length >= 10);
   for (const path of Object.keys(GUIDE_PAGES)) {

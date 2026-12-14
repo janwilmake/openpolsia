@@ -1,6 +1,7 @@
 // The guides: one page per AI client (/claude, /cursor, ...: clients.ts),
 // one per thing a company gets (/website, /email, ...: capabilities.ts),
-// /agents listing the clients, and the comparisons (/vs/polsia, /vs/diy).
+// /agents listing the clients, and the comparison /vs/diy (/vs/polsia is
+// /alternatives/polsia now: GUIDE_REDIRECTS).
 // People search "<product> for <client>", so each client gets its own
 // page: the hero in that client's colours, 3 steps, use cases, what works
 // there, FAQ (with schema.org JSON-LD), links to the others.
@@ -50,6 +51,7 @@ import { mkbPage } from "./mkb";
 import { forSmbPage } from "./for-smb";
 import { forAgenciesPage } from "./for-agencies";
 import { cofounderPage } from "./cofounder";
+import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
 import { SEO_HOME } from "../site-seo";
 
@@ -302,7 +304,7 @@ ${section({ h2: "What every client gets", body: capStrip() })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({
   h2: "Compare",
-  body: `<div class="grid g2"><a class="cap" href="/vs/polsia"><span class="cap-ic">${icon("arrow")}</span><span><b>OpenPolsia vs Polsia</b><small>Your AI drives, open source</small></span></a><a class="cap" href="/vs/diy"><span class="cap-ic">${icon("arrow")}</span><span><b>OpenPolsia vs doing it yourself</b><small>One connector instead of six services</small></span></a></div>`
+  body: `<div class="grid g2"><a class="cap" href="/alternatives/polsia"><span class="cap-ic">${icon("arrow")}</span><span><b>Polsia alternative</b><small>Your AI drives, open source</small></span></a><a class="cap" href="/vs/diy"><span class="cap-ic">${icon("arrow")}</span><span><b>OpenPolsia vs doing it yourself</b><small>One connector instead of six services</small></span></a></div>`
 })}
   <div class="wrap"><p class="legal">Client names and logos are their owners' trademarks, shown only to say OpenPolsia works with them. OpenPolsia is not affiliated with or endorsed by them.</p></div>`;
   return page({
@@ -378,49 +380,6 @@ ${hero({
   return page({ path: o.path, title: o.title, description: o.description, body, footer: FOOTER, ld: [appLd(o.path, o.description)] });
 }
 
-// Polsia's facts: polsia.com and its terms (polsia.com/terms), read
-// 6 Dec 2026; polsia.com/changelog, read 6 Dec 2026 (TikTok 3 Sep,
-// Instagram 7 Sep, Facebook Pages 16 Sep, Pinterest 21 Sep, landing page
-// design 15 Oct, domains 21 Oct, payments test mode 10 Nov); Polsia's
-// dashboard widget list, seen 6 Dec 2026 (LinkedIn, Media, Cold Outreach,
-// Google Business, Meta Ads). Details: research/polsia-comparison.md. Our
-// networks: NETWORK_STATUS in capabilities.ts. Name used only to say what we
-// compare with (nominative), no logo; facts with their source, no price we
-// couldn't find on their site.
-const vsPolsia = comparePage({
-  path: "/vs/polsia",
-  title: "OpenPolsia vs Polsia: the open-source Polsia alternative",
-  description: `OpenPolsia is the open-source Polsia alternative: your own AI runs the company with you. ${ONE_LINER}`,
-  h1: "OpenPolsia vs Polsia",
-  bullets: ["Your own AI drives, not ours", "Open source, AGPL-3.0", "Every live Stripe write waits for your click"],
-  body: `
-    <div class="tbl"><div class="tbl-scroll"><table>
-      <tr><th></th><th>Polsia</th><th>OpenPolsia</th></tr>
-      <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, and once a day for the ideas it emails you. We run no AI</td></tr>
-      <tr><td>Start</td><td>Free to start, no card</td><td>Free companies; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10% (<a href="/pricing">pricing</a>)</td></tr>
-      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td><!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.ai">Talk to us</a> for a lower rate<!--/if:flat--></td></tr>
-      <tr><td>Payouts</td><td>To a Stripe Connect Express account, after a 31-day settlement period</td><td>Each company has its own Stripe account in your name; Stripe pays out to your bank</td></tr>
-      <tr><td>Ads</td><td>Runs ads from a shared account; 20% fee on ad spend. Meta Ads: campaigns, budgets, creatives</td><td>No ads</td></tr>
-      <tr><td>Website</td><td>yourcompany.polsia.app</td><td>name.openpolsia.app, or your own domain</td></tr>
-      <tr><td>Landing page design</td><td>From your idea and real-world reference designs, motion, screenshot checks; new companies</td><td>A design direction from your idea, motion, screenshot checks on desktop and phone before it goes live</td></tr>
-      <tr><td>Domains</td><td>Buy one through Polsia; DNS, key dates, transfer out</td><td>Connect a domain you own. Buying one here: not yet</td></tr>
-      <tr><td>Social networks</td><td>X, LinkedIn, Instagram, Facebook Pages, TikTok, YouTube Shorts, Pinterest</td><td>LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord. Waiting on the networks' review: Instagram, Facebook Pages, LinkedIn pages, TikTok, YouTube, Pinterest (<a href="/social">status</a>)</td></tr>
-      <tr><td>Posting</td><td>Once, or on your cadence: daily, weekdays, weekly</td><td>Every post waits for your yes; a scheduled week can be approved in one sitting</td></tr>
-      <tr><td>Images and video</td><td>Made for every channel</td><td>Your own, dropped in the chat or uploaded by link, posted with the post (images on X, LinkedIn and Bluesky too); none generated</td></tr>
-      <tr><td>Cold outreach</td><td>Finds prospects and emails them; replies to your inbox</td><td>Your AI finds business prospects and writes each email; you send it from your own mailbox, through your own Google or Microsoft connection. Not from our servers</td></tr>
-      <tr><td>Google Business</td><td>Local search visibility and reviews, an action plan</td><td>Not yet</td></tr>
-      <tr><td>Payments test mode</td><td>Since 10 Nov 2026, with a test card</td><td>Test mode in every preview</td></tr>
-      <tr><td>Your input</td><td>Licensed to Polsia, also to train and improve its AI models</td><td>Yours. Your assistant's provider's terms apply to your chats</td></tr>
-      <tr><td>Live money</td><td>Within the budgets and permissions you set</td><td>Every live Stripe write waits for your click</td></tr>
-    </table></div></div>
-    <h2 style="margin-top:48px">Which one</h2>
-    <ul>
-      <li><strong>Polsia</strong> if you want an AI that works on the company without you, ads included.</li>
-      <li><strong>OpenPolsia</strong> if you already use Claude, ChatGPT or Cursor and want to drive, with code you can read (<a href="https://github.com/janwilmake/openpolsia">AGPL-3.0, on GitHub</a>).</li>
-    </ul>
-    <p class="legal">Polsia's side is from <a href="https://polsia.com">polsia.com</a>, its <a href="https://polsia.com/terms">terms</a> and <a href="https://polsia.com/changelog">changelog</a>, read on 6 December 2026, and its dashboard, seen the same day; check them for changes. Polsia is a trademark of Polsia, Inc. OpenPolsia is not affiliated with Polsia, Inc.</p>`
-});
-
 const vsDiy = comparePage({
   path: "/vs/diy",
   title: "OpenPolsia vs doing it yourself: hosting, domain, email, Stripe, analytics",
@@ -457,8 +416,9 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...Object.fromEntries(CAPABILITIES.map((k) => [k.path, capabilityPage(k)])),
   "/features": featuresPage(),
   "/phone": phonePage(),
-  "/vs/polsia": vsPolsia,
   "/vs/diy": vsDiy,
+  // OpenPolsia next to Polsia, Lovable and Base44, for who searches them (alternatives.ts)
+  ...alternativesPages(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
@@ -473,6 +433,13 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/for/agencies": forAgenciesPage(FOOTER),
   // Jan looks for a co-founder for distribution, sales and marketing (cofounder.ts)
   "/cofounder": cofounderPage(FOOTER)
+};
+
+/** Old addresses of a guide: a 301 to the page that took its place
+ *  (worker.ts). Not in GUIDE_PAGES, so not in the sitemap. */
+export const GUIDE_REDIRECTS: Record<string, string> = {
+  // The older Polsia comparison; /alternatives/polsia has what was still true
+  "/vs/polsia": "/alternatives/polsia"
 };
 
 /** Every page of the brand sites for search engines: the static pages in
@@ -533,6 +500,7 @@ export function llmsTxt(origin: string): string {
 
 - Prices: ${SEO_HOME}/pricing
 - Docs: ${SEO_HOME}/docs
+- Compared with Polsia, Lovable and Base44: ${SEO_HOME}/alternatives
 - Security: ${SEO_HOME}/security
 - Moving from Cloudflare: ${SEO_HOME}/cloudflare
 - Source: ${BRANDS.openpolsia.repo}
