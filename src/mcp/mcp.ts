@@ -90,7 +90,9 @@ import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
-import { introStep } from "../platform/founder-intro";
+import { introStep, isRunCall, markRun } from "../platform/founder-intro";
+import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
+import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -896,8 +898,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // Daily ideas (platform/ideas/state.ts), for the owner's own AI: whoami
       // says whether they are on; offer, from the first deploy on
       const wentLive = name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true);
-      if (ok && worked?.role === "owner" && !trial && !isBoundGrant(grant) && (wentLive || name === "deployApp" || name === "whoami")) {
-        let offered = false;
+      const ownAI = ok && worked?.role === "owner" && !trial && !isBoundGrant(grant);
+      let offered = false;
+      if (ownAI && (wentLive || name === "deployApp" || name === "whoami")) {
         try {
           const ideas = await ideasForAnswer(env.DB, grant.user_id, name !== "whoami" || (await somethingBuilt(env.DB, grant.user_id)));
           if (ideas.offer || name === "whoami") answer = withFields(answer, {}, { dailyIdeas: ideas });
@@ -905,10 +908,25 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         } catch (e) {
           console.error("daily ideas state not read", String((e as Error)?.message || e).slice(0, 160));
         }
-        // Who the founder is (founder-intro.ts): their AI asks once something
-        // of their own is live. One question at a time: not beside that offer
-        const step = offered || !(wentLive || name === "whoami") ? null : await introStep(env.DB, grant.user_id, { companyId, live: wentLive });
-        if (step) answer = withFields(answer, {}, { founderIntro: step });
+      }
+      // Who the founder is (founder-intro.ts): their AI asks once something
+      // of their own is live, from a chat's first answer, whoami, the
+      // company's overview and log, or a page going live; never in a
+      // scheduled run (a call that says it is one marks its connection for
+      // an hour). One question at a time: not beside that offer, nor with
+      // the ideas' or the intro's own tools, nor in an MCP app view's own
+      // call (VIEW_CALL in its _meta: the views' html)
+      const run = isRunCall(name, args, askedArgs);
+      if (run) ctx.waitUntil(markRun(env.DB, grant.id));
+      const fromView = msg.params?._meta?.[VIEW_CALL] === true;
+      if (ownAI && !run && !fromView && !offered && companyId && !files && !NO_INTRO_HINT.includes(name)) {
+        const always = wentLive || name === "whoami" || name === "overview" || (name === "companyLog" && (args.action ?? "list") === "list");
+        try {
+          const step = await introStep(env.DB, grant.user_id, { companyId, live: wentLive, grantId: grant.id, always });
+          if (step) answer = withLine(answer, "founderIntro", step);
+        } catch (e) {
+          console.error("founder intro step failed", String((e as Error)?.message || e).slice(0, 160));
+        }
       }
       // The funnel: an app put live (the first one is "first site live")
       if (ok && companyId && wentLive) {
@@ -967,6 +985,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   }
 }
 
+/** In a tools/call's params._meta: an MCP app view's own call (overview,
+ *  approvals, delete-company .html), never the founder's AI */
+export const VIEW_CALL = "com.openpolsia/view";
+
+/** Answers that never carry the founderIntro hint: the daily ideas' own
+ *  tools (a scheduled run reads dailyIdeas) and the intro's */
+const NO_INTRO_HINT: readonly string[] = [...IDEAS_TOOL_NAMES, ...FOUNDER_TOOL_NAMES];
+
 /** A company tool's answer, naming the company it worked on: a JSON object
  *  gets company first (one that has company already names it), any other
  *  answer a last text block. Its _meta carries the company's id for the
@@ -989,6 +1015,14 @@ export function namedAnswer(answer: McpCallAnswer, c: Pick<McpCompany, "id" | "n
     }
   }
   return { ...answer, content: [...answer.content, { type: "text", text: `Company: ${label}` }], _meta: meta };
+}
+
+/** A worked answer with one more line for the AI: a field of a JSON
+ *  object, else a last text block (an app tool's text, companyOverview) */
+function withLine(answer: McpCallAnswer, key: string, line: string): McpCallAnswer {
+  if ("unknownTool" in answer || answer.isError) return answer;
+  const added = withFields(answer, {}, { [key]: line });
+  return added !== answer ? added : { ...answer, content: [...answer.content, { type: "text", text: `${key}: ${line}` }] };
 }
 
 /** An answer with more fields in it, before and after its own (left as it is

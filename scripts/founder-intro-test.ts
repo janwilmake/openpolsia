@@ -3,9 +3,12 @@
 // node scripts/check.mjs founder-intro. The real worker with D1 on Node's
 // SQLite. Covered: saving (the caps, https links only, HTML kept as text),
 // reading (marked as data), another account, a member, an eval run's
-// connection; the question: not before something is live, once, again only a
-// week later, two chats at once, never after a no, not beside the daily
-// ideas' offer; the log, the export, /account and its API; before the
+// connection; the question: not before something is live, the hint once a
+// week, the ask counted when the hinted chat opens it (once, twice in all),
+// two chats at once, never after a no, not beside the daily ideas' offer; on
+// a chat's first answer, with companyOverview and the log, never in a
+// scheduled run or an MCP app view's call; reading it asks nothing; the
+// isolate's cache; the log, the export, /account and its API; before the
 // migration.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -15,7 +18,8 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { FOUNDER_TOOLS, INTRO_QUESTION } from "../src/mcp/mcp-founder-intro";
 import { buildExport } from "../src/platform/account";
-import { introLink, introOf } from "../src/platform/founder-intro";
+import { forgetQuiet, introLink, introOf, isRunCall } from "../src/platform/founder-intro";
+import { VIEW_CALL } from "../src/mcp/mcp";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -88,7 +92,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0094_pricing_v3", "0095_monthly_topup", "0122_company_payer", "0030_company_usage", "0106_company_app", "0108_company_parent", "0127_founder_intro"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0094_pricing_v3", "0095_monthly_topup", "0122_company_payer", "0030_company_usage", "0106_company_app", "0108_company_parent", "0127_founder_intro", "0136_founder_intro_opened"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -147,6 +151,8 @@ const COMPANY_DO = {
     mcpAccountNote: async () => {},
     appWalletFinal: async () => ({ ok: true }),
     mcpTools: async () => [],
+    // companyOverview's part from the DO (mcp-apps.ts overview)
+    mcpAppData: async () => ({ apps: [], cards: 0, mailWaiting: 0, social: [], usage: null, tier: null }),
     mcpCall: async (_caller: unknown, name: string) => ({ content: [{ type: "text", text: JSON.stringify({ name }) }] }),
     fetch: async (req: Request) => {
       if (new URL(req.url).pathname === "/destroy") destroyed.push(id);
@@ -198,16 +204,25 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
   return res;
 }
 let rpcId = 1;
-async function tool(token: string, name: string, args: Record<string, unknown> = {}) {
+async function tool(token: string, name: string, args: Record<string, unknown> = {}, meta?: Record<string, unknown>) {
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
   const res = await call(ORIGIN + "/mcp", {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } })
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } })
   });
   const r: any = await res.json();
   assert.ok(r.result, JSON.stringify(r));
-  return { isError: !!r.result.isError, text: r.result.content[0].text as string, data: JSON.parse(r.result.content[0].text) };
+  const text = r.result.content[0].text as string;
+  // A text answer (companyOverview): its blocks, and the hint as the last one
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    const last = r.result.content.at(-1).text as string;
+    data = { founderIntro: last.startsWith("founderIntro: ") ? last.slice(14) : undefined };
+  }
+  return { isError: !!r.result.isError, text, data };
 }
 const form = (cookie: string | null, body: string, site = "same-origin") => ({
   method: "POST",
@@ -233,12 +248,16 @@ const bo = connect("u2");
 const cy = connect("u3");
 const live = (company: string) => run(`INSERT OR REPLACE INTO company_app (company_id, name, live) VALUES (?, 'site', 1)`, company);
 const reset = () => {
-  for (const t of ["founder_intro", "company_app", "daily_cap"]) run(`DELETE FROM ${t}`);
+  for (const t of ["founder_intro", "company_app", "daily_cap", "mcp_call"]) run(`DELETE FROM ${t}`);
+  run(`UPDATE mcp_grant SET run_at = NULL`);
+  forgetQuiet();
 };
 /** Without arguments: reads; with them: saves or skips */
 const intro = (who: { token: string }, a: Record<string, unknown> = {}) => tool(who.token, Object.keys(a).length ? "saveFounderIntro" : "founderIntro", a);
 const row = (u = "u1") => q(`SELECT * FROM founder_intro WHERE user_id = ?`, u)[0];
 const ago = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
+/** The hint went out this long ago (the isolate's cache forgets: time passed) */
+const hintedAgo = (days: number) => (run(`UPDATE founder_intro SET asked_at = ?`, ago(days)), forgetQuiet());
 
 // ---------- Saving and reading ----------
 
@@ -301,7 +320,7 @@ await test("not on an eval run's connection", async () => {
 
 // ---------- The question ----------
 
-await test("the question: only once something is live, once; again a week later, then never", async () => {
+await test("the question: only once something is live; the hint once a week; the ask counts when the hinted chat opens it, once; twice in all", async () => {
   reset();
   assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
   assert.equal((await intro(ada)).data.ask, undefined);
@@ -309,16 +328,40 @@ await test("the question: only once something is live, once; again a week later,
   live("c1");
   const w = await tool(ada.token, "whoami", {});
   assert.match(w.data.founderIntro, /call whoami with founder: true, it has one question/);
-  assert.equal(row(), undefined, "whoami alone doesn't count");
+  assert.equal(row().asks, 0, "the hint isn't the ask");
+  assert.ok(row().asked_at);
+  // The chat opens the question: now it counts, once
   assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
+  assert.equal(row().asks, 1);
+  const again = await intro(ada);
+  assert.equal(again.data.ask, undefined);
+  assert.match(again.data.note, /put to the founder already/);
+  assert.equal(row().asks, 1, "opened once per hint");
+  assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined, "a week apart");
+  hintedAgo(6.9);
   assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
-  assert.equal((await intro(ada)).data.ask, undefined);
-  run(`UPDATE founder_intro SET asked_at = ?`, ago(6.9));
-  assert.equal((await intro(ada)).data.ask, undefined);
-  run(`UPDATE founder_intro SET asked_at = ?`, ago(7.1));
+  hintedAgo(7.1);
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
   assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
-  run(`UPDATE founder_intro SET asked_at = ?`, ago(60));
-  assert.equal((await intro(ada)).data.ask, undefined, "at most twice");
+  assert.equal(row().asks, 2);
+  hintedAgo(60);
+  assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined, "at most twice");
+  assert.equal((await intro(ada)).data.ask, undefined);
+});
+
+await test("a hint never opened uses up nothing (an older routine's whoami); the question closes a day after its hint", async () => {
+  reset();
+  live("c1");
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
+  hintedAgo(1.1);
+  assert.equal((await intro(ada)).data.ask, undefined, "a day later: closed");
+  assert.equal(row().asks, 0);
+  for (let i = 0; i < 3; i++) {
+    hintedAgo(7.1);
+    assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro, `week ${i + 2}`);
+  }
+  assert.equal(row().asks, 0, "never opened: never asked");
+  assert.equal((await intro(ada)).data.ask, INTRO_QUESTION);
 });
 
 await test("a page going live asks at once; a member's whoami and one with an intro never", async () => {
@@ -327,7 +370,8 @@ await test("a page going live asks at once; a member's whoami and one with an in
   assert.match(p.data.founderIntro ?? "", /calm moment/);
   live("c1");
   live("c2");
-  run(`INSERT INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada')`);
+  run(`INSERT OR REPLACE INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada')`);
+  forgetQuiet();
   assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
   // Bo is an admin of Ada's company: asked on his own company only
   assert.equal((await tool(bo.token, "whoami", { company: "acme" })).data.founderIntro, undefined);
@@ -338,8 +382,11 @@ await test("a page going live asks at once; a member's whoami and one with an in
 await test("two chats at once: one gets the question", async () => {
   reset();
   live("c1");
-  const r = await Promise.all([intro(ada), intro(ada), intro(ada)]);
-  assert.equal(r.filter((x) => x.data.ask).length, 1);
+  const r = await Promise.all([tool(ada.token, "whoami", {}), tool(ada.token, "whoami", {}), tool(ada.token, "whoami", {})]);
+  assert.equal(r.filter((x) => x.data.founderIntro).length, 1);
+  assert.equal(row().asks, 0);
+  const o = await Promise.all([intro(ada), intro(ada), intro(ada)]);
+  assert.equal(o.filter((x) => x.data.ask).length, 1, "one chat opens it");
   assert.equal(row().asks, 1);
 });
 
@@ -420,6 +467,113 @@ await test("one question at a time: the answer that offers the daily ideas doesn
   const next = (await tool(ada.token, "whoami", {})).data;
   assert.equal(next.dailyIdeas?.offer, undefined);
   assert.match(next.founderIntro, /call whoami with founder: true/);
+});
+
+// ---------- When the hint goes out ----------
+
+/** A call on this connection this long ago, as the call log has it */
+const calledBefore = (who: { grant: string }, minutes: number, tool = "listFiles", args = "{}") =>
+  run(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'c1', ?, 'Claude', ?, ?, 1, 5)`, new Date(Date.now() - minutes * 60_000).toISOString(), who.grant, tool, args);
+
+await test("a founder with a live page gets the hint on the first answer of a chat; later answers of that chat don't", async () => {
+  reset();
+  live("c1");
+  const first = await tool(ada.token, "listApps", {});
+  assert.equal(first.isError, false, first.text);
+  assert.match(first.data.founderIntro ?? "", /call whoami with founder: true/);
+  assert.ok(row().asked_at);
+  // Another week, in the middle of a chat: not on any answer
+  reset();
+  live("c1");
+  calledBefore(ada, 5);
+  assert.equal((await tool(ada.token, "listApps", {})).data.founderIntro, undefined);
+  assert.equal(row(), undefined, "nothing handed out, nothing counted");
+  // The next chat, after half an hour without calls
+  run(`DELETE FROM mcp_call`);
+  calledBefore(ada, 31);
+  assert.ok((await tool(ada.token, "listApps", {})).data.founderIntro);
+});
+
+await test("companyOverview and the log's list carry it in the middle of a chat too", async () => {
+  reset();
+  live("c1");
+  calledBefore(ada, 1);
+  const o = await tool(ada.token, "companyOverview", {});
+  assert.equal(o.isError, false, o.text);
+  assert.ok(o.data.founderIntro, o.text);
+  reset();
+  live("c1");
+  calledBefore(ada, 1);
+  const l = await tool(ada.token, "companyLog", { action: "list" });
+  assert.equal(l.isError, false, l.text);
+  assert.ok(l.data.founderIntro, l.text);
+});
+
+await test("a read of founderIntro doesn't use up the question: the next hint still goes out", async () => {
+  reset();
+  live("c1");
+  calledBefore(ada, 1);
+  for (let i = 0; i < 3; i++) assert.equal((await intro(ada)).data.ask, undefined, "no hint handed out yet");
+  assert.equal(row(), undefined);
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
+  assert.equal(row().asks, 0);
+});
+
+await test("an MCP app view's own call (its _meta) never gets the hint", async () => {
+  reset();
+  live("c1");
+  const v = await tool(ada.token, "companyOverview", {}, { [VIEW_CALL]: true });
+  assert.equal(v.isError, false, v.text);
+  assert.equal(v.data.founderIntro, undefined);
+  assert.equal(row(), undefined, "nothing handed out");
+  assert.ok((await tool(ada.token, "companyOverview", {})).data.founderIntro, "the AI's own call does");
+});
+
+await test("closed or hinted this week: the isolate remembers, no read", async () => {
+  reset();
+  live("c1");
+  await intro(ada, { skip: true });
+  assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
+  // Gone from the database behind its back (it can't reopen): still remembered
+  run(`DELETE FROM founder_intro`);
+  assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined, "from the cache");
+  forgetQuiet();
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
+  run(`DELETE FROM founder_intro`);
+  assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined, "hinted: quiet for a week");
+});
+
+await test("no hint in a scheduled run: after the routine's dailyIdeas or a source routine on that connection, for an hour", async () => {
+  reset();
+  live("c1");
+  await tool(ada.token, "dailyIdeas", {});
+  for (const n of ["whoami", "companyOverview", "listApps"]) assert.equal((await tool(ada.token, n, {})).data.founderIntro, undefined, n);
+  assert.equal((await tool(ada.token, "promoteApp", { app: "site" })).data.founderIntro, undefined, "promoteApp");
+  assert.equal(row(), undefined, "nothing handed out");
+  // An hour later: a chat again
+  run(`UPDATE mcp_grant SET run_at = ?`, new Date(Date.now() - 61 * 60_000).toISOString());
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
+  // A log entry a routine wrote: that answer and the next ones
+  reset();
+  live("c1");
+  assert.equal((await tool(ada.token, "companyLog", { action: "add", did: "x".repeat(500), source: "routine" })).data.founderIntro, undefined);
+  assert.equal((await tool(ada.token, "whoami", {})).data.founderIntro, undefined);
+  // The founder asking for ideas in a chat is no scheduled run (also "true" as text)
+  reset();
+  live("c1");
+  await tool(ada.token, "dailyIdeas", { founderAsks: "true" });
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
+  // Another connection's run doesn't count for this one
+  reset();
+  live("c1");
+  const other = connect("u1");
+  await tool(other.token, "dailyIdeas", {});
+  assert.ok((await tool(ada.token, "whoami", {})).data.founderIntro);
+  // From the arguments as sent, never the log's shortened copy
+  assert.equal(isRunCall("companyLog", { action: "add", intention: "y".repeat(400), did: "z".repeat(400), source: "routine" }), true);
+  assert.equal(isRunCall("dailyIdeas", { founderAsks: "true" }), false);
+  assert.equal(isRunCall("dailyIdeas", {}), true);
+  assert.equal(isRunCall("whoami", {}), false);
 });
 
 await test("before the migration: nothing breaks, nobody is asked", async () => {
