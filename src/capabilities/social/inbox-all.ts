@@ -10,10 +10,11 @@ import { blueskyInbox } from "./inbox-bluesky";
 import { mastodonInbox } from "./inbox-mastodon";
 import { telegramInbox } from "./inbox-telegram";
 import { xInbox } from "./inbox-x";
+import { gbpInbox } from "./inbox-gbp";
 
 let loaded = false;
 export function loadInboxProviders(): void {
   if (loaded) return;
   loaded = true;
-  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox]) registerInboxProvider(p);
+  for (const p of [blueskyInbox, mastodonInbox, telegramInbox, xInbox, gbpInbox]) registerInboxProvider(p);
 }

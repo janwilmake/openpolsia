@@ -289,6 +289,12 @@ export interface Env {
   PINTEREST_CLIENT_ID?: string;
   PINTEREST_CLIENT_SECRET?: string;
   PINTEREST_SANDBOX?: string;
+  /** Google Business Profile (social-gbp.ts): its own OAuth client in the
+   *  Cloud project Google gave Business Profile API access (not YouTube's:
+   *  a revoke ends the whole grant of a client). Off until both are set
+   *  (docs/gbp-api-access.md) */
+  GBP_CLIENT_ID?: string;
+  GBP_CLIENT_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

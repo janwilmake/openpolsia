@@ -127,7 +127,7 @@ export function mailTools(ctx: ToolContext) {
             channels: z
               .array(z.string())
               .optional()
-              .describe(`post: networks (${POST_CHANNELS.join(", ")}: the founder's own account) or account ids (socialMedia accounts). Default all but tiktok, youtube, pinterest, telegram, discord; instagram only with media`),
+              .describe(`post: networks (${POST_CHANNELS.join(", ")}: the founder's own account) or account ids (socialMedia accounts). Default all but tiktok, youtube, pinterest, telegram, discord, gbp; instagram only with media`),
             video: z.string().optional().describe("post on tiktok or youtube: a company file (MP4, MOV or WebM)"),
             youtube: z
               .object({

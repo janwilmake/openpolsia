@@ -55,8 +55,10 @@
 // - Meta's networks (Threads, Instagram, a Facebook Page) are in
 //   social-meta.ts: their sign-in, tokens, posting with media (a card's
 //   payload.media) and Meta's deauthorize and data deletion callbacks.
-// - YouTube, Reddit, Pinterest, Telegram and Discord are in social-more.ts
-//   (each network in its own module; a card's settings in post-settings.ts).
+// - YouTube, Reddit, Pinterest, Telegram, Discord and Google Business
+//   Profile are in social-more.ts (each network in its own module; a card's
+//   settings in post-settings.ts). A Business Profile's reviews come into
+//   the social inbox (inbox-gbp.ts).
 // - Mastodon is in social-mastodon.ts: no app of ours until a founder
 //   connects an account on a server (we register one there), so it works
 //   at once, like Bluesky.
@@ -118,6 +120,7 @@ import {
   type MoreNetwork
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
+import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import {
   X_MEDIA_RECONNECT,
   altOf,
@@ -201,7 +204,8 @@ export function socialAvailable(env: Partial<Env> | undefined, network: SocialNe
   if (isMoreNetwork(network)) return moreAvailable(env, network);
   return true;
 }
-export const notAvailable = (network: SocialNetwork) => `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;
+export const notAvailable = (network: SocialNetwork) =>
+  network === "gbp" ? GBP_NOT_AVAILABLE : `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;
 
 /** The LinkedIn app of a LinkedIn network: a company page's has keys of its
  *  own when set (the Community Management API is approved on an app with

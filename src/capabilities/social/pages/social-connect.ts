@@ -64,9 +64,10 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 }
 
 /** Facebook or a LinkedIn company page: the Pages the founder may post on;
- *  they pick the company's (Pinterest: the board, what "board"). Names are
+ *  they pick the company's (Pinterest: the board, what "board"; Google
+ *  Business Profile: the location, what "location"). Names are
  *  the network's (outside text): escaped. */
-export function pagePickerHTML(v: { label: string; action: string; companyName: string; pages: { id: string; name: string }[]; choice: string; minutes: number; what?: "Page" | "board" }): string {
+export function pagePickerHTML(v: { label: string; action: string; companyName: string; pages: { id: string; name: string }[]; choice: string; minutes: number; what?: "Page" | "board" | "location" }): string {
   const what = v.what || "Page";
   const options = v.pages
     .map(

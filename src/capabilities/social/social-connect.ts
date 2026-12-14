@@ -66,11 +66,13 @@
 //   GET  /connect/meta/media/<token>  a post's image or video for Meta to
 //                                     fetch (signed, an hour)
 //
-// YouTube, Reddit, Pinterest, Telegram, Discord (social-more.ts): YouTube
-// (PKCE S256), Reddit and Pinterest go straight to the network like the
-// others; Pinterest then has the founder pick a board when there are several
+// YouTube, Reddit, Pinterest, Telegram, Discord, Google Business Profile
+// (social-more.ts): YouTube and Google Business Profile (PKCE S256), Reddit
+// and Pinterest go straight to the network like the others; Pinterest then
+// has the founder pick a board, Google Business Profile a location, when
+// there are several
 //   POST /connect/pinterest/pick      (as a Page choice: single use, bound
-//                                     to the founder and the link, the
+//   POST /connect/gbp/pick            to the founder and the link, the
 //                                     tokens sealed meanwhile)
 // Telegram (a bot's token and the channel) and Discord (a channel's webhook
 // URL) have a form like Bluesky's, checked with the network before the link
@@ -102,6 +104,7 @@ import { connectFormHTML, connectSignInHTML, connectedHTML, mastodonFormHTML, pa
 import { moreFormHTML } from "./pages/social-more-connect";
 import { isMoreForm, isMoreNetwork, moreAuthorizeUrl, moreFormCheck, moreSignIn, moreUsesPkce } from "./social-more";
 import type { PinterestBoard } from "./social-pinterest";
+import { gbpProfile, type GbpLocation } from "./social-gbp";
 import { open, seal } from "../../platform/secrets";
 import { reserveDailyLimit } from "../../platform/caps";
 import { SIGNINS_PER_DAY, mastodonAuthorizeUrl, mastodonHost, mastodonPrepare, mastodonSignIn } from "./social-mastodon";
@@ -183,7 +186,7 @@ const AUTHORIZE_URL: Record<OAuthNetwork, string> = { linkedin: LINKEDIN.authori
 /** The networks whose link page is a form of ours (posted back to it) */
 const FORM_NETWORKS: SocialNetwork[] = ["bluesky", "mastodon", "telegram", "discord"];
 /** The networks whose sign-in may end in a Page choice */
-const PICK_NETWORKS: SocialNetwork[] = ["facebook", "linkedin_page", "pinterest"];
+const PICK_NETWORKS: SocialNetwork[] = ["facebook", "linkedin_page", "pinterest", "gbp"];
 
 /** A page of ours (Bluesky's form, a Page picker, a sign-in, one line of
  *  state): no form goes elsewhere */
@@ -504,6 +507,12 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     const r = await moreSignIn(env, network, code, row.redirect_uri, row.verifier);
     if ("error" in r) return failed(`${r.error} ${again}`, 502);
     if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens);
+    // Google Business Profile: one location is the one; several: the founder picks
+    if ("locations" in r) {
+      if (r.locations.length === 1) return store(env, ctx, link, owner, network, gbpProfile(r.locations[0]), r.tokens, r.locations[0].maps);
+      const choice: LocationChoice = r;
+      return pagePicker(env, network, link, owner, row.user_id, r.locations, JSON.stringify(choice), r.locations[0].account);
+    }
     // Pinterest: one board is the one; several: the founder picks
     if (r.boards.length === 1) return store(env, ctx, link, owner, network, boardProfile(r.user, r.boards[0]), r.tokens);
     const choice: BoardChoice = r;
@@ -709,7 +718,15 @@ async function invitePage(request: Request, env: Env, url: URL, token: string): 
 /** What a choice keeps, sealed: Facebook's Pages with their tokens; a
  *  LinkedIn sign-in's Pages and its tokens (social.ts LinkedInChoice) */
 const PAGES_NAME = (network: SocialNetwork) =>
-  network === "linkedin_page" ? LINKEDIN_CHOICE_NAME : network === "pinterest" ? "social:pinterest:boards" : "social:facebook:pages";
+  network === "linkedin_page"
+    ? LINKEDIN_CHOICE_NAME
+    : network === "pinterest"
+      ? "social:pinterest:boards"
+      : network === "gbp"
+        ? "social:gbp:locations"
+        : "social:facebook:pages";
+/** A Google Business Profile sign-in with several locations: them, and its tokens */
+type LocationChoice = { locations: GbpLocation[]; tokens: Tokens };
 /** A Pinterest sign-in with several boards: the boards, who signed in, its tokens */
 type BoardChoice = { boards: PinterestBoard[]; user: Profile; tokens: Tokens };
 /** Pinterest: the account is the board (account_id), the user its owner */
@@ -738,7 +755,7 @@ async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner
   return html(
     pagePickerHTML({
       label: network === "linkedin_page" ? "LinkedIn" : NETWORK_LABEL[network],
-      ...(network === "pinterest" ? { what: "board" as const } : {}),
+      ...(network === "pinterest" ? { what: "board" as const } : network === "gbp" ? { what: "location" as const } : {}),
       action: `${SOCIAL_CONNECT_PATH}${network}/pick`,
       companyName: owner.companyName,
       pages: pages.map((p) => ({ id: p.id, name: p.name })),
@@ -783,10 +800,12 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   try {
     kept = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME(network), row.pages_enc)) || "null");
   } catch {}
-  // Facebook: its Pages, each with its own token; LinkedIn: the Pages and the sign-in's tokens; Pinterest: the boards and the sign-in's tokens
+  // Facebook: its Pages, each with its own token; LinkedIn: the Pages and the sign-in's tokens; Pinterest: the boards and the sign-in's tokens;
+  // Google Business Profile: the locations and the sign-in's tokens
   const li = network === "linkedin_page" ? (kept as LinkedInChoice | null) : null;
   const pin = network === "pinterest" ? (kept as BoardChoice | null) : null;
-  const pages: (MetaPage | LinkedInPage | PinterestBoard)[] = li
+  const loc = network === "gbp" ? (kept as LocationChoice | null) : null;
+  const pages: (MetaPage | LinkedInPage | PinterestBoard | GbpLocation)[] = li
     ? Array.isArray(li.pages)
       ? li.pages
       : []
@@ -794,11 +813,16 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
       ? Array.isArray(pin.boards)
         ? pin.boards
         : []
-      : Array.isArray(kept)
-        ? (kept as MetaPage[])
-        : [];
+      : loc
+        ? Array.isArray(loc.locations)
+          ? loc.locations
+          : []
+        : Array.isArray(kept)
+          ? (kept as MetaPage[])
+          : [];
   const chosen = pages.find((p) => p?.id === pageId);
-  const tokens: Tokens | null = li ? (li.tokens?.access ? li.tokens : null) : pin ? (pin.tokens?.access ? pin.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes } : null;
+  const shared = li || pin || loc;
+  const tokens: Tokens | null = shared ? (shared.tokens?.access ? shared.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes } : null;
   if (!chosen || !tokens) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
   // Single use: the choice goes, with its sealed tokens
   const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, row.user_id).first();
@@ -815,7 +839,11 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return lost("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return lost("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
-  const profile: Profile = pin ? boardProfile(pin.user, chosen) : { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined };
+  if (loc) {
+    const l = chosen as GbpLocation;
+    return store(env, ctx, link, owner, network, gbpProfile(l), tokens, l.maps);
+  }
+  const profile: Profile = pin ? boardProfile(pin.user, chosen as PinterestBoard) : { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined };
   return store(env, ctx, link, owner, network, profile, tokens);
 }
 

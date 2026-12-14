@@ -19,8 +19,8 @@
 //   reads per company and day; X also counts each post read (caps.ts x_read).
 // - Clicks and sign-ups per network: the website's visits with ?ref=<network>
 //   (analytics.ts src) and its form posts from such a page (fsrc).
-// - Deleting: X, LinkedIn (a profile or a page), Bluesky, Mastodon and a Facebook Page by their APIs (the
-//   post and the replies we posted), Threads only with threads_delete;
+// - Deleting: X, LinkedIn (a profile or a page), Bluesky, Mastodon, a Facebook Page and a Google
+//   Business Profile update by their APIs (the post and the replies we posted), Threads only with threads_delete;
 //   Instagram's and TikTok's APIs delete nothing: the founder deletes it in
 //   the app. A scheduled post is cancelled instead. Only on the founder's
 //   clear word (the tools' descriptions say so).
@@ -56,6 +56,7 @@ import { isMetaNetwork, metaDelete, metaStats } from "./social-meta";
 import { mastodonDelete, mastodonStats } from "./social-mastodon";
 import { deleteTelegram } from "./social-telegram";
 import { deleteDiscord } from "./social-discord";
+import { deleteMore } from "./social-more";
 import { open } from "../../platform/secrets";
 import { emailColleagues } from "./social-team";
 
@@ -263,6 +264,7 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
   if (n === "mastodon") return mastodonDelete(env, row, refs);
   if (n === "telegram") return deleteTelegram(env, row, refs);
   if (n === "discord") return deleteDiscord(env, row, refs);
+  if (n === "gbp") return (await deleteMore(env, row, refs, (force) => accessToken(env, row, force)))!;
   if (n === "youtube" || n === "reddit" || n === "pinterest") return { error: `${label} posts aren't deleted from here yet: delete it on ${label}.` };
   if (n === "x") {
     // The replies first, then the post
