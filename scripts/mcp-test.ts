@@ -4104,7 +4104,7 @@ await test("billing: no plan to subscribe to or resize (pricing v3): subscribe a
     assert.equal(portal.json.settings, ORIGIN + "/billing");
     assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["portal", "cus_u4", ORIGIN + "/dashboard"]]);
     const desc = (((await (await rpc(g4.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": s4 })).json()) as any).result.tools as any[]).find((t) => t.name === "walletSettings").description;
-    assert.match(desc, /Companies are free: there is no plan to subscribe to/);
+    assert.match(desc, /Stripe's billing portal/);
     assert.ok(desc.includes("/billing") && !desc.includes("openpolsia.com/billing"), "brand-neutral billing link in the description");
     for (const count of [0, 101, 2.5, "3"]) {
       const bad = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count });
@@ -6855,7 +6855,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays"]);
+const NOT_TOOLS = new Set(["handleAuth", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -6915,7 +6915,8 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 145_000 : name === "launch" ? 85_000 : name === "start-my-business" ? 65_000 : 50_000), `${name}: ${total} bytes`);
+    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 115_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -7902,7 +7903,8 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.doesNotMatch(init.result.instructions, /Open ?Polsia|openpolsia\.com/);
   const tools = JSON.stringify((await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })).json()) as any);
   assert.doesNotMatch(tools, /Open ?Polsia/, "the tools in Firmkit");
-  assert.match(tools, /firmkit\.cloud/);
+  // (the tool texts name no app address now: the skills do, in the brand)
+  assert.doesNotMatch(tools, /openpolsia\.app/);
   assert.match(tools, /openpolsia\.json/, "internal names stay");
   assert.doesNotMatch(tools, /@openpolsia\.app/);
   const skills = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 3, method: "skills/list", params: {} })).json()) as any;

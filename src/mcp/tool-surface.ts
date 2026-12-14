@@ -118,7 +118,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "manageTeam",
     title: "Invite and Manage the Team",
-    intro: "Invite someone to the company's team (a colleague, a business partner), change or remove their access, or hand the company over to its new owner.",
+    intro: "Invite someone to the company's team, change or remove their access, or hand the company over to a new owner.",
     acts: Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
     rules: ["members", "rules"],
     args: { email: "The person's email" }
@@ -126,7 +126,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "account",
     title: "Account: Access, Export, Delete",
-    intro: "Disconnect an AI assistant from the founder's account, make an API token to connect another tool, download all their data, or delete their account.",
+    intro: "Disconnect an AI assistant, make an API token for another tool, download all the founder's data, or delete their account.",
     acts: { disconnect: { tool: "revokeConnection" }, token: { tool: "connectionToken" }, export: { tool: "exportAccount" }, delete: { tool: "deleteAccount" } }
   },
 
@@ -137,7 +137,7 @@ export const SURFACE: readonly Listed[] = [
     intro: "",
     pick: (a) => (yes(a.decided) ? "decided" : "waiting"),
     acts: { waiting: { tool: "pendingApprovals" }, decided: { tool: "pendingApprovals", also: "listCards" } },
-    extra: { decided: { decided: { type: "boolean", description: "true: also what the founder approved or rejected before (the 20 newest, with their answer)" } } }
+    extra: { decided: { decided: { type: "boolean", description: "true: also the 20 newest decided ones, with the answer" } } }
   },
   { name: "requestApproval", title: "Ask for Approval", intro: "", ...one("proposeCard") },
   {
@@ -161,7 +161,7 @@ export const SURFACE: readonly Listed[] = [
     by: "show",
     first: "log",
     acts: { log: { tool: "appLogs" }, emails: { tool: "appEmailLog" }, scriptRuns: { tool: "appScriptRuns" }, webhooks: { tool: "stripeEvents" } },
-    args: { app: APP, limit: "How many, newest first", id: "emails: one email's id, for that email in full (with its body for a preview email)" }
+    args: { app: APP, limit: "How many, newest first", id: "emails: one email in full" }
   },
   {
     name: "changeAppData",
@@ -174,7 +174,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "promoteApp",
     title: "Put an App Live",
-    intro: "Put the website or an app live: its current preview, or the previous live version back when the live one is broken.",
+    intro: "Put the website or an app live, or the previous version back when the live one is broken.",
     pick: (a) => (yes(a.back) ? "back" : "preview"),
     acts: { preview: { tool: "promoteApp" }, back: { tool: "rollbackApp" } },
     extra: { back: { back: { type: "boolean", description: "true: put the previous live version back instead (a rollback)" } } }
@@ -193,7 +193,7 @@ export const SURFACE: readonly Listed[] = [
     intro: "Read the company's email: the inbox, the customer emails waiting for a reply, or one email in full.",
     pick: (a) => (given(a.id) ? "one" : "list"),
     acts: { list: { tool: "listMail" }, one: { tool: "readMail" } },
-    args: { id: "One email's id (from the list), for that email in full" }
+    args: { id: "One email's id: that email in full" }
   },
 
   // ---------- Files and code ----------
@@ -204,7 +204,7 @@ export const SURFACE: readonly Listed[] = [
     pick: (a) => (yes(a.trash) ? "trash" : given(a.path) ? "link" : "files"),
     acts: { files: { tool: "listFiles" }, trash: { tool: "listTrash" }, link: { tool: "fileLink" } },
     extra: { trash: { trash: { type: "boolean", description: "true: what is in the trash instead" } } },
-    args: { skip: "trash: how many of the newest to leave out, for older ones", path: "One file, for a download link to it instead" }
+    args: { skip: "trash: how many of the newest to leave out", path: "One file: a download link to it" }
   },
   {
     name: "deleteFile",
@@ -216,7 +216,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "listRepos",
     title: "Code Repos and History",
-    intro: "List the company's code repositories (Git repos), see the history of changes in one, or get a link to download its source code.",
+    intro: "See the company's code repos (Git), the history of one, or how to download its code.",
     first: "list",
     acts: { list: { tool: "listRepos" }, history: { tool: "repoHistory" }, clone: { tool: "repoCloneLink" } }
   },
@@ -226,7 +226,7 @@ export const SURFACE: readonly Listed[] = [
     intro: "",
     pick: (a) => (given(a.url) || given(a.bundle) ? "import" : "new"),
     acts: { new: { tool: "createRepo" }, import: { tool: "importRepo" } },
-    args: { name: "Short repo name, e.g. 'booking-app' (letters, digits, dashes; max 25)", folder: "Document folder it mirrors, e.g. 'apps/booking' (empty: all files); of an import, where manageRepo restoreFiles writes its files (default repos/<name>)" }
+    args: { name: "Short repo name, e.g. 'booking-app' (letters, digits, dashes; max 25)", folder: "Folder it mirrors, e.g. 'apps/booking' (empty: all); an import's: where manageRepo restoreFiles writes (default repos/<name>)" }
   },
   {
     name: "manageRepo",
@@ -239,7 +239,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "domainStatus",
     title: "Domain Status and Prices",
-    intro: "See why a domain isn't working, which DNS records to add, whether a domain name is still available and what it costs, and when the founder's domains expire.",
+    intro: "See why a domain isn't working, which DNS records to add, whether a name is free and its price, and when the founder's domains end.",
     first: "check",
     acts: {
       check: { tool: "checkDomain", only: ["app", "env"], reads: true },
@@ -267,8 +267,8 @@ export const SURFACE: readonly Listed[] = [
     args: {
       app: APP,
       domain: "e.g. example.com; connect: or shop.example.com for an app",
-      hostname: "address: the full address, e.g. shop.example.com (*.example.com for the catch-all); remove: www.example.com, example.com or *.example.com",
-      env: "production (the live app, default) or preview. connect: the app's preview on exactly the subdomain in domain, e.g. test.example.com (not example.com or www); www, bare, preview, wildcard and email don't count then"
+      hostname: "address: e.g. shop.example.com (*.example.com: the catch-all); remove: www.example.com, example.com or *.example.com",
+      env: "production (default) or preview. connect: the preview on exactly the subdomain in domain, nothing else"
     }
   },
   {
@@ -324,7 +324,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "setupPayments",
     title: "Set Up Payments",
-    intro: "Take real payments on the website and in apps (credit cards and more, with Stripe), and put the company's logo and name on the checkout page and receipts.",
+    intro: "Take real payments on the website and in apps (Stripe), and put the company's name and logo on checkout pages and receipts.",
     first: "verify",
     acts: { verify: { tool: "setupPayments" }, branding: { tool: "stripeBranding" } }
   },
@@ -332,7 +332,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "walletSettings",
     title: "Credit, Card and Spending Limits",
-    intro: "Add credit for the founder, set a spending limit or a monthly top-up, charge their card automatically when it runs out, or open their invoices and credit card.",
+    intro: "Add credit, set a monthly top-up, auto-recharge or spending limits, or open the founder's invoices and card.",
     acts: {
       topUp: { tool: "topUpLink" },
       monthlyTopUp: { tool: "wallet", only: ["step", "amount"], rename: { step: "monthlyTopUp" }, needs: ["step"] },
@@ -340,14 +340,14 @@ export const SURFACE: readonly Listed[] = [
       limits: { tool: "setWalletCap" },
       billing: { tool: "billing", set: { action: "portal" }, only: [] }
     },
-    args: { amount: "USD. topUp, autoRecharge: what is paid; monthlyTopUp: a month (propose, lower); limits: the most for company's apps a month", step: "monthlyTopUp: what to do with it", company: "limits: the company amount is for (slug or id)" }
+    args: { amount: "USD: what is paid (topUp, autoRecharge), or a month (monthlyTopUp; limits: for company's apps)", step: "monthlyTopUp: what to do", company: "limits: the company amount is for (slug or id)" }
   },
 
   // ---------- Social, phone, ads ----------
   {
     name: "socialMedia",
     title: "Social Media Accounts and Posts",
-    intro: "See which social media accounts are connected, how posts did (likes, views, comments), and make links to share a launch.",
+    intro: "See which social media accounts are connected, how posts did, and make links to share a launch.",
     acts: { accounts: { tool: "listSocialAccounts" }, posts: { tool: "listPosts" }, shareLinks: { tool: "shareLinks" } }
   },
   {
@@ -357,8 +357,7 @@ export const SURFACE: readonly Listed[] = [
     first: "connect",
     acts: { connect: { tool: "connectSocial" }, invite: { tool: "inviteSocial" }, disconnect: { tool: "disconnectSocial" } },
     args: {
-      network:
-        "linkedin (the founder's own profile), linkedin_page (a LinkedIn company page the founder administers), x, bluesky, mastodon (any server), tiktok, threads, instagram (a professional account; its posts need an image or video), facebook (a Page the founder manages), youtube (the founder's channel: videos), reddit (the founder's account: posts in a subreddit they name), pinterest (a board: Pins with an image), telegram (a channel, through the founder's bot) or discord (a channel's webhook). disconnect: the founder's own account there"
+      network: "linkedin: the founder's profile; linkedin_page: a company page; instagram: a professional account; facebook: a Page. disconnect: the founder's own account there"
     }
   },
   {
@@ -393,7 +392,7 @@ export const SURFACE: readonly Listed[] = [
       ...Object.fromEntries(["address", "document", "bundle", "profile", "shaken", "a2p", "campaign", "submit", "remove"].map((action) => [action, { tool: "phoneCompliance", set: { action } }]))
     },
     rules: ["phoneCompliance", "rules"],
-    args: { app: 'assign: the app (its live version has "phone" in openpolsia.json); leave out for none', number: "assign: the number, like +14155550123" }
+    args: { app: 'assign: the app taking its calls ("phone" in its openpolsia.json)', number: "assign: like +14155550123" }
   },
   {
     name: "buyPhoneNumber",
@@ -421,7 +420,7 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "adCampaign",
     title: "Advertise: Campaigns",
-    intro: "Advertise the business: make an ad campaign (Google ads, Facebook and Instagram ads, Snapchat ads) for the founder's approval, and pause, resume or stop one.",
+    intro: "Advertise the business: an ad campaign on Google, Facebook, Instagram or Snapchat for the founder's approval, and pause, resume or stop one.",
     acts: {
       ...Object.fromEntries(["draft", "propose", "launch", "discard"].map((action) => [action, { tool: "adCampaign", set: { action }, ...(action === "draft" ? {} : { only: ["campaign"], needs: ["campaign"] }) }])),
       ...Object.fromEntries(["pause", "resume", "stop"].map((action) => [action, { tool: "ads", set: { action }, only: ["campaign"], needs: ["campaign"] }]))
@@ -447,7 +446,7 @@ export const SURFACE: readonly Listed[] = [
     title: "Move or Delete a Secret",
     intro: "Use the same API key (secret) in all the founder's companies or in one app, or delete an old API key.",
     acts: { move: { tool: "moveSecret" }, delete: { tool: "deleteSecret" } },
-    args: { name: "The secret's name, e.g. OPENAI_API_KEY", app: 'move: the app, where from or to is just "app"; delete: for level "app"' }
+    args: { name: "e.g. OPENAI_API_KEY", app: 'move: when from or to is "app"; delete: for level "app"' }
   }
 ];
 

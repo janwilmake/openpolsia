@@ -132,7 +132,7 @@ const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(n
 
 /** The seats in the members tool's description, and a ChatGPT
  *  connection's (no paying named: mcp-chatgpt.ts, mcp-account.ts accountTools) */
-export const MEMBERS_SEATS_TEXT = `Seats are free: up to ${MEMBERS_MAX} people besides the owner, ${MEMBERS_MAX_PAID} once the owner has paid (a wallet top-up); list's seats.max is the company's now. `;
+export const MEMBERS_SEATS_TEXT = `Seats are free: up to ${MEMBERS_MAX} people besides the owner, ${MEMBERS_MAX_PAID} once the owner has paid (a wallet top-up). `;
 export const MEMBERS_SEATS_TEXT_CHATGPT = `Seats are free; list's seats.max is how many people besides the owner the company can have. `;
 
 /** A full company's refusal: its limit now, and (free) that paying raises it */
@@ -141,7 +141,7 @@ const fullText = (name: string, max: number, paid: boolean, origin: string, chat
 
 /** With TEAM_PAYER on (payer-of.ts): the owner lets someone in the team pay
  *  for the company. That person accepts on our page, never here. */
-export const MEMBERS_BILLING_TEXT = `\n"role" and "invite" with billing true (the owner only): that person may pay for this company instead of the owner; we email them a page where they accept it themselves, with their own card and limit. Nobody can accept for them, you neither. billing false takes it back. list: who may (billing) and who pays (paidBy).`;
+export const MEMBERS_BILLING_TEXT = `\n"role" and "invite" with billing true (the owner only): that person may pay for this company instead; they accept on a page we email them, with their own card and limit. Nobody can accept for them, you neither. billing false takes it back.`;
 export const withBilling = (t: McpToolDef): McpToolDef => ({
   ...t,
   description: t.description + MEMBERS_BILLING_TEXT,
@@ -152,31 +152,29 @@ export const MEMBERS_TOOL: McpToolDef = {
   name: "members",
   description:
     `The company's team, who did what, and handing the company over.\n` +
-    `[list] The company's people and their roles, open invites, a transfer waiting, and how many more can join (seats).\n` +
-    `[activity] Who changed what, newest first (each change through an agent, a link or a page, a year; the owner and admins see everyone's, a member their own). email: one person's; did: one tool or event; done: only what went through; before: the next page's cursor.\n` +
-    `[invite] role member, admin or owner; admins invite members, the owner admins too. We email them a link, the answer has it too; only that email can join with it, signed in with Google or a sign-in link we email to it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. ` +
-    `First know why (member or admin): not told yet what this person should do? Ask the founder "What do you want them to do?" and wait for the answer; never make it up. "why": that, in the founder's own words (the email shows it). "task": you write it, one first message they can send to their own AI, from why and what you know of the company (e.g. "Help me improve the texts on Acme's website. Start with the homepage."). Show the founder both, say that this person will see the company's documents, email and app data, and invite on their word. Role member, unless the work is an admin's. The founder doesn't want to say why: why "". ` +
-    `role "owner" (the owner only): the handover in one step, e.g. a company built for a client: they accept on the link and own it, the founder stays as an admin. Someone in the team already: the same as transfer. One handover open at a time.\n` +
-    `[revoke] Withdraws an open invite (also an owner invite, or a transfer to them).\n` +
+    `[list] The people and their roles, open invites, a handover waiting, and the seats left.\n` +
+    `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
+    `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. role "owner" (the owner only): the handover in one step.\n` +
+    `[revoke] Withdraws an open invite or handover.\n` +
     `[remove] Takes someone out (your own email: leave); their social accounts are disconnected.\n` +
-    `[role] member or admin: the owner makes someone admin or member.\n` +
-    `[transfer] Someone in the team: the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The wallet and live payments are each owner's own: the answer (of an owner invite too) says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block.\n` +
+    `[role] Member or admin (the owner only).\n` +
+    `[transfer] Hand the company to someone in the team; they accept on a link (${TRANSFER_TTL_MS / 86400_000} days), the old owner stays admin.\n` +
     `[cancelTransfer] Withdraws the open handover.\n` +
-    `[rules] Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments and the wallet; deleting and handing over). ` +
+    `[rules] Roles: member does the work; admin also settings, domains, social accounts, cards, the team; owner also live payments, the wallet, deleting, handing over. ` +
     MEMBERS_SEATS_TEXT +
-    `Only on the founder's word: invites email people and a handover gives the company away.`,
+    `Only on the founder's word: invites email people; a handover gives the company away. More: readSkill start-my-business account-and-team.md.`,
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"], description: "Default list" },
-      email: { type: "string", description: "The person's email (invite, revoke, remove, role, transfer; activity: only theirs)" },
-      role: { type: "string", enum: ["member", "admin", "owner"], description: "invite (default member; owner: the handover) and role (member or admin)" },
-      why: { type: "string", description: `invite: what this person should do, in the founder's own words (max ${WHY_MAX}); "" when the founder doesn't want to say` },
-      task: { type: "string", description: `invite: a first message for their own AI, written by you (max ${TASK_MAX})` },
-      did: { type: "string", description: "activity: only this tool or event (e.g. deployApp, card.approve)" },
-      done: { type: "boolean", description: "activity: only what went through (no refused or failed calls)" },
-      before: { type: "number", description: "activity: older than this cursor (the last answer's next)" },
-      company: { type: "string", description: "Slug or id (default: this session's; in a chat without an MCP session it is needed when the founder has more than one company)" }
+      email: { type: "string", description: "The person's email (activity: only theirs)" },
+      role: { type: "string", enum: ["member", "admin", "owner"], description: "invite: default member, owner hands over; role: member or admin" },
+      why: { type: "string", description: `invite: what they should do, in the founder's words (max ${WHY_MAX})` },
+      task: { type: "string", description: `invite: a first message for their AI, by you (max ${TASK_MAX})` },
+      did: { type: "string", description: "activity: only this tool or event, e.g. deployApp" },
+      done: { type: "boolean", description: "activity: only what went through" },
+      before: { type: "number", description: "activity: the last answer's next" },
+      company: { type: "string", description: "Slug or id (default: this chat's company)" }
     },
     additionalProperties: false
   }

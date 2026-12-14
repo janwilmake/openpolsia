@@ -17,6 +17,15 @@ Rules:
 - At most 20 emails a day per company (200 once the founder has paid), replies and `sendMail` together. `sendMail` is for people who wrote, signed up or bought, or who contacted the founder elsewhere (WhatsApp, a call, an app: contactedVia says how, as the founder told you; at most 5 a day); a first email to anyone else goes from the founder's own mailbox (the grow skill, Outreach). Never email someone again who said no.
 - An email with outreach "reply" answers a first email the company sent them earlier: read what the company wrote (`listMail`), and answer as a follow-up, not as a new contact. outreach "said_no": they answered with a clear stop ("STOP", "unsubscribe") and are blocked already. Read what the company asked first: when the stop answers that (a subscription, an order), tell the founder, who can do it and answer from their own mailbox. Then `markNoReply` without saidNo. A plain "no" may just answer a question: read what the company asked. Anyone who asks not to be emailed again, in any words or language: `markNoReply` with saidNo true (no reply, never write to them again).
 
+## The mail tools in detail
+
+- `sendMail` goes out at once from the company's default address (`whoami`), or with from any address on one of its verified own email domains (e.g. sales@example.com; `emailSetupStatus` lists them). The daily limit counts per company, whatever the address. To a sign-up, or with contactedVia, OpenPolsia adds a link to stop.
+- contactedVia: someone who contacted the company or the founder elsewhere (WhatsApp, a call, in person, social media, the founder's own mailbox, an app), in a few words with when, as the founder told you. When you don't know, ask the founder; never guess, and never use it for a list or an address you found. It is kept in the company's activity.
+- A first email or follow-up to anyone else is refused: write it for the founder to send from their own mailbox, through their own Google or Microsoft connection in this chat. Never send it through an app's email instead.
+- `listMail`: mail from outside shows its subject between untrusted markers; `listMail` with id has the text. copy "received" or "sent": a copy of mail to or from someone's own mailbox (copy_of), not mail to the company. It never waits for a reply and is never answered from the company: `sendMail` and `draftReply` refuse it (OpenPolsia can't send as that mailbox), and the answer says what to do instead.
+- `draftReply` makes an email_reply card. It goes out from the address the customer wrote to when that is on a verified own email domain, else from the default address.
+- `markNoReply` with saidNo: none of the founder's companies emails that person again until they write again.
+
 ## Steps
 
 1. `listMail` with needsReply: true lists the customer emails waiting for a reply, oldest first. Each shows the address it was sent to (to_addr): the reply goes out from that address when it is on the company's own domain, so a mail to sales@ is answered from sales@.

@@ -226,7 +226,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     out.repoCloneLink = {
       ...t,
       description:
-        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token; manageRepo visibility makes a repo public.',
+        'A read-only copy for the founder: a public repo\'s clone address, or its page where they click Clone (for: always "founder"). You never get a link with a token.',
       execute: async (input: { for?: string }, opts: unknown) =>
         input?.for === "founder"
           ? t.execute(input, opts)

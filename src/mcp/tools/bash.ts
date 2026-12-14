@@ -80,10 +80,10 @@ export function changeLine(r: Planned["report"]): string {
 /** The same shell twice: `bash` only looks, `bashWrite` also saves. One
  *  command, one difference: what run() does with the changes at its end. */
 export function bashTools(ctx: ToolContext) {
-  const FILES = `The files are in ${ROOT}, where it starts: documents and stored files at the paths listFiles shows, e.g. "apps/site/index.html". An app's stored files are in apps/<app>/preview/; a live app's own data isn't here. `;
+  const FILES = `Files are in ${ROOT} at the paths listFiles shows. `;
   const SHELL =
-    "Each call is a new shell: the folder, variables and /tmp don't live on, so put steps that belong together in one command. " +
-    `No network, no secrets, no python, node or git. At most ${COMMAND_MS / 1000} seconds, ${SHELL_LIMITS.cpuMs / 1000} of them computing, and ${MAX_READ_FILES} stored files read, each up to ${MAX_READ_FILE_BYTES / 1024 / 1024} MB (documents: all).`;
+    "Each call is a new shell: put steps that belong together in one command. " +
+    `No network, secrets, python, node or git. At most ${COMMAND_MS / 1000} seconds (${SHELL_LIMITS.cpuMs / 1000} computing) and ${MAX_READ_FILES} stored files of up to ${MAX_READ_FILE_BYTES / 1024 / 1024} MB read.`;
   const make = (save: boolean, description: string, example: string) =>
     tool({
       description,
@@ -99,16 +99,16 @@ export function bashTools(ctx: ToolContext) {
   return {
     bash: make(
       false,
-      "Look through the company's files with a bash command: list, search, read, count and compare (ls, find, grep -rn, cat, head, awk, jq, diff, wc, pipes, loops). It saves nothing: a command that would change a file fails, and the answer names the file; bashWrite is the same shell that saves. Scratch files can go in /tmp. " +
+      "Search and read many of the company's files at once with a bash command (ls, find, grep, cat, awk, jq, diff, wc). It saves nothing (bashWrite saves); scratch files go in /tmp. " +
         FILES +
         SHELL,
       "grep -rn --include='*.html' 'old name' ."
     ),
     bashWrite: make(
       true,
-      "Change the company's files with a bash command, many at once: edit, move, copy, delete (sed -i, mv, cp, rm, >, tee, loops). To only look, use bash: the same shell, which saves nothing. " +
+      "Change many of the company's files at once with a bash command: edit, move, copy, delete (sed -i, mv, cp, rm). " +
         FILES +
-        "What the command changes is saved when it ends, all of it or nothing; the answer lists created, changed, moved, deleted and notSaved. restoreFromTrash with the answer's trashed id undoes the whole command at once (one that only made new files has no such id: rm them). A command that fails (exit code not 0) keeps what it did before that; one that is stopped by a limit, or couldn't read a file, changes nothing. Folders exist through their files: an empty one isn't kept. " +
+        "Saved when it ends; restoreFromTrash with the answer's trashed id undoes the whole command. " +
         SHELL +
         " Changed app files are online after deployApp.",
       "grep -rl --include='*.html' 'old name' . | xargs sed -i 's/old name/new name/g'"

@@ -48,9 +48,10 @@ SELECT kind, from_number, to_number, status, transcript, datetime(at_ms / 1000, 
 - A number outside the US: "requirements" (country, type), then "address" (fields customerName, street, city, region, postalCode, country), "document" for each required document (fields.type from the requirements, fields.attributes; file: a PDF or photo the founder put in the company's files with `uploadLink`), then "bundle" (country, type, fields: the business's details, documents: the SIDs). Once approved, buy with bundleSid (and addressSid when asked).
 - Trusted caller ID on US calls: "profile" (the business and the person who represents it, with an address), then once approved "shaken".
 - Texting US numbers: after the approved profile, "a2p", then once the brand is approved "campaign" (what the texts are for, how people opt in, two to five sample texts).
+- "bundle" sends the address and documents together for review. With draft: true a bundle, profile or shaken is made and checked but not sent; "submit" (sid) sends a draft for review later. "remove" (sid) deletes one record. The error of a step names the facts it misses.
 
 ## Later
 
 An AI receptionist that answers, takes a message or books a time (Twilio speech or a voice AI on the app) is planned, not in this template yet.
 
-To change hours, greetings or the mobile number: edit config.js, `deployApp`, `promoteApp` with the founder's yes. To stop: `buyPhoneNumber` action "release" (with the founder's yes; the number is gone for good).
+To change hours, greetings or the mobile number: edit config.js, `deployApp`, `promoteApp` with the founder's yes. To stop: `buyPhoneNumber` action "release" (with the founder's yes; the number is gone for good). `buyPhoneNumber` action "close" ends the whole phone and releases every number, only after the founder's yes; turning it on later starts afresh, with new numbers. `setupPhone` action "rotate" gives the apps a new key; "assign" points a number at another app once that app's phone paths are ready.

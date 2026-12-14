@@ -709,14 +709,14 @@ async function sendStripeRequest(
   return { status: res.status, mode, body: json, ...(stripped ? { strippedParams: stripped } : {}) };
 }
 
-const STRIPE_NOT_THERE = "Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself.";
+const STRIPE_NOT_THERE = "Not there: accounts, transfers, payouts, application fees, webhook endpoints.";
 
 /** stripeRead (MCP only): GET on Stripe's API, test or live, at once. No
  *  method parameter, and no other keys (strict): a POST or a body is
  *  refused, never sent as a read. */
 export function stripeReadTool(c: StripeToolsContext) {
   return tool({
-    description: `Read from the Stripe API (https://docs.stripe.com/api) for this company: a GET with the same paths and query parameters as Stripe's API reference, on the company's own Stripe account. Changes nothing, and runs at once in test and live mode. ${STRIPE_NOT_THERE} Answers are Stripe's JSON (status and body). To create, change or delete: stripeWrite.`,
+    description: `See anything in the company's Stripe account (payments, customers, products): a GET on the Stripe API (https://docs.stripe.com/api), its paths and query. Test or live, at once; changes nothing. ${STRIPE_NOT_THERE}`,
     inputSchema: z
       .object({
         mode: z.enum(["test", "live"]),
@@ -732,7 +732,7 @@ export function stripeReadTool(c: StripeToolsContext) {
  *  tool for both methods: both are writes with the same safeguard. */
 export function stripeWriteTool(c: StripeToolsContext) {
   return tool({
-    description: `Create, change or delete through the Stripe API (https://docs.stripe.com/api) for this company: a POST or DELETE with the same paths and parameters as Stripe's API reference, on the company's own Stripe account. mode "test" runs at once (no real money). A live write never runs here: it waits for the founder's click. The answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (listApprovals shows it; decideApproval approve gives a fresh link). ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body). To read: stripeRead.`,
+    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency.`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["POST", "DELETE"]),
@@ -740,8 +740,8 @@ export function stripeWriteTool(c: StripeToolsContext) {
       body: z
         .union([z.string(), z.record(z.string(), z.any())])
         .optional()
-        .describe('POST parameters: form-encoded ("name=Box&metadata[a]=b") or an object ({"name": "Box", "metadata": {"a": "b"}})'),
-      idempotencyKey: z.string().max(200).optional().describe("Stripe's Idempotency-Key: a retry with the same key is sent once")
+        .describe('Form-encoded ("name=Box") or an object ({"name": "Box"})'),
+      idempotencyKey: z.string().max(200).optional().describe("A retry with the same key is sent once")
     }),
     execute: async ({ mode, method, path, body, idempotencyKey }) => sendStripeRequest(c, { mode, method, path, body, idempotencyKey })
   });
@@ -786,7 +786,7 @@ export function stripeTools(c: StripeToolsContext) {
   return {
     stripeStatus: tool({
       description:
-        "Where payments stand: test and live mode (live: verified with Stripe or not, what Stripe still needs), the apps that take payments, revenue (amounts in the currency's cents), recent payments (read from Stripe now, so also payments whose webhook event never arrived: use it when asked whether a payment came in), and the kinds of live requests the founder allowed or refused for apps.",
+        "See whether payments work and what came in: test and live mode (what Stripe still needs), the apps that take payments, revenue (in cents), recent payments read from Stripe now (did a payment come in?), and what the founder allowed or refused apps to do with live money.",
       inputSchema: z.object({}),
       execute: async () => {
         if (!ready()) return off;
@@ -851,17 +851,14 @@ export function stripeTools(c: StripeToolsContext) {
 
     setupPayments: tool({
       description:
-        `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in listApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell). ` +
-        `Building the business for a client (an agency, a friend)? Pass for {email, name} of the business's owner: once the founder approves the card, we email them the link to Stripe's verification (${SETUP_LINK_DAYS} days, a fresh Stripe link on every click), the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over to them in one step (manageTeam invite with role owner) with live payments on. Without for, the payments are the founder's own and stay with them.`,
+        `A card for the founder that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes), so live apps take real payments. For a client's business: for {email, name}: we email the client Stripe's link (${SETUP_LINK_DAYS} days) and the payments are in their name from day 1. Without for, they are the founder's own. See readSkill launch, payments.md.`,
       inputSchema: z.object({
-        country: z.string().describe("Two-letter country of the business (e.g. NL, DE, US): the founder's, or with for the client's; it can't change later. Ask when you don't know it."),
+        country: z.string().describe("The business's two-letter country (with for: the client's). Can't change later; ask"),
         for: z
           .object({
             email: z
               .string()
-              .describe(
-                "The client's email: the business's owner, invited to the team first (manageTeam invite). Exactly the address of the Google account they will take the company over with (Gmail: with its dots), at a mailbox outside OpenPolsia (their personal or existing work email)"
-              ),
+              .describe("The client's email, exactly as on the Google account they take the company over with; invite them first (manageTeam invite)"),
             name: z.string().optional().describe("The client's name, for the email")
           })
           .optional()
@@ -872,9 +869,9 @@ export function stripeTools(c: StripeToolsContext) {
               seller: z
                 .string()
                 .optional()
-                .describe('Once per founder: make this company\'s verified, still unused Stripe account the founder\'s own, so every company only they are in takes payments by payment link with no Stripe form. The name customers buy from, e.g. "Wilmake B.V." (ask). Answers with a confirm link. Never for a client\'s company'),
-              supportPhone: z.string().optional().describe("With seller: the support phone customers see, like +31612345678 (ask: else the one Stripe has stays, maybe another company's)"),
-              own: z.boolean().optional().describe("This company's own Stripe account, although the founder's own could take its payments: for more than payment links, or before someone joins: its links move there by themselves")
+                .describe('Once: make this verified, unused Stripe account the founder\'s own for all their solo companies. The name customers buy from (ask). A confirm link. Never for a client\'s company'),
+              supportPhone: z.string().optional().describe("With seller: the support phone customers see, like +31612345678 (ask)"),
+              own: z.boolean().optional().describe("This company's own Stripe account instead of the founder's (more than payment links, or before someone joins)")
             }
           : {})
       }),
@@ -958,7 +955,7 @@ export function stripeTools(c: StripeToolsContext) {
     }),
 
     stripeEvents: tool({
-      description: "Stripe's recent events for this company (test and live) and how each was delivered to the apps that take them (status code, attempts, error).",
+      description: "Stripe's recent events (test and live) and whether each reached the app (status, attempts, error).",
       inputSchema: z.object({
         app: z.string().optional().describe("Only deliveries to this app"),
         limit: z.number().int().min(1).max(50).optional()
@@ -991,12 +988,12 @@ export function stripeTools(c: StripeToolsContext) {
 
     stripeTestEvent: tool({
       description:
-        "Send a Stripe test event to an app's preview webhook (test mode only): a recent test event of that type again (or by id). When there is none: payment_intent.succeeded, charge.succeeded, customer.created and product.created are made in test mode; checkout.session.completed, invoice.paid, customer.subscription.created/updated/deleted and charge.refunded are built from the latest real test object of that kind (a checkout from the app's own /buy, for example), signed like Stripe's. synthetic: true builds one even when a real event exists.",
+        "With type or eventId: send a Stripe test event to the app's preview webhook (test mode only): a recent one again, else one built from the latest test object (synthetic: true always builds one).",
       inputSchema: z.object({
         app: z.string(),
         type: z.string().optional().describe("Event type, e.g. checkout.session.completed"),
         eventId: z.string().optional(),
-        synthetic: z.boolean().optional().describe("Build the event from the latest test object even when a real one exists")
+        synthetic: z.boolean().optional().describe("Build one even when a real event exists")
       }),
       execute: async (input) => {
         if (!ready()) return off;
@@ -1006,16 +1003,16 @@ export function stripeTools(c: StripeToolsContext) {
 
     stripeBranding: tool({
       description:
-        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). Also whom customers can reach (supportPhone, supportEmail, supportUrl) and the website; \"\" clears the support email or page (Stripe lets a phone only be replaced). Without input it changes nothing and gives what Stripe shows now. " +
-        (c.founderDriving ? "Test and live mode (once set up) change at once." : "Test mode changes at once; live mode (once set up) waits for the founder's approval as a card."),
+        "Name, icon, logo (PNG/JPG/GIF up to 512 KB), colours (#rrggbb), statement descriptor (5-22 characters), support contacts and website on Stripe's checkout, invoices and receipts. \"\" clears the support email or page; a phone can only be replaced. No input: shows what Stripe has now. " +
+        (c.founderDriving ? "Live changes at once." : "Live waits for the founder's approval (a card)."),
       inputSchema: z.object({
         businessName: z.string().max(100).optional(),
-        icon: z.string().optional().describe("Image document title or company file path (square)"),
-        logo: z.string().optional().describe("Image document title or company file path (wide)"),
+        icon: z.string().optional().describe("Image document or company file (square)"),
+        logo: z.string().optional().describe("Image document or company file (wide)"),
         primaryColor: z.string().optional(),
         secondaryColor: z.string().optional(),
         statementDescriptor: z.string().optional(),
-        supportPhone: z.string().optional().describe('With its country, like +31 20 123 4567; it can be replaced, not cleared'),
+        supportPhone: z.string().optional().describe("Like +31 20 123 4567"),
         supportEmail: z.string().optional().describe('"" clears it'),
         supportUrl: z.string().optional().describe('A help or contact page; "" clears it'),
         website: z.string().optional().describe("The company's website")

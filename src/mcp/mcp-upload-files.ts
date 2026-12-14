@@ -30,7 +30,6 @@
 // Overwritten documents keep their earlier version in the trash as an
 // edit's (keepEditVersion); the company's log (chat-note.ts) gets one
 // running note per drop zone.
-import { BINARY_EXTS_LABEL, IMAGE_EXTS_LABEL } from "../capabilities/files/image-types";
 import { recordAudit } from "../platform/audit";
 import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, relPath, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
@@ -61,16 +60,21 @@ export const CLEARING_STALE_MS = 5 * 60_000;
 export const UPLOAD_FILES_TOOL: McpToolDef = {
   name: "uploadFiles",
   title: "Upload files",
-  description:
-    "Show the founder a drop zone in the chat to upload files or a whole folder from their computer into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). For chats without a shell (claude.ai web, desktop, mobile); with a shell, uploadLink and curl are quicker. " +
-    `The files land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents (a larger image is refused in an app folder), and an app's fonts, PDFs and audio (${BINARY_EXTS_LABEL}) too, other binary or larger files company files, or under apps/<app>/ that app's preview files (copyFile puts one in the live app). Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
-    "Documents it changes keep their earlier version in the trash; replace: true first moves the folder's documents to the trash as one entry (restoreFromTrash undoes it). path: one file, saved under that name whatever it is called on the founder's computer (no need to ask them to rename it). When the founder is done, the view tells you what landed (paths, kinds, sizes). Documents in an app folder are online after the next deployApp.",
+  // A getter: mcp-upload.ts's limits aren't set yet when this module loads
+  // (the import cycle through mcp-account.ts)
+  get description() {
+    return (
+      "Let the founder drop files or a folder from their computer into the company's documents (apps/<app>/ for an app), in the chat: for chats without a shell; with one, uploadLink is quicker. " +
+      `Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
+      "Where files land and replace: readSkill start-my-business, file apps.md. The view tells you what landed; app documents are online after the next deployApp."
+    );
+  },
   inputSchema: {
     type: "object",
     properties: {
       folder: { type: "string", description: 'Folder of documents, e.g. "apps/blog/" ("" for the top)' },
-      replace: { type: "boolean", description: "Move the folder's documents to the trash before the first file, so the upload makes the folder (default false)" },
-      path: { type: "string", description: 'One file only: its name in the folder, e.g. "test-image.png" (with folder "posts/": saved as posts/test-image.png). Leave out for any files under their own names' }
+      replace: { type: "boolean", description: "First move the folder's documents to the trash (default false)" },
+      path: { type: "string", description: 'One file, saved under this name in the folder, e.g. "hero.png"' }
     },
     required: ["folder"],
     additionalProperties: false

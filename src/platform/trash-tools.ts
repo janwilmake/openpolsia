@@ -12,11 +12,11 @@ export function trashTools(
   return {
     deleteDocuments: tool({
       description:
-        `Delete documents: by path (as listFiles shows them), by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${MAX_TRASH_DOCUMENTS} in one call.`,
+        `paths, ids or folder: many documents at once, up to ${MAX_TRASH_DOCUMENTS}, into the trash together for ${TRASH_DAYS} days (restoreFromTrash).`,
       inputSchema: z.object({
-        paths: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe('Document paths, e.g. ["posts/test-image.png"]'),
+        paths: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe("Document paths"),
         ids: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe("Document ids"),
-        folder: z.string().optional().describe("Delete every document in this folder, e.g. apps/old-app")
+        folder: z.string().optional().describe("Every document in this folder, e.g. apps/old-app")
       }),
       execute: async ({ paths, ids, folder }) => {
         const out = trashDocuments(sql, { ids, folder, paths }, "ai");
@@ -28,8 +28,8 @@ export function trashTools(
       }
     }),
     listTrash: tool({
-      description: `What is in the trash (deleted apps, files, repos, documents, and what a bashWrite command changed), newest first, with the id to restore it and when it is deleted for good (${TRASH_DAYS} days after deleting).`,
-      inputSchema: z.object({ skip: z.number().int().min(0).default(0).describe("For older ones: how many of the newest to leave out") }),
+      description: `trash: true: what is in the trash instead, newest first, with the id to restore it (kept ${TRASH_DAYS} days).`,
+      inputSchema: z.object({ skip: z.number().int().min(0).default(0).describe("How many of the newest to leave out") }),
       execute: async ({ skip }) => {
         const { trash: items, older, total } = trash().list(skip);
         // (a restored entry leaves the list, so skip would pass over others)
@@ -39,7 +39,7 @@ export function trashTools(
     }),
     restoreFromTrash: tool({
       description:
-        "Undo a deletion: put an app, file, repo or documents from the trash back as they were (an app with its data, files and domain; it serves again at once). Use the id from the delete result or listFiles with trash: true. A deleted company too: its id from listCompanies (company:...).",
+        "Undo a deletion: an app, file, repo, documents or a company back from the trash as they were. The id: from the delete's answer, listFiles with trash: true, or listCompanies for a company.",
       inputSchema: z.object({ id: z.string().describe("Trash id") }),
       execute: async ({ id }) => {
         const out = await trash().restore(id);
