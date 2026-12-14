@@ -582,7 +582,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   for (const [title, data] of binaries) {
     const m = d.env?.FILES ? title.match(/^apps\/([^/]+)\/(.+)$/) : null;
     if (!m || planned.get(title)?.to !== "document") continue;
-    const files = new ScopedFiles({ bucket: d.env!.FILES!, db: d.db, companyId: d.companyId, tier: d.paid ? "paid" : "free", scope: { kind: "app", app: m[1], env: "preview" } });
+    const files = new ScopedFiles({ bucket: d.env!.FILES!, db: d.db, companies: d.env?.COMPANY_DO, companyId: d.companyId, tier: d.paid ? "paid" : "free", scope: { kind: "app", app: m[1], env: "preview" } });
     if (await files.head(m[2]).catch(() => null)) planned.set(title, { rel: planned.get(title)!.rel, title, to: "file", data, why: "a preview file already, kept private" });
   }
   const plan = [...planned.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
@@ -765,6 +765,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         const files = new ScopedFiles({
           bucket,
           db: d.db,
+          companies: d.env?.COMPANY_DO,
           companyId: d.companyId,
           tier,
           scope: m ? { kind: "app", app: m[1], env: "preview" } : { kind: "company" },

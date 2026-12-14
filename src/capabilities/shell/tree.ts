@@ -12,6 +12,7 @@
 import type { ToolContext } from "../../mcp/tools/context";
 import { documentSource, newTitleError } from "../../platform/doc-store";
 import { FilesError, ScopedFiles, scopePrefix, type FileScope } from "../files/files";
+import { fileIndex } from "../files/file-index";
 import { imageBytes, isBase64Title } from "../files/images";
 import type { ShellEntry, ShellRead, ShellReader } from "./shell-types";
 
@@ -39,7 +40,7 @@ export interface FileAt {
   scope: FileScope;
   /** The path in its scope */
   path: string;
-  /** Changes with each write (file_object) */
+  /** Changes with each write (the file's row in the index, file-index.ts) */
   ver: string;
 }
 export type TreeEntry = ShellEntry & { at: DocAt | FileAt };
@@ -54,7 +55,7 @@ export const fileShown = (scope: FileScope, path: string) => (scope.kind === "ap
 
 export function scopedFiles(ctx: ToolContext, scope: FileScope): ScopedFiles {
   if (!ctx.env?.FILES) throw new FilesError(503, "Files aren't available here.");
-  return new ScopedFiles({ bucket: ctx.env.FILES, db: ctx.db, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
+  return new ScopedFiles({ bucket: ctx.env.FILES, db: ctx.db, companies: ctx.env.COMPANY_DO, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope, onSize: (delta) => ctx.apps?.noteFilesDelta(delta) });
 }
 
 const otherName = (id: string, name: string) => {
@@ -68,12 +69,11 @@ async function r2Files(ctx: ToolContext): Promise<{ files: (ShellEntry & { at: F
   const apps = ([...ctx.sql.exec("SELECT name FROM app ORDER BY name")] as { name: string }[]).map((a) => String(a.name));
   const scopes: FileScope[] = [{ kind: "company" }, ...apps.map((app) => ({ kind: "app", app, env: "preview" }) as FileScope)];
   const prefixes = scopes.map((s) => scopePrefix(ctx.companyId, s));
-  const lists = await ctx.db.batch<{ key: string; size: number; ver: string; updated_at: string }>(
-    prefixes.map((p) => ctx.db.prepare("SELECT key, size, ver, updated_at FROM file_object WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").bind(p, p.slice(0, -1) + "0", MAX_TREE_FILES + 1))
-  );
+  const index = fileIndex({ DB: ctx.db, COMPANY_DO: ctx.env.COMPANY_DO }, ctx.companyId);
+  const lists = await Promise.all(prefixes.map((p) => index.range(p, p.slice(0, -1) + "0", MAX_TREE_FILES + 1)));
   const files: (ShellEntry & { at: FileAt })[] = [];
   lists.forEach((l, i) => {
-    for (const r of l.results || []) {
+    for (const r of l) {
       const path = String(r.key).slice(prefixes[i].length);
       files.push({ path: fileShown(scopes[i], path), size: Number(r.size) || 0, mtime: Date.parse(r.updated_at) || 0, at: { kind: "file", scope: scopes[i], path, ver: String(r.ver) } });
     }

@@ -26,7 +26,7 @@
 //   size reports), of the company's own database (the company DO: its
 //   documents and their history, the trash, email, apps' versions and
 //   logs, analytics, sign-ups; app "", taken with each mirror) and of its
-//   files in R2 (file_object in D1, also app ""), integrated over time:
+//   files in R2 (the company's file index, also app ""), integrated over time:
 //   billed per byte and millisecond, shown per MB-day (Jan, 9 Dec 2026:
 //   "all storage should be billed per mb per day, using the wallet"). No
 //   fixed storage limit for paid companies; the budget stop applies
@@ -73,7 +73,7 @@
 // Cloudflare's numbers in place of ours for the days Cloudflare has
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
-import { companyFileBytes } from "./file-total";
+import { fileIndex } from "../capabilities/files/file-index";
 import type { AppEnv, CapturedLog, Tier } from "../capabilities/hosting/app-serve";
 import { pricingV3BillingStart } from "./pricing";
 
@@ -1393,7 +1393,7 @@ export const usageBuffer = new UsageBuffer();
 /**
  * The company DO's numbers to D1 (company_usage), written as they are (a
  * repeat writes the same value), and the size of the company's files
- * (file-total.ts) from D1. This month, and the last one in the first two
+ * (its file index, file-index.ts). This month, and the last one in the first two
  * days of a month (its last minutes). cost_usd is OpenPolsia's count,
  * cloud_usd the month with Cloudflare's numbers for its complete days (once
  * reconciliation has any), cap_usd the included amount; `extra` this
@@ -1407,9 +1407,13 @@ export async function mirrorUsage(
   tier: Tier,
   now = Date.now(),
   raise = false,
-  extra: Record<string, number> = {}
+  extra: Record<string, number> = {},
+  companies?: DurableObjectNamespace
 ): Promise<void> {
-  const files = await companyFileBytes(db, companyId).catch(() => null);
+  // (the index of its files: in the company's object, file-index.ts)
+  const files = await fileIndex({ DB: db, COMPANY_DO: companies }, companyId)
+    .total()
+    .catch(() => null);
   if (files !== null) usage.noteStorage("r2", "", files, now);
   usage.integrate(now);
   const months = [monthOf(now)];

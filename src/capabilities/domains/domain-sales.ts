@@ -78,7 +78,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { createOrGetCustomer, getStripe } from "../payments/stripe";
 import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
-import { addAlias, bareIsMain, MAIN_APP, type DomainRow } from "./domain-setup";
+import { addAlias, bareIsMain, checkNow, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { claimsLeft, heldByOther, heldNames, releaseClaims } from "./domain-claims";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
@@ -1619,25 +1619,42 @@ export async function connectBought(env: Env, row: RegRow, opts: { turn?: string
     .bind(row.domain, now, address, row.company_id)
     .run();
   const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(address).first<CustomDomainRow>();
-  const refreshed = fresh ? ((await refreshDomain(env, fresh, true)) as DomainRow | null) : null;
-  if (refreshed) {
-    const add = () => addAlias(env, { ...refreshed, zone: row.domain } as DomainRow, { verified: true, pointed: true });
+  let refreshed = fresh ? ((await refreshDomain(env, fresh, true)) as DomainRow | null) : null;
+  // Cloudflare didn't make its hostname (a passing error): once more now
+  if (refreshed && !refreshed.cf_id) refreshed = (await refreshDomain(env, refreshed, true)) as DomainRow | null;
+  // A name of ours whose hostname Cloudflare didn't make gets no record (a
+  // CNAME to us without one is error 1014): the purchase isn't connected
+  // then, and the tick tries again (each step here is done once)
+  const notMade: string[] = refreshed && !refreshed.cf_id ? [address] : [];
+  if (refreshed?.cf_id) {
+    const add = () => addAlias(env, { ...refreshed!, zone: row.domain } as DomainRow, { verified: true, pointed: true });
     let b = await add();
     if (!b.ok && b.status === 409 && opts.fresh && (await free())) b = await add();
+    if (b.ok && b.alias && !b.alias.cf_id) b = await add();
     if (!b.ok) console.log("bought domain: the other one of www and bare skipped", b.status);
+    else if (b.alias && !b.alias.cf_id) notMade.push(b.alias.hostname);
   }
   if (await heldByOther(env.DB, names, row.company_id)) return fail(inUse);
   const ours = await heldNames(env.DB, names, row.company_id);
   if (!ours.has(address)) return fail("Its address was removed while it was set up.");
   if (!(await holds())) return lost;
-  for (const name of missing.filter((n) => ours.has(n))) {
+  // Only a name whose custom hostname is made (ours.get: its cf_id): a CNAME
+  // to us without one is Cloudflare's error 1014 for every visitor
+  const made: string[] = [];
+  for (const name of missing.filter((n) => ours.get(n))) {
     const a = await addDns(env, z.id, { type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
-    if (a.ok) continue;
+    if (a.ok) {
+      made.push(name);
+      continue;
+    }
     // Made meanwhile, as it should be: done too
     const at = await listDns(env, z.id);
     if (at.ok && (at.result || []).some((r) => r.name.toLowerCase() === name && r.type === "CNAME" && r.content.toLowerCase() === CNAME_TARGET)) continue;
     return fail(`Cloudflare refused the DNS record for ${name} (${a.error?.message || a.status}).`);
   }
+  // Cloudflare checked the hostnames before their records were there: now
+  await checkNow(env, made).catch((e) => console.log("check after the records failed", String(e).slice(0, 120)));
+  if (notMade.length) return fail(`Cloudflare didn't set up ${notMade.join(" and ")} yet.`);
   const w = await env.DB.prepare(`UPDATE domain_registration SET connected_at = ?4, connect_error = NULL, updated_at = ?4 WHERE ${MINE}`).bind(row.id, row.company_id, turn, now).run();
   if (!w.meta.changes) return lost;
   return { ok: true, other: names.every((n) => ours.get(n)) };
