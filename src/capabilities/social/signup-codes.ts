@@ -1,4 +1,4 @@
-// Sign-up codes for the social link (social-link.ts, migration 0148). Each
+// Sign-up codes for the social link (social-link.ts, migration 0149). Each
 // business on a social link has a sign-up address for new social accounts:
 // social@<its own mail domain> once that domain receives, else its own
 // address on the platform's mail domain (<slug>@openpolsia.app). Password

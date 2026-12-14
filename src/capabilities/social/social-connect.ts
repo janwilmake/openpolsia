@@ -236,7 +236,7 @@ interface LinkRow {
   browser_hash?: string | null;
   /** The founder adds another account on the network (connectSocial add) */
   add_account?: number | null;
-  /** A social link's page made it (social-link.ts, migration 0148): its id;
+  /** A social link's page made it (social-link.ts, migration 0149): its id;
    *  browser_hash is the contributor's browser then */
   social_link_id?: string | null;
 }

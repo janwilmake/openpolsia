@@ -1,5 +1,5 @@
 // Checks for the social link (src/capabilities/social/social-link.ts,
-// signup-codes.ts, migration 0148): node scripts/check.mjs social-link (also
+// signup-codes.ts, migration 0149): node scripts/check.mjs social-link (also
 // part of social and mcp). The real worker with D1 on Node's SQLite, the
 // company tools on a fake company (app-fakes.ts), X, LinkedIn and Resend
 // mocked at fetch.
@@ -82,7 +82,7 @@ main.exec(`CREATE TABLE company_app (company_id TEXT NOT NULL, name TEXT NOT NUL
 main.exec(
   `CREATE TABLE mail_domain (domain TEXT PRIMARY KEY, company_id TEXT NOT NULL, resend_domain_id TEXT, local_part TEXT NOT NULL DEFAULT 'hello', is_default INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', receiving INTEGER NOT NULL DEFAULT 0, records TEXT, created_at TEXT NOT NULL, verified_at TEXT, last_checked_at TEXT, catch_all TEXT NOT NULL DEFAULT 'inbox', catch_all_forward TEXT);`
 );
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0085_company_audit", "0148_social_link"]) migrate(m);
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0085_company_audit", "0149_social_link"]) migrate(m);
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();

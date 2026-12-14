@@ -1,4 +1,4 @@
-// The social link (migration 0148): one page per founder where someone who
+// The social link (migration 0149): one page per founder where someone who
 // sets up their social accounts (a freelancer, a colleague) connects them,
 // for one or many of the founder's businesses at once, with no account here.
 //
