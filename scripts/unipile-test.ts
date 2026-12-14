@@ -44,7 +44,7 @@ import { runAppTool } from "../src/mcp/mcp-apps";
 import { argsSummary } from "../src/mcp/mcp";
 import { pollUnipileComments } from "../src/capabilities/social/inbox-unipile";
 import { INBOX_PROVIDERS, InboxError } from "../src/capabilities/social/inbox-providers";
-import { sendSocialReply, storeInboxMessages, type InboxMessage, type SocialMessage } from "../src/capabilities/social/inbox";
+import { pruneSocialInboxes, sendSocialReply, storeInboxMessages, type InboxMessage, type SocialMessage } from "../src/capabilities/social/inbox";
 import { pollUnipileInboxes } from "../src/capabilities/social/inbox-unipile";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { UNIPILE_ACCOUNT_DAY } from "../src/platform/caps";
@@ -124,6 +124,7 @@ const co = fakeCompany({ companyId: "c1" });
 co.sql.exec("CREATE TABLE IF NOT EXISTS chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
 const notes: string[] = [];
 const forgot: string[] = [];
+const pruned: string[] = [];
 const UNIPILE_ENV = { UNIPILE_DSN: DSN, UNIPILE_API_KEY: API_KEY, UNIPILE_WEBHOOK_SECRET: HOOK_SECRET };
 const env: any = {
   DB,
@@ -133,7 +134,7 @@ const env: any = {
   GOOGLE_CLIENT_SECRET: "google-secret",
   COMPANY_DO: {
     idFromName: (n: string) => n,
-    get: (id: string) => ({ mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`), socialInboxForget: async (key: string) => (forgot.push(`${id}:${key}`), 0) })
+    get: (id: string) => ({ mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`), socialInboxForget: async (key: string) => (forgot.push(`${id}:${key}`), 0), socialInboxPrune: async () => (pruned.push(id), 0) })
   }
 };
 const setUnipile = (on: boolean) => Object.assign(env, on ? UNIPILE_ENV : { UNIPILE_DSN: undefined, UNIPILE_API_KEY: undefined, UNIPILE_WEBHOOK_SECRET: undefined });
@@ -924,6 +925,19 @@ await test("a person leaving takes along the accounts they first connected, also
   assert.equal(q("SELECT * FROM unipile_account WHERE company_id = 'c1' AND status = 'connected'").length, 0);
   for (const r of live) assert.equal(accounts.has(r.unipile_id), false);
   await forgetSocialAccounts(env, "c1");
+});
+
+await test("the inbox's daily prune reaches companies whose only accounts are through Unipile, paging through every company", async () => {
+  for (const [c, k] of [["c5", "dddddddd01"], ["c6", "dddddddd02"], ["c7", "dddddddd03"]]) {
+    main.prepare(`INSERT INTO unipile_account (account_key, company_id, network, unipile_id, status, grant_id, ack_user_id, ack_at, ack_version, created_at, updated_at) VALUES (?, ?, 'whatsapp', ?, 'connected', 'g1', 'u1', ?, 'v', ?, ?)`).run(k, c, "acc-" + k, now, now, now);
+  }
+  assert.equal(q("SELECT * FROM social_account WHERE company_id IN ('c5', 'c6', 'c7')").length, 0, "Unipile only");
+  pruned.length = 0;
+  // Two a page: every one still reached
+  await pruneSocialInboxes(env, 2);
+  for (const c of ["c5", "c6", "c7"]) assert.ok(pruned.includes(c), c);
+  assert.equal(new Set(pruned).size, pruned.length, "each company once");
+  for (const k of ["dddddddd01", "dddddddd02", "dddddddd03"]) main.prepare("DELETE FROM unipile_account WHERE account_key = ?").run(k);
 });
 
 await test("never a secret in a panel's answer, a note, the activity or the call log", async () => {

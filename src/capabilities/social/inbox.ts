@@ -291,14 +291,26 @@ export function pruneInboxMessages(sql: any, now = Date.now()): number {
 
 /** The daily cron: old messages pruned in every company that has social
  *  accounts (also those no new message came to). Companies done. */
-export async function pruneSocialInboxes(env: Env, limit = 2000): Promise<number> {
+export async function pruneSocialInboxes(env: Env, page = 500): Promise<number> {
   if (!env?.DB || !env.COMPANY_DO) return 0;
-  let ids: string[] = [];
-  try {
-    const { results } = await env.DB.prepare(`SELECT DISTINCT company_id FROM social_account LIMIT ?`).bind(limit).all<{ company_id: string }>();
-    ids = (results || []).map((r) => r.company_id);
-  } catch {
-    return 0;
+  // Every company that may hold messages: official accounts, accounts
+  // through Unipile (unipile.ts; a company may have only those) and the
+  // inbox's own state. Each table paged through by company id (one missing
+  // before its migration is skipped)
+  const ids = new Set<string>();
+  for (const table of ["social_account", "unipile_account", "social_inbox"]) {
+    let after = "";
+    for (;;) {
+      let rows: { company_id: string }[];
+      try {
+        rows = (await env.DB.prepare(`SELECT DISTINCT company_id FROM ${table} WHERE company_id > ? ORDER BY company_id LIMIT ?`).bind(after, page).all<{ company_id: string }>()).results || [];
+      } catch {
+        break;
+      }
+      for (const r of rows) ids.add(r.company_id);
+      if (rows.length < page) break;
+      after = rows[rows.length - 1].company_id;
+    }
   }
   let n = 0;
   for (const id of ids) {
