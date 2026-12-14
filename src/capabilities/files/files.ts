@@ -16,15 +16,15 @@
 // - a worker app: env.FILES (AppFiles in app-files.ts), its own
 //   <app>/<env>/ folder only, through ScopedFiles below
 // - an agent over MCP: listFiles, fileLink and deleteFile (mcp-files.ts)
-//   call handleFilesApi in the company DO (/api/files/<path> and
+//   call handleFilesApi (files-api.ts) in the company DO (/api/files/<path> and
 //   /api/files/apps/<app>/<env>/<path>; 401 from the internet)
 // - the founder: fileLink (a signed download link, mcp-files.ts); the
 //   dashboard's own files route went in step 9 of research/mcp-only.md
 // Nothing is public: an app serves a file itself if it wants to.
 //
 // Limits: MAX_FILE_BYTES per file; FILE_FREE_BYTES per company without a
-// card (all its files and apps' files: one D1 file_object row per file, see
-// Usage below); FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts;
+// card (all its files and apps' files: one row per file in the company's
+// index, file-index.ts; see Usage below); FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts;
 // lifted and not counted once the company has paid, paid-limits.ts).
 // A paid company (the card gate) has no fixed limit: its files are billed
 // per byte and day from the wallet (usage.ts r2_byte_ms, Jan 9 Dec 2026:
@@ -47,12 +47,10 @@
 
 import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, payLifts } from "../../platform/paid-limits";
-import { FILE_COMPANIES_SQL, companyFileBytes, countCompany, noFileTotal, recountCompany } from "../../platform/file-total";
-import { readCapped } from "../../platform/net-guard";
+import { d1FileIndex, fileIndex, type FileIndex, type Reservation } from "./file-index";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
-import type { TrashHandler } from "../../platform/trash";
 
-const MB = 1024 * 1024;
+export const MB = 1024 * 1024;
 
 export const FILES_API_PATH = "/api/files";
 /** One file. (Cloudflare's own request limit is also 100 MB per upload.) */
@@ -117,9 +115,9 @@ export const MAX_FILE_PATH = 400;
 /** One name: what file systems allow, so a download or export keeps it */
 const MAX_SEGMENT = 255;
 const MAX_DEPTH = 12;
-const MAX_LIST = 1000;
+export const MAX_LIST = 1000;
 /** R2 keys: prefix and path together, in UTF-8 (R2 allows 1024 bytes) */
-const MAX_KEY_BYTES = 850;
+export const MAX_KEY_BYTES = 850;
 
 /** "1 GB", "100 MB" (for messages) */
 export function sizeLabel(n: number): string {
@@ -130,10 +128,13 @@ export type FilesTier = "free" | "paid";
 export type FilesEnv = "preview" | "production";
 export type FileScope = { kind: "company" } | { kind: "app"; app: string; env: FilesEnv };
 
-/** What the bindings give us (R2Bucket and D1Database, or fakes in the tests). */
+/** What the bindings give us (R2Bucket and D1Database, or fakes in the
+ *  tests). COMPANY_DO: the companies' objects, which hold the index of their
+ *  files (file-index.ts); without it the index is D1's alone. */
 export interface FilesBindings {
   FILES?: R2Bucket;
   DB: D1Database;
+  COMPANY_DO?: DurableObjectNamespace;
 }
 
 export class FilesError extends Error {
@@ -249,7 +250,7 @@ export function guessContentType(path: string): string {
 const CONTENT_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(\s*;\s*[a-z0-9_.-]+=("[^"\r\n]*"|[a-z0-9_.-]+))*$/i;
 
 /** A given content type if it is a sane one, else the guess from the name. */
-function contentTypeFor(path: string, given: unknown, strict: boolean): string {
+export function contentTypeFor(path: string, given: unknown, strict: boolean): string {
   if (given === undefined || given === null || given === "") return guessContentType(path);
   const t = String(given).trim();
   if (t.length <= 150 && CONTENT_TYPE.test(t)) return t;
@@ -257,114 +258,47 @@ function contentTypeFor(path: string, given: unknown, strict: boolean): string {
   return guessContentType(path);
 }
 
-// ---------- Usage (D1) ----------
+// ---------- Usage (the company's index, file-index.ts) ----------
 
-// One row per stored file (file_object): the quota is the sum of a
-// company's rows (kept in file_total), checked and written in one INSERT (atomic in D1), so
-// concurrent puts and deletes can't over- or under-count: a delete removes
-// the row (whoever deletes first), a replacement overwrites it. A row is
-// written before the R2 put (the reservation) and put back if the put fails;
-// a crash in between is corrected by reconcileFileUsage (cron).
+// One row per stored file: the quota is the sum of a company's rows (kept as
+// a total), checked and written in one step (one INSERT on D1, one
+// synchronous step in the company DO), so concurrent puts and deletes can't
+// over- or under-count: a delete removes the row (whoever deletes first), a
+// replacement overwrites it. A row is written before the R2 put (the
+// reservation) and put back if the put fails; a crash in between is
+// corrected by reconcileFileUsage (cron).
 
-const newVer = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+export const newVer = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-interface Reservation {
-  key: string;
-  ver: string;
-  old: { size: number; ver: string } | null;
-}
-
-/** Count `size` bytes for this key (replacing what it counted before), if
- *  the company stays within its quota. A smaller replacement always fits.
- *  Null: over the quota. Throws when D1 fails (writes stop then). quota
- *  null: no limit (a paid company, billed per MB-day). One round trip to
- *  D1 then, and no sum either way (file_total): a put costs the same with
- *  10 or 650,000 files. */
-async function reserveObject(db: D1Database, companyId: string, key: string, size: number, quota: number | null): Promise<Reservation | null> {
-  const ver = newVer();
-  const was = (o?: { size: number | null; ver: string | null } | null) => (o && o.ver !== null ? { size: Number(o.size), ver: String(o.ver) } : null);
-  if (quota === null) {
-    const [old] = await db.batch<{ size: number; ver: string }>([
-      db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key),
-      db
-        .prepare(
-          `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
-           ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
-        )
-        .bind(key, companyId, size, ver, new Date().toISOString())
-    ]);
-    return { key, ver, old: was(old.results?.[0]) };
-  }
-  // The company's other files: its total less what this key counts now. A
-  // company not counted yet is counted first; without a total the sum is
-  // NULL and nothing fits
-  let others = "(SELECT bytes FROM file_total WHERE company_id = ?2) - COALESCE((SELECT size FROM file_object WHERE key = ?1 AND company_id = ?2), 0)";
-  let old: { size: number | null; ver: string | null; counted?: number } | null;
-  try {
-    old = await db
-      .prepare(`SELECT o.size, o.ver, EXISTS (SELECT 1 FROM file_total WHERE company_id = ?2) AS counted FROM (SELECT 1) LEFT JOIN file_object o ON o.key = ?1`)
-      .bind(key, companyId)
-      .first();
-    if (!old?.counted) await countCompany(db, companyId);
-  } catch (e) {
-    if (!noFileTotal(e)) throw e;
-    // Before migration 0120
-    others = "(SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)";
-    old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first();
-  }
-  const row = await db
-    .prepare(
-      `INSERT INTO file_object (key, company_id, size, ver, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5
-       WHERE ?3 <= ?6 - (${others})
-          OR ?3 <= COALESCE((SELECT size FROM file_object WHERE key = ?1), -1)
-       ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
-       RETURNING ver`
-    )
-    .bind(key, companyId, size, ver, new Date().toISOString(), quota)
-    .first<{ ver: string }>();
-  return row ? { key, ver, old: was(old) } : null;
-}
+/** The company of a key ("<companyId>/..."). */
+const companyOfKey = (key: string) => key.slice(0, key.indexOf("/"));
 
 /** A put failed: what the key counted before comes back, unless another
  *  write changed the row meanwhile. */
-async function rollbackObject(db: D1Database, r: Reservation): Promise<void> {
+async function rollbackObject(index: FileIndex, r: Reservation): Promise<void> {
   try {
-    if (r.old) {
-      await db.prepare("UPDATE file_object SET size = ?, ver = ?, updated_at = ? WHERE key = ? AND ver = ?").bind(r.old.size, r.old.ver, new Date().toISOString(), r.key, r.ver).run();
-    } else {
-      await db.prepare("DELETE FROM file_object WHERE key = ? AND ver = ?").bind(r.key, r.ver).run();
-    }
+    await index.rollback(r);
   } catch (e) {
     console.error("files: rollback failed", String(e).slice(0, 200));
   }
 }
 
-/** The key is gone: its row too (only one caller gets it back). */
-async function forgetObject(db: D1Database, key: string): Promise<number> {
+/** The keys are gone: their rows too (only one caller gets a row back). */
+export async function forgetObjects(index: FileIndex, keys: string[]): Promise<number> {
   try {
-    const row = await db.prepare("DELETE FROM file_object WHERE key = ? RETURNING size").bind(key).first<{ size: number }>();
-    return Number(row?.size) || 0;
+    return await index.forget(keys);
   } catch (e) {
     console.error("files: forget failed", String(e).slice(0, 200));
     return 0;
   }
 }
 
-/** Forget many keys (D1 takes at most 100 bound values per query). */
-async function forgetObjects(db: D1Database, keys: string[]): Promise<void> {
-  for (let i = 0; i < keys.length; i += 90) {
-    const part = keys.slice(i, i + 90);
-    try {
-      await db.prepare(`DELETE FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part).run();
-    } catch (e) {
-      console.error("files: forget failed", String(e).slice(0, 200));
-    }
-  }
-}
-
-export async function usedBytes(db: D1Database, companyId: string): Promise<number> {
-  return companyFileBytes(db, companyId).catch(() => 0);
+/** The company's bytes (0 when the index can't be read). companies: the
+ *  companies' objects (the index); without, D1 alone. */
+export async function usedBytes(db: D1Database, companyId: string, companies?: DurableObjectNamespace): Promise<number> {
+  return fileIndex({ DB: db, COMPANY_DO: companies }, companyId)
+    .total()
+    .catch(() => 0);
 }
 
 // ---------- Bodies ----------
@@ -451,6 +385,11 @@ export interface FileList {
 export interface ScopedFilesOptions {
   bucket: R2Bucket;
   db: D1Database;
+  /** The companies' objects (env.COMPANY_DO): the index of the files is in
+   *  the company's (file-index.ts). Without it (and without index), D1's */
+  companies?: DurableObjectNamespace;
+  /** The index itself (the tests) */
+  index?: FileIndex;
   companyId: string;
   tier: FilesTier;
   scope: FileScope;
@@ -469,8 +408,10 @@ export interface ScopedFilesOptions {
  *  checked before it is joined, so nothing can reach another folder. */
 export class ScopedFiles {
   readonly prefix: string;
+  private index: FileIndex;
   constructor(private o: ScopedFilesOptions) {
     this.prefix = scopePrefix(o.companyId, o.scope);
+    this.index = o.index ?? fileIndex({ DB: o.db, COMPANY_DO: o.companies }, o.companyId);
   }
 
   /** The R2 key of a path (NFC, so "é" typed two ways is one file). */
@@ -592,9 +533,9 @@ export class ScopedFiles {
     let r: Reservation | null;
     try {
       blocked = await storageBlocked(this.o.db, this.o.companyId, Date.now(), BLOCKED_KEEP_MS);
-      // (no limit: null, reserveObject then sums nothing)
-      quota = blocked ? Math.min(fixed ?? Number.MAX_SAFE_INTEGER, await usedBytes(this.o.db, this.o.companyId)) : fixed;
-      r = await reserveObject(this.o.db, this.o.companyId, key, b.size, quota);
+      // (no limit: null, the reservation then sums nothing)
+      quota = blocked ? Math.min(fixed ?? Number.MAX_SAFE_INTEGER, await this.index.total().catch(() => 0)) : fixed;
+      r = await this.index.reserve(key, b.size, quota, newVer());
     } catch (e) {
       cancel();
       console.error("files: quota check failed", String(e).slice(0, 200));
@@ -614,7 +555,7 @@ export class ScopedFiles {
     try {
       stored = await this.o.bucket.put(key, b.value as any, { httpMetadata: { contentType } });
     } catch (e) {
-      await rollbackObject(this.o.db, r);
+      await rollbackObject(this.index, r);
       if (e instanceof FilesError) throw e;
       throw new FilesError(500, `The file couldn't be stored: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }
@@ -693,16 +634,10 @@ export class ScopedFiles {
       todo.forEach((i) => fail(i, new FilesError(429, `The daily limit of ${FILE_DAILY_OPS[this.o.tier].write} file writes is reached. Try again tomorrow.${payLifts()}`)));
       return out;
     }
-    // What the paths held (the size change), one batch
+    // What the paths held (the size change), one read
     const old = new Map<string, number>();
     try {
-      const want = [...new Set(todo.map((i) => keys[i]!))];
-      const stmts = [];
-      for (let j = 0; j < want.length; j += 90) {
-        const part = want.slice(j, j + 90);
-        stmts.push(this.o.db.prepare(`SELECT key, size FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part));
-      }
-      for (const r of await this.o.db.batch<{ key: string; size: number }>(stmts)) for (const row of r.results || []) old.set(String(row.key), Number(row.size) || 0);
+      for (const row of await this.index.rows(todo.map((i) => keys[i]!))) old.set(row.key, row.size);
     } catch (e) {
       console.error("files: putMany read failed", String(e).slice(0, 200));
       todo.forEach((i) => fail(i, new FilesError(503, "The files couldn't be stored right now. Try again.")));
@@ -721,25 +656,11 @@ export class ScopedFiles {
       }
     });
     if (!stored.length) return out;
-    // Their rows, one batch (the last put of a key wins)
-    const now = new Date().toISOString();
+    // Their rows, one write (the last put of a key wins)
     const rows = new Map<string, number>();
     for (const i of stored) rows.set(keys[i]!, items[i].size);
-    const list = [...rows];
-    const stmts = [];
-    for (let j = 0; j < list.length; j += 20) {
-      const part = list.slice(j, j + 20);
-      stmts.push(
-        this.o.db
-          .prepare(
-            `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ${part.map(() => "(?, ?, ?, ?, ?)").join(", ")}
-             ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
-          )
-          .bind(...part.flatMap(([k, size]) => [k, this.o.companyId, size, newVer(), now]))
-      );
-    }
     try {
-      await this.o.db.batch(stmts);
+      await this.index.put([...rows].map(([key, size]) => ({ key, size, ver: newVer() })));
     } catch (e) {
       console.error("files: putMany rows not written (reconcileFileUsage corrects them)", String(e).slice(0, 200));
     }
@@ -763,13 +684,8 @@ export class ScopedFiles {
     }
     const want = [...byKey.keys()];
     if (!want.length) return { files, heads: 0 };
-    const stmts = [];
-    for (let j = 0; j < want.length; j += 90) {
-      const part = want.slice(j, j + 90);
-      stmts.push(this.o.db.prepare(`SELECT key, size FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part));
-    }
     const same: string[] = [];
-    for (const r of await this.o.db.batch<{ key: string; size: number }>(stmts)) for (const row of r.results || []) if (Number(row.size) === byKey.get(String(row.key))?.size) same.push(String(row.key));
+    for (const row of await this.index.rows(want)) if (row.size === byKey.get(row.key)?.size) same.push(row.key);
     let next = 0;
     await Promise.all(
       Array.from({ length: Math.max(1, Math.min(concurrency, same.length)) }, async () => {
@@ -799,7 +715,7 @@ export class ScopedFiles {
     const old = await this.o.bucket.head(key);
     if (old) await this.o.bucket.delete(key);
     // Whoever deletes first removes the row; a stale row goes too
-    await forgetObject(this.o.db, key);
+    await forgetObjects(this.index, [key]);
     if (old) this.sized(-old.size);
     return !!old;
   }
@@ -810,7 +726,7 @@ export class ScopedFiles {
     const key = this.key(path);
     const to = trashFileKey(this.o.companyId, id);
     await this.op("write");
-    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db }, key, to);
+    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db, COMPANY_DO: this.o.companies }, key, to, { index: this.index });
     if (!moved || moved === "taken") return null;
     return {
       id,
@@ -867,64 +783,16 @@ export function parseFilesTarget(rest: string): FilesTarget | { error: string } 
   return { scope, path, folder };
 }
 
-const json = (status: number, data: Record<string, unknown>) =>
+export const json = (status: number, data: Record<string, unknown>) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 
-const errorResponse = (e: unknown): Response => {
+export const errorResponse = (e: unknown): Response => {
   if (e instanceof FilesError) return json(e.status, { error: e.message });
   console.error("files: failed", String((e as Error)?.stack || e).slice(0, 300));
   return json(500, { error: "Something went wrong with the files. Try again." });
 };
 
-const infoJson = (f: FileInfo) => ({ path: f.path, size: f.size, contentType: f.contentType, uploaded: new Date(f.uploaded).toISOString() });
-
-/** Who calls the files API from bash: one company, decided by the run. */
-export interface FilesCaller {
-  companyId: string;
-  tier: FilesTier;
-  /** Only existing apps get files; what is stored under another name can be
-   *  listed, read and deleted (a move there refuses until it is gone) */
-  hasApp?: (name: string) => boolean;
-  /** Company files changed (the dashboard refreshes) */
-  onChange?: () => void;
-  /** The files' size changed by this many bytes (ScopedFilesOptions.onSize) */
-  onSize?: (delta: number) => void;
-  /** DELETE moves the file to the trash, and this records it (trash.ts);
-   *  without it a DELETE is immediate */
-  trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
-}
-
-function scoped(env: FilesBindings, caller: Pick<FilesCaller, "companyId" | "tier" | "onSize" | "hasApp">, scope: FileScope): ScopedFiles {
-  if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize, appGone: () => scope.kind === "app" && !!caller.hasApp && !caller.hasApp(scope.app) });
-}
-
-/** A request body as one file: the body itself, or the first file of a
- *  multipart form (curl -F file=@x.pdf). */
-async function uploadBody(request: Request, path: string): Promise<{ bytes: Uint8Array; contentType: string }> {
-  const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > MAX_FILE_BYTES + 64 * 1024) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-  const tooLarge = new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
-  const raw = await readCapped(request, MAX_FILE_BYTES + 64 * 1024, () => tooLarge);
-  const type = (request.headers.get("content-type") || "").toLowerCase();
-  if (type.startsWith("multipart/form-data")) {
-    let form: FormData;
-    try {
-      form = await new Response(raw, { headers: { "content-type": request.headers.get("content-type") || "" } }).formData();
-    } catch {
-      throw new FilesError(400, "Couldn't read the form. Upload the file as the body: curl -sS -T /tmp/x.pdf <url>.");
-    }
-    const file = [...form.values()].find((v): v is File => typeof v === "object" && v !== null && "arrayBuffer" in (v as any));
-    if (!file) throw new FilesError(400, "The form has no file. Use curl -sS -T /tmp/x.pdf <url>.");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.byteLength > MAX_FILE_BYTES) throw tooLarge;
-    return { bytes, contentType: contentTypeFor(path, file.type, false) };
-  }
-  if (raw.byteLength > MAX_FILE_BYTES) throw tooLarge;
-  // curl -d sends form encoding; that's never the file's own type
-  const own = type && !type.startsWith("application/x-www-form-urlencoded") ? request.headers.get("content-type") : null;
-  return { bytes: raw, contentType: contentTypeFor(path, own, false) };
-}
+export const infoJson = (f: FileInfo) => ({ path: f.path, size: f.size, contentType: f.contentType, uploaded: new Date(f.uploaded).toISOString() });
 
 /** RFC 5987 value: also ( ) ' * ! encoded */
 const rfc5987 = (s: string) => encodeURIComponent(s).replace(/['()*!]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
@@ -949,88 +817,6 @@ export function download(f: FileInfo & { body?: ReadableStream }, opts: { attach
     headers.set("Cross-Origin-Resource-Policy", "same-origin");
   }
   return new Response(f.body ?? null, { headers });
-}
-
-/**
- * The files API, answered in-process for one company (mcp-files.ts calls
- * it in the company DO; the company AI's bash called it with curl):
- *   GET    /api/files/<path>            download
- *   GET    /api/files/<folder>/         the folder as JSON (?all=1: every file below it)
- *   PUT    /api/files/<path>            upload (the body, or a multipart file)
- *   PUT    /api/files/<path> + X-Copy-From: <path or apps/<app>/<env>/<path>>   copy on the server
- *   DELETE /api/files/<path>
- * and the same under /api/files/apps/<app>/<env>/.
- */
-export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  if (url.pathname !== FILES_API_PATH && !url.pathname.startsWith(FILES_API_PATH + "/")) return json(404, { error: "Not found." });
-  const t = parseFilesTarget(url.pathname.slice(FILES_API_PATH.length) || "/");
-  if ("error" in t) return json(400, { error: t.error });
-  const appMissing = (s: FileScope) => s.kind === "app" && caller.hasApp && !caller.hasApp(s.app);
-  const method = request.method.toUpperCase();
-  try {
-    if (t.scope.kind === "app" && appMissing(t.scope) && (method === "PUT" || method === "POST" || !(await appFilesSize(env, caller.companyId, t.scope.app)).files)) return json(404, { error: `No app named "${t.scope.app}".` });
-    const files = scoped(env, caller, t.scope);
-    if (method === "GET" || method === "HEAD") {
-      if (t.folder) {
-        const all = url.searchParams.get("all") === "1";
-        const out = await files.list({ prefix: t.path, cursor: url.searchParams.get("cursor") || undefined, limit: Number(url.searchParams.get("limit")) || undefined, folders: !all });
-        return json(200, {
-          folder: (t.scope.kind === "app" ? `apps/${t.scope.app}/${t.scope.env}/` : "") + t.path,
-          files: out.files.map(infoJson),
-          ...(out.folders ? { folders: out.folders } : {}),
-          truncated: out.truncated,
-          ...(out.cursor ? { cursor: out.cursor, next: `?cursor=${encodeURIComponent(out.cursor)}${all ? "&all=1" : ""}` } : {})
-        });
-      }
-      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
-      if (!f) return json(404, { error: `No file ${t.path}.` });
-      return download(f, {});
-    }
-    if (method === "PUT" || method === "POST") {
-      if (t.folder) return json(400, { error: "Give a file name to upload to (the path ends with a folder)." });
-      const copy = request.headers.get("x-copy-from");
-      let saved: FileInfo;
-      if (copy) {
-        request.body?.cancel().catch(() => {});
-        const src = parseFilesTarget("/" + copy.trim().replace(/^\/+/, ""));
-        if ("error" in src) return json(400, { error: `X-Copy-From: ${src.error}` });
-        if (src.folder) return json(400, { error: "X-Copy-From must be a file, not a folder." });
-        if (appMissing(src.scope)) return json(404, { error: `No app named "${(src.scope as { app: string }).app}".` });
-        saved = await files.copyFrom(scoped(env, caller, src.scope), src.path, t.path);
-      } else {
-        const { bytes, contentType } = await uploadBody(request, t.path);
-        saved = await files.put(t.path, bytes, { contentType });
-      }
-      if (t.scope.kind === "company") caller.onChange?.();
-      return json(200, {
-        saved: infoJson(saved),
-        ...(t.scope.kind === "company" ? { note: "Saved in company files: the founder sees it on their dashboard (Documents, Files). Point them there; don't send a public link." } : {})
-      });
-    }
-    if (method === "DELETE") {
-      if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
-      if (caller.trash) {
-        if (!(await files.head(t.path))) return json(404, { error: `No file ${t.path}.` });
-        const moved = await files.trash(t.path, crypto.randomUUID());
-        if (!moved) return json(404, { error: `No file ${t.path}.` });
-        const item = caller.trash(moved);
-        if (t.scope.kind === "company") caller.onChange?.();
-        return json(200, {
-          deleted: trashedFileName(moved),
-          trashed: [{ id: item.id, line: item.line }],
-          note: `In the trash until ${item.purgeAt.slice(0, 10)} (it still counts toward the company's files, and their storage, until then); restoreFromTrash {id: "${item.id}"} puts it back.`
-        });
-      }
-      const deleted = await files.delete(t.path);
-      if (!deleted) return json(404, { error: `No file ${t.path}.` });
-      if (t.scope.kind === "company") caller.onChange?.();
-      return json(200, { deleted: t.path });
-    }
-    return json(405, { error: "Use GET (download, or list a folder ending in /), PUT (upload: curl -T file), or DELETE." });
-  } catch (e) {
-    return errorResponse(e);
-  }
 }
 
 /** From the public internet: refused (the API is answered in-process only). */
@@ -1067,7 +853,7 @@ export function trashedFileName(f: Pick<TrashedFile, "scope" | "path">): string 
 /** Move an object to another key of the same company: copy (bytes and
  *  type), the usage row with it (same size, so the quota doesn't change),
  *  then delete the old key. Null when there is nothing at `from`. */
-export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean } = {}): Promise<R2Object | null | "taken"> {
+export async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean; index?: FileIndex } = {}): Promise<R2Object | null | "taken"> {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
   const bucket = env.FILES;
   const o = await bucket.get(from);
@@ -1091,94 +877,14 @@ export async function moveObject(env: FilesBindings, from: string, to: string, o
     stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata });
   }
   try {
-    // Not UPDATE OR REPLACE: the row it replaces would leave without its
-    // trigger (file_total, 0120). What `to` counted goes only when there is
-    // a row to take its place
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM file_object WHERE key = ?1 AND ?1 != ?2 AND EXISTS (SELECT 1 FROM file_object WHERE key = ?2)").bind(to, from),
-      env.DB.prepare("UPDATE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from)
-    ]);
+    // What `to` counted goes only when there is a row to take its place
+    await (opts.index ?? fileIndex(env, companyOfKey(from))).rename(from, to);
   } catch (e) {
     // The cron's reconcile corrects the row
     console.error("files: usage row not moved", String(e).slice(0, 200));
   }
   await env.FILES.delete(from);
   return stored;
-}
-
-/** The trash's handler for files (trash.ts). Every key it touches is this
- *  company's: the entry's own trash key, and a path in a scope of this
- *  company. `appHere`: the app exists, or is in the trash itself (its
- *  file stays in the trash until the app is back: stored now, it would
- *  outlive the app). */
-export function fileTrashHandler(env: FilesBindings, companyId: string, appHere: (name: string) => boolean | "trashed"): TrashHandler {
-  const entry = (row: { id: string; data: string }) => {
-    let d: any = {};
-    try {
-      d = JSON.parse(row.data || "{}");
-    } catch {}
-    const key = trashFileKey(companyId, row.id);
-    if (d.key !== key) throw new FilesError(400, "This trash entry isn't a file of this company.");
-    const scope = d.scope as FileScope;
-    const prefix = scopePrefix(companyId, scope);
-    const path = String(d.path || "");
-    const bad = filePathError(path);
-    if (bad) throw new FilesError(400, bad);
-    return { key, scope, prefix, path };
-  };
-  return {
-    async restore(row) {
-      if (!env.FILES) return { error: "Files aren't available right now." };
-      let e;
-      try {
-        e = entry(row);
-      } catch (err) {
-        return { error: String((err as Error)?.message || err) };
-      }
-      const { scope } = e;
-      const refused = () => {
-        const here = scope.kind !== "app" || appHere(scope.app);
-        if (scope.kind !== "app" || here === true) return null;
-        return { error: here ? `The app ${scope.app} is in the trash: restore the app first, then this file.` : `The app ${scope.app} doesn't exist anymore, so its file can't come back.` };
-      };
-      const no = refused();
-      if (no) return no;
-      if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
-      // Its path, or "name (2).ext" when a file took it meanwhile (also
-      // between the look and the write: the write is conditional)
-      const slash = e.path.lastIndexOf("/");
-      const file = e.path.slice(slash + 1);
-      const dot = file.lastIndexOf(".");
-      const [base, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ""];
-      for (let n = 1; n <= 20; n++) {
-        const path = n === 1 ? e.path : `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
-        // With " (2)" it may pass a limit: then nobody could open or delete it
-        if (filePathError(path) || new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "A newer file has this name, and the name is too long to add a number: rename or delete the newer one first." };
-        if (await env.FILES.head(e.prefix + path)) continue;
-        // (deleted since the start of this restore?)
-        const gone = refused();
-        if (gone) return gone;
-        const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
-        if (moved === "taken") continue;
-        if (!moved) return { error: "The file isn't in the trash anymore." };
-        const name = trashedFileName({ scope: e.scope, path });
-        return { restored: `file ${name}`, path: name, ...(path !== e.path ? { note: `A newer file has the old name, so it came back as ${name}.` } : {}) };
-      }
-      return { error: "There are already many files with this name: rename or delete one first." };
-    },
-    async purge(row) {
-      if (!env.FILES) throw new Error("Files aren't available right now.");
-      let key: string;
-      try {
-        key = entry(row).key;
-      } catch {
-        // Not a file of this company: nothing of ours to delete
-        return;
-      }
-      await env.FILES.delete(key);
-      await forgetObject(env.DB, key);
-    }
-  };
 }
 
 // ---------- Cleanup ----------
@@ -1192,12 +898,21 @@ export function cleanupPrefix(companyId: string, app?: string): string {
 }
 const CLEANUP_PREFIX = /^[A-Za-z0-9_-]{1,80}\/(apps\/[a-z0-9-]{2,30}\/)?$/;
 
+/** The index a cleanup works on: an app's, its company's (in the company's
+ *  object); a whole company's prefix only goes once the company is deleted,
+ *  its object wiped: D1's then. */
+const cleanupIndex = (env: FilesBindings, prefix: string): FileIndex => {
+  const companyId = companyOfKey(prefix);
+  return prefix === `${companyId}/` ? d1FileIndex(env.DB, companyId) : fileIndex(env, companyId);
+};
+
 /** Delete everything under a prefix, in batches of 1000 (safe to repeat
  *  after an interruption), and their usage rows as they go. until (ms):
  *  files stored after it stay. */
 export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts: { maxBatches?: number; until?: number } = {}): Promise<{ deleted: number; done: boolean }> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
   if (!env.FILES) return { deleted: 0, done: false };
+  const index = cleanupIndex(env, prefix);
   let deleted = 0;
   let startAfter: string | undefined;
   for (let i = 0; i < (opts.maxBatches ?? 50); i++) {
@@ -1206,7 +921,7 @@ export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts:
     if (keys.length) {
       await env.FILES.delete(keys);
       deleted += keys.length;
-      await forgetObjects(env.DB, keys);
+      await forgetObjects(index, keys);
     }
     if (!r.truncated) return { deleted, done: true };
     startAfter = r.objects.at(-1)?.key;
@@ -1277,7 +992,9 @@ export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: 
   if (out.done) {
     await env.DB.prepare("DELETE FROM file_cleanup WHERE prefix = ?").bind(prefix).run().catch(() => {});
     // Rows of keys R2 no longer lists (a put that was still running)
-    await env.DB.prepare("DELETE FROM file_object WHERE company_id = ? AND substr(key, 1, ?) = ? AND updated_at <= ?").bind(companyId, prefix.length, prefix, until === undefined ? "9" : new Date(until).toISOString()).run().catch(() => {});
+    await cleanupIndex(env, prefix)
+      .forgetPrefix(prefix, until === undefined ? "9" : new Date(until).toISOString())
+      .catch(() => {});
     if (prefix === `${companyId}/`) await env.DB.prepare("DELETE FROM file_reconcile WHERE company_id = ?").bind(companyId).run().catch(() => {});
   }
   return out;
@@ -1295,147 +1012,9 @@ export async function cleanupFiles(env: FilesBindings, prefix: string, at?: stri
   }
 }
 
-/** Cron: finish the cleanups that were interrupted (oldest first; one that
- *  failed waits, see cleanupBackoffMs). */
-export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): Promise<void> {
-  if (!env.FILES) return;
-  const { results } = await env.DB.prepare("SELECT prefix FROM file_cleanup WHERE next_at IS NULL OR next_at <= ? ORDER BY created_at LIMIT ?").bind(new Date().toISOString(), maxPrefixes).all<{ prefix: string }>();
-  for (const r of results || []) {
-    try {
-      await runFilesCleanup(env, r.prefix, { maxBatches: 20 });
-    } catch (e) {
-      console.error("files cleanup sweep failed", String(e).slice(0, 200));
-    }
-  }
-}
-
-// ---------- Reconcile (cron) ----------
-
-/** Rows written in the last minutes are left alone (a put may be running). */
-const RECONCILE_GRACE_MS = 10 * 60_000;
-/** A company too large to check file by file is counted again this often. */
-const RECOUNT_LARGE_MS = 86400_000;
-
-/** Correct the usage rows of a few companies from what R2 really holds
- *  (a put that crashed after its reservation, concurrent replacements):
- *  the companies checked longest ago first. A company with more than
- *  maxObjects files is skipped (and marked checked). Then the company's
- *  total (file_total) is counted again and a difference logged; for those
- *  large ones at most once a day, and one per run. */
-export async function reconcileFileUsage(env: FilesBindings, opts: { companies?: number; maxObjects?: number; now?: number } = {}): Promise<{ company: string; fixed: number }[]> {
-  if (!env.FILES) return [];
-  const bucket = env.FILES;
-  const now = opts.now ?? Date.now();
-  const { results } = await env.DB.prepare(`SELECT o.company_id FROM (${FILE_COMPANIES_SQL}) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`)
-    .bind(opts.companies ?? 3)
-    .all<{ company_id: string }>();
-  let large = 0;
-  const out: { company: string; fixed: number }[] = [];
-  for (const { company_id: companyId } of results || []) {
-    if (!validCompanyId(companyId)) continue;
-    const prefix = `${companyId}/`;
-    const inR2 = new Map<string, number>();
-    let cursor: string | undefined;
-    let tooMany = false;
-    for (;;) {
-      const r = await bucket.list({ prefix, limit: MAX_LIST, ...(cursor ? { cursor } : {}) });
-      for (const o of r.objects) inR2.set(o.key, o.size);
-      if (inR2.size > (opts.maxObjects ?? 20_000)) {
-        tooMany = true;
-        break;
-      }
-      if (!r.truncated) break;
-      cursor = (r as any).cursor;
-      if (!cursor) break;
-    }
-    let fixed = 0;
-    if (!tooMany) {
-      const rows = (await env.DB.prepare("SELECT key, size, updated_at FROM file_object WHERE company_id = ?").bind(companyId).all<{ key: string; size: number; updated_at: string }>()).results || [];
-      const settled = (r: { updated_at: string }) => now - Date.parse(r.updated_at) > RECONCILE_GRACE_MS;
-      const stamp = new Date(now).toISOString();
-      const seen = new Set<string>();
-      for (const row of rows) {
-        seen.add(row.key);
-        if (!settled(row)) continue;
-        const size = inR2.get(row.key);
-        if (size === undefined) {
-          await env.DB.prepare("DELETE FROM file_object WHERE key = ? AND updated_at = ?").bind(row.key, row.updated_at).run();
-          fixed++;
-        } else if (size !== Number(row.size)) {
-          await env.DB.prepare("UPDATE file_object SET size = ?, updated_at = ? WHERE key = ? AND updated_at = ?").bind(size, stamp, row.key, row.updated_at).run();
-          fixed++;
-        }
-      }
-      for (const [key, size] of inR2) {
-        if (seen.has(key)) continue;
-        await env.DB.prepare("INSERT OR IGNORE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, 'reconciled', ?)").bind(key, companyId, size, stamp).run();
-        fixed++;
-      }
-    }
-    try {
-      const at = await env.DB.prepare("SELECT counted_at FROM file_total WHERE company_id = ?").bind(companyId).first<{ counted_at: string }>();
-      if (!tooMany || !at || (now - Date.parse(at.counted_at) >= RECOUNT_LARGE_MS && !large++)) {
-        const off = await recountCompany(env.DB, companyId, now);
-        if (off) console.error(JSON.stringify({ file_total_off: companyId, files: off.files, bytes: off.bytes }));
-      }
-    } catch (e) {
-      // (before migration 0120: no totals.) The files were checked: the
-      // company is done, the next ones still get their turn
-      if (!noFileTotal(e)) console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
-    }
-    await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at")
-      .bind(companyId, new Date(now).toISOString())
-      .run();
-    if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));
-    out.push({ company: companyId, fixed });
-  }
-  return out;
-}
-
 // ---------- A move to another company (app-move.ts, mcp-move.ts) ----------
 
 /** What an app's files (both environments, its R2 buckets too) hold now. */
 export async function appFilesSize(env: FilesBindings, companyId: string, app: string): Promise<{ files: number; bytes: number }> {
-  const row = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object WHERE key >= ? AND key < ?")
-    .bind(cleanupPrefix(companyId, app), cleanupPrefix(companyId, app).slice(0, -1) + "0")
-    .first<{ n: number; b: number }>();
-  return { files: Number(row?.n) || 0, bytes: Number(row?.b) || 0 };
-}
-
-/** One page of an app's files copied to the same app in another company
- *  (same paths, type and bytes; the usage row counts for the new company).
- *  onlyChanged: a later pass copies only what is missing there or newer
- *  here (written during the copy). The old company's files stay (its trash
- *  deletes them after 7 days). Bypasses the daily limits: a move is one
- *  operation of the platform, checked against the quota before it starts. */
-export async function copyAppFilesPage(
-  env: FilesBindings,
-  o: { from: string; fromApp: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
-): Promise<{ copied: number; bytes: number; cursor: string | null }> {
-  if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
-  const fromPrefix = cleanupPrefix(o.from, o.fromApp);
-  const toPrefix = cleanupPrefix(o.to, o.app);
-  const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
-  let copied = 0;
-  let bytes = 0;
-  for (const head of list.objects) {
-    const key = toPrefix + head.key.slice(fromPrefix.length);
-    if (o.onlyChanged) {
-      const there = await env.FILES.head(key);
-      // Copied already, or written there since (never overwritten by an older one)
-      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
-    }
-    const obj = await env.FILES.get(head.key);
-    if (!obj) continue;
-    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata });
-    await env.DB.prepare(
-      `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET company_id = excluded.company_id, size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
-    )
-      .bind(key, o.to, obj.size, newVer(), new Date().toISOString())
-      .run();
-    copied++;
-    bytes += obj.size;
-  }
-  return { copied, bytes, cursor: list.truncated ? list.cursor : null };
+  return fileIndex(env, companyId).rangeTotal(cleanupPrefix(companyId, app), cleanupPrefix(companyId, app).slice(0, -1) + "0");
 }

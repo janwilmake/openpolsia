@@ -474,7 +474,7 @@ export async function deliverEvent(d: MeetEventDeps, id: string): Promise<{ stat
 
 function companyFiles(d: MeetEventDeps, companyId: string, tier: string): ScopedFiles | null {
   if (!d.env.FILES) return null;
-  return new ScopedFiles({ bucket: d.env.FILES, db: d.env.DB, companyId, tier: tier === "paid" ? "paid" : "free", scope: { kind: "company" } });
+  return new ScopedFiles({ bucket: d.env.FILES, db: d.env.DB, companies: d.env.COMPANY_DO, companyId, tier: tier === "paid" ? "paid" : "free", scope: { kind: "company" } });
 }
 
 const CONTENT_TYPES: Record<string, string> = { mp4: "video/mp4", webm: "audio/webm", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", wav: "audio/wav", csv: "text/csv", json: "application/json", txt: "text/plain", md: "text/markdown", vtt: "text/vtt", srt: "text/plain", tar: "application/x-tar" };

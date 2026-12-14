@@ -99,7 +99,7 @@ export interface RepoCtx {
    *  (without it the token is minted per request and not stored) */
   authSecret?: string;
   /** The worker's bindings: importRepo reads a bundle from the company files (FILES) */
-  env?: { FILES?: R2Bucket };
+  env?: { FILES?: R2Bucket; COMPANY_DO?: DurableObjectNamespace };
   /** The brand's site the repo pages in answers are on (firmkit.ai): the
    *  MCP connection's; OpenPolsia's when not given (repoPageUrl) */
   site?: string;
@@ -473,7 +473,7 @@ async function importInto(
   try {
     if (base) source = await remoteSource(base, { fetch: fetcher, ofsDelta: true });
     else {
-      const files = new ScopedFiles({ bucket: ctx.env!.FILES!, db: ctx.db!, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope: { kind: "company" } });
+      const files = new ScopedFiles({ bucket: ctx.env!.FILES!, db: ctx.db!, companies: ctx.env?.COMPANY_DO, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope: { kind: "company" } });
       const f = await files.get(bundle);
       if (!f) {
         throw new ImportError(

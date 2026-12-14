@@ -180,6 +180,7 @@ export class AppImportRunner extends DurableObject<Env> {
     const files = new ScopedFiles({
       bucket: this.bindings.FILES,
       db: this.bindings.DB,
+      companies: this.bindings.COMPANY_DO,
       companyId: w.target.companyId,
       tier: "paid",
       scope: { kind: "app", app: w.target.app, env: w.target.env },

@@ -543,7 +543,7 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
     if ("error" in t || t.folder) return { error: `payload.media: ${path} isn't a file (listFiles, or an image uploaded with uploadLink).` };
     if (!env.FILES) return { error: "Files aren't available right now: approve again later." };
     tier ??= await tierOf(env.DB, companyId);
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier, scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId, tier, scope: t.scope });
     const f = await files.head(t.path).catch((e) => (e instanceof FilesError ? { error: e.message } : null));
     if (f && "error" in f) return { error: `payload.media: ${f.error}` };
     if (!f) return { error: `payload.media: there is no ${path} (listFiles, or an image uploaded with uploadLink).` };
@@ -663,7 +663,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
     }
     const t = parseFilesTarget(apiPath(d.p));
     if ("error" in t || t.folder || !env.FILES) return fail(404);
-    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: d.c, tier: await tierOf(env.DB, d.c), scope: t.scope });
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: d.c, tier: await tierOf(env.DB, d.c), scope: t.scope });
     // A part of it: a video player asks for ranges (Safari plays a video only so)
     const range = request.method === "GET" ? byteRange(request.headers.get("range")) : null;
     let unsatisfiable = false;

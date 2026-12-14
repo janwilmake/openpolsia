@@ -3,7 +3,7 @@
 // time. A company without a row isn't counted yet (the triggers leave it
 // alone): it is counted once, by one statement, from then on the triggers
 // keep it. scripts/file-total-backfill.mjs counts all of them after the
-// migration; reconcileFileUsage (files.ts) counts again now and then.
+// migration; reconcileFileUsage (files-cron.ts) counts again now and then.
 
 import { OneAtATime } from "./one-at-a-time";
 
