@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, RECONCILE_FRESH_MS, raiseAllowed, lastReconciledAt, usageCost } from "../src/platform/usage";
+import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, RECONCILE_FRESH_MS, raiseAllowed, lastReconciledAt, usageCost, cloudDayHeld, CLOUD_HOLD_USD } from "../src/platform/usage";
 import { RECONCILE, dayDrift, daysBetween, graphql, isFlagged, parseHostName, reconcileReport, reconcileUsage, runDays, settledThrough } from "../src/platform/usage-reconcile";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
@@ -288,6 +288,25 @@ await test("budget: with enforcement, Cloudflare's numbers replace ours for the 
   assert.equal(s.reached, false);
   // Another month: nothing of Cloudflare's yet
   assert.equal(u.status("paid", at("2027-01-01T01:00:00Z")).cloudCost, null);
+});
+
+await test("a Cloudflare day far over ours (more than CLOUD_HOLD_USD) isn't counted: one wrong answer stops nothing and books nothing; a smaller gap counts", () => {
+  const u = usage();
+  u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
+  u.add("shop", { rows_written: 100 }, at("2026-12-02T10:00:00Z"));
+  u.add("shop", { rows_written: 100 }, at("2026-12-03T10:00:00Z"));
+  assert.deepEqual(u.setCap(50, "paid", false, true), { cap: 50 });
+  const now = at("2026-12-04T12:00:00Z");
+  assert.equal(u.noteCloud([{ day: "2026-12-02", m: { rows_written: 1e12 } }]), 0, "held");
+  let s = u.status("paid", now, false, true);
+  assert.equal(s.cloudCost, null, "nothing of Cloudflare's counts");
+  assert.equal(s.reached, false);
+  assert.equal(u.noteCloud([{ day: "2026-12-03", m: { rows_written: 9e6 } }]), 1, "$9 over ours: counted");
+  s = u.status("paid", now, false, true);
+  near(s.cost, s.cloudCost!, "the higher one");
+  assert.ok(s.cost > 8.9 && s.cost < 9.1);
+  assert.equal(cloudDayHeld({ rows_written: 0 }, { rows_written: (CLOUD_HOLD_USD + 0.01) * 1e6 }), true);
+  assert.equal(cloudDayHeld({ rows_written: 1e6 }, { rows_written: (CLOUD_HOLD_USD + 0.5) * 1e6 }), false, "the gap counts, not the total");
 });
 
 await test("overrides (admin): a month's Cloudflare numbers set aside lift a stop they caused and aren't taken again; a forced budget holds whatever the gate", () => {

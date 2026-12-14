@@ -104,7 +104,7 @@
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
         "RECONCILE_OK": "true",
-        "RECONCILE_ENFORCE": "false",
+        "RECONCILE_ENFORCE": "true",
         "RESEND_DOMAIN_LIMIT": "110",
         "AI_GATEWAY_ID": "firmkit-apps",
         "AI_GATEWAY_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",

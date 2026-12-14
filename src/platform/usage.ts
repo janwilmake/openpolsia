@@ -349,6 +349,23 @@ export function raiseAllowed(env: { RECONCILE_OK?: string }, tier: Tier, reconci
   return tier === "paid" && env.RECONCILE_OK === "true" && reconciledAt > 0 && now - reconciledAt < RECONCILE_FRESH_MS;
 }
 
+/** A day whose cost by Cloudflare's numbers is more than this over ours is
+ *  not counted: one wrong answer (a unit that changed, a page counted twice)
+ *  must not stop the apps or empty a wallet. The day stays in usage_drift
+ *  and is flagged on /admin/metrics. The largest real gap so far was $3.44
+ *  in a day (one company, 9 December 2026). */
+export const CLOUD_HOLD_USD = 10;
+
+/** Cloudflare's day (RECONCILED_METRICS) is too far over ours to count. */
+export function cloudDayHeld(ours: UsageAmounts, cloud: Partial<Record<string, number>> | undefined): boolean {
+  const withCloud: UsageAmounts = { ...ours };
+  for (const k of RECONCILED_METRICS) {
+    const v = Number(cloud?.[k]);
+    withCloud[k] = Number.isFinite(v) && v > 0 ? v : 0;
+  }
+  return usageCost(withCloud).total - usageCost(ours).total > CLOUD_HOLD_USD;
+}
+
 /** Whether Cloudflare's numbers count toward the budget stop
  *  (RECONCILE_ENFORCE "true"). Until then they are only recorded and shown
  *  (/admin/metrics): the budget counts OpenPolsia's own numbers. */
@@ -894,6 +911,10 @@ export class CompanyUsage {
     let n = 0;
     for (const d of days) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d.day) || !since || d.day <= since || this.cloudIgnored(d.day.slice(0, 7))) continue;
+      if (cloudDayHeld(this.dayRow(d.day), d.m)) {
+        console.error(`usage: Cloudflare's numbers for ${d.day} held (more than $${CLOUD_HOLD_USD} over our count)`);
+        continue;
+      }
       // Every metric, zeros too: the day counts as reconciled
       for (const k of RECONCILED_METRICS) {
         const v = Number(d.m?.[k]);
