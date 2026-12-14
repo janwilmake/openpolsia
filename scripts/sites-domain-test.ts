@@ -624,7 +624,7 @@ await test("search engines: one address per page (/pricing/, /pricing.html, /ind
     ["/claude/?x=1", "/claude?x=1"],
     ["/pricing.html", "/pricing"],
     ["/index.html", "/"],
-    ["/vs/polsia/", "/vs/polsia"]
+    ["/vs/diy/", "/vs/diy"]
   ]) {
     const r = await get(env, `https://firmkit.ai${from}`, html);
     assert.equal(r.status, 301, from);
