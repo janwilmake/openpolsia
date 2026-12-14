@@ -1186,7 +1186,7 @@ async function subdomainsNote(db: D1Database, companyId: string): Promise<string
   const out: string[] = [];
   if (live.length) out.push(`"*" works on ${live.join(", ")}: setupDomain address puts an app on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
   if (pending.length) out.push(`"*" is ticked on ${pending.join(", ")} but its record isn't working yet (the domain page shows it).`);
-  if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, ask the founder to tick "*" on the domain page (one time).`);
+  if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, turn it on with setupDomain (wildcard true, www and bare false) once.`);
   return out.length ? out.join(" ") : undefined;
 }
 
