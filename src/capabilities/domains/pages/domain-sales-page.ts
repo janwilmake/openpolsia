@@ -7,7 +7,8 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, MARGIN_TEXT, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
 import type { CompanyIdentity } from "../../../platform/company-identity";
-import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
+import { accountNav } from "../../../platform/pages/account-nav";
+import { DASHBOARD_CSS, siteFooter } from "../../../platform/pages/account-pages";
 
 export const SALES_PAGE_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
@@ -61,24 +62,68 @@ export interface SalesPageInput {
 
 const e = (v: unknown) => escapeHtml(String(v ?? ""));
 
-const CSS = `
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111; background: #fff; max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
-@media (prefers-color-scheme: dark) { body { color: #eee; background: #111; } input, select { background: #1b1b1b; color: #eee; } .box { border-color: #333 !important; } }
-h1 { font-size: 22px; margin-bottom: 4px; } h2 { font-size: 17px; margin: 0 0 8px; }
-a { color: inherit; } .muted { color: #777; font-size: 13px; }
-.box { border: 1px solid #ddd; border-radius: 10px; padding: 14px 16px; margin-top: 16px; }
-.ok { background: #e7f6ec; border-color: #9fd3b0 !important; } .bad { background: #fdecea; border-color: #f0b4ad !important; }
-@media (prefers-color-scheme: dark) { .ok { background: #12301d; } .bad { background: #3a1714; } }
-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; } td, th { text-align: left; padding: 3px 6px 3px 0; vertical-align: top; word-break: break-all; }
-.row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; } .row.one { grid-template-columns: 1fr; }
-label { font-size: 13px; display: block; } input, select { width: 100%; padding: 7px 8px; border: 1px solid #bbb; border-radius: 6px; font: inherit; margin-top: 2px; }
-input[type=checkbox], input[type=radio] { width: auto; margin-right: 6px; } fieldset { border: 0; margin-top: 10px; } fieldset label { margin-top: 4px; } .inline { display: flex; gap: 6px; align-items: end; flex-wrap: wrap; } .inline > * { flex: 1 1 90px; }
-button { padding: 8px 14px; border-radius: 8px; border: 0; background: #111; color: #fff; font: inherit; cursor: pointer; margin-top: 10px; }
-button.small { padding: 3px 8px; margin: 0; font-size: 12px; background: #888; }
-@media (prefers-color-scheme: dark) { button { background: #eee; color: #111; } }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 14px; } dt { color: #777; }
-ul.terms { font-size: 13px; margin: 8px 0 0 18px; }
+// The dashboard's look (account-pages.ts DASHBOARD_CSS, as the domain page
+// domain-page.ts): a card per domain with its status chip, one line of
+// dates and renewal, its actions as one row of small text buttons. DNS
+// records as compact rows (type badge, name, value; on a phone the value
+// on its own line), those the platform keeps folded away. No script (the
+// page's CSP): a value shows whole when tapped (focus) and copies whole.
+const PAGE_CSS = `
+.box{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:14px 20px 16px;margin-top:16px;min-width:0}
+.box h2{font:600 17px var(--sans);text-transform:none;letter-spacing:0;color:var(--ink);margin:0 0 4px;overflow-wrap:anywhere}
+.box.ok{background:var(--leaf);border-color:var(--leaf-line)}
+.box.bad{background:rgba(180,35,24,.07);border-color:rgba(180,35,24,.35)}
+.box > p + p{margin-top:6px}
+.hint a{color:var(--muted)}
+.box a{color:var(--forest)}
+main summary{cursor:pointer}
+main button{margin-top:12px;font-size:14px;padding:8px 16px;background:var(--ink);border-color:var(--ink);color:var(--paper)}
+main button:hover{border-color:var(--ink);opacity:.9}
+main button.small,main button.ol{margin:0;font:500 13.5px var(--sans);white-space:nowrap}
+main button.small{padding:2px 0;border:0;border-radius:0;background:none;color:var(--forest);text-decoration:underline;text-underline-offset:3px}
+main button.small:hover{color:var(--ink);opacity:1}
+main button.ol{padding:6px 14px;background:transparent;color:var(--ink);border-color:var(--rule)}
+main button.ol:hover{border-color:var(--muted)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.row.one{grid-template-columns:1fr}
+main label{font-size:13px;display:block}
+main input,main select{width:100%;padding:7px 10px;border:1px solid var(--rule);border-radius:10px;font:inherit;font-size:14px;margin-top:3px;background:var(--paper);color:var(--ink)}
+main input[type=checkbox],main input[type=radio]{width:auto;margin:0 6px 0 0}
+fieldset{border:0;margin-top:10px}fieldset label{margin-top:4px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:14px}dt{color:var(--muted)}dd{overflow-wrap:anywhere}
+ul.legal{font-size:13px;margin:8px 0 0 18px;color:var(--muted)}
+/* a domain bought here */
+.rg-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.rg-head h2{margin:0}
+.pill.bad{background:var(--red)}
+.rg-line{font-size:14px;color:var(--muted);margin-top:3px}
+.rg-line a{color:var(--forest)}
+.rg-line.err{color:var(--red)}
+.rg-acts{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;margin-top:8px;font-size:13.5px}
+.rg-acts form{display:inline}
+.rg-dns{margin-top:12px;border-top:1px solid var(--rule);padding-top:8px}
+.rg-dns h3{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.rg-dns details{margin-top:6px}
+.rg-dns summary{font-size:13.5px;color:var(--muted)}
+.rg-dns summary:hover{color:var(--ink)}
+ul.recs{list-style:none;font-size:13px}
+.rec{display:grid;grid-template-columns:62px minmax(48px,220px) minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;padding:6px 0;border-top:1px solid var(--rule)}
+.rec:first-child{border-top:0}
+.rec .ty{justify-self:start;font:600 10.5px var(--sans);letter-spacing:.3px;padding:1px 6px;border-radius:5px;border:1px solid var(--leaf-line);background:var(--leaf);color:var(--forest);white-space:nowrap}
+.rec .nm,.rec .val{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;width:0;min-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec .val{color:var(--muted);-webkit-user-select:all;user-select:all;cursor:text}
+.rec .val:focus{white-space:normal;overflow-wrap:anywhere;color:var(--ink);outline:none}
+.rec .x{justify-self:end;white-space:nowrap;font-size:12.5px}
+.rec .x form{display:inline}
+.rec .x button.small{color:var(--muted)}
+.rec .x button.small:hover{color:var(--red)}
+.rg-add{display:flex;gap:6px;align-items:end;flex-wrap:wrap;margin-top:6px}
+.rg-add > *{flex:1 1 90px}
+@media (max-width:640px){
+  .box{padding:12px 14px 14px}
+  .row{grid-template-columns:1fr}
+  .rec{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"ty nm x" "val val val"}
+  .rec .ty{grid-area:ty}.rec .nm{grid-area:nm}.rec .val{grid-area:val}.rec .x{grid-area:x}
+}
 `;
 
 function buySection(companyId: string, b: BuyView): string {
@@ -95,7 +140,7 @@ function buySection(companyId: string, b: BuyView): string {
   const choice = (mine: string) => `<fieldset><legend class="muted">Whose name is the domain in?</legend>
 <label><input type="radio" name="registrant" value="self"${client ? "" : " checked"}>${mine}</label>
 <label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: the registrar emails them to confirm their address, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
-  const terms = `<ul class="terms">
+  const terms = `<ul class="legal">
 <li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
 <li>Price: ${MARGIN_TEXT}, the same each year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
@@ -156,8 +201,8 @@ function identitySection(companyId: string, i: SalesPageInput["identity"]): stri
 <div class="row one"><label>Street and number<input name="street" required maxlength="200" value="${v("street")}"></label></div>
 <div class="row"><label>City<input name="city" required maxlength="100" value="${v("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" value="${v("postalCode")}"></label></div>
 <div class="row"><label>State or province<input name="state" required minlength="2" maxlength="100" placeholder="e.g. Noord-Holland" value="${v("state")}"></label><label>Country code<input name="country" required maxlength="2" placeholder="NL" value="${v("country")}"></label></div>
-<button type="submit" class="small" style="margin-top:8px">Save</button></form>
-${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><label style="margin-top:6px"><input type="checkbox" name="confirm" value="1" required>Yes, delete the saved details</label><button type="submit" class="small">Delete saved details</button></form>` : ""}
+<button type="submit">Save</button></form>
+${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><label style="margin-top:10px"><input type="checkbox" name="confirm" value="1" required>Yes, delete the saved details</label><button type="submit" class="small" style="margin-top:6px">Delete saved details</button></form>` : ""}
 <p class="muted" style="margin-top:6px">Domains already registered keep their registrant; this is for new purchases.</p></details>`;
 }
 
@@ -166,21 +211,92 @@ function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(r.domain)}/renew"><button type="submit">Pay on Stripe</button></form></div>`;
 }
 
-function regSection(companyId: string, item: RegItem, retry = false): string {
+/** The words of a registration's state, for its chip */
+const STATE_WORDS: Record<string, string> = {
+  checkout: "Waiting for payment",
+  expired: "Checkout expired",
+  paid: "Registering",
+  registering: "Registering",
+  registered: "Active",
+  failed: "Not registered",
+  refunded: "Refunded",
+  transferred_out: "Transferred out",
+  lapsed: "Ended"
+};
+
+/** Records the platform keeps (or Cloudflare does): needed for an app or the
+ *  company's email, read-only at Cloudflare, a certificate's validation
+ *  (_acme-challenge, _cf-custom-hostname) or made by us (our comment).
+ *  Folded away; each keeps the action it has (needed or read-only: none). */
+const isManaged = (r: ShownRecord) =>
+  !!r.neededFor ||
+  !!r.meta?.read_only ||
+  !!r.meta?.origin_worker_id ||
+  !!r.meta?.email_routing ||
+  /^_(acme-challenge|cf-custom-hostname|openpolsia)\./i.test(r.name) ||
+  /^(OpenPolsia|Firmkit)\b/.test(r.comment || "");
+
+/** A record's name under the domain: "@" for the domain itself, "www" */
+const shortName = (name: string, domain: string) => {
+  const n = name.toLowerCase();
+  return n === domain ? "@" : n.endsWith("." + domain) ? name.slice(0, -(domain.length + 1)) : name;
+};
+
+function recordRow(base: string, domain: string, r: ShownRecord): string {
+  const prio = r.priority !== undefined && r.type === "MX" ? ` ${e(r.priority)}` : "";
+  const action = r.neededFor
+    ? `<span class="muted" title="${e(r.neededFor)}">needed</span>`
+    : r.meta?.read_only
+      ? ""
+      : `<form method="POST" action="${base}/dns"><input type="hidden" name="op" value="delete"><input type="hidden" name="id" value="${e(r.id)}"><button class="small" type="submit">Delete</button></form>`;
+  return `<li class="rec"><span class="ty"${prio ? ` title="priority${prio}"` : ""}>${e(r.type)}${prio}</span><span class="nm" title="${e(r.name)}">${e(shortName(r.name, domain))}</span><span class="val" tabindex="0" title="${e(r.content)}">${e(r.content)}</span><span class="x">${action}</span></li>`;
+}
+
+function dnsSection(base: string, domain: string, brandName: string, dns: RegItem["dns"]): string {
+  if (!dns) return "";
+  if ("error" in dns) return `<p class="rg-line">DNS: ${e(dns.error)}</p>`;
+  const own = dns.records.filter((r) => !isManaged(r));
+  const kept = dns.records.filter(isManaged);
+  const list = (rs: ShownRecord[]) => `<ul class="recs">${rs.map((r) => recordRow(base, domain, r)).join("")}</ul>`;
+  const add = `<details><summary>Add a record</summary><form method="POST" action="${base}/dns" class="rg-add"><input type="hidden" name="op" value="add">
+<label style="flex:0 1 90px">Type<select name="type"><option>TXT</option><option>CNAME</option><option>A</option><option>AAAA</option><option>MX</option></select></label>
+<label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
+<label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="ol" type="submit" style="flex:0 0 auto">Add</button></form></details>`;
+  return `<div class="rg-dns"><h3>DNS records</h3>${own.length ? list(own) : `<p class="muted" style="font-size:13.5px">${kept.length ? "None of your own" : "No records"}</p>`}${
+    kept.length ? `<details><summary>${kept.length} record${kept.length > 1 ? "s" : ""} managed by ${e(brandName)}</summary>${list(kept)}</details>` : ""
+  }${add}</div>`;
+}
+
+function regSection(companyId: string, item: RegItem, retry = false, brandName = DEFAULT_BRAND.name): string {
   const v = item.view;
   const base = `/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(v.domain)}`;
-  const rows: [string, string][] = [
-    ["Status", `${v.state}${v.sandbox ? " (sandbox)" : ""}${v.cloudflareStatus && v.cloudflareStatus !== "active" ? ` · ${v.cloudflareStatus}` : ""}`],
-    ["Registered", v.registeredAt || "–"],
-    ["Ends", v.expiresAt || "–"],
-    ["Auto-renew", v.autoRenew === null ? "–" : v.autoRenew ? "on" : "off"]
-  ];
-  if (v.registrant) rows.push(["Registrant", v.registrant]);
-  if (v.renewal) rows.push(["Renewal", v.renewal]);
-  if (v.connected !== undefined) rows.push(["Website", v.connected ? "connected" : v.connectProblem || "not connected"]);
-  if (v.problem) rows.push(["Problem", v.problem + (v.refunded ? ` (refunded ${v.refunded})` : "")]);
-  if (v.transferOut) rows.push(["Transfer out", v.transferOut]);
-  else if (v.transferLockedUntil) rows.push(["Transfer out", `possible from ${v.transferLockedUntil} (ICANN)`]);
+  const state = STATE_WORDS[v.state] || v.state;
+  const chip = `<span class="pill${v.state === "registered" ? "" : v.state === "failed" || v.state === "refunded" || v.state === "lapsed" ? " bad" : " off"}">${e(state)}</span>${v.sandbox ? ` <span class="pill off">Sandbox</span>` : ""}`;
+  // One line: when it ends, auto-renew, the renewal (a long renewal note on its own line)
+  const renewal = v.renewal === undefined || v.renewal === "off" ? "" : v.renewal.startsWith("paid for ") ? "renewal paid" : v.renewal.startsWith("$") ? `renews: ${v.renewal}` : "";
+  const longRenewal = v.renewal && v.renewal !== "off" && !renewal ? v.renewal : "";
+  const facts = [
+    v.expiresAt ? `Ends ${v.expiresAt}` : "",
+    v.autoRenew === null ? "" : `auto-renew ${v.autoRenew ? "on" : "off"}`,
+    renewal,
+    v.cloudflareStatus && v.cloudflareStatus !== "active" ? `Cloudflare: ${v.cloudflareStatus}` : ""
+  ].filter(Boolean);
+  const lines: string[] = [];
+  if (facts.length) lines.push(`<p class="rg-line">${facts.map((f, n) => (n ? e(f) : e(f.charAt(0).toUpperCase() + f.slice(1)))).join(" · ")}</p>`);
+  if (longRenewal) lines.push(`<p class="rg-line">Renewal: ${e(longRenewal)}</p>`);
+  if (v.connected !== undefined)
+    lines.push(
+      v.connected
+        ? `<p class="rg-line">Website <a href="https://${e(v.domain)}" target="_blank" rel="noopener">connected</a></p>`
+        : `<p class="rg-line">Website not connected${v.connectProblem ? `: ${e(v.connectProblem)}` : ""}</p>`
+    );
+  if (v.problem) lines.push(`<p class="rg-line err">${e(v.problem + (v.refunded ? ` (refunded ${v.refunded})` : ""))}</p>`);
+  const more = [
+    v.registeredAt ? `Registered ${v.registeredAt}` : "",
+    v.registrant ? `registrant ${v.registrant}` : "",
+    v.transferOut ? `transfer out: ${v.transferOut}` : v.transferLockedUntil ? `transfer out possible from ${v.transferLockedUntil} (ICANN)` : ""
+  ].filter(Boolean);
+  if (more.length) lines.push(`<p class="rg-line" style="font-size:13px">${more.map(e).join(" · ")}</p>`);
   const transfer =
     v.state === "registered" && !v.sandbox && (!v.transferOut || v.transferStalled) && !v.transferLockedUntil
       ? `<form method="POST" action="${base}/transfer-out"><button class="small" type="submit">Request transfer out</button></form>`
@@ -188,32 +304,16 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
   // The auto-renew switch: off = the domain ends on its date (Cloudflare can't delete a registration)
   const sw =
     v.state === "registered" && v.autoRenew !== null && (!v.transferOut || v.transferStalled)
-      ? `<form method="POST" action="${base}/auto-renew" style="display:inline"><input type="hidden" name="on" value="${v.autoRenew ? "0" : "1"}"><button class="small" type="submit">${v.autoRenew ? "Turn auto-renew off (it ends " + e(v.expiresAt || "on its date") + ")" : "Turn auto-renew on"}</button></form>`
+      ? `<form method="POST" action="${base}/auto-renew"><input type="hidden" name="on" value="${v.autoRenew ? "0" : "1"}"><button class="small" type="submit">${v.autoRenew ? "Turn auto-renew off (it ends " + e(v.expiresAt || "on its date") + ")" : "Turn auto-renew on"}</button></form>`
       : "";
   // Not registered (failed, refunded): the purchase form again, with the same name and term
-  const again = retry ? `<p style="margin-top:8px"><a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a></p>` : "";
+  const again = retry ? `<a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a>` : "";
   // A failed renewal: Retry pays it (startRenewal) and turns auto-renew on again; Let it end: auto-renew off, the owner's choice; in place of the switch
   const retryRenewal = item.retry
-    ? `<form method="POST" action="${base}/renew" style="display:inline"><button class="small" type="submit">Retry the renewal</button></form> <form method="POST" action="${base}/auto-renew" style="display:inline"><input type="hidden" name="on" value="0"><button class="small" type="submit">Let it end (${e(v.expiresAt || "on its date")})</button></form>`
+    ? `<form method="POST" action="${base}/renew"><button class="small" type="submit">Retry the renewal</button></form> <form method="POST" action="${base}/auto-renew"><input type="hidden" name="on" value="0"><button class="small" type="submit">Let it end (${e(v.expiresAt || "on its date")})</button></form>`
     : "";
-  let dns = "";
-  if (item.dns && "error" in item.dns) dns = `<p class="muted">DNS: ${e(item.dns.error)}</p>`;
-  else if (item.dns) {
-    const recs = item.dns.records
-      .map(
-        (r) =>
-          `<tr><td>${e(r.type)}</td><td>${e(r.name)}</td><td>${e(r.content)}${r.priority !== undefined && r.type === "MX" ? ` (${e(r.priority)})` : ""}</td><td>${
-            r.neededFor ? `<span class="muted" title="${e(r.neededFor)}">needed</span>` : r.meta?.read_only ? "" : `<form method="POST" action="${base}/dns"><input type="hidden" name="op" value="delete"><input type="hidden" name="id" value="${e(r.id)}"><button class="small" type="submit">Delete</button></form>`
-          }</td></tr>`
-      )
-      .join("");
-    dns = `<table><tr><th>Type</th><th>Name</th><th>Value</th><th></th></tr>${recs || `<tr><td colspan="4" class="muted">No records</td></tr>`}</table>
-<form method="POST" action="${base}/dns" class="inline"><input type="hidden" name="op" value="add">
-<label>Type<select name="type"><option>TXT</option><option>CNAME</option><option>A</option><option>AAAA</option><option>MX</option></select></label>
-<label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
-<label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="small" type="submit" style="flex:0 0 auto">Add</button></form>`;
-  }
-  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${retryRenewal || sw}${transfer}${again}${dns}</div>`;
+  const acts = `${retryRenewal || sw}${transfer}${again}`;
+  return `<div class="box"><div class="rg-head"><h2>${e(v.domain)}</h2>${chip}</div>${lines.join("")}${acts ? `<div class="rg-acts">${acts}</div>` : ""}${dnsSection(base, v.domain, brandName, item.dns)}</div>`;
 }
 
 export function domainSalesPageHTML(i: SalesPageInput): string {
@@ -224,13 +324,20 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   const items = i.regs.map((r) => {
     const first = !seen.has(r.view.domain);
     seen.add(r.view.domain);
-    return regSection(i.company.id, r, first && (r.view.state === "failed" || r.view.state === "refunded"));
+    return regSection(i.company.id, r, first && (r.view.state === "failed" || r.view.state === "refunded"), brand.name);
   });
+  const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
   const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (domainStatus price).</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
-<title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}${ACCOUNT_NAV_CSS}.opn{margin:-24px -16px 20px}</style></head>
-<body>${accountNav({ current: "companies", email: i.email, brand })}<h1>Domains</h1><p class="muted"><a href="/dashboard/${encodeURIComponent(i.company.id)}">${e(i.company.name)}</a> · <a href="/dashboard/${encodeURIComponent(i.company.id)}/domain?app=site">Own domain settings</a></p>
+<title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${DASHBOARD_CSS}${PAGE_CSS}</style></head>
+<body>${accountNav({ current: "companies", email: i.email, brand })}
+<main class="wrap">
+<p class="crumb"><a href="/dashboard">Companies</a> / <a href="${dashboard}">${e(i.company.name)}</a> /</p>
+<div class="head" style="margin-bottom:4px"><h1>Domains</h1></div>
+<p class="hint"><a href="${dashboard}/domain?app=site">Own domain settings</a></p>
 ${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${list}${identitySection(i.company.id, i.identity)}
+</main>
+<footer class="wrap">${siteFooter(brand)}</footer>
 </body></html>`;
 }
