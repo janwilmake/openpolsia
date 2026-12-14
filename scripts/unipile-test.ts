@@ -929,6 +929,8 @@ await test("a person leaving takes along the accounts they first connected, also
 
 await test("the inbox's daily prune reaches companies whose only accounts are through Unipile, paging through every company", async () => {
   for (const [c, k] of [["c5", "dddddddd01"], ["c6", "dddddddd02"], ["c7", "dddddddd03"]]) {
+    // The prune skips deleted companies: these three exist
+    main.prepare(`INSERT OR IGNORE INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, 'u1', ?, ?, 'describe', ?, 1)`).run(c, c, c, now);
     main.prepare(`INSERT INTO unipile_account (account_key, company_id, network, unipile_id, status, grant_id, ack_user_id, ack_at, ack_version, created_at, updated_at) VALUES (?, ?, 'whatsapp', ?, 'connected', 'g1', 'u1', ?, 'v', ?, ?)`).run(k, c, "acc-" + k, now, now, now);
   }
   assert.equal(q("SELECT * FROM social_account WHERE company_id IN ('c5', 'c6', 'c7')").length, 0, "Unipile only");
