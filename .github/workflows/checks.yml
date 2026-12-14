@@ -64,8 +64,13 @@ jobs:
         include:
           - group: mcp
             sets: mcp tool-search
-          - group: apps
-            sets: app-build app-wrangler app-cpu do-import-workerd d1-workerd firmkit-move app-edge host-lookup app-near app-host app-part app-stores app-gateway app-runtimes app-platform app-ai-api app-cache app-crons app-logs app-rows app-scripts secret-levels app-auth app-mail files repos repo-public file-transfer sites trash move-company delete-company
+          # apps: three groups of about 4 minutes each (timed on main, 14 Dec 2026), so main is green in ~6 min, not ~14
+          - group: apps-1
+            sets: file-transfer app-mail app-cache secret-levels app-near app-rows files app-ai-api repo-public app-part
+          - group: apps-2
+            sets: app-wrangler app-edge app-host app-scripts app-runtimes app-cpu sites app-platform d1-workerd do-import-workerd
+          - group: apps-3
+            sets: delete-company app-crons app-gateway move-company trash app-logs host-lookup repos firmkit-move app-auth app-build app-stores
           - group: two-files
             sets: two-files check-release bash
           - group: payments
