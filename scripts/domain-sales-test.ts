@@ -1678,7 +1678,7 @@ await test("renewal price check: skips auto-renew off (Cloudflare's or the owner
   }
   db.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE domain = 'off.com'`).run();
   db.prepare(`UPDATE domain_registration SET auto_renew_off_at = ? WHERE domain = 'chosen.com'`).run(new Date().toISOString());
-  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested' WHERE domain = 'moving.com'`).run();
+  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ? WHERE domain = 'moving.com'`).run(new Date().toISOString());
   db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'ended.com'`).run(new Date(Date.now() - DAY).toISOString());
   cf.domains.set("cheaper.com", { fees: { renewal_fee: 9 } });
   assert.deepEqual(await checkRenewalPrices(env), { checked: 1, held: 0, unpriced: 0 });
@@ -1693,7 +1693,7 @@ await test("renewal price check: skips auto-renew off (Cloudflare's or the owner
   await runDomainRenewals(env);
   const charged = new Map(stripeCalls.filter((c) => c.op === "charge").map((c) => [c.args.metadata.domain, c.args.cents]));
   assert.equal(charged.get("cheaper.com"), 990, "at the lower fee + 10%");
-  for (const d of ["off.com", "chosen.com", "ended.com"]) assert.ok(!charged.has(d), `${d}: not charged`);
+  for (const d of ["off.com", "chosen.com", "moving.com", "ended.com"]) assert.ok(!charged.has(d), `${d}: not charged`);
 });
 
 await test("renewal price check: the email not sent (no email service, the day's cap) is tried again the next day, once sent never again; first seen above the cap after the 'renew by' date: no email with a past date, the failure email carries the link", async () => {
@@ -1734,9 +1734,90 @@ await test("renewal by hand only when due or failed; none while a transfer out i
   assert.equal(early!.status, 400);
   assert.match(await early!.text(), /Nothing to pay yet/);
   assert.equal(stripeCalls.filter((c) => c.op === "checkout" && c.args.metadata.op_kind === "domain_renewal").length, 0);
-  db.prepare(`UPDATE domain_registration SET expires_at = ?, transfer_state = 'requested' WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 20 * DAY).toISOString());
+  db.prepare(`UPDATE domain_registration SET expires_at = ?, transfer_state = 'requested', transfer_requested_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 20 * DAY).toISOString(), new Date(Date.now() - 29 * DAY).toISOString());
   const moving = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/renew");
   assert.match(await moving!.text(), /transfer to another registrar was requested/);
+  // A request older than 30 days stalled: renewed by hand as usual
+  db.prepare(`UPDATE domain_registration SET transfer_requested_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 31 * DAY).toISOString());
+  const stalled = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/renew");
+  assert.doesNotMatch(await stalled!.text(), /transfer to another registrar was requested/);
+});
+
+await test("the daily renewal skips a domain being transferred out: no card or wallet charge, no failure, no email, also on its last days", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  const row = await registered(db, env, "mybakery.com", 34);
+  db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE id = ?`).run(new Date(Date.now() - 400 * DAY).toISOString(), row.id);
+  assert.equal((await requestTransferOut(env, { companyId: "c1", domain: "mybakery.com", userEmail: "ada@acme.example" })).ok, true);
+  emails.length = 0;
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, auto_on, payment_method_id, card_label) VALUES ('u1', ?, ?, 0, 'pm_w', 'visa 4242')`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:t1', ?)`).run(at);
+  for (const days of [34, 20, 2]) {
+    db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() + days * DAY).toISOString(), row.id);
+    assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 }, `card, ${days} days`);
+    assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 0 }, `wallet, ${days} days`);
+  }
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "no card charged");
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 0, "no wallet charge");
+  const after = reg(db, "mybakery.com")!;
+  assert.equal(after.renewal_paid_for, null);
+  assert.equal(after.renewal_failed_for, null);
+  assert.equal(after.auto_renew, 1, "left as it is: the new registrar renews it");
+  assert.equal(emails.filter((m) => m.to !== "owner@op.example").length, 0, "nothing to the founder");
+  assert.match(await (await route(env, "GET", "/dashboard/c1/domains"))!.text(), /not charged: a transfer to another registrar was requested/);
+  // From AUTO_RENEW_OFF_DAYS on: the owner is told once per end date (Cloudflare may renew it on our account)
+  const open = emails.filter((m) => m.to === "owner@op.example" && /transfer out still open/.test(m.subject));
+  assert.equal(open.length, 2, "one per end date (20 and 2 days left, none at 34), though each ran twice");
+});
+
+await test("a transfer out that stalled (over 30 days): renewed as usual and the owner told once per end date; asking again starts it anew", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const row = await registered(db, env, "mybakery.com", 34);
+  db.prepare(`UPDATE domain_registration SET registered_at = ?, transfer_state = 'requested', transfer_requested_at = ? WHERE id = ?`).run(new Date(Date.now() - 400 * DAY).toISOString(), new Date(Date.now() - 31 * DAY).toISOString(), row.id);
+  const page = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(page, /stalled, renews as usual/);
+  assert.match(page, /Request transfer out/, "the founder may ask again");
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
+  await runDomainRenewals(env);
+  assert.equal(emails.filter((m) => m.to === "owner@op.example" && /transfer out stalled/.test(m.subject)).length, 1);
+  // Paid, then asked again: "paid but not renewed" still alerts while it is transferring out
+  assert.equal((await requestTransferOut(env, { companyId: "c1", domain: "mybakery.com", userEmail: "ada@acme.example" })).ok, true);
+  const again = reg(db, "mybakery.com")!;
+  assert.ok(Date.parse(again.transfer_requested_at!) > Date.now() - 60_000, "a new request");
+  db.prepare(`UPDATE domain_registration SET expires_at = ?, renewal_paid_for = ? WHERE id = ?`).run(new Date(Date.now() + 20 * DAY).toISOString(), new Date(Date.now() + 20 * DAY).toISOString(), row.id);
+  await runDomainRenewals(env);
+  assert.ok(emails.some((m) => m.to === "owner@op.example" && /paid but not renewed/.test(m.subject)));
+});
+
+await test("wallet renewal racing a transfer out request: not marked paid, the debit goes back", async () => {
+  resetCf();
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  const row = await registered(db, env, "mybakery.com", 34);
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, auto_on, payment_method_id, card_label) VALUES ('u1', ?, ?, 0, 'pm_w', 'visa 4242')`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:t1', ?)`).run(at);
+  const before = reg(db, "mybakery.com")!;
+  // The request lands between the run's read and its wallet charge
+  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ? WHERE id = ?`).run(at, row.id);
+  const w = await walletRenewal(v3, before);
+  assert.equal(w.ok, false);
+  assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, null);
+  assert.equal(q(db, `SELECT COALESCE(SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE kind = 'domain'`)[0].n, 0, "debit and its return");
 });
 
 await test("transfer out after this year's renewal was charged, before Cloudflare renewed: the renewal is refunded", async () => {

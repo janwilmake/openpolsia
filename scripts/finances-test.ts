@@ -105,9 +105,12 @@ function freshDb() {
   payBy("dp_7", "dr_1", "renewal", "refunded", 1100, thisMonth(4), "pi_twice", "u1");
   payBy("dp_8", "dr_1", "refund", "succeeded", 1100, thisMonth(4), "pi_twice", "u1");
   payBy("dp_9", "dr_1", "refund", "succeeded", 1100, thisMonth(4), "pi_refused", "u1");
-  // =Sum: a transfer out requested still renews; a renewal whose charge day passed unpaid (an alert)
+  // =Sum: a transfer out requested doesn't renew here (no next charge, not counted); one that stalled (over 30 days) renews;
+  // a renewal whose charge day passed unpaid (an alert)
   reg("dr_8", { domain: "leaving.test", company: "c4", user: "u1", expires: iso(NOW + 100 * DAY), auto: 1 });
-  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested' WHERE id = 'dr_8'`).run();
+  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ? WHERE id = 'dr_8'`).run(iso(NOW - 2 * DAY));
+  reg("dr_10", { domain: "stalled.test", company: "c4", user: "u1", expires: iso(NOW + 100 * DAY), auto: 1 });
+  db.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ? WHERE id = 'dr_10'`).run(iso(NOW - 40 * DAY));
   reg("dr_9", { domain: "late.test", company: "c4", user: "u1", expires: iso(NOW + 25 * DAY), auto: 1 });
   // Stripe: Acme's live account paused after onboarding (an alert); Bakery's never finished (no alert)
   db.exec(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, disabled_reason, created_at, updated_at) VALUES
@@ -202,7 +205,8 @@ await test("recurring: domains at the renewal's own price (nextRenewalPriceCents
   assert.deepEqual(rowOf(html, /^\+15550100002/), ["+15550100002 paused wallet empty", "Bakery <b>", "$2.20/mo", iso(NOW + 5 * DAY).slice(0, 10)]);
   assert.deepEqual(rowOf(html, /^Monthly top-up/), ["Monthly top-up into the wallet", "", "$50.00/mo", iso(NOW + 12 * DAY).slice(0, 10)]);
   // A transfer out requested still renews (the crons charge it)
-  assert.deepEqual(rowOf(html, /^leaving\.test/), ["leaving.test transfer out requested", "=Sum", "$11.00/yr", renewalChargeDay((await acme(d1, "dr_8"))!.expires_at!)]);
+  assert.deepEqual(rowOf(html, /^leaving\.test/), ["leaving.test transfer out requested", "=Sum", "$11.00/yr", "—"], "no next charge");
+  assert.deepEqual(rowOf(html, /^stalled\.test/), ["stalled.test", "=Sum", "$11.00/yr", renewalChargeDay((await acme(d1, "dr_10"))!.expires_at!)]);
   // Fees: the numbers a month ($1.265 + $2.20), the renewing domains a year; never /12
   const year = (Number((await priceOf("dr_1")).slice(1)) + Number((await priceOf("dr_2")).slice(1)) + 22).toFixed(2);
   assert.deepEqual(rowOf(html, /^Fees$/), ["Fees", "", `$3.47/mo · $${year}/yr`, ""]);

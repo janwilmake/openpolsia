@@ -180,12 +180,12 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
   if (v.transferOut) rows.push(["Transfer out", v.transferOut]);
   else if (v.transferLockedUntil) rows.push(["Transfer out", `possible from ${v.transferLockedUntil} (ICANN)`]);
   const transfer =
-    v.state === "registered" && !v.sandbox && !v.transferOut && !v.transferLockedUntil
+    v.state === "registered" && !v.sandbox && (!v.transferOut || v.transferStalled) && !v.transferLockedUntil
       ? `<form method="POST" action="${base}/transfer-out"><button class="small" type="submit">Request transfer out</button></form>`
       : "";
   // The auto-renew switch: off = the domain ends on its date (Cloudflare can't delete a registration)
   const sw =
-    v.state === "registered" && v.autoRenew !== null && !v.transferOut
+    v.state === "registered" && v.autoRenew !== null && (!v.transferOut || v.transferStalled)
       ? `<form method="POST" action="${base}/auto-renew" style="display:inline"><input type="hidden" name="on" value="${v.autoRenew ? "0" : "1"}"><button class="small" type="submit">${v.autoRenew ? "Turn auto-renew off (it ends " + e(v.expiresAt || "on its date") + ")" : "Turn auto-renew on"}</button></form>`
       : "";
   // Not registered (failed, refunded): the purchase form again, with the same name and term

@@ -142,6 +142,9 @@ export const DOMAIN_SALES = {
   transferLockDays: 60,
   /** ICANN: the auth code within 5 days of the request */
   transferDays: 5,
+  /** A transfer out request stops renewals here this long; older (it
+   *  stalled): renewed as usual, and the owner alerted once per end date */
+  transferOutDays: 30,
   /** Purchases a day per company (UTC), and checks of names */
   buysPerCompany: 3,
   checksPerCompany: 100,
@@ -454,13 +457,17 @@ export function regView(r: RegRow, now = Date.now(), billing = false) {
           ? `paid for ${day(r.expires_at)}`
           : renewalFailed
             ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
+            : transferringOut(r, now)
+              ? "not charged: a transfer to another registrar was requested (the new registrar renews it)"
             : r.auto_renew === 1 && overRenewalCap(r)
               ? `${usd(nextRenewalPriceCents(r))}, up from ${usd(nextRenewalPriceCents({ ...r, renewal_cost_cents: confirmedRenewalCost(r) }))}: not charged until renewed by hand on the domain page (by ${day(plusDays(r.expires_at, -DOMAIN_SALES.autoRenewOffDays))}, else auto-renew goes off)`
               : r.auto_renew === 1
                 ? `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
                 : "off",
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
-    transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
+    transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() + (r.transfer_state === "requested" && !transferringOut(r, now) ? ": stalled, renews as usual" : "") : undefined,
+    // Stalled (transferOutDays): the founder may ask again
+    ...(r.state === "registered" && r.transfer_state === "requested" && !transferringOut(r, now) ? { transferStalled: true } : {}),
     connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
     connectProblem: connectProblem(r, now),
     problem: r.state === "failed" || r.state === "refunded" ? r.error || "registration failed" : undefined,
@@ -1692,6 +1699,17 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
 
 // ---------- Renewals ----------
 
+/** A transfer to another registrar was requested within transferOutDays:
+ *  the new registrar renews it, so nothing renews it here (by hand,
+ *  auto-renew, the daily run, the price check and the reminders, the
+ *  billing page). An older request stalled: renewed as usual. */
+export const transferringOut = (r: Pick<RegRow, "transfer_state" | "transfer_requested_at">, now = Date.now()): boolean =>
+  r.transfer_state === "requested" && !!r.transfer_requested_at && Date.parse(r.transfer_requested_at) > now - DOMAIN_SALES.transferOutDays * DAY;
+/** The same in SQL on domain_registration r; ? binds transferOutSince */
+export const NOT_TRANSFERRING_OUT_SQL = (p: string) => `NOT (COALESCE(r.transfer_state, '') = 'requested' AND COALESCE(r.transfer_requested_at, '') > ${p})`;
+export const transferOutSince = (now: number): string => new Date(now - DOMAIN_SALES.transferOutDays * DAY).toISOString();
+export const TRANSFERRING_OUT = "A transfer to another registrar was requested: the new registrar renews it.";
+
 /** The founder pays a renewal by hand: only when it is due (within
  *  RENEW_DAYS of the end), its charge failed, or it waits for the owner
  *  above the cap (overRenewalCap: this click confirms the new price), not
@@ -1704,7 +1722,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   if (Date.parse(row.expires_at) <= now) return { ok: false, error: "The domain has expired: write to support to get it back." };
   const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
   if (!due && row.renewal_failed_for !== row.expires_at && !overRenewalCap(row)) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
-  if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
+  if (transferringOut(row, now)) return { ok: false, error: TRANSFERRING_OUT };
   const page = pageUrl(env, row, o.origin);
   // Pricing v3: the owner's click pays from their wallet (recharged from
   // their card when short); not possible: Stripe's page below, by card
@@ -2078,10 +2096,11 @@ export async function walletRenewal(env: Env, row: RegRow, o: { now?: number; fo
   const at = nowIso();
   const pi = `wallet:${ref}`;
   const paid = await env.DB.prepare(
-    `UPDATE domain_registration SET renewal_paid_for = ?1, renewal_paid_pi = ?2, updated_at = ?3
-      WHERE id = ?4 AND state = 'registered' AND expires_at = ?1 AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`
+    // (a transfer out requested in the meantime: not marked, the debit goes back below)
+    `UPDATE domain_registration AS r SET renewal_paid_for = ?1, renewal_paid_pi = ?2, updated_at = ?3
+      WHERE r.id = ?4 AND r.state = 'registered' AND r.expires_at = ?1 AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != ?1) AND ${NOT_TRANSFERRING_OUT_SQL("?5")} RETURNING *`
   )
-    .bind(row.expires_at, pi, at, row.id)
+    .bind(row.expires_at, pi, at, row.id, transferOutSince(now))
     .first<RegRow>();
   if (!paid) {
     // This debit counted already (another call for the same debit marked
@@ -2180,6 +2199,33 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       }
       continue;
     }
+    // Being transferred out: never charged, as the page refuses it (a
+    // renewal charged before the request is refunded when it has gone).
+    // From AUTO_RENEW_OFF_DAYS on, Cloudflare may renew it on our account:
+    // the owner is told, once per end date
+    if (transferringOut(row, now)) {
+      if (left <= DOMAIN_SALES.autoRenewOffDays) {
+        await alertOwner(
+          env,
+          `domain_transfer_open:${row.id}:${row.expires_at}`,
+          `Domain ${row.domain}: transfer out still open, ends ${day(row.expires_at)}`,
+          `<p>The founder asked to move ${escapeHtml(row.domain)} to another registrar on ${escapeHtml(day(row.transfer_requested_at))}; it is still in our account and ends ${escapeHtml(day(row.expires_at))}. Its renewal isn't charged to the founder. Check the transfer, or turn auto-renew off at Cloudflare so it doesn't renew on our account.</p>`,
+          400 * DAY
+        );
+      }
+      continue;
+    }
+    // A request that stalled (older than transferOutDays): renewed as
+    // usual, and the owner told once per end date
+    if (row.transfer_state === "requested") {
+      await alertOwner(
+        env,
+        `domain_transfer_stalled:${row.id}:${row.expires_at}`,
+        `Domain ${row.domain}: transfer out stalled, renewing as usual`,
+        `<p>The founder asked to move ${escapeHtml(row.domain)} to another registrar on ${escapeHtml(day(row.transfer_requested_at))}, more than ${DOMAIN_SALES.transferOutDays} days ago, and it is still in our account. Its renewal is charged as usual (ends ${escapeHtml(day(row.expires_at))}). Check with the founder whether the move is still wanted.</p>`,
+        400 * DAY
+      );
+    }
     if (row.renewal_failed_for === row.expires_at) continue;
     if (!row.company_alive) {
       await renewalFailed(env, row, "the company was deleted", { companyGone: true });
@@ -2244,6 +2290,7 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       cur.stripe_customer_id !== row.stripe_customer_id ||
       cur.expires_at !== row.expires_at ||
       cur.renewal_paid_for === cur.expires_at ||
+      transferringOut(cur, now) ||
       overRenewalCap(cur)
     )
       continue;
@@ -2321,10 +2368,10 @@ export async function checkRenewalPrices(env: Env, now = Date.now()): Promise<{ 
        AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2
        AND (r.renewal_failed_for IS NULL OR r.renewal_failed_for != r.expires_at)
        AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at)
-       AND (r.transfer_state IS NULL OR r.transfer_state != 'requested')
+       AND ${NOT_TRANSFERRING_OUT_SQL("?3")}
      ORDER BY r.expires_at LIMIT 100`
   )
-    .bind(new Date(now).toISOString(), new Date(now + DOMAIN_SALES.offReminderDays * DAY).toISOString())
+    .bind(new Date(now).toISOString(), new Date(now + DOMAIN_SALES.offReminderDays * DAY).toISOString(), transferOutSince(now))
     .all<RegRow & { company_owner: string }>();
   let checked = 0;
   let held = 0;
@@ -2411,10 +2458,10 @@ export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<nu
        AND r.expires_at IS NOT NULL AND r.expires_at > ?1 AND r.expires_at <= ?2
        AND (r.renewal_failed_for IS NULL OR r.renewal_failed_for != r.expires_at)
        AND (r.renewal_paid_for IS NULL OR r.renewal_paid_for != r.expires_at)
-       AND (r.transfer_state IS NULL OR r.transfer_state != 'requested')
+       AND ${NOT_TRANSFERRING_OUT_SQL("?3")}
      ORDER BY r.expires_at LIMIT 100`
   )
-    .bind(new Date(now).toISOString(), new Date(now + DOMAIN_SALES.offReminderDays * DAY).toISOString())
+    .bind(new Date(now).toISOString(), new Date(now + DOMAIN_SALES.offReminderDays * DAY).toISOString(), transferOutSince(now))
     .all<RegRow & { company_owner: string }>();
   let sent = 0;
   for (const row of results || []) {
@@ -2694,7 +2741,8 @@ export async function requestTransferOut(env: Env, o: { companyId: string; domai
   if (row.sandbox) return { ok: false, error: "Sandbox domains can't be transferred." };
   const lock = row.registered_at ? Date.parse(row.registered_at) + DOMAIN_SALES.transferLockDays * DAY : 0;
   if (lock > now) return { ok: false, error: `New domains can't move to another registrar for 60 days (ICANN): from ${new Date(lock).toISOString().slice(0, 10)}.` };
-  if (row.transfer_state === "requested") return { ok: true };
+  // A request that stalled (transferOutDays): asking again starts it anew
+  if (transferringOut(row, now)) return { ok: true };
   await env.DB.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ?1, updated_at = ?1 WHERE id = ?2`).bind(nowIso(now), row.id).run();
   const due = new Date(now + DOMAIN_SALES.transferDays * DAY).toISOString().slice(0, 10);
   const contact = JSON.parse(row.contact) as RegistrantContact;
