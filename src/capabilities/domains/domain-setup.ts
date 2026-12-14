@@ -394,7 +394,9 @@ async function pointPreview(env: Env, row: DomainRow): Promise<OwnDns | null> {
   let now = await getRow(env.DB, row.hostname);
   if (now && !now.cf_id) now = (await refreshDomain(env, now, true)) as DomainRow | null;
   if (!now?.cf_id || d.state !== "missing") return d;
-  return makeOwnRecord(env, now);
+  const made = await makeOwnRecord(env, now);
+  if (made?.state === "made") await checkNow(env, [now.hostname]);
+  return made;
 }
 
 /** A preview's address that isn't live, in a zone that is the company's
@@ -513,8 +515,10 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   if (!alias.cf_id) {
     // Wait for the founder's record (nothing at Cloudflare until then; behind
     // Cloudflare's proxy it can't answer before it is made, so "maybe" will do); a
-    // move without downtime is made now (its records come first)
-    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await reachesUsNow(env, alias))) {
+    // move without downtime is made now (its records come first). A record
+    // that leads here already while its hostname isn't made is what
+    // visitors see as Cloudflare's error 1014: made at once (leadsHere)
+    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await leadsHere(env, alias))) {
       await touch();
       return getAliasByHostname(env.DB, alias.hostname);
     }
@@ -565,6 +569,46 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   }
   await saveAlias(env.DB, alias.hostname, h, alias.move);
   return getAliasByHostname(env.DB, alias.hostname);
+}
+
+/** A bare domain's record leads to us now. In a zone of ours the record
+ *  itself says so (public DNS may not show it yet, or not answer: then the
+ *  name already reaches Cloudflare's edge with no hostname of ours, error
+ *  1014); else what public DNS shows, or the proxy's answer ("maybe" counts). */
+async function leadsHere(env: Env, alias: AliasRow): Promise<boolean> {
+  const own = await ownRecord(env, alias).catch(() => null);
+  if (own?.toUs === true) return true;
+  return !!(await reachesUsNow(env, alias));
+}
+
+/** We just made these addresses' records to us (a domain bought here, a
+ *  preview's address): their hostnames were made before (so a record never
+ *  leads to nothing of ours), but Cloudflare checked them then, without the
+ *  record, and would only look again at its next retry. Until it does,
+ *  visitors get Cloudflare's error 1014. So it is asked to check now: one
+ *  PATCH each, no waiting here, at most every 20 s per name (mayNudge); the
+ *  domain page and the 15-minute cron follow it from there. */
+export async function checkNow(env: Env, names: string[]): Promise<void> {
+  for (const hostname of names) {
+    for (const table of ["custom_domain", "domain_alias"] as const) {
+      const r = await env.DB.prepare(`SELECT hostname, cf_id, ssl_status, verification, move FROM ${table} WHERE hostname = ?`)
+        .bind(hostname)
+        .first<{ hostname: string; cf_id: string | null; ssl_status: string | null; verification: string | null; move: string | null }>();
+      if (!r?.cf_id || !mayNudge(r.hostname)) continue;
+      let txt = false;
+      try {
+        txt = JSON.parse(r.verification || "{}")?.ssl_method === "txt";
+      } catch {}
+      // A certificate validated over TXT stays so (a move's, or one already made)
+      const p = await patchCustomHostname(env, r.cf_id, r.move === MOVE_WAITING || txt ? "txt" : "http");
+      // Cloudflare didn't answer, or with no status: nothing to go by
+      if (!p.ok || !p.result.status) continue;
+      if (table === "custom_domain") {
+        const row = await getRow(env.DB, r.hostname);
+        if (row) await saveFromCloudflare(env, row, p.result);
+      } else await saveAlias(env.DB, r.hostname, p.result, r.move);
+    }
+  }
 }
 
 async function saveAlias(db: D1Database, hostname: string, h: Parameters<typeof verificationOf>[0], move?: string | null) {

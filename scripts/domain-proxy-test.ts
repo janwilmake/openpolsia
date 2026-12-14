@@ -12,7 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { checkDomainForAi, checkPendingDomains, domainStatus } from "../src/capabilities/domains/domain-setup";
+import { checkDomainForAi, checkPendingDomains, domainStatus, setupDomain } from "../src/capabilities/domains/domain-setup";
 import { copyDns } from "../src/capabilities/domains/domain-admin";
 import { REACH_PATH, reachAnswer, throughProxy } from "../src/capabilities/domains/domain-reach";
 import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
@@ -83,6 +83,8 @@ let zonesDown: boolean;
 /** What a hostname answers; none: the real worker when its record leads to us */
 let sites: Map<string, (req: Request) => Response | Promise<Response>>;
 let probes: string[];
+/** Names public DNS doesn't show yet (A and AAAA): a resolver's cache, or no answer */
+let hidden: Set<string>;
 let n = 0;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as any;
 
@@ -117,6 +119,7 @@ function reset() {
   zonesDown = false;
   sites = new Map();
   probes = [];
+  hidden = new Set();
 }
 
 const ok = (result: unknown) => Response.json({ success: true, errors: [], result, result_info: { total_pages: 1 } });
@@ -128,6 +131,7 @@ function dns(name: string, type: string): { name: string; type: number; data: st
   const zone = zones.find((z) => name === z.name || name.endsWith("." + z.name));
   if (!zone) return [];
   if (type === "NS") return name === zone.name ? [{ name, type: 2, data: "ada.ns.cloudflare.com." }] : [];
+  if (hidden.has(name)) return [];
   const r = zone.dns.find((x) => x.name === name && (x.type === type || x.type === "CNAME"));
   if (!r) return [];
   if (r.proxied) return type === "A" ? [{ name, type: 1, data: "172.67.1.1" }] : [];
@@ -311,6 +315,31 @@ await test("live and proxied in our zone: set to DNS only by the hourly recheck;
   await liveRecheck("app.bakery-one.com");
   assert.equal(isLiveRow("app.bakery-one.com"), true);
   assert.equal(founderMails().length, 0);
+});
+
+await test("setupDomain in our zone whose records lead to us already: each hostname made at once, also when public DNS doesn't show the bare domain yet (no error 1014 left behind)", async () => {
+  // karsens.com, 14 Dec: www and the bare domain were CNAMEs to us in our own
+  // zone before either was connected; the bare domain's hostname waited for
+  // public DNS, which didn't show it, so it answered Cloudflare's 1014 until
+  // someone ran the setup again
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com", false), cname("bakery-one.com", false)]);
+  hidden.add("bakery-one.com");
+  const r = await setupDomain(env, "c1", "site", "bakery-one.com", { www: true, bare: true });
+  assert.ok(r.ok && !r.errors.length, JSON.stringify(r));
+  const made = [...hostnames.values()].map((h) => h.hostname).sort();
+  assert.deepEqual(made, ["bakery-one.com", "www.bakery-one.com"]);
+  assert.ok(row("www.bakery-one.com")?.cf_id);
+  assert.ok(alias("bakery-one.com")?.cf_id, "the bare domain's hostname made now, not at a later check");
+  assert.equal(dnsWrites().length, 0, "no record written or changed");
+});
+
+await test("setupDomain in our zone with no record for the bare domain: its hostname waits (nothing at Cloudflare for a name that doesn't lead here)", async () => {
+  zoneOf("bakery-one.com", [cname("www.bakery-one.com", false)]);
+  const r = await setupDomain(env, "c1", "site", "bakery-one.com", { www: true, bare: true });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual([...hostnames.values()].map((h) => h.hostname), ["www.bakery-one.com"]);
+  assert.equal(alias("bakery-one.com")?.cf_id, null);
+  assert.equal(dnsWrites().length, 0);
 });
 
 await test("a bare domain (domain_alias) proxied in our zone: connected, live, never dropped after 7 days", async () => {
