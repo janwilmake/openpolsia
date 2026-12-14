@@ -674,7 +674,7 @@ ${o.body}
         { path: "/report", name: "Report content" }
       ])}
     </div>
-    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
+    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for a co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
   </div></footer>
   <script>${SCRIPT}</script>
 </body>

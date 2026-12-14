@@ -190,6 +190,8 @@ My Cloudflare account had 622 Workers on it. You probably haven't heard of one.
 
 So that's what I hope Firmkit does for me: I think about the idea, and spend less of my time on building, setup and distribution. Setup works today. For distribution, it can send a newsletter and post for you once you say yes. Whether that brings customers, I still have to prove.
 
+So I'm looking for a co-founder who loves exactly the part I don't: distribution, sales and marketing. Someone to get Firmkit to its first hundred paying customers, and then a lot more. If that's you, [tell me](/cofounder).
+
 I'm moving the Workers worth keeping to Firmkit, so every slow page annoys me first.
 
 It's all [open source](https://github.com/janwilmake/openpolsia), and the [long version](https://github.com/janwilmake/openpolsia/blob/main/research/platform-on-cloudflare.md) has queues, domains, billing and every number. Or give [Firmkit](https://firmkit.ai) to your AI and tell it your idea. Mine took a walk to work.
