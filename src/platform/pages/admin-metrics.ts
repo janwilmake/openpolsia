@@ -78,7 +78,9 @@ export function feeOverRateWarningsHTML(rows: FeeOverRate[]): string {
 /** Google Search Console's pool (gsc.ts): an account above 80%, or domains waiting for room */
 export function gscPoolWarningHTML(r: PoolReport | null): string {
   if (!r?.warn) return "";
-  const items = r.accounts.map((a) => `<li>${esc(a.email)}: ${a.used} / ${a.limit}${a.used > a.limit * WARN_SHARE ? " (over 80%)" : ""}</li>`).join("");
+  const items =
+    r.accounts.map((a) => `<li>${esc(a.email)}: ${a.used} / ${a.limit}${a.used > a.limit * WARN_SHARE ? " (over 80%)" : ""}</li>`).join("") +
+    r.bad.map((e) => `<li>${esc(e)}: its key doesn't import (left out of the pool)</li>`).join("");
   return `<div class="warn"><p><strong>Search Console accounts filling up</strong>${r.waiting ? `: ${r.waiting} domain${r.waiting === 1 ? "" : "s"} wait for room` : ""}. Add a service-account key to GSC_SERVICE_ACCOUNTS (the JSON array; new domains go to the account with the most room):</p><ul>${items}</ul></div>`;
 }
 

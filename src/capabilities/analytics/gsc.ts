@@ -24,8 +24,10 @@
 //   PULL_PER_TICK), the ones waiting longest first.
 // - Whose: the company it was set up for (gsc_property.company_id). Its data
 //   is shown only to that company, and only while that company is the only
-//   one with addresses under the domain (searchForCompany): a domain shared
-//   with another company shows no data to either. A move (applyDomainMove)
+//   one with live addresses under the domain (searchForCompany): a domain
+//   shared with another company shows no data to either. Only live
+//   addresses count (custom_domain.active_at, and bare-domain redirects of
+//   live ones): an address someone typed but never proved hides nothing. A move (applyDomainMove)
 //   hands the property on when the whole domain went (followDomainMove).
 //   Gone from the company (removed, or someone else's now): the property
 //   is deleted from Search Console, the pool's slot freed and its data
@@ -35,11 +37,13 @@ import type { Env } from "../../platform/types";
 import { edgeAccount, edgeCall, zoneOwner } from "../domains/domain-catchall";
 import { hasTxt } from "../domains/domain-dns";
 import {
+  usableAccounts,
   addSite,
   deleteSite,
   searchRows,
   serviceAccounts,
   submitSitemap,
+  type GoogleResult,
   unverifyDomain,
   verificationToken,
   verifyDomain,
@@ -79,6 +83,7 @@ export interface GscProperty {
   dns_record_id: string | null;
   note: string | null;
   attempts: number;
+  started_at: string | null;
   tried_at: string | null;
   verified_at: string | null;
   sitemap_at: string | null;
@@ -102,31 +107,28 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const ymd = (ms: number) => iso(ms).slice(0, 10);
 const missingTable = (e: unknown) => /no such table/i.test(String(e));
 
-/** Every domain with addresses here: the companies with an address under
- *  it (custom_domain and bare-domain redirects), and whether one is live. */
-async function domainsHere(db: D1Database): Promise<Map<string, { owners: Set<string>; live: boolean }>> {
-  const { results } = await db
-    .prepare(`SELECT hostname, company_id, active_at FROM custom_domain UNION ALL SELECT hostname, company_id, NULL AS active_at FROM domain_alias`)
-    .all<{ hostname: string; company_id: string; active_at: string | null }>();
-  const out = new Map<string, { owners: Set<string>; live: boolean }>();
+/** Live addresses only: a connected address that went live (it was
+ *  proven, and served), and bare-domain redirects to one. A pending,
+ *  unproven address anyone can type never counts. */
+const LIVE_ADDRESSES = `SELECT hostname, company_id FROM custom_domain WHERE active_at IS NOT NULL
+  UNION ALL SELECT a.hostname, a.company_id FROM domain_alias a JOIN custom_domain d ON d.hostname = a.primary_hostname AND d.company_id = a.company_id WHERE d.active_at IS NOT NULL`;
+
+/** Every domain with live addresses here: the companies with one under it. */
+async function domainsHere(db: D1Database): Promise<Map<string, Set<string>>> {
+  const { results } = await db.prepare(LIVE_ADDRESSES).all<{ hostname: string; company_id: string }>();
+  const out = new Map<string, Set<string>>();
   for (const r of results || []) {
     const d = registrable(r.hostname);
     if (!d) continue;
-    const e = out.get(d) || { owners: new Set<string>(), live: false };
-    e.owners.add(r.company_id);
-    e.live ||= !!r.active_at;
-    out.set(d, e);
+    out.set(d, (out.get(d) || new Set<string>()).add(r.company_id));
   }
   return out;
 }
 
-/** The companies with an address under one domain. */
+/** The companies with a live address under one domain. */
 async function ownersOf(db: D1Database, domain: string): Promise<string[]> {
   const { results } = await db
-    .prepare(
-      `SELECT company_id FROM custom_domain WHERE hostname = ?1 OR substr(hostname, -length(?2)) = ?2
-       UNION SELECT company_id FROM domain_alias WHERE hostname = ?1 OR substr(hostname, -length(?2)) = ?2`
-    )
+    .prepare(`SELECT DISTINCT company_id FROM (${LIVE_ADDRESSES}) WHERE hostname = ?1 OR substr(hostname, -length(?2)) = ?2`)
     .bind(domain, "." + domain)
     .all<{ company_id: string }>();
   return [...new Set((results || []).map((r) => r.company_id))];
@@ -162,16 +164,19 @@ async function ourZone(env: Env, domain: string, companyId: string) {
   return { which: owner.account, token: acct.token, zoneId: owner.zoneId };
 }
 
-/** The TXT record in our zone: the one there, else made. Its id, or null. */
-async function ensureOurTxt(z: NonNullable<Awaited<ReturnType<typeof ourZone>>>, domain: string, value: string): Promise<string | null> {
+/** Our TXT record in our zone: the one we made (by the id we stored), else
+ *  a new one. Never a record someone else made with the same value. Its
+ *  id, or null (Cloudflare failed; transient). */
+async function ensureOurTxt(z: NonNullable<Awaited<ReturnType<typeof ourZone>>>, domain: string, value: string, knownId: string | null): Promise<{ id: string | null; transient: boolean }> {
   const path = `/zones/${encodeURIComponent(z.zoneId)}/dns_records`;
-  const list = await edgeCall<{ id: string; content: string }[]>(z.which, z.token, "GET", `${path}?type=TXT&name=${encodeURIComponent(domain)}&per_page=100`);
-  if (list.ok) {
-    const there = (list.result || []).find((r) => String(r.content).replace(/^"|"$/g, "") === value);
-    if (there) return there.id;
+  if (knownId) {
+    const got = await edgeCall<{ id: string; type: string; name: string; content: string }>(z.which, z.token, "GET", `${path}/${encodeURIComponent(knownId)}`);
+    if (got.ok && got.result?.type === "TXT" && String(got.result.name).toLowerCase() === domain && String(got.result.content).replace(/^"|"$/g, "") === value) return { id: knownId, transient: false };
+    // Gone (deleted by hand) or changed: a new one; Cloudflare didn't answer: next time
+    if (!got.ok && got.status !== 404) return { id: null, transient: true };
   }
   const made = await edgeCall<{ id: string }>(z.which, z.token, "POST", path, { type: "TXT", name: domain, content: value, ttl: 1, comment: "Firmkit: Google Search Console" });
-  return made.ok ? made.result.id : null;
+  return made.ok ? { id: made.result.id, transient: false } : { id: null, transient: true };
 }
 
 /** The main live address under the domain (the website's first), for its sitemap. */
@@ -194,23 +199,35 @@ async function save(db: D1Database, domain: string, fields: Partial<GscProperty>
     .run();
 }
 
-/** Not verified this time: daily again, or given up after GIVE_UP_DAYS. */
-async function notYet(env: Env, p: GscProperty, note: string, now: number) {
+/** Not verified this time: daily again, or given up GIVE_UP_DAYS after it
+ *  got its account. transient (no answer, Google's or Cloudflare's own
+ *  error, a rate limit): not an attempt, never a reason to give up. */
+async function notYet(env: Env, p: GscProperty, acct: ServiceAccount, note: string, now: number, transient = false) {
+  if (transient) {
+    await save(env.DB, p.domain, { tried_at: iso(now), note }, now);
+    return;
+  }
   const attempts = (p.attempts || 0) + 1;
-  if (now - Date.parse(p.created_at) > GIVE_UP_DAYS * DAY) {
-    await removeOurTxt(env, p);
-    await save(env.DB, p.domain, { state: "failed", attempts, tried_at: iso(now), dns_record_id: null, note: `Stopped after ${GIVE_UP_DAYS} days: ${note}` }, now);
+  if (now - Date.parse(p.started_at || p.created_at) > GIVE_UP_DAYS * DAY) {
+    // No longer an owner at Google (verified, but sites.add failed, also counts); our record out
+    if (p.token) await unverifyDomain(acct, p.domain).catch(() => null);
+    const txtGone = await removeOurTxt(env, p);
+    await save(env.DB, p.domain, { state: "failed", attempts, tried_at: iso(now), ...(txtGone ? { dns_record_id: null } : {}), note: `Stopped after ${GIVE_UP_DAYS} days: ${note}` }, now);
     return;
   }
   await save(env.DB, p.domain, { attempts, tried_at: iso(now), note }, now);
 }
 
-async function removeOurTxt(env: Env, p: GscProperty) {
-  if (p.dns !== "ours" || !p.dns_record_id) return;
-  const owner = await zoneOwner(env.DB, p.domain).catch(() => null);
+/** Our TXT record deleted. true: gone (deleted, not there, never made, or
+ *  the zone is no longer in our account); false: Cloudflare didn't, try again. */
+async function removeOurTxt(env: Env, p: Pick<GscProperty, "domain" | "dns" | "dns_record_id">): Promise<boolean> {
+  if (p.dns !== "ours" || !p.dns_record_id) return true;
+  const owner = await zoneOwner(env.DB, p.domain).catch(() => undefined);
+  if (owner === undefined) return false;
   const acct = owner?.zoneId ? edgeAccount(env, owner.account) : null;
-  if (!owner?.zoneId || !acct) return;
-  await edgeCall(owner.account, acct.token, "DELETE", `/zones/${encodeURIComponent(owner.zoneId)}/dns_records/${encodeURIComponent(p.dns_record_id)}`);
+  if (!owner?.zoneId || !acct) return true;
+  const r = await edgeCall(owner.account, acct.token, "DELETE", `/zones/${encodeURIComponent(owner.zoneId)}/dns_records/${encodeURIComponent(p.dns_record_id)}`);
+  return r.ok || r.status === 404;
 }
 
 /** One verification attempt. */
@@ -219,7 +236,7 @@ async function verify(env: Env, p: GscProperty, acct: ServiceAccount, now: numbe
   if (!token) {
     const t = await verificationToken(acct, p.domain);
     if (!t.ok || !t.body.token) {
-      await notYet(env, p, `Google gave no verification value (${t.ok ? "empty" : t.status}).`, now);
+      await notYet(env, p, acct, `Google gave no verification value (${t.ok ? "empty" : t.status}).`, now, !t.ok && t.transient);
       return "waiting";
     }
     token = String(t.body.token).slice(0, 300);
@@ -227,31 +244,33 @@ async function verify(env: Env, p: GscProperty, acct: ServiceAccount, now: numbe
   }
   const zone = await ourZone(env, p.domain, p.company_id);
   let dns: GscProperty["dns"] = zone ? "ours" : "founder";
-  let recordId = p.dns_record_id;
-  if (zone && !recordId) {
-    recordId = await ensureOurTxt(zone, p.domain, token);
-    if (!recordId) {
+  let recordId = p.dns === "ours" ? p.dns_record_id : null;
+  if (zone) {
+    const r = await ensureOurTxt(zone, p.domain, token, recordId);
+    if (!r.id) {
       await save(env.DB, p.domain, { dns }, now);
-      await notYet(env, { ...p, token, dns }, "Couldn't add the TXT record to our DNS (Cloudflare).", now);
+      await notYet(env, { ...p, token, dns }, acct, "Couldn't add the TXT record to our DNS (Cloudflare).", now, r.transient);
       return "waiting";
     }
-    await save(env.DB, p.domain, { dns, dns_record_id: recordId }, now);
-  } else if (!zone) {
+    if (r.id !== p.dns_record_id || p.dns !== "ours") await save(env.DB, p.domain, { dns, dns_record_id: r.id }, now);
+    recordId = r.id;
+  } else {
     if (p.dns !== "founder") await save(env.DB, p.domain, { dns }, now);
     // Asked of public DNS first: no Google call while the record isn't there
     if (!(await hasTxt(p.domain, token))) {
-      await notYet(env, { ...p, token, dns }, "Waiting for the TXT record (optional, in the domain's steps).", now);
+      await notYet(env, { ...p, token, dns }, acct, "Waiting for the TXT record (optional, in the domain's steps).", now);
       return "waiting";
     }
   }
+  const tried = { ...p, token, dns, dns_record_id: recordId };
   const v = await verifyDomain(acct, p.domain);
   if (!v.ok) {
-    await notYet(env, { ...p, token, dns, dns_record_id: recordId }, v.status === 400 ? "Google didn't find the TXT record yet." : `Google answered ${v.status || "nothing"}.`, now);
+    await notYet(env, tried, acct, v.status === 400 ? "Google didn't find the TXT record yet." : `Google answered ${v.status || "nothing"}.`, now, v.transient);
     return "waiting";
   }
   const added = await addSite(acct, p.domain);
   if (!added.ok) {
-    await notYet(env, { ...p, token, dns, dns_record_id: recordId }, `Verified, but Search Console didn't add it (${added.status}).`, now);
+    await notYet(env, tried, acct, `Verified, but Search Console didn't add it (${added.status}).`, now, added.transient);
     return "waiting";
   }
   await save(env.DB, p.domain, { state: "verified", verified_at: iso(now), tried_at: iso(now), attempts: (p.attempts || 0) + 1, note: null }, now);
@@ -320,19 +339,27 @@ async function remove(env: Env, p: GscProperty, acct: ServiceAccount | null, now
   const db = env.DB;
   // Its data first: nobody reads it from here on
   await db.batch([db.prepare(`DELETE FROM gsc_day WHERE domain = ?`).bind(p.domain), db.prepare(`DELETE FROM gsc_top WHERE domain = ?`).bind(p.domain)]);
-  if (acct && (p.state === "verified" || p.state === "removing")) {
-    const gone = (r: { ok: boolean; status: number }) => r.ok || r.status === 404 || r.status === 403;
+  const later = async (note: string) => {
+    if (p.state !== "removing" || p.note !== note) await save(db, p.domain, { state: "removing", note }, now);
+    return false;
+  };
+  // At Google: out of Search Console and no longer an owner. Gone means
+  // done or a final answer (not there, not ours); a limit or no answer: again
+  if (acct && googleCalls(p)) {
+    const gone = (r: GoogleResult<unknown>) => r.ok || !r.transient;
     const s = await deleteSite(acct, p.domain);
-    const w = gone(s) ? await unverifyDomain(acct, p.domain) : s;
-    if (!gone(s) || !gone(w)) {
-      if (p.state !== "removing") await save(db, p.domain, { state: "removing", note: "Being removed from Search Console." }, now);
-      return false;
-    }
+    if (!gone(s)) return later("Being removed from Search Console.");
+    const w = await unverifyDomain(acct, p.domain);
+    if (!gone(w)) return later("Being removed from Search Console.");
   }
-  await removeOurTxt(env, p).catch(() => null);
+  // Our TXT record: the row stays until it is deleted
+  if (!(await removeOurTxt(env, p).catch(() => false))) return later("Our TXT record is being removed.");
   await db.prepare(`DELETE FROM gsc_property WHERE domain = ? AND company_id = ?`).bind(p.domain, p.company_id).run();
   return true;
 }
+
+/** Google may hold something of it: verified, being removed, or a value it gave (it may have verified it) */
+const googleCalls = (p: GscProperty) => p.state === "verified" || p.state === "removing" || !!p.token;
 
 export interface TickResult {
   added: number;
@@ -347,7 +374,9 @@ export interface TickResult {
  *  a few pulled. Nothing without GSC_SERVICE_ACCOUNTS. */
 export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
   const out: TickResult = { added: 0, full: 0, verified: 0, waiting: 0, pulled: 0, removed: 0 };
-  const accounts = serviceAccounts(env.GSC_SERVICE_ACCOUNTS);
+  if (!serviceAccounts(env.GSC_SERVICE_ACCOUNTS).length) return out;
+  // Keys that don't import are left out: never given a domain, never counted for room
+  const { accounts } = await usableAccounts(env.GSC_SERVICE_ACCOUNTS);
   if (!accounts.length) return out;
   const db = env.DB;
   const byEmail = new Map(accounts.map((a) => [a.client_email, a]));
@@ -366,13 +395,13 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
   /** Gone, but still being removed: no new property for it yet */
   const stays = new Set<string>();
   for (const p of props) {
-    const gone = p.state === "removing" || !here.get(p.domain)?.owners.has(p.company_id);
+    const gone = p.state === "removing" || !here.get(p.domain)?.has(p.company_id);
     if (!gone) {
       kept.push(p);
       continue;
     }
     const acct = p.account ? byEmail.get(p.account) || null : null;
-    const calls = acct && (p.state === "verified" || p.state === "removing");
+    const calls = acct && googleCalls(p);
     if (calls && budget <= 0) {
       stays.add(p.domain);
       continue;
@@ -386,10 +415,10 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
   const used = await usedPerAccount(db);
   const have = new Set([...kept.map((p) => p.domain), ...stays]);
   let adds = 0;
-  for (const [domain, d] of here) {
+  for (const [domain, owners] of here) {
     if (adds >= ADD_PER_TICK) break;
-    if (have.has(domain) || !d.live || d.owners.size !== 1) continue;
-    const companyId = [...d.owners][0];
+    if (have.has(domain) || owners.size !== 1) continue;
+    const companyId = [...owners][0];
     const account = pickAccount(accounts, used);
     if (account) used.set(account, (used.get(account) || 0) + 1);
     const row: GscProperty = {
@@ -402,6 +431,7 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
       dns_record_id: null,
       note: account ? null : FULL_NOTE,
       attempts: 0,
+      started_at: account ? iso(now) : null,
       tried_at: null,
       verified_at: null,
       sitemap_at: null,
@@ -410,8 +440,8 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
       updated_at: iso(now)
     };
     const r = await db
-      .prepare(`INSERT INTO gsc_property (domain, company_id, account, state, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(domain) DO NOTHING`)
-      .bind(domain, companyId, account, row.state, row.note, row.created_at, row.updated_at)
+      .prepare(`INSERT INTO gsc_property (domain, company_id, account, state, note, started_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(domain) DO NOTHING`)
+      .bind(domain, companyId, account, row.state, row.note, row.started_at, row.created_at, row.updated_at)
       .run();
     adds++;
     // A new 'full' one isn't "waiting for room" below: it was just told there is none
@@ -419,15 +449,17 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
     if (account) out.added++;
     else out.full++;
   }
-  // Waiting for room: in once there is
-  for (const p of kept.filter((p) => p.state === "full" || (p.account && !byEmail.has(p.account) && p.state !== "verified"))) {
+  // Waiting for room, or its account's key is gone from the pool: in (again) once there is.
+  // A new account has its own TXT value: the old one (and our record of it) goes, a new one is made
+  for (const p of kept.filter((p) => p.state === "full" || (p.account && !byEmail.has(p.account) && p.state === "pending"))) {
     const account = pickAccount(accounts, used);
     if (!account) break;
+    if (!(await removeOurTxt(env, p).catch(() => false))) continue;
     used.set(account, (used.get(account) || 0) + 1);
     if (p.account) used.set(p.account, Math.max(0, (used.get(p.account) || 1) - 1));
-    await save(db, p.domain, { account, state: "pending", note: null, ...(p.account ? { token: null } : {}) }, now);
-    p.account = account;
-    p.state = "pending";
+    const fresh = { account, state: "pending" as const, note: null, token: null, dns: null, dns_record_id: null, attempts: 0, tried_at: null, started_at: iso(now) };
+    await save(db, p.domain, fresh, now);
+    Object.assign(p, fresh);
   }
 
   // Verification: the ones waiting longest first; with the record in our DNS, soon again
@@ -448,7 +480,7 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
 
   // Daily data, the oldest pull first; a sitemap that didn't go in, again
   const toPull = kept
-    .filter((p) => p.state === "verified" && p.account && byEmail.has(p.account) && (!p.pulled_at || now - Date.parse(p.pulled_at) >= DAY) && here.get(p.domain)?.owners.size === 1)
+    .filter((p) => p.state === "verified" && p.account && byEmail.has(p.account) && (!p.pulled_at || now - Date.parse(p.pulled_at) >= DAY) && here.get(p.domain)?.size === 1)
     .sort((a, b) => (a.pulled_at || "").localeCompare(b.pulled_at || ""))
     .slice(0, PULL_PER_TICK);
   for (const p of toPull) {
@@ -596,7 +628,7 @@ export async function searchRecordOf(db: D1Database, companyId: string, domains:
     type: "TXT",
     name: "@",
     value: p.token,
-    note: `Optional, for Google search data: a TXT record on ${p.domain} itself (name @). With it, getAnalytics shows what people search on Google before they come. The website works without it.`
+    note: `Optional: gives this company Google search data for all of ${p.domain}, including names not on Firmkit. A TXT record on ${p.domain} itself (name @); getAnalytics then shows what people search on Google before they come. The website works without it.`
   };
 }
 
@@ -604,6 +636,8 @@ export async function searchRecordOf(db: D1Database, companyId: string, domains:
 
 export interface PoolReport {
   accounts: { email: string; used: number; limit: number }[];
+  /** Keys in the secret that don't import (left out of the pool) */
+  bad: string[];
   /** Domains waiting for room */
   waiting: number;
   /** An account above WARN_SHARE, or every one full */
@@ -612,8 +646,8 @@ export interface PoolReport {
 
 /** The pool's use, for /admin/metrics. null: Search Console is off. */
 export async function gscPoolReport(env: Env): Promise<PoolReport | null> {
-  const accounts = serviceAccounts(env.GSC_SERVICE_ACCOUNTS);
-  if (!accounts.length) return null;
+  if (!serviceAccounts(env.GSC_SERVICE_ACCOUNTS).length) return null;
+  const { accounts, bad } = await usableAccounts(env.GSC_SERVICE_ACCOUNTS);
   let used: Map<string, number>;
   let waiting = 0;
   try {
@@ -624,5 +658,5 @@ export async function gscPoolReport(env: Env): Promise<PoolReport | null> {
     throw e;
   }
   const list = accounts.map((a) => ({ email: a.client_email, used: used.get(a.client_email) || 0, limit: ACCOUNT_LIMIT }));
-  return { accounts: list, waiting, warn: waiting > 0 || list.some((a) => a.used > a.limit * WARN_SHARE) };
+  return { accounts: list, bad, waiting, warn: waiting > 0 || bad.length > 0 || !list.length || list.some((a) => a.used > a.limit * WARN_SHARE) };
 }

@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { ACCOUNT_LIMIT, PULL_PER_TICK, VERIFY_PER_TICK, GIVE_UP_DAYS, followDomainMove, gscConfigured, gscPoolReport, gscTick, pickAccount, registrable, searchForCompany, searchRecordOf } from "../src/capabilities/analytics/gsc";
-import { accessToken, forgetGoogleTokens, serviceAccounts, signedJwt, GSC_SCOPES } from "../src/capabilities/analytics/gsc-google";
+import { accessToken, forgetGoogleTokens, serviceAccounts, signedJwt, GSC_READ_SCOPES, GSC_SCOPES } from "../src/capabilities/analytics/gsc-google";
 import { gscPoolWarningHTML } from "../src/platform/pages/admin-metrics";
 import { applyDomainMove } from "../src/capabilities/domains/domain-manage";
 import { companyInfoTools } from "../src/mcp/tools/company";
@@ -138,7 +138,7 @@ const keyBits = keys.map((k) => k.privateKey.split("\n")[3]);
 
 // ---------- Google, faked ----------
 const google = {
-  tokens: new Map<string, string>(),
+  tokens: new Map<string, { iss: string; scope: string }>(),
   tokenCalls: 0,
   calls: [] as { method: string; path: string; as: string; body?: any }[],
   sites: new Map<string, string>(), // domain -> account
@@ -147,6 +147,8 @@ const google = {
   /** Rows searchanalytics answers, per domain */
   data: new Map<string, { date: any[]; query: any[]; page: any[] }>(),
   down: false,
+  /** An error for one call: [status, reason] (e.g. a rate limit) */
+  fail: null as null | ((method: string, path: string) => [number, string] | null),
   n: 0
 };
 function resetGoogle() {
@@ -158,6 +160,7 @@ function resetGoogle() {
   google.sitemaps = [];
   google.data.clear();
   google.down = false;
+  google.fail = null;
   forgetGoogleTokens();
 }
 const b64json = (s: string) => JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
@@ -174,6 +177,8 @@ function resetDns() {
 }
 const cfOk = (result: unknown) => Response.json({ success: true, errors: [], result, result_info: { total_pages: 1 } });
 const cfErr = (status: number, message: string) => Response.json({ success: false, errors: [{ code: 1, message }] }, { status });
+/** Cloudflare fails deletes */
+let cfDeleteDown = false;
 /** Our zone's records not seen by Google yet (just made) */
 let ourDnsSlow = false;
 const txtThere = (domain: string, value: string) => (publicTxt.get(domain) || []).includes(value) || (!ourDnsSlow && [...cfZones.values()].some((z) => z.name === domain && z.dns.some((r) => r.type === "TXT" && r.name === domain && r.content === value)));
@@ -195,14 +200,23 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const claims = b64json(c);
     if (!rsaVerify("RSA-SHA256", Buffer.from(`${h}.${c}`), publicKeyOf(claims.iss), Buffer.from(s, "base64url"))) return Response.json({ error: "invalid_grant" }, { status: 400 });
     const token = `ya29.secret-token-${++google.n}`;
-    google.tokens.set(token, claims.iss);
+    google.tokens.set(token, { iss: claims.iss, scope: claims.scope });
     return Response.json({ access_token: token, expires_in: 3599, token_type: "Bearer" });
   }
   if (u.hostname === "www.googleapis.com") {
-    const as = google.tokens.get((req.headers.get("authorization") || "").replace(/^Bearer /, ""));
-    if (!as) return Response.json({ error: { message: "unauthenticated" } }, { status: 401 });
+    const tok = google.tokens.get((req.headers.get("authorization") || "").replace(/^Bearer /, ""));
+    if (!tok) return Response.json({ error: { message: "unauthenticated" } }, { status: 401 });
+    const as = tok.iss;
     if (google.down) return Response.json({ error: { message: "backend error" } }, { status: 503 });
     const path = u.pathname.split("/").map(decodeURIComponent).join("/");
+    // The daily pulls read with a read-only token; everything else needs the full scopes
+    const reads = path.endsWith("/searchAnalytics/query");
+    assert.equal(tok.scope, reads ? "https://www.googleapis.com/auth/webmasters.readonly" : "https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/siteverification", `${req.method} ${path}: the token's scope`);
+    const f = google.fail?.(req.method, path);
+    if (f) {
+      google.calls.push({ method: req.method, path, as, body: { failed: f[0] } });
+      return Response.json({ error: { code: f[0], message: f[1], errors: [{ reason: f[1] }] } }, { status: f[0] });
+    }
     const body = req.method === "POST" ? ((await req.json()) as any) : undefined;
     google.calls.push({ method: req.method, path, as, body });
     let m: RegExpMatchArray | null;
@@ -253,6 +267,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (m) {
       const z = cfZones.get(m[1]);
       if (!z) return cfErr(404, "no zone");
+      if (req.method === "GET" && m[2]) {
+        const r = z.dns.find((x) => x.id === m[2]);
+        return r ? cfOk(r) : cfErr(404, "Record does not exist.");
+      }
       if (req.method === "GET") return cfOk(z.dns.filter((r) => (!u.searchParams.get("type") || r.type === u.searchParams.get("type")) && (!u.searchParams.get("name") || r.name === u.searchParams.get("name"))));
       if (req.method === "POST") {
         const r = { id: `rec_${++google.n}`, ...((await req.json()) as any) };
@@ -260,6 +278,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         return cfOk(r);
       }
       if (req.method === "DELETE") {
+        if (cfDeleteDown) return cfErr(500, "internal");
+        if (!z.dns.some((r) => r.id === m[2])) return cfErr(404, "Record does not exist.");
         z.dns = z.dns.filter((r) => r.id !== m[2]);
         return cfOk({ id: m[2] });
       }
@@ -369,7 +389,7 @@ await test("pool: every account full: a new domain waits with a note (no error),
   resetDns();
   const { db, d1 } = freshDb();
   const ins = db.prepare(`INSERT INTO gsc_property (domain, company_id, account, state, created_at, updated_at) VALUES (?, 'c3', ?, 'pending', '2026-12-14', '2026-12-14')`);
-  const host = db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, created_at, updated_at) VALUES (?, 'c3', 'site', 'production', 't', '2026-12-14', '2026-12-14')`);
+  const host = db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, active_at, created_at, updated_at) VALUES (?, 'c3', 'site', 'production', 't', '2026-12-14', '2026-12-14', '2026-12-14')`);
   for (let i = 0; i < ACCOUNT_LIMIT; i++) {
     ins.run(`full${i}.test`, A);
     host.run(`www.full${i}.test`);
@@ -462,7 +482,7 @@ await test("the founder's DNS: the optional TXT step in domainSteps; public DNS 
   // The step
   const step = await searchRecordOf(d1, "c2", ["www.example.com"]);
   assert.deepEqual({ ...step, note: undefined }, { domain: "example.com", type: "TXT", name: "@", value: "google-site-verification=v-example.com", note: undefined });
-  assert.match(step!.note, /^Optional, for Google search data/);
+  assert.match(step!.note, /^Optional: gives this company Google search data for all of example\.com, including names not on Firmkit\./);
   assert.equal(await searchRecordOf(d1, "c3", ["www.example.com"]), null, "not another company's");
   const ctx: any = { db: d1, env, companyId: "c2", companySlug: "other", sql: { exec: () => [] }, mcp: { origin: "https://openpolsia.com" }, apps: { hasApp: () => true, ownDomains: async () => null } };
   const steps = await (mcpDashboardTools(ctx) as any).domainSteps.execute({ domain: "www.example.com", share: false });
@@ -721,6 +741,205 @@ await test("quotas: a few properties per tick, the ones waiting longest first; e
   assert.equal(r2.waiting, 8 - VERIFY_PER_TICK);
   // The next day's pulls start with the oldest
   assert.ok(r.pulled <= PULL_PER_TICK);
+});
+
+// ---------- Review fixes ----------
+
+await test("only live addresses count: another company's typed, unproven address under the domain hides nothing and makes no property", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  addHost(db, "www.example.com", "c2");
+  publicTxt.set("example.com", ["google-site-verification=v-example.com"]);
+  searchData("example.com");
+  // c3 typed shop.example.com (never proven, never live) and a bare-domain redirect to it
+  addHost(db, "shop.example.com", "c3", { live: false, app: "shop" });
+  db.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('blog.example.com', 'shop.example.com', 'c3', '2026-12-14', '2026-12-14')`).run();
+  const env = envOf(d1);
+  await gscTick(env, T0);
+  await gscTick(env, T0 + 60_000);
+  const v = await searchForCompany(d1, "c2", { now: T0 });
+  assert.deepEqual(v.map((x) => [x.status, x.totals?.clicks]), [["verified", 12]]);
+  assert.deepEqual(await searchForCompany(d1, "c3"), []);
+  // A typed domain of its own makes no property either
+  addHost(db, "www.typed.org", "c3", { live: false, primary: false });
+  await gscTick(env, T0 + 2 * 60_000);
+  assert.equal(prop(db, "typed.org"), undefined);
+  // Once c3's address is live (proven), the domain is shared
+  db.prepare(`UPDATE custom_domain SET active_at = ? WHERE hostname = 'shop.example.com'`).run(new Date(T0).toISOString());
+  assert.equal((await searchForCompany(d1, "c2"))[0].status, "shared");
+});
+
+await test("a key gone from the pool: the pending property moves to another account, our old TXT record deleted and a new one written; the 30 days start again", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  addHost(db, "www.bought.com", "c1");
+  ourDnsSlow = true;
+  await gscTick(envOf(d1, POOL_A), T0);
+  ourDnsSlow = false;
+  const before = prop(db, "bought.com");
+  assert.equal(before.account, A);
+  assert.equal(before.state, "pending");
+  const oldRec = before.dns_record_id;
+  assert.ok(oldRec);
+  // Days later, A's key is replaced by B's
+  const later = T0 + 40 * DAY;
+  const r = await gscTick(envOf(d1, JSON.stringify([keyFile(B, 1)])), later);
+  const after = prop(db, "bought.com");
+  assert.equal(after.account, B);
+  assert.equal(after.started_at, new Date(later).toISOString(), "its 30 days count from the new account");
+  assert.ok(!cfZones.get("z_bought")!.dns.some((x) => x.id === oldRec), "the old record deleted");
+  assert.ok(google.calls.some((c) => c.path === "/siteVerification/v1/token" && c.as === B), "a value asked as the new account");
+  assert.equal(after.state, "verified", "not given up: 40 days after created, 0 after started");
+  assert.ok(after.dns_record_id && after.dns_record_id !== oldRec);
+  assert.equal(r.verified, 1);
+});
+
+await test("30 days from when it got an account, not from when it waited for room", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  addHost(db, "www.example.com", "c2");
+  db.prepare(`INSERT INTO gsc_property (domain, company_id, account, state, note, created_at, updated_at) VALUES ('example.com', 'c2', NULL, 'full', 'no room', ?, ?)`).run(new Date(T0 - 60 * DAY).toISOString(), new Date(T0 - 60 * DAY).toISOString());
+  await gscTick(envOf(d1), T0);
+  const p = prop(db, "example.com");
+  assert.equal(p.state, "pending");
+  assert.equal(p.attempts, 1);
+  assert.match(p.note, /Waiting for the TXT record/);
+});
+
+await test("a key that doesn't import is left out (no domain, no room counted, named on /admin); Google down or rate-limited is no attempt and never gives up", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  const broken = { ...keyFile(B, 1), private_key: "-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n" };
+  const pool = JSON.stringify([broken, keyFile(A, 0)]);
+  addHost(db, "www.example.com", "c2");
+  const env = envOf(d1, pool);
+  google.down = true;
+  for (let d = 0; d <= GIVE_UP_DAYS + 2; d++) await gscTick(env, T0 + d * DAY);
+  let p = prop(db, "example.com");
+  assert.equal(p.account, A, "never the broken key's account");
+  assert.equal(p.state, "pending", "not given up while Google was down");
+  assert.equal(p.attempts, 0);
+  const rep = (await gscPoolReport(env))!;
+  assert.deepEqual(rep.accounts.map((a) => a.email), [A]);
+  assert.deepEqual(rep.bad, [B]);
+  assert.equal(rep.warn, true);
+  assert.match(gscPoolWarningHTML(rep), /doesn't import/);
+  // A rate limit (403) on the check: no attempt either
+  google.down = false;
+  publicTxt.set("example.com", ["google-site-verification=v-example.com"]);
+  google.fail = (m, path) => (path === "/siteVerification/v1/webResource" ? [403, "rateLimitExceeded"] : null);
+  await gscTick(env, T0 + (GIVE_UP_DAYS + 4) * DAY);
+  p = prop(db, "example.com");
+  assert.equal(p.state, "pending");
+  assert.equal(p.attempts, 0);
+  google.fail = null;
+  await gscTick(env, T0 + (GIVE_UP_DAYS + 5) * DAY);
+  assert.equal(prop(db, "example.com").state, "verified");
+});
+
+await test("removal: a rate-limit 403 stays 'removing' and is tried again; a plain 403 (not ours) is final; a property Google gave a value for is unverified too", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  addHost(db, "www.example.com", "c2");
+  publicTxt.set("example.com", ["google-site-verification=v-example.com"]);
+  const env = envOf(d1);
+  await gscTick(env, T0);
+  assert.equal(prop(db, "example.com").state, "verified");
+  db.prepare(`DELETE FROM custom_domain WHERE hostname = 'www.example.com'`).run();
+  google.fail = (m, path) => (m === "DELETE" && path.startsWith("/webmasters") ? [403, "quotaExceeded"] : null);
+  await gscTick(env, T0 + 60_000);
+  assert.equal(prop(db, "example.com").state, "removing");
+  google.fail = (m, path) => (m === "DELETE" && path.startsWith("/webmasters") ? [403, "forbidden"] : null);
+  const r = await gscTick(env, T0 + 2 * 60_000);
+  assert.equal(r.removed, 1);
+  assert.equal(prop(db, "example.com"), undefined);
+  // Pending with a value from Google (verify passed, sites.add failed): removal unverifies it too
+  resetGoogle();
+  addHost(db, "www.other.net", "c3", { primary: false });
+  publicTxt.set("other.net", ["google-site-verification=v-other.net"]);
+  google.fail = (m, path) => (m === "PUT" && path === "/webmasters/v3/sites/sc-domain:other.net" ? [400, "badRequest"] : null);
+  await gscTick(env, T0 + DAY);
+  assert.equal(prop(db, "other.net").state, "pending");
+  assert.ok(google.verified.has("other.net"), "an owner at Google already");
+  google.fail = null;
+  db.prepare(`DELETE FROM custom_domain WHERE hostname = 'www.other.net'`).run();
+  await gscTick(env, T0 + DAY + 60_000);
+  assert.equal(prop(db, "other.net"), undefined);
+  assert.ok(!google.verified.has("other.net"), "webResource.delete");
+});
+
+await test("giving up unverifies at Google (verified but never added) and deletes our record", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  addHost(db, "www.bought.com", "c1");
+  const env = envOf(d1);
+  google.fail = (m, path) => (m === "PUT" && path === "/webmasters/v3/sites/sc-domain:bought.com" ? [400, "badRequest"] : null);
+  await gscTick(env, T0);
+  assert.ok(google.verified.has("bought.com"));
+  assert.equal(cfZones.get("z_bought")!.dns.length, 1);
+  for (let d = 1; d <= GIVE_UP_DAYS + 1; d++) await gscTick(env, T0 + d * DAY + 60_000);
+  const p = prop(db, "bought.com");
+  assert.equal(p.state, "failed");
+  assert.ok(!google.verified.has("bought.com"), "no longer an owner");
+  assert.equal(cfZones.get("z_bought")!.dns.length, 0);
+  assert.equal(p.dns_record_id, null);
+});
+
+await test("our TXT record: never someone else's with the same value; the row stays until our delete went through", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  // The founder added the same value by hand (setupDomain addRecord) before us
+  cfZones.get("z_bought")!.dns.push({ id: "theirs", type: "TXT", name: "bought.com", content: "google-site-verification=v-bought.com" });
+  addHost(db, "www.bought.com", "c1");
+  const env = envOf(d1);
+  await gscTick(env, T0);
+  const p = prop(db, "bought.com");
+  assert.equal(p.state, "verified");
+  assert.notEqual(p.dns_record_id, "theirs", "ours is our own record");
+  // Removed; Cloudflare fails the delete: the row stays (being removed), then goes
+  db.prepare(`DELETE FROM custom_domain WHERE company_id = 'c1'`).run();
+  cfDeleteDown = true;
+  await gscTick(env, T0 + 60_000);
+  assert.equal(prop(db, "bought.com").state, "removing");
+  assert.match(prop(db, "bought.com").note, /TXT record/);
+  cfDeleteDown = false;
+  await gscTick(env, T0 + 2 * 60_000);
+  assert.equal(prop(db, "bought.com"), undefined);
+  assert.deepEqual(cfZones.get("z_bought")!.dns.map((x) => x.id), ["theirs"], "theirs stays, ours gone");
+  // Our record deleted by hand while pending: a new one is made
+  resetGoogle();
+  addHost(db, "www.bought.com", "c1");
+  ourDnsSlow = true;
+  await gscTick(env, T0 + DAY);
+  ourDnsSlow = false;
+  const first = prop(db, "bought.com").dns_record_id;
+  cfZones.get("z_bought")!.dns = cfZones.get("z_bought")!.dns.filter((x) => x.id !== first);
+  await gscTick(env, T0 + DAY + 20 * 60_000);
+  const again = prop(db, "bought.com");
+  assert.equal(again.state, "verified");
+  assert.ok(again.dns_record_id && again.dns_record_id !== first);
+});
+
+await test("the daily pulls use a read-only token (webmasters.readonly), kept apart from the full one", async () => {
+  resetGoogle();
+  resetDns();
+  const { db, d1 } = freshDb();
+  addHost(db, "www.bought.com", "c1");
+  searchData("bought.com");
+  const env = envOf(d1);
+  await gscTick(env, T0);
+  await gscTick(env, T0 + 60_000);
+  const scopes = [...google.tokens.values()].map((t) => t.scope).sort();
+  assert.deepEqual(scopes, ["https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/siteverification", "https://www.googleapis.com/auth/webmasters.readonly"]);
+  assert.equal(GSC_READ_SCOPES[0], "https://www.googleapis.com/auth/webmasters.readonly");
+  assert.equal(google.calls.filter((c) => c.path.endsWith("/searchAnalytics/query")).length, 3, "(the fake refuses a pull with the full token)");
 });
 
 await test("off without GSC_SERVICE_ACCOUNTS: the tick does nothing and calls nobody; registrable domains", async () => {

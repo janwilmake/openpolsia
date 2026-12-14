@@ -4,7 +4,8 @@
 // Sign-in: a JWT signed with the account's private key (RS256, WebCrypto,
 // the key imported as pkcs8) exchanged at Google's token endpoint for an
 // access token (scopes: webmasters and siteverification). Tokens are kept
-// per account in this isolate until a few minutes before they end.
+// per account and scope set in this isolate until a few minutes before
+// they end; the daily pulls get a read-only token (webmasters.readonly).
 //
 // Keys come from GSC_SERVICE_ACCOUNTS (a secret: a JSON array of the key
 // files Google gives, one per service account; more get appended over
@@ -12,6 +13,8 @@
 // in an error: errors say the call and Google's status only.
 
 export const GSC_SCOPES = ["https://www.googleapis.com/auth/webmasters", "https://www.googleapis.com/auth/siteverification"];
+/** The daily pulls only read: a token that can't change anything */
+export const GSC_READ_SCOPES = ["https://www.googleapis.com/auth/webmasters.readonly"];
 const TOKEN_URI = "https://oauth2.googleapis.com/token";
 const SV_API = "https://www.googleapis.com/siteVerification/v1";
 const SC_API = "https://www.googleapis.com/webmasters/v3";
@@ -58,7 +61,12 @@ const textB64url = (s: string) => b64url(new TextEncoder().encode(s));
 /** The DER bytes of a PEM private key (PKCS #8, as Google's key files have it). */
 function pemBytes(pem: string): Uint8Array<ArrayBuffer> {
   const body = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, "").replace(/\\n/g, "").replace(/\s+/g, "");
-  const bin = atob(body);
+  let bin = "";
+  try {
+    bin = atob(body);
+  } catch {
+    bin = "";
+  }
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
@@ -75,18 +83,44 @@ export async function signedJwt(acct: ServiceAccount, now = Date.now(), scopes =
 }
 
 const tokens = new Map<string, { token: string; until: number }>();
-/** Forget the kept tokens (tests) */
+/** Keys that imported (true) or not (false), per account and key */
+const keyOk = new Map<string, boolean>();
+/** Forget the kept tokens and key checks (tests) */
 export function forgetGoogleTokens() {
   tokens.clear();
+  keyOk.clear();
+}
+
+/** The pool's accounts whose private key imports (RSA, pkcs8); a key that
+ *  doesn't is left out (never counted for room) and named in `bad`. */
+export async function usableAccounts(raw: string | undefined): Promise<{ accounts: ServiceAccount[]; bad: string[] }> {
+  const accounts: ServiceAccount[] = [];
+  const bad: string[] = [];
+  for (const a of serviceAccounts(raw)) {
+    const id = `${a.client_email} ${a.private_key.length} ${a.private_key.slice(-40)}`;
+    let ok = keyOk.get(id);
+    if (ok === undefined) {
+      ok = await crypto.subtle
+        .importKey("pkcs8", pemBytes(a.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"])
+        .then(() => true)
+        .catch(() => false);
+      keyOk.set(id, ok);
+      if (!ok) console.log("gsc: a key in GSC_SERVICE_ACCOUNTS doesn't import", a.client_email);
+    }
+    if (ok) accounts.push(a);
+    else bad.push(a.client_email);
+  }
+  return { accounts, bad };
 }
 
 /** An access token for the account: the kept one, else a new one. null:
  *  Google refused or couldn't be reached (said in the log, without the key). */
-export async function accessToken(acct: ServiceAccount, now = Date.now()): Promise<string | null> {
-  const kept = tokens.get(acct.client_email);
+export async function accessToken(acct: ServiceAccount, now = Date.now(), scopes = GSC_SCOPES): Promise<string | null> {
+  const id = `${acct.client_email} ${scopes.join(" ")}`;
+  const kept = tokens.get(id);
   if (kept && kept.until - TOKEN_MARGIN_MS > now) return kept.token;
   try {
-    const assertion = await signedJwt(acct, now);
+    const assertion = await signedJwt(acct, now, scopes);
     const res = await fetch(acct.token_uri || TOKEN_URI, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -97,7 +131,7 @@ export async function accessToken(acct: ServiceAccount, now = Date.now()): Promi
       console.log("gsc: token refused", res.status);
       return null;
     }
-    tokens.set(acct.client_email, { token: j.access_token, until: now + Math.max(60, Number(j.expires_in) || 3600) * 1000 });
+    tokens.set(id, { token: j.access_token, until: now + Math.max(60, Number(j.expires_in) || 3600) * 1000 });
     return j.access_token;
   } catch (e) {
     // (The message never has the key: importKey and fetch don't echo it)
@@ -106,12 +140,16 @@ export async function accessToken(acct: ServiceAccount, now = Date.now()): Promi
   }
 }
 
-export type GoogleResult<T> = { ok: true; status: number; body: T } | { ok: false; status: number; error: string };
+/** transient: no answer, Google's own error, or a rate or quota limit
+ *  (429, or a 403 for a limit): worth trying again, never a verdict. */
+export type GoogleResult<T> = { ok: true; status: number; body: T } | { ok: false; status: number; error: string; transient: boolean };
+
+const LIMIT_RE = /rate.?limit|quota|RESOURCE_EXHAUSTED/i;
 
 /** One API call as the account. */
-async function call<T>(acct: ServiceAccount, method: string, url: string, body?: unknown): Promise<GoogleResult<T>> {
-  const token = await accessToken(acct);
-  if (!token) return { ok: false, status: 0, error: "Google didn't sign the service account in." };
+async function call<T>(acct: ServiceAccount, method: string, url: string, body?: unknown, scopes = GSC_SCOPES): Promise<GoogleResult<T>> {
+  const token = await accessToken(acct, Date.now(), scopes);
+  if (!token) return { ok: false, status: 0, error: "Google didn't sign the service account in.", transient: true };
   try {
     const res = await fetch(url, {
       method,
@@ -128,9 +166,11 @@ async function call<T>(acct: ServiceAccount, method: string, url: string, body?:
     if (res.ok) return { ok: true, status: res.status, body: j as T };
     const what = url.replace(/^https:\/\/www\.googleapis\.com/, "").split("?")[0].replace(/sc-domain%3A[^/]+/g, ":site").replace(/sites\/[^/]+/g, "sites/:site");
     console.log("gsc: google error", method, what, res.status);
-    return { ok: false, status: res.status, error: String(j?.error?.message || `Google answered ${res.status}`).slice(0, 200) };
+    const reasons = [j?.error?.status, ...(Array.isArray(j?.error?.errors) ? j.error.errors.map((e: any) => e?.reason) : []), ...(Array.isArray(j?.error?.details) ? j.error.details.map((d: any) => d?.reason) : [])].map((x) => String(x ?? "")).join(" ");
+    const transient = res.status >= 500 || res.status === 429 || (res.status === 403 && LIMIT_RE.test(reasons));
+    return { ok: false, status: res.status, error: String(j?.error?.message || `Google answered ${res.status}`).slice(0, 200), transient };
   } catch {
-    return { ok: false, status: 0, error: "Couldn't reach Google." };
+    return { ok: false, status: 0, error: "Couldn't reach Google.", transient: true };
   }
 }
 
@@ -173,5 +213,5 @@ export interface SearchRow {
 }
 /** searchanalytics.query for one dimension */
 export async function searchRows(acct: ServiceAccount, domain: string, o: { from: string; to: string; dimension: "date" | "query" | "page"; rowLimit: number }): Promise<GoogleResult<{ rows?: SearchRow[] }>> {
-  return call(acct, "POST", `${SC_API}/sites/${prop(domain)}/searchAnalytics/query`, { startDate: o.from, endDate: o.to, dimensions: [o.dimension], rowLimit: o.rowLimit });
+  return call(acct, "POST", `${SC_API}/sites/${prop(domain)}/searchAnalytics/query`, { startDate: o.from, endDate: o.to, dimensions: [o.dimension], rowLimit: o.rowLimit }, GSC_READ_SCOPES);
 }

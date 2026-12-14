@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS gsc_property (
   dns_record_id TEXT,                -- our TXT record (dns 'ours'), deleted with the property
   note TEXT,                         -- the last problem, for the founder's AI and /admin
   attempts INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT,                   -- when it got its account (the 30 days of verification count from here)
   tried_at TEXT,                     -- last verification attempt (once a day)
   verified_at TEXT,
   sitemap_at TEXT,                   -- when the sitemap was submitted
