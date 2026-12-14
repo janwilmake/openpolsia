@@ -12,7 +12,8 @@ import { AppEdge } from "../src/capabilities/hosting/app-edge";
 import { MAIN_APP, type AppTarget } from "../src/capabilities/hosting/app-serve";
 import { MAX_REDIRECTS, MAX_REDIRECTS_BYTES, llmsResponse, llmsTxt, parseRedirects, redirectLocation, redirectResponse } from "../src/capabilities/hosting/app-seo";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
-import { AI_AGENTS, AnalyticsBuffer, DIRECT, MAX_404_PATHS_PER_DAY, OTHER, analyticsSummary, classifyAgent, ensureAnalytics, hitFrom, notFoundPaths } from "../src/capabilities/analytics/analytics";
+import { AI_AGENTS, AnalyticsBuffer, DIRECT, MAX_404_PATHS_PER_DAY, OTHER, classifyAgent, ensureAnalytics, hitFrom, notFoundPaths } from "../src/capabilities/analytics/analytics";
+import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
 import { fakeCompany, edgeControlOf } from "./app-fakes";
 
 let passed = 0;

@@ -23,7 +23,8 @@ import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domai
 import { companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
-import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
+import { validAnalyticsApp } from "../../capabilities/analytics/analytics";
+import { analyticsSummary, recentTotals } from "../../capabilities/analytics/analytics-summary";
 import { wrapUntrusted } from "../../platform/cards";
 import { gscConfigured, searchForCompany } from "../../capabilities/analytics/gsc";
 import { MAIN_APP } from "../../capabilities/hosting/apps";

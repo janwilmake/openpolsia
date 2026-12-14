@@ -28,7 +28,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { POST_CHANNELS, channelNetwork, isAccountChannel, postSchedule, reschedulePost } from "../../platform/cards";
-import { sourceCounts } from "../analytics/analytics";
+import { sourceCounts } from "../analytics/analytics-summary";
 import { knownTimeZone, validTimeZone } from "./post-schedule";
 import type { Env } from "../../platform/types";
 import { siteOf, type ToolContext } from "../../mcp/tools/context";

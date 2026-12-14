@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { fakeCompany, fakeStorage } from "./app-fakes";
 import { CompanyDO } from "../src/platform/company-do";
-import { analyticsSummary } from "../src/capabilities/analytics/analytics";
+import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
 import { APP_DAILY_REQUESTS } from "../src/capabilities/hosting/app-serve";
 import { APP_LOG_LIMITS } from "../src/capabilities/hosting/app-logs";
 import { CompanyUsage, monthOf, reportId, SENT_IDS_MAX } from "../src/platform/usage";
