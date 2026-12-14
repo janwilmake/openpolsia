@@ -237,6 +237,8 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // connectSocial is noted when the account connects (social-connect.ts)
   disconnectSocial: (a, out) => (out?.disconnected ? `disconnected the ${out.owner ? `${q(out.owner, 40)}'s` : "company's"} ${q(out.network || a.network, 14)} account` : null),
   inviteSocial: (a, out) => (out?.url ? `made an invite for ${q(out.name || a.name, 40)} to connect their own social accounts` : null),
+  socialLink: (_a, out) =>
+    out?.url ? `made a social link for someone to connect the social accounts of ${Array.isArray(out.businesses) ? out.businesses.length : 0} business(es)` : out?.revoked ? `stopped a social link` : null,
   deletePost: (a, out) => (out?.deleted?.length ? `deleted a post (card ${q(a.card, 40)}) on ${q(out.deleted.join(", "), 80)}` : out?.cancelled?.length ? `cancelled a scheduled post (card ${q(a.card, 40)})` : null),
   replySocial: (_a, out) => (out?.card ? `drafted an answer to a social message (card ${q(out.card, 40)}): it waits for approval` : null),
   reschedulePost: (a, out) => (out?.waitsForApproval ? `moved a post a colleague had approved (card ${q(a.card, 40)}): it waits for approval again` : out?.scheduled ? `moved a scheduled post (card ${q(a.card, 40)}) to ${q(out.scheduled, 60)}` : out?.unscheduled ? `unscheduled a post (card ${q(a.card, 40)}): it waits for your approval again` : null),

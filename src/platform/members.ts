@@ -305,6 +305,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   pickSocialAccount: "admin",
   connectUnipile: "admin",
   inviteSocial: "admin",
+  // Its businesses are checked in the tool (owned, or named and run as an admin)
+  socialLink: "admin",
   disconnectSocial: "admin",
   deletePost: "admin",
   reschedulePost: "admin",

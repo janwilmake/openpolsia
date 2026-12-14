@@ -861,6 +861,8 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
     .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // Sign-up codes kept for a social link's page (signup-codes.ts)
+  await env.DB.prepare(`DELETE FROM social_link_code WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
   await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
@@ -1852,13 +1854,15 @@ export async function postImagesAtProposal(env: Env | undefined, companyId: stri
 export async function createConnectLink(
   db: D1Database,
   origin: string,
-  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string }
+  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string; socialLinkId?: string }
 ): Promise<{ url: string; expiresAt: string; path: string }> {
   const token = "opsc_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + CONNECT_LINK_TTL_MS;
+  // A social link's (social-link.ts) names it; the others leave the column out
+  const cols = ["token_hash", "grant_id", "company_id", "network", "created_at", "expires_at", "invite_id", "browser_hash", "add_account", ...(l.socialLinkId ? ["social_link_id"] : [])];
   await db
-    .prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at, invite_id, browser_hash, add_account) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null)
+    .prepare(`INSERT INTO social_connect_link (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`)
+    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null, ...(l.socialLinkId ? [l.socialLinkId] : []))
     .run();
   const path = `${SOCIAL_CONNECT_PATH}${l.network}/${token}`;
   return { url: `${origin}${path}`, path, expiresAt: new Date(expires).toISOString() };

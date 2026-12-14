@@ -81,6 +81,8 @@ import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mc
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
+import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
+import { pruneSignupCodes } from "./capabilities/social/signup-codes";
 import { unipileTick } from "./capabilities/social/unipile";
 import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
 import { handleUnipileHook } from "./capabilities/social/unipile-connect";
@@ -353,6 +355,14 @@ const worker = {
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
+      // The social links' pages (social-link.ts): the founder's daily digest, then old links and sign-up codes
+      ctx.waitUntil(
+        socialLinkDigests(env)
+          .catch((e) => console.log("social link digest failed", String(e).slice(0, 120)))
+          .then(() => pruneSocialLinkRows(env.DB))
+          .then(() => pruneSignupCodes(env.DB))
+          .catch((e) => console.log("social link rows prune failed", String(e).slice(0, 120)))
+      );
       // LinkedIn Page choices nobody made: gone, their sign-in's token revoked
       ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
