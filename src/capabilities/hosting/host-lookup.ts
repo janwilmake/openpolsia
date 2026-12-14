@@ -33,7 +33,12 @@ const COMPANY = {
 };
 const companySql = (id: string) => `SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ${id}`;
 const trialSql = (id: string) => `SELECT expires_at FROM agent_trial WHERE company_id = ${id} AND claimed_at IS NULL AND ended_at IS NULL`;
-const DOMAIN_SQL = `SELECT * FROM custom_domain WHERE hostname = ?1`;
+/** The address's row, with its twin (x <-> www.x) when that one is a live
+ *  address of the same app environment (twin: where to_twin sends
+ *  page loads, company-host.ts; live: its status active or
+ *  active_redeploying, as app-address.ts LIVE_STATUSES, and its certificate
+ *  active). Short: every server starts with it. */
+const DOMAIN_SQL = `SELECT d.*,(SELECT t.hostname FROM custom_domain t WHERE t.company_id=d.company_id AND t.app_name IS d.app_name AND t.env=d.env AND(t.hostname='www.'||d.hostname OR d.hostname='www.'||t.hostname)AND t.status LIKE'active%'AND t.ssl_status='active')twin FROM custom_domain d WHERE d.hostname=?1`;
 
 const trialOf = (row: { expires_at: string } | null | undefined): Trial => (!row ? "none" : Date.parse(row.expires_at) > Date.now() ? "open" : "expired");
 
@@ -95,7 +100,8 @@ export function listedFacts({ domains, ...of }: CompanyHosts, by: keyof typeof C
   if (!of.company || of.trial !== "none") return null;
   if (by === "slug") return of.company.slug === value ? { ...of, domain: null } : null;
   const domain = by === "hostname" && domains.find((d) => d.hostname === value);
-  return domain && isServable(domain) && Date.now() - Date.parse(domain.updated_at || "") >= LISTED_AFTER_MS ? { ...of, domain } : null;
+  // One whose page loads may go on to its twin (to_twin): D1 says whether that one is live
+  return domain && domain.to_twin !== 1 && isServable(domain) && Date.now() - Date.parse(domain.updated_at || "") >= LISTED_AFTER_MS ? { ...of, domain } : null;
 }
 
 /** How a host of this company may be served, as far as agent trials go

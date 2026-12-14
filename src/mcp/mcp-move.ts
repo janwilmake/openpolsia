@@ -7,8 +7,9 @@
 // (domain-manage.ts planDomainMove, applyDomainMove).
 //
 // Rules for every kind: the founder owns both companies; a name that exists
-// in the target is refused (an app gets another one only with `as`, which
-// also renames it inside one company); nothing is lost: copied into
+// in the target is refused (an app or a repo gets another one only with
+// `as`, which also renames an app inside one company; a repo there with the
+// same history counts as moved already); nothing is lost: copied into
 // the target, checked there, only then taken out of the source (into its
 // trash for 7 days, so restoreFromTrash there undoes the source side); a
 // failure before the switch deletes the target's copy again and leaves the
@@ -26,7 +27,7 @@ import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan
 import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { lockCompany, type CompanyLock } from "../platform/company-lock";
 import { recordAudit, emailOf } from "../platform/audit";
-import { repoPageUrl } from "../capabilities/git/repos";
+import { normalizeRepoName, repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
 import { APP_DAILY_REQUESTS, MAIN_APP, MAX_APP_BYTES, MAX_FREE_SITE_BYTES, validAppName } from "../capabilities/hosting/apps";
 import { MOVE_LIMITS, type MoveAs, type MoveOutPlan } from "../capabilities/hosting/app-move";
@@ -57,7 +58,7 @@ export const MOVE_TOOL: McpToolDef = {
       from: { type: "string", description: "The company it is in (slug or id)" },
       to: { type: "string", description: "The company it goes to (slug or id)" },
       app: { type: "string", description: "domain: the target's app it serves (default: same name)" },
-      as: { type: "string", description: 'app: its name there ("site": the website)' },
+      as: { type: "string", description: 'app or repo: its name there ("site": the website)' },
       withDomains: { type: "boolean", description: "app: its own domains move with it" },
       withPayments: { type: "boolean", description: "app: the source company's own Stripe account (test and live) moves with it" },
       dryRun: { type: "boolean", description: "Only say what would move and stay" }
@@ -86,7 +87,7 @@ interface Ctx {
   from: McpCompany;
   to: McpCompany;
   name: string;
-  /** An app's new name */
+  /** An app's or a repo's new name there */
   as?: string;
   dryRun: boolean;
   /** The delete it runs for (company-lock.ts) */
@@ -130,18 +131,20 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   if (a.app !== undefined && kind !== "domain") return fail('app is for kind "domain" only (the app the address goes to).');
   if (a.withDomains !== undefined && kind !== "app") return fail('withDomains is for kind "app" only.');
   if (a.withPayments !== undefined && kind !== "app") return fail('withPayments is for kind "app" only.');
-  if (a.as !== undefined && (kind !== "app" || typeof a.as !== "string")) return fail('as is for kind "app" only (the app\'s new name).');
+  if (a.as !== undefined && ((kind !== "app" && kind !== "repo") || typeof a.as !== "string")) return fail('as is for kinds "app" and "repo" only (its new name).');
   const [from, to] = await Promise.all([findCompany(env.DB, userId, a.from), findCompany(env.DB, userId, a.to)]);
   if (!from) return notFound(a.from);
   if (!to) return notFound(a.to);
   for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
-  const as = kind === "app" && a.as ? String(a.as).trim().toLowerCase() : "";
-  if (as && as !== a.name.trim().toLowerCase() && (!validAppName(as) || as.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(as, to.slug) > HOST_LABEL_MAX)) {
+  const as = (kind === "app" || kind === "repo") && a.as ? String(a.as).trim().toLowerCase() : "";
+  const was = kind === "repo" ? normalizeRepoName(a.name) : a.name.trim().toLowerCase();
+  if (kind === "app" && as && as !== was && (!validAppName(as) || as.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(as, to.slug) > HOST_LABEL_MAX)) {
     return fail(`as: 2-${MAX_NEW_APP_NAME_LENGTH} lowercase letters, digits and single hyphens, e.g. "brand-site".`);
   }
-  const renamed = !!as && as !== a.name.trim().toLowerCase();
+  if (kind === "repo" && as && normalizeRepoName(as) !== as) return fail(`as: a repo's name, lowercase letters, digits, dots, dashes or underscores (at most 25), e.g. "${freeRepoName(from.slug, was || "repo")}".`);
+  const renamed = !!as && as !== was;
   // Within one company: only an address to another app, or an app's new name
-  if (from.id === to.id && !renamed && !(kind === "domain" && typeof a.app === "string" && a.app)) {
+  if (from.id === to.id && !(renamed && kind === "app") && !(kind === "domain" && typeof a.app === "string" && a.app)) {
     return fail(
       kind === "domain"
         ? "from and to are the same company: give app (the app of the company the address should serve) to move it there."
@@ -224,7 +227,7 @@ function domainSummary(plan: DomainMovePlan, c: Ctx) {
 async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
   const src = stepsOf(c.env, c.from.id);
   const dst = stepsOf(c.env, c.to.id);
-  const what = `repo ${c.name}`;
+  const what = `repo ${c.name}${c.as ? ` (as ${c.as})` : ""}`;
   let site: string | undefined;
   try {
     site = brandOfHost(new URL(c.state.origin).hostname).siteDomain;
@@ -232,33 +235,68 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
   const source = await src("repoSource", { name: c.name });
   if (isErr(source)) return { ok: false, answer: fail(source.error), what };
   const done = (trash: boolean) => src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash });
-  const clash = await c.env.DB.prepare(`SELECT 1 AS x FROM company_repo WHERE company_id = ? AND name = ?`).bind(c.to.id, source.name).first().catch(() => null);
+  // Its name there (as), and the folder it mirrors there: its own repos/<name> follows the name
+  const there: string = c.as ?? source.name;
+  const folder: string = c.as && source.folder === `repos/${source.name}` ? `repos/${c.as}` : source.folder;
+  const clash = await c.env.DB.prepare(`SELECT 1 AS x FROM company_repo WHERE company_id = ? AND name = ?`).bind(c.to.id, there).first().catch(() => null);
   const stays = source.folder
-    ? [`The documents it mirrors (${source.folder}/) stay in ${c.from.slug}: they are that company's documents${source.folder.startsWith("apps/") ? `; move the app that uses them with moveToCompany {kind: "app", name: "${source.folder.split("/")[1]}", from: "${c.from.slug}", to: "${c.to.slug}"}` : ""}. In ${c.to.slug}, manageRepo restoreFiles puts a commit's files into documents.`]
+    ? [`The documents it mirrors (${source.folder}/) stay in ${c.from.slug}: they are that company's documents${source.folder.startsWith("apps/") ? `; move the app that uses them with moveToCompany {kind: "app", name: "${source.folder.split("/")[1]}", from: "${c.from.slug}", to: "${c.to.slug}"}` : ""}. In ${c.to.slug}, manageRepo restoreFiles puts a commit's files into documents${folder !== source.folder ? ` (its folder there is ${folder}/)` : ""}.`]
     : [];
   const summary = {
-    repo: source.name,
+    repo: there,
+    ...(c.as ? { was: source.name } : {}),
     public: source.public,
-    moves: [`${source.name} with its whole history (every branch and tag)${source.public ? ", public" : ""}`],
-    addresses: { before: repoPageUrl(c.from.slug, source.name, site), after: repoPageUrl(c.to.slug, source.name, site) },
+    moves: [`${source.name}${c.as ? `, as ${c.as}` : ""} with its whole history (every branch and tag)${source.public ? ", public" : ""}`],
+    addresses: { before: repoPageUrl(c.from.slug, source.name, site), after: repoPageUrl(c.to.slug, there, site) },
     ...(stays.length ? { stays } : {})
   };
+  const note = `Its page is now ${summary.addresses.after}; the old address no longer answers (no redirect), so update clones: git remote set-url origin ${source.public ? summary.addresses.after + ".git" : `<a clone link from listRepos clone in ${c.to.slug}>`}. Tell the founder in one line.`;
+  const trashed = (gone: { trashId?: string } | { error: string }) =>
+    isErr(gone)
+      ? { oldCopy: `It is in ${c.to.slug}, but the old one in ${c.from.slug} couldn't be put in its trash (${gone.error}): manageRepo delete it there.` }
+      : { oldCopy: `In ${c.from.slug}'s trash until it is purged (${TRASH_DAYS} days, trash id ${gone.trashId}): restoreFromTrash there brings it back.` };
   if (clash) {
-    await done(false);
-    return { ok: false, answer: fail(`${c.to.slug} already has a repo named "${source.name}", and a move keeps the name: delete that one there first, or move to another company.`), what };
+    // The same history there already (an earlier copy): it moved, but for
+    // the old one going to its trash. Another history: refused, with as
+    const [mine, theirs] = await Promise.all([src("repoRefs", { name: source.name }), dst("repoRefs", { name: there })]);
+    const unread = isErr(mine) ? mine.error : isErr(theirs) ? theirs.error : null;
+    const differ = unread ? `and the two histories couldn't be compared (${unread})` : refsDiffer(mine as RepoRefs, theirs as RepoRefs);
+    if (differ) {
+      await done(false);
+      return {
+        ok: false,
+        answer: fail(
+          `${c.to.slug} already has a repo named "${there}" ${unread ? differ : `with another history (${differ})`}. Give it another name there: the same call with as, e.g. as: "${freeRepoName(c.from.slug, source.name)}". Or delete that one there first (manageRepo delete), or move to another company.`
+        ),
+        what
+      };
+    }
+    const target = theirs as RepoRefs;
+    const already = `${c.to.slug} has "${there}" already, with the same history (every branch and tag at the same commit, the same default branch): nothing is copied, only ${c.from.slug}'s goes to its trash.`;
+    // Its page and clone address there are the one that is there (public or not)
+    const kept = { ...summary, public: target.public };
+    const keptNote = `Its page is now ${summary.addresses.after}; the old address no longer answers (no redirect), so update clones: git remote set-url origin ${target.public ? summary.addresses.after + ".git" : `<a clone link from listRepos clone in ${c.to.slug}>`}. Tell the founder in one line.`;
+    if (c.dryRun) {
+      await done(false);
+      return { ok: true, answer: answer({ dryRun: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...kept, alreadyThere: already, next: "Call again without dryRun to move it." }), what };
+    }
+    // Checked again as it goes: a push meanwhile keeps it where it is
+    const gone = await src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash: true, refs: target.refs, remote: source.remote, secret: source.secret });
+    if (isErr(gone) && (gone as { changed?: boolean }).changed) return { ok: false, what, answer: fail(`Not moved: ${gone.error} ${c.from.slug}'s repo is unchanged. Try again.`) };
+    return { ok: true, what, answer: answer({ moved: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...kept, alreadyThere: already, ...trashed(gone), note: keptNote }) };
   }
   if (c.dryRun) {
     await done(false);
     return { ok: true, answer: answer({ dryRun: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...summary, next: "Call again without dryRun to move it." }), what };
   }
-  const copy = await dst("repoCopy", { name: source.name, folder: source.folder, public: source.public, empty: source.empty, remote: source.remote, secret: source.secret, docsCommit: source.docsCommit });
+  const copy = await dst("repoCopy", { name: there, folder, public: source.public, empty: source.empty, remote: source.remote, secret: source.secret, docsCommit: source.docsCommit });
   if (isErr(copy)) {
     await done(false);
     return { ok: false, answer: fail(`Not moved: ${copy.error} ${c.from.slug}'s repo is unchanged.`), what };
   }
   const gone = await src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash: true, refs: copy.refs, remote: source.remote, secret: source.secret });
   if (isErr(gone) && (gone as { changed?: boolean }).changed) {
-    const dropped = await dst("repoDrop", { name: source.name });
+    const dropped = await dst("repoDrop", { name: there });
     return {
       ok: false,
       what,
@@ -277,12 +315,30 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
       branches: copy.branches,
       tags: copy.tags,
       commits: copy.commits,
-      ...(isErr(gone)
-        ? { oldCopy: `It is in ${c.to.slug}, but the old one in ${c.from.slug} couldn't be put in its trash (${gone.error}): manageRepo delete it there.` }
-        : { oldCopy: `In ${c.from.slug}'s trash until it is purged (${TRASH_DAYS} days, trash id ${gone.trashId}): restoreFromTrash there brings it back.` }),
-      note: `Its page is now ${summary.addresses.after}; the old address no longer answers (no redirect), so update clones: git remote set-url origin ${source.public ? summary.addresses.after + ".git" : `<a clone link from listRepos clone in ${c.to.slug}>`}. Tell the founder in one line.`
+      ...trashed(gone),
+      note
     })
   };
+}
+
+/** A repo's branches and tags (ref -> commit) and default branch (repos.ts repoRefs) */
+type RepoRefs = { refs: Record<string, string>; head?: string | null; public?: boolean };
+
+/** Where two repos' branches and tags differ (a few named), or their
+ *  default branch, or null when every one is at the same commit. */
+function refsDiffer(a: RepoRefs, b: RepoRefs): string | null {
+  const names = [...new Set([...Object.keys(a.refs || {}), ...Object.keys(b.refs || {})])].sort();
+  const off = names.filter((n) => a.refs?.[n] !== b.refs?.[n]).map((n) => n.replace(/^refs\/(heads|tags)\//, ""));
+  if (off.length) return `${off.slice(0, 3).join(", ")}${off.length > 3 ? ` and ${off.length - 3} more` : ""} at another commit or only on one side`;
+  const branch = (h: string | null | undefined) => (h || "none").replace(/^refs\/heads\//, "");
+  if ((a.head ?? null) !== (b.head ?? null)) return `the default branch is ${branch(a.head)} here and ${branch(b.head)} there`;
+  return null;
+}
+
+/** A repo name to offer where its own is taken (at most 25 characters). */
+function freeRepoName(slug: string, name: string): string {
+  const n = `${slug}-${name}`;
+  return n.length <= 25 ? n : `${name.slice(0, 23).replace(/[-._]+$/, "")}-2`;
 }
 
 // ---------- Phone ----------
@@ -487,7 +543,6 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
   let held = false;
   let frozenAt = 0;
   let signupsAfter = 0;
-  const alarms: { env: string; cls: string; name: string; at: number }[] = [];
   const abort = async (why: string) => {
     if (began) await dst("inAbort", { name: there, incarnation, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
     if (held) await src("outUnfreeze", { name }).catch(() => {});
@@ -548,38 +603,32 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     frozenAt = Date.now();
     for (const o of plan.objects) {
       const object = { env: o.env, cls: o.cls, name: o.name };
-      const parse = (v: unknown) => (isErr(v) ? v : JSON.parse(v as string));
-      const counts = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "counts" }));
-      if (isErr(counts)) return abort(counts.error);
-      if (typeof counts.alarm === "number") alarms.push({ ...object, at: counts.alarm });
-      const put = async (body: Record<string, unknown>) => {
-        const r = parse(await dst("inObject", { name: there, object, body }));
-        if (isErr(r)) throw new Error(r.error);
-        return r;
-      };
-      await put({ phase: "begin" });
-      let page = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "export", cursor: null }));
-      if (isErr(page)) return abort(page.error);
-      const schema = page.schema;
-      await put({ phase: "tables", tables: schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) });
-      let cur = page.cursor;
-      for (let i = 0; cur; i++) {
-        if (i >= 200_000) throw new Error(`${o.cls} "${o.name}" has more pages than a move copies.`);
-        page = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "export", cursor: cur }));
-        if (isErr(page)) return abort(page.error);
-        if (page.rows?.length) await put({ phase: "rows", rows: page.rows });
-        if (page.kv?.length) await put({ phase: "kv", kv: page.kv });
-        cur = page.cursor;
+      // One object from the start, again when a try stops on the way (begin
+      // empties it there: a retry never doubles a row or a key)
+      let copied: { alarm?: unknown } | { error: string } = { error: "not copied" };
+      for (let attempt = 1; attempt <= MOVE_TRIES; attempt++) {
+        copied = await copyObject(c, { name, there, incarnation: plan.incarnation }, object).catch((e: unknown) => ({ error: String((e as Error)?.message || e).slice(0, 300) }));
+        if (!isErr(copied)) break;
       }
-      const fin = await put({ phase: "finish", others: schema.others, seq: schema.seq });
-      const differ = countsDiffer(counts, fin);
-      if (differ) return abort(`the copy of ${o.cls} "${o.name}" (${o.env}) doesn't match the original (${differ}).`);
+      if (isErr(copied)) return abort(copied.error);
+      // Its alarm, once its data is in: a request of its own to the new
+      // object (all of them in the switch's one request hit Cloudflare's
+      // subrequest depth limit), tried again in a fresh one
+      const at = copied.alarm;
+      if (typeof at === "number" && Number.isFinite(at)) {
+        let set: unknown = null;
+        for (let attempt = 1; attempt <= MOVE_TRIES; attempt++) {
+          set = await dst("inAlarm", { name: there, object, at }).catch((e: unknown) => ({ error: String((e as Error)?.message || e).slice(0, 200) }));
+          if (!isErr(set)) break;
+        }
+        if (isErr(set)) return abort(set.error);
+      }
     }
     // What was written to its files meanwhile (writes through env.FILES don't freeze)
     await copyFiles(true);
     const [have, want] = await Promise.all([dst("filesSize", { name: there }), src("filesSize", { name })]);
     if (!isErr(have) && !isErr(want) && have.files < want.files) return abort(`its files didn't all copy (${have.files} of ${want.files}).`);
-    const en = await dst("inEnable", { name: there, off: plan.off, alarms, from: c.from.id, fromApp: name, source: plan.incarnation });
+    const en = await dst("inEnable", { name: there, off: plan.off, from: c.from.id, fromApp: name, source: plan.incarnation });
     if (isErr(en)) return abort(en.error);
   } catch (e) {
     return abort(String((e as Error)?.message || e).slice(0, 300));
@@ -756,6 +805,45 @@ async function tiedTo(c: Ctx, name: string): Promise<string | null> {
   const zones = await all(`SELECT zone AS x FROM domain_catchall WHERE company_id = ? AND app_name = ? AND state != 'removing' ORDER BY zone`);
   if (zones.length) return `Every subdomain of ${zones.join(", ")} goes to ${name} in ${c.from.slug} (the catch-all), and stays there: send it to another app (setupDomain address "*.${zones[0]}") or stop it (setupDomain remove "*.${zones[0]}") first.`;
   return null;
+}
+
+/** How often one object's copy, or its alarm, is tried before the move stops */
+const MOVE_TRIES = 3;
+
+/** One Durable Object's data copied from the frozen original into the new
+ *  app's object, from the start (begin empties it), and checked: rows and
+ *  bytes per table, keys. Its counts (with its alarm), or why not; a step
+ *  that couldn't be reached throws. */
+async function copyObject(c: Ctx, app: { name: string; there: string; incarnation: string }, object: { env: string; cls: string; name: string }): Promise<{ alarm?: unknown } | { error: string }> {
+  const src = stepsOf(c.env, c.from.id);
+  const dst = stepsOf(c.env, c.to.id);
+  const parse = (v: unknown) => (isErr(v) ? v : JSON.parse(v as string));
+  const out = (cursor: unknown) => src("outObject", { name: app.name, incarnation: app.incarnation, object, op: "export", cursor }).then(parse);
+  const put = async (body: Record<string, unknown>) => {
+    const r = parse(await dst("inObject", { name: app.there, object, body }));
+    if (isErr(r)) throw new Error(r.error);
+    return r;
+  };
+  const counts = parse(await src("outObject", { name: app.name, incarnation: app.incarnation, object, op: "counts" }));
+  if (isErr(counts)) return counts;
+  await put({ phase: "begin" });
+  let page = await out(null);
+  if (isErr(page)) return page;
+  const schema = page.schema;
+  await put({ phase: "tables", tables: schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) });
+  let cur = page.cursor;
+  for (let i = 0; cur; i++) {
+    if (i >= 200_000) return { error: `${object.cls} "${object.name}" has more pages than a move copies.` };
+    page = await out(cur);
+    if (isErr(page)) return page;
+    if (page.rows?.length) await put({ phase: "rows", rows: page.rows });
+    if (page.kv?.length) await put({ phase: "kv", kv: page.kv });
+    cur = page.cursor;
+  }
+  const fin = await put({ phase: "finish", others: schema.others, seq: schema.seq });
+  const differ = countsDiffer(counts, fin);
+  if (differ) return { error: `the copy of ${object.cls} "${object.name}" (${object.env}) doesn't match the original (${differ}).` };
+  return counts;
 }
 
 /** Where the target's counts differ from the source's (rows and bytes per

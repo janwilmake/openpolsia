@@ -5156,7 +5156,9 @@ export class CompanyApps {
     }
     if (row?.missing_since) this.sql.exec("UPDATE app_object SET missing_since = NULL WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName);
     if (!v) return { gone: "No version." };
-    if (a.disabled_at) return { wait: "The app is turned off." };
+    // Being copied here (a move, app-move.ts MoveIn.alarm sets its alarms
+    // before the switch): an alarm due meanwhile runs 30 s on, not an hour later
+    if (a.disabled_at) return { wait: "The app is turned off.", ...(a.disabled_by === "move" ? { ms: 30_000 } : {}) };
     // Moved here, the old copy not put away yet: usually seconds
     const ms = await this.moveIn.waits(name);
     if (ms) return { wait: "The app is still moving here.", ms };

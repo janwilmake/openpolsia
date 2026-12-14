@@ -661,6 +661,45 @@ export async function dropRepoCopy(ctx: RepoCtx, name: string): Promise<{ ok: tr
   return { ok: true };
 }
 
+/** Never committed or pushed to: no branches (a clone can't list them) */
+async function emptyRepo(artifacts: NonNullable<RepoCtx["artifacts"]>, row: RepoRow): Promise<boolean> {
+  return !row.last_commit && !(await withRepo(artifacts, row.artifact_name, (r) => r.info())).lastPushAt;
+}
+
+/** A repo's branches and tags (ref -> commit) and its default branch (head),
+ *  read as a clone reads them, with a read token made for it and revoked
+ *  after; and whether it is public: whether the repo of that name in the
+ *  target is this one already (a move). */
+export async function repoRefs(
+  ctx: RepoCtx,
+  rawName: string,
+  fetcher: typeof fetch = (i, init) => fetch(i, init)
+): Promise<{ refs: Record<string, string>; head: string | null; public: boolean } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, normalizeRepoName(rawName) || String(rawName || ""));
+  if (!row) return fail(`No repo named "${rawName}" here (listRepos).`);
+  const artifacts = ctx.artifacts;
+  const isPublic = Number(row.public) === 1;
+  try {
+    if (await emptyRepo(artifacts, row)) return { refs: {}, head: null, public: isPublic };
+    const token = await withRepo(artifacts, row.artifact_name, (r) => r.createToken("read", 600));
+    try {
+      const remote = row.remote || (await withRepo(artifacts, row.artifact_name, (r) => r.info())).remote;
+      const auth = "Basic " + btoa("x:" + token.plaintext.split("?expires=")[0]);
+      const now = await remoteSource(remote.replace(/\/+$/, ""), {
+        fetch: (i, init) => fetcher(i, { ...init, headers: { ...((init?.headers as Record<string, string>) || {}), Authorization: auth } }),
+        ofsDelta: false,
+        refsOnly: true
+      });
+      return { refs: Object.fromEntries(now.refs.map((r) => [r.name, r.sha])), head: now.head, public: isPublic };
+    } finally {
+      await withRepo(artifacts, row.artifact_name, (r) => r.revokeToken(token.id)).catch((e) => console.log("refs token revoke failed", errText(e)));
+    }
+  } catch (e) {
+    return fail("Couldn't read the repo's branches: " + errText(e));
+  }
+}
+
 /** The source side after the copy: the read token revoked, and with
  *  trash, the repo to the trash (its history kept 7 days there). */
 export async function repoMoveDone(
@@ -671,7 +710,16 @@ export async function repoMoveDone(
   // Before it goes: still what was copied (a push or a commit meanwhile
   // would be only in the trash)
   let changed = false;
-  if (input.trash && input.refs && input.remote && input.secret) {
+  // What was copied had no branches: still none (a clone can't list them)
+  const row = input.trash && input.refs && !Object.keys(input.refs).length ? getRow(ctx.sql, input.name) : undefined;
+  if (row && ctx.artifacts) {
+    try {
+      changed = row.artifact_name !== input.artifactName || !(await emptyRepo(ctx.artifacts, row));
+    } catch (e) {
+      changed = true;
+      console.log("move empty check failed", errText(e));
+    }
+  } else if (input.trash && input.refs && input.remote && input.secret) {
     const auth = "Basic " + btoa("x:" + input.secret);
     try {
       const now = await remoteSource(input.remote.replace(/\/+$/, ""), {

@@ -1,0 +1,19 @@
+-- x and www.x on one app environment (domains.ts): a page load on the one
+-- that isn't the app environment's main address goes on to the main one
+-- (company-host.ts). An address that moves into an app that has a main
+-- address of its own (the move tool, domain-manage.ts applyDomainMove)
+-- isn't main there, so its pair would lose that redirect.
+--
+-- to_twin: 1 on an address whose page loads go on to its twin (x <-> www.x)
+-- of the same app environment, also when that twin isn't the app
+-- environment's main address: the pair keeps the redirect it had before the
+-- move. Only while the twin is a live address of the same app environment
+-- (host-lookup.ts: twin), and never from an address that stands in as
+-- main; set only where the app has another main address; making the address
+-- main (setPrimary) or removing its twin clears it, and a move undone puts it
+-- back as it was. NULL: the main address decides, as before.
+--
+-- Additive and safe for the code deployed before it (it never reads the
+-- column). Run it BEFORE deploying the code that writes it: until then a
+-- move keeps working, only without keeping the redirect (logged).
+ALTER TABLE custom_domain ADD COLUMN to_twin INTEGER;

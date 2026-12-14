@@ -72,6 +72,12 @@ export interface CustomDomainRow {
   move?: string | null;
   /** 1: the app environment's main address (at most one; none marked: the oldest) */
   is_primary?: number | null;
+  /** 1: page loads go on to its twin (x <-> www.x) of the same app
+   *  environment, also when that one isn't main (kept by a move: migration 0139) */
+  to_twin?: number | null;
+  /** Read with the row when serving (host-lookup.ts): its twin, when that
+   *  is a live address of the same app environment */
+  twin?: string | null;
 }
 
 /** SQL ORDER BY of an app environment's hostnames: the main address first
@@ -289,6 +295,33 @@ export async function setPrimary(db: D1Database, row: Pick<CustomDomainRow, "hos
     db.prepare(`UPDATE custom_domain SET is_primary = NULL WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND is_primary = 1`).bind(row.company_id, t.app, t.env, row.hostname),
     db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = ? AND company_id = ?`).bind(row.hostname, row.company_id)
   ]);
+  // Made main: its own page loads stay here, also once another one is main
+  // (a redirect to its twin that a move kept is the founder's choice no more)
+  await db
+    .prepare(`UPDATE custom_domain SET to_twin = NULL WHERE hostname = ? AND company_id = ? AND to_twin IS NOT NULL`)
+    .bind(row.hostname, row.company_id)
+    .run()
+    .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
+}
+
+/** x and www.x: the other one of the two (the pair whose page loads go on
+ *  to one of them, company-host.ts). Not in hostname.ts: what every server
+ *  starts doesn't need it (host-lookup.ts writes it in SQL). */
+export function twinHostname(hostname: string): string {
+  return hostname.startsWith("www.") ? hostname.slice(4) : "www." + hostname;
+}
+
+/** The same in SQL, of a column or parameter `h` */
+export const TWIN_SQL = (h: string) => `(CASE WHEN substr(${h}, 1, 4) = 'www.' THEN substr(${h}, 5) ELSE 'www.' || ${h} END)`;
+
+/** An address went: its twin (x <-> www.x) no longer sends page loads on
+ *  to it (to_twin; also when it is connected again later) */
+async function forgetTwin(db: D1Database, row: Pick<CustomDomainRow, "hostname" | "company_id">): Promise<void> {
+  await db
+    .prepare(`UPDATE custom_domain SET to_twin = NULL WHERE hostname = ? AND company_id = ? AND to_twin IS NOT NULL`)
+    .bind(twinHostname(row.hostname), row.company_id)
+    .run()
+    .catch((e) => console.log("twin redirect not cleared", String(e).slice(0, 120)));
 }
 
 /** Every domain of a company (all apps, both environments). */
@@ -515,6 +548,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
   if (!r.ok) {
     if (isNotFound(r)) {
       await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+      await forgetTwin(env.DB, row);
       await recordReleased(env, row.hostname);
       await promotePrimary(env.DB, row.company_id, targetOf(row));
       return null;
@@ -537,6 +571,7 @@ export async function releaseDomain(env: Env, row: CustomDomainRow, force: boole
   }
   await releaseBareDomains(env, row.hostname);
   await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+  await forgetTwin(env.DB, row);
   await recordReleased(env, row.hostname);
   // The main address went: the oldest other one of the app environment is main now
   await promotePrimary(env.DB, row.company_id, targetOf(row));
