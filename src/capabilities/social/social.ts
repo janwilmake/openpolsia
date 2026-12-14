@@ -574,7 +574,7 @@ export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean }
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean }
 ): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
@@ -596,6 +596,12 @@ export async function saveAccount(
     return { error: `This ${NETWORK_LABEL[network]} account is connected to the company already, by ${same.owner_kind === "colleague" ? cleanLabel(same.label) || "a colleague" : "the company's owner"}.`, keep };
   }
   if (!same && owner.kind === "founder" && !a.add) old = await founderAccount(env.DB, companyId, network);
+  // noReplace (a social link's contributor, social-link.ts): only where the
+  // company has no account of its own on the network (the same one again
+  // renews it); also checked in the INSERT below, so two sign-ins at once
+  // can't both add one
+  const taken = `${NETWORK_LABEL[network]} has an account of the company's own already: only its owner changes it.`;
+  if (a.noReplace && !same && old) return { error: taken };
   const colleague = owner.kind === "colleague" ? owner : null;
   const fields = {
     account_id: a.profile.id,
@@ -635,11 +641,14 @@ export async function saveAccount(
     // once can't both pass a count read before)
     const done = await env.DB.prepare(
       `INSERT INTO social_account (company_id, network, ${cols.join(", ")}) SELECT ?, ?, ${cols.map(() => "?").join(", ")}
-       WHERE (SELECT COUNT(*) FROM social_account WHERE company_id = ? AND network = ?) < ? AND (SELECT COUNT(*) FROM social_account WHERE company_id = ?) < ? RETURNING account_key`
+       WHERE (SELECT COUNT(*) FROM social_account WHERE company_id = ? AND network = ?) < ? AND (SELECT COUNT(*) FROM social_account WHERE company_id = ?) < ?${
+         a.noReplace ? ` AND NOT EXISTS (SELECT 1 FROM social_account WHERE company_id = ? AND network = ? AND owner_kind = 'founder')` : ""
+       } RETURNING account_key`
     )
-      .bind(companyId, network, ...cols.map((c) => fields[c]), companyId, network, MAX_ACCOUNTS_PER_NETWORK, companyId, MAX_ACCOUNTS)
+      .bind(companyId, network, ...cols.map((c) => fields[c]), companyId, network, MAX_ACCOUNTS_PER_NETWORK, companyId, MAX_ACCOUNTS, ...(a.noReplace ? [companyId, network] : []))
       .first<{ account_key: string }>();
     if (!done) {
+      if (a.noReplace && (await founderAccount(env.DB, companyId, network))) return { error: taken };
       const here = await env.DB.prepare(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<{ n: number }>();
       return Number(here?.n) >= MAX_ACCOUNTS_PER_NETWORK
         ? { error: `The company has ${MAX_ACCOUNTS_PER_NETWORK} ${NETWORK_LABEL[network]} accounts, the most: disconnect one first.` }

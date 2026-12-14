@@ -34,6 +34,7 @@ import { resolveCall } from "../src/mcp/tool-surface";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { codeIn, noteSignupCode, senderOf, CODE_WINDOW_MS } from "../src/capabilities/social/signup-codes";
 import { socialLinkDigests, DEFAULT_LINK_NETWORKS } from "../src/capabilities/social/social-link";
+import { saveAccount } from "../src/capabilities/social/social";
 import { connectableByAnyone } from "../src/platform/business-fit";
 import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
 
@@ -290,7 +291,8 @@ await test("the page: a row per business, a column per network, the brand info a
   // The brand info: the one-liner as bio (150 at most), website, sign-up address, logo from the brand app
   assert.match(html, /value="Fresh bread every morning, delivered by bike in Utrecht\." readonly/);
   assert.match(html, /value="https:\/\/acme\.openpolsia\.app" readonly/);
-  assert.match(html, /value="acme@openpolsia\.app" readonly/);
+  assert.match(html, /value="acme\+social@openpolsia\.app" readonly/);
+  assert.match(html, /Don't add your own phone number as a second factor/);
   assert.match(html, /<img class="logo" src="https:\/\/brand--acme\.openpolsia\.app\/icon\.png"/);
   // Gamma: its own domain receives mail, so social@ there
   assert.match(html, /value="social@gamma\.example" readonly/);
@@ -423,20 +425,49 @@ await test("a stopped link stops a sign-in started from it; a business the found
 
 // ---------- Codes ----------
 
-await test("codes: found in the subject or near a code word; never a password reset; only from the networks' senders", () => {
-  assert.equal(codeIn("123456 is your Instagram code", ""), "123456");
-  assert.equal(codeIn("Confirm your email", "Hi,\n\nYour confirmation code is 48213095. It expires in 2026."), "48213095");
-  assert.equal(codeIn("Your Bluesky confirmation code", "Use this code: AB1CD-23EFG"), "AB1CD-23EFG");
-  assert.equal(codeIn("FB-73914 is your Facebook confirmation code", ""), "FB-73914");
-  assert.equal(codeIn("Confirm your X account", "Enter this verification code to get started:\n\nk3j9ab2x\n\nThanks"), "k3j9ab2x");
-  assert.equal(codeIn("Welcome to LinkedIn", "Thanks for joining. © 2026 LinkedIn, 1000 W Maude"), null);
-  assert.equal(codeIn("Reset your password", "Your code is 123456"), null, "a reset stays the company's");
-  assert.equal(codeIn("Your Instagram code", "Someone asked to reset your password. Code: 654321"), null);
+const X_FOOTER = "\n\nX Corp. 1355 Market Street, Suite 900, San Francisco, CA 94103\nUnsubscribe";
+const LI_FOOTER = "\n\n© 2026 LinkedIn Corporation, 1000 West Maude Avenue, Sunnyvale, CA 94085.\nYou are receiving LinkedIn notification emails.";
+/** Real-looking emails: [from, subject, text, the code shown or null] */
+const SAMPLES: [string, string, string, string | null][] = [
+  // Sign-ups: shown
+  ["security@mail.instagram.com", "123456 is your Instagram code", "Hi,\nSomeone tried to sign up for an Instagram account with acme+social@openpolsia.app. If it was you, enter this confirmation code in the app:\n123456\n\n© Instagram. Meta Platforms, Inc., 1601 Willow Road, Menlo Park, CA 94025", "123456"],
+  ["registration@facebookmail.com", "FB-73914 is your Facebook confirmation code", "Confirm your account\nEnter this code to finish creating your account: 73914", "FB-73914"],
+  ["noreply@account.tiktok.com", "123456 is your verification code", "Thanks for signing up for TikTok!\nYour verification code is 123456. It expires in 5 minutes.", "123456"],
+  ["verify@x.com", "Confirm your X account", "Confirm your email address to get started on X.\n\nEnter this verification code to get started:\n\nk3j9ab2x" + X_FOOTER, "k3j9ab2x"],
+  ["security-noreply@linkedin.com", "Here's your verification code 482910", "Confirm your email address to finish joining LinkedIn.\nYour code: 482910" + LI_FOOTER, "482910"],
+  ["noreply@accounts.google.com", "Verify your email address", "Use this code to verify your email address for your new Google Account:\n\n638201", "638201"],
+  ["noreply@bsky.social", "Your Bluesky confirmation code", "Use this code to verify your email: AB1CD-23EFG", "AB1CD-23EFG"],
+  // Logins, second factors, new devices, recovery, resets: never
+  ["noreply@account.tiktok.com", "123456 is your verification code", "To log in to TikTok, enter this code: 123456", null],
+  ["security@mail.instagram.com", "Confirm it's you", "Someone tried to log in to your account. Enter this security code: 551203", null],
+  ["security@facebookmail.com", "12345678 is your Facebook login code", "Use this code to log in: 12345678", null],
+  ["verify@x.com", "Your X confirmation code is abc12def", "We noticed an attempt to log in to your account @acme_bakes. To confirm it, enter this code: abc12def" + X_FOOTER, null],
+  ["security-noreply@linkedin.com", "Your LinkedIn sign-in verification code", "Use 904132 to sign in." + LI_FOOTER, null],
+  ["noreply@accounts.google.com", "Recovery email verification code", "Use this code to verify your recovery email: 771204", null],
+  ["noreply@accounts.google.com", "2-Step Verification code", "Your Google verification code is 553311", null],
+  ["security@mail.instagram.com", "New device login", "A new device signed in. Code 902211", null],
+  ["verify@x.com", "Reset your password", "Code 444444", null],
+  // Not about codes: never, whatever numbers are in them
+  ["notify@x.com", "Someone liked your post", "@someone liked your post: Fresh bread at 7!" + X_FOOTER, null],
+  ["verify@x.com", "New login to X from Chrome on Mac", "We noticed a login to your account. Your code is 120044" + X_FOOTER, null],
+  ["messages-noreply@linkedin.com", "You appeared in 12 searches this week", "See who's looking at your profile. Welcome back!" + LI_FOOTER, null]
+];
+
+await test("codes: shown only for a sign-up, next to a code word; never a login, second factor, new device, recovery, reset or a number from a footer; only from the networks' account senders", () => {
+  for (const [from, subject, text, want] of SAMPLES) {
+    assert.ok(senderOf(from), from);
+    assert.equal(codeIn(subject, text), want, `${from}: ${subject}`);
+  }
   assert.equal(senderOf("security@mail.instagram.com")?.network, "instagram");
-  assert.equal(senderOf("verify@x.com")?.network, "x");
+  assert.deepEqual(senderOf("security@facebookmail.com")?.networks, ["facebook", "instagram", "threads"]);
   assert.equal(senderOf("noreply@instagram.com.evil.example"), null);
   assert.equal(senderOf("x@notx.com"), null);
   assert.equal(senderOf(""), null);
+  // google.com sends Drive shares anyone can trigger: only accounts.google.com and YouTube
+  assert.equal(senderOf("drive-shares-dm-noreply@google.com"), null);
+  assert.equal(senderOf("calendar-notification@google.com"), null);
+  assert.equal(senderOf("noreply@accounts.google.com")?.network, "google");
+  assert.equal(senderOf("no-reply@youtube.com")?.network, "google");
 });
 
 /** An email as inbound-mail.ts makes it (through Resend: its DMARC result) */
@@ -453,30 +484,37 @@ const inbound = (to: string, from: string, subject: string, text: string, dmarc 
   authentication: { spf: "pass", dkim: "pass", dmarc },
   resendFrom: from
 });
+const kept = (m: InboundMail, c = { id: "c1", slug: "acme" }) => noteSignupCode(env, c, { to: m.to, from: m.authentication?.dmarc === "pass" ? m.from : "", subject: m.subject, text: m.text });
+const IG = (to: string, code = "123456", dmarc = "pass") => inbound(to, "security@mail.instagram.com", `${code} is your Instagram code`, `Hi,\nSomeone tried to sign up for an Instagram account. Enter this confirmation code: ${code}`, dmarc);
 
-await test("codes reach the link's page: an authenticated social sender, the sign-up address, an open link; the subject and code only, sealed, 30 minutes; the email stays in the inbox", async () => {
+await test("codes reach the link's page: an authenticated account sender, the dedicated sign-up address, a network still to connect on an open link; the subject and code only, sealed, 30 minutes; the email stays in the inbox", async () => {
   const acme = { id: "c1", slug: "acme", user_id: "u1" };
   // Through the inbox (handleInboundMail): stored in the DO as always, and its code kept
   const stored: string[] = [];
   const envMail = { ...env, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => (stored.push(await r.text()), Response.json({ id: "e1" })), mcpAccountNote: async () => {} }) } };
-  await handleInboundMail(envMail, acme, inbound("acme@openpolsia.app", "security@mail.instagram.com", "123456 is your Instagram code", "Hi Acme, 123456. Don't share it."));
+  await handleInboundMail(envMail, acme, inbound("acme+social@openpolsia.app", "security@mail.instagram.com", "123456 is your Instagram code", "Hi, someone tried to sign up for Instagram. Enter this confirmation code: 123456. Don't share it."));
   assert.equal(stored.length, 1, "in the inbox");
   const rows = q("SELECT * FROM social_link_code");
   assert.equal(rows.length, 1);
   assert.equal(rows[0].network, "instagram");
+  assert.equal(rows[0].link_id, linkId, "for the one link");
   assert.ok(!rows[0].sealed.includes("123456") && !rows[0].sealed.includes("Instagram"), "sealed");
-  // Not kept: forged (no DMARC pass), another sender, another address, a reset, firmkit.cloud counts too
-  const kept = (m: InboundMail, c = { id: "c1", slug: "acme" }) => noteSignupCode(env, c, { to: m.to, from: m.authentication?.dmarc === "pass" ? m.from : "", subject: m.subject, text: m.text });
-  assert.equal(await kept(inbound("acme@openpolsia.app", "security@mail.instagram.com", "111111 is your Instagram code", "", "fail")), false);
-  assert.equal(await kept(inbound("acme@openpolsia.app", "shop@example.com", "222222 is your code", "")), false);
-  assert.equal(await kept(inbound("someone@openpolsia.app", "verify@x.com", "333333 is your X code", "")), false);
-  assert.equal(await kept(inbound("acme@openpolsia.app", "verify@x.com", "Reset your password", "Code 444444")), false);
-  assert.equal(await kept(inbound("acme@firmkit.cloud", "verify@x.com", "555555 is your X verification code", "")), true);
+  // Not kept: forged (no DMARC pass), another sender, the company's general address, another company's address
+  assert.equal(await kept(IG("acme+social@openpolsia.app", "111111", "fail")), false);
+  assert.equal(await kept(inbound("acme+social@openpolsia.app", "shop@example.com", "222222 is your code", "Sign up confirmation code 222222")), false);
+  assert.equal(await kept(IG("acme@openpolsia.app", "333333")), false, "never the general address");
+  assert.equal(await kept(IG("someone+social@openpolsia.app", "343434")), false);
+  // The same address on the other brand's mail domain counts
+  assert.equal(await kept(IG("acme+social@firmkit.cloud", "555555")), true);
+  // X: Acme has its own X account now, so X codes (logins) never show
+  assert.equal(await kept(inbound("acme+social@openpolsia.app", "verify@x.com", "Confirm your X account", "Enter this verification code to get started: k3j9ab2x")), false);
   // Gamma's sign-up address is social@ its own domain; its other addresses don't count
-  assert.equal(await kept(inbound("hello@gamma.example", "noreply@account.tiktok.com", "666666 is your verification code", ""), { id: "c3", slug: "gamma" }), false);
-  assert.equal(await kept(inbound("social@gamma.example", "noreply@account.tiktok.com", "777777 is your verification code", ""), { id: "c3", slug: "gamma" }), true);
-  // No open link for Beta: nothing kept
-  assert.equal(await kept(inbound("beta@openpolsia.app", "verify@x.com", "888888 is your X code", ""), { id: "c2", slug: "beta" }), false);
+  const tt = (to: string, code: string) => inbound(to, "noreply@account.tiktok.com", `${code} is your verification code`, `Thanks for signing up for TikTok! Your verification code is ${code}.`);
+  assert.equal(await kept(tt("hello@gamma.example", "666666"), { id: "c3", slug: "gamma" }), false);
+  assert.equal(await kept(tt("social@gamma.example", "777777"), { id: "c3", slug: "gamma" }), true);
+  // A sender whose networks the link doesn't ask for (Pinterest), and Beta with no open link: nothing kept
+  assert.equal(await kept(inbound("gamma@openpolsia.app", "confirm@pinterest.com", "Confirm your email", "Your confirmation code is 818181"), { id: "c3", slug: "gamma" }), false);
+  assert.equal(await kept(IG("beta+social@openpolsia.app", "888888"), { id: "c2", slug: "beta" }), false);
   // The frame: subject and code, the business, refreshing itself, only framed by its own page
   const res = await call(`${url}/codes`);
   assert.equal(res.status, 200);
@@ -485,15 +523,76 @@ await test("codes reach the link's page: an authenticated social sender, the sig
   const html = await res.text();
   assert.match(html, /<meta http-equiv="refresh" content="15">/);
   assert.match(html, /<b>123456<\/b> <span>Acme · Instagram · now<\/span><div class="dim">123456 is your Instagram code<\/div>/);
-  assert.match(html, /<b>555555<\/b> <span>Acme · X · now/);
+  assert.match(html, /<b>555555<\/b> <span>Acme · Instagram · now/);
   assert.match(html, /<b>777777<\/b> <span>Gamma · TikTok · now/);
-  assert.ok(!html.includes("Don't share it"), "never the body");
+  assert.ok(!html.includes("Don't share it") && !html.includes("k3j9ab2x"), "never the body, never a connected network's");
   assert.ok(!/<script/i.test(html));
   // After 30 minutes: gone
   main.prepare("UPDATE social_link_code SET at = ?").run(Date.now() - CODE_WINDOW_MS - 1000);
   assert.match(await (await call(`${url}/codes`)).text(), /No codes yet/);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_link_code")[0].n, 0);
   assert.equal((await call(`${url}/codes`, formPost(""))).status, 405);
+});
+
+await test("codes go to one link: a newer link for the same business and network gets them, the other link doesn't see them; the frame's limit is per browser's network", async () => {
+  const second = (await tool("socialLink", { companies: ["acme"], networks: ["instagram"] })).json;
+  assert.equal(await kept(IG("acme+social@openpolsia.app", "424242")), true);
+  assert.equal(q("SELECT link_id FROM social_link_code")[0].link_id, second.link);
+  assert.match(await (await call(`${second.url}/codes`)).text(), /<b>424242<\/b>/);
+  assert.ok(!(await (await call(`${url}/codes`)).text()).includes("424242"), "the first link's freelancer doesn't see it");
+  // One network's refreshes a day: that IP only
+  const day = new Date().toISOString().slice(0, 10);
+  const { createHash } = await import("node:crypto");
+  const ipKey = createHash("sha256").update("social-link-ip:203.0.113.9").digest("hex").slice(0, 16);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 6000)`).run(day, `social_link_codes:${second.link}:${ipKey}`);
+  assert.equal((await call(`${second.url}/codes`)).status, 429);
+  assert.equal((await call(`${second.url}/codes`, { headers: { "cf-connecting-ip": "198.51.100.7" } })).status, 200, "another network's browser still refreshes");
+  await tool("socialLink", { revoke: second.link });
+  main.prepare("DELETE FROM social_link_code").run();
+});
+
+await test("the sign-up address on the platform's mail domain reaches the company (Cloudflare Email Routing): <slug>+social@ like <slug>@", async () => {
+  const raw = [
+    "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=accounts.google.com",
+    "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=accounts.google.com",
+    "From: noreply@accounts.google.com",
+    "To: acme+social@openpolsia.app",
+    "Subject: Verify your email address",
+    "Content-Type: text/plain",
+    "",
+    "Use this code to verify your email address for your new Google Account: 638201"
+  ].join("\r\n");
+  let rejected = "";
+  const message: any = {
+    from: "noreply@accounts.google.com",
+    to: "acme+social@openpolsia.app",
+    headers: new Headers({ from: "noreply@accounts.google.com", subject: "Verify your email address", "content-type": "text/plain" }),
+    raw: new Response(raw).body,
+    rawSize: raw.length,
+    setReject: (why: string) => void (rejected = why)
+  };
+  // Acme asks for YouTube on a link
+  const yt = (await tool("socialLink", { companies: ["acme"], networks: ["youtube"] })).json;
+  await (worker as any).email(message, env, ctx);
+  await Promise.all(pending.splice(0));
+  assert.equal(rejected, "");
+  const row = q("SELECT link_id, network FROM social_link_code")[0];
+  assert.deepEqual(row, { link_id: yt.link, network: "google" });
+  await tool("socialLink", { revoke: yt.link });
+  main.prepare("DELETE FROM social_link_code").run();
+});
+
+await test("two sign-ins at once can't both add the company's account: the check is in the one statement that adds it", async () => {
+  const profile = { id: "li-race-2", name: "Race" };
+  main.prepare(`INSERT INTO social_account (company_id, network, account_id, token_enc, grant_id, connected_at, updated_at, owner_kind) VALUES ('c4', 'linkedin', 'li-race-1', 't', 'g1', ?, ?, 'founder')`).run(now, now);
+  const r = await saveAccount(env, "c4", "linkedin", { profile, tokens: { access: "a" }, grantId: "g1", noReplace: true });
+  assert.ok("error" in r && /only its owner changes it/.test(r.error), JSON.stringify(r));
+  main.prepare("DELETE FROM social_account WHERE company_id = 'c4'").run();
+  const ok = await saveAccount(env, "c4", "linkedin", { profile, tokens: { access: "a" }, grantId: "g1", noReplace: true });
+  assert.ok("key" in ok);
+  // The same account again renews it
+  assert.ok("key" in (await saveAccount(env, "c4", "linkedin", { profile, tokens: { access: "b" }, grantId: "g1", noReplace: true })));
+  main.prepare("DELETE FROM social_account WHERE company_id = 'c4'").run();
 });
 
 // ---------- The founder's emails ----------

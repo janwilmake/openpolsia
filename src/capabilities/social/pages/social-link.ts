@@ -87,7 +87,7 @@ export function socialLinkHTML(v: { businesses: GridBusiness[]; networks: { id: 
     "Connect social accounts",
     `<style>${STYLE}</style>
 <h1>Social accounts</h1>
-<p class="muted">Sign up with each business's sign-up email; its codes show here. Connect opens the network in a new tab. Works ${v.daysLeft} more day${v.daysLeft === 1 ? "" : "s"}.</p>
+<p class="muted">Sign up with each business's sign-up email; its codes show here. Don't add your own phone number as a second factor. Connect opens the network in a new tab. Works ${v.daysLeft} more day${v.daysLeft === 1 ? "" : "s"}.</p>
 ${v.error ? `<div class="box">${e(v.error)}</div>` : ""}
 <iframe src="${e(v.codesSrc)}" title="Sign-up codes"></iframe>
 <div style="overflow-x:auto"><table class="grid"><thead>${head}</thead><tbody>

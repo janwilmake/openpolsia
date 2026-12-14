@@ -82,7 +82,7 @@ import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mc
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
-import { pruneSignupCodes } from "./capabilities/social/signup-codes";
+import { pruneSignupCodes, untagSignup } from "./capabilities/social/signup-codes";
 import { unipileTick } from "./capabilities/social/unipile";
 import { gscConfigured, gscTick } from "./capabilities/analytics/gsc";
 import { handleUnipileHook } from "./capabilities/social/unipile-connect";
@@ -1136,7 +1136,8 @@ const worker = {
       console.log("ideas mail", await handleIdeasMail(message, env));
       return;
     }
-    const slug = slugOfCompanyAddress(message.to);
+    // <slug>+social@: the sign-up address of a social link (social/signup-codes.ts), the company's too
+    const slug = slugOfCompanyAddress(untagSignup(message.to));
     console.log("incoming email", slug);
     if (!slug) {
       message.setReject((await movedAddressNote(env, message.to)) || "Unknown recipient");

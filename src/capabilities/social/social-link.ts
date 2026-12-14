@@ -23,11 +23,15 @@
 //   on firmkit.cc (social.ts TIKTOK_SITE): elsewhere its cell links to the
 //   same page there.
 // - Per business: the brand info to paste (name, bio, website, logo) and its
-//   sign-up email address (signup-codes.ts); the frame on top shows the
-//   codes the networks email there (subject and code only, 30 minutes).
+//   sign-up email address (signup-codes.ts: social@ its own domain, else
+//   <slug>+social@); the frame on top shows the sign-up codes the networks
+//   email there for this link's networks not connected yet (subject and code
+//   only, 30 minutes; never a login, second factor or reset; a code goes to
+//   one link only, the newest that asks for it).
 // - It works while the connection that made it is live and the founder is
 //   still an owner or admin of the business. Limits: links per founder and
-//   day, open links per founder, views and connects per link and day.
+//   day, open links per founder, views and connects per link and day, the
+//   codes frame's refreshes per link and per browser's network.
 // - Each connect is in the company's activity ("social link", by the
 //   contributor) and its chat; the founder gets one email once every cell
 //   that can be connected is, and a daily digest of what was connected
@@ -74,7 +78,9 @@ export const MAX_OPEN_SOCIAL_LINKS = 5;
 export const MAX_LINK_COMPANIES = 20;
 /** Per link and UTC day: page views, codes frame refreshes (every 15 s), Connect clicks */
 export const LINK_VIEWS_PER_DAY = 1000;
-export const LINK_CODE_VIEWS_PER_DAY = 6000;
+export const LINK_CODE_VIEWS_PER_DAY = 40_000;
+/** ... and per browser's network (an IP's hash): one tab all day and night */
+export const LINK_CODE_VIEWS_PER_IP_DAY = 6000;
 export const LINK_CONNECTS_PER_DAY = 100;
 /** Who a connect is by, in the company's activity */
 export const SOCIAL_LINK_ACTOR = "social link (contributor)";
@@ -246,13 +252,16 @@ export async function socialLinkPage(request: Request, env: Env, url: URL, origi
 
   // The codes frame (refreshes itself): only the subject and the code
   if (m[2]) {
-    if (!(await reserveDailyLimit(env.DB, `social_link_codes:${id}`, LINK_CODE_VIEWS_PER_DAY))) return html(codesHTML({ codes: [] }), 429, CODES_HEADERS);
+    const ip = await sha256Hex("social-link-ip:" + (request.headers.get("cf-connecting-ip") || "unknown"));
+    if (!(await reserveDailyLimit(env.DB, `social_link_codes:${id}:${ip.slice(0, 16)}`, LINK_CODE_VIEWS_PER_IP_DAY)) || !(await reserveDailyLimit(env.DB, `social_link_codes:${id}`, LINK_CODE_VIEWS_PER_DAY))) {
+      return html(codesHTML({ codes: [] }), 429, CODES_HEADERS);
+    }
     const names = new Map<string, string>();
     for (const c of idList(link.companies).slice(0, MAX_LINK_COMPANIES)) {
       const row = await companyWithRole<{ name: string }>(env.DB, c, link.user_id, "admin", "c.name").catch(() => null);
       if (row) names.set(c, String(row.name));
     }
-    const codes = await signupCodes(env, [...names.keys()]);
+    const codes = await signupCodes(env, id, [...names.keys()]);
     const now = Date.now();
     return html(codesHTML({ codes: codes.map((x) => ({ business: names.get(x.companyId) || "", label: x.label, subject: x.subject, code: x.code, minutesAgo: Math.floor((now - x.at) / 60_000) })) }), 200, CODES_HEADERS);
   }

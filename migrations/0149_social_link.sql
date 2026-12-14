@@ -32,14 +32,17 @@ ALTER TABLE social_connect_link ADD COLUMN social_link_id TEXT;
 
 -- Sign-up codes from the social networks (Instagram, Meta, TikTok, X,
 -- LinkedIn, Pinterest, Google, Bluesky) that reached a business's sign-up
--- address while a social link for it is open: only the subject and the
--- code, sealed (secrets.ts), shown on the link's page for 30 minutes and
--- then deleted. The email itself stays in the company's inbox as always.
+-- address while a social link for it is open (signup-codes.ts): only the
+-- subject and the code, sealed (secrets.ts), shown on that one link's page
+-- (link_id) for 30 minutes and then deleted. The email itself stays in the
+-- company's inbox as always.
 CREATE TABLE IF NOT EXISTS social_link_code (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  link_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   network TEXT NOT NULL,
   sealed TEXT NOT NULL,
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS social_link_code_company ON social_link_code (company_id, at);
+CREATE INDEX IF NOT EXISTS social_link_code_link ON social_link_code (link_id, at);
