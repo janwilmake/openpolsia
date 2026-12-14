@@ -12,9 +12,9 @@
 //   its phone numbers, its connected social accounts (the network's logo
 //   and the handle, to the profile); a company with others under it has an
 //   arrow that closes it to one line of totals (totalsHtml, TREE_SCRIPT);
-//   for its owner a bin to its delete page (/dashboard/<company>/delete,
-//   mcp-account.ts); Turn on daily ideas (routines-button.ts) and Add to
-//   Claude. With none: the signed-in address, Get started, and Use
+//   for its owner a bin, a menu that asks their AI to delete it
+//   (deleteCompany: Open in Claude, Open in Grok, Copy prompt); Turn on
+//   daily ideas (routines-button.ts) and Add to ▾. With none: the signed-in address, Get started, and Use
 //   another account (Log out, then the sign-in page).
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
@@ -42,7 +42,7 @@ import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
-import { ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, routinesButton, type RoutinesButton } from "./routines-button";
+import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
@@ -237,10 +237,12 @@ ul.rows{list-style:none}
 .rows .end{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none;color:var(--muted);font-size:13.5px;white-space:nowrap}
 .rows .end a{color:var(--muted)}
 .rows.cos li{position:relative;display:grid;grid-template-columns:minmax(120px,240px) 1fr;align-items:baseline;padding-right:36px}
-.bin{position:absolute;top:4px;right:-8px;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;color:var(--muted)}
+.rt.bin{position:absolute;top:4px;right:-8px;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;color:var(--muted)}
+.bin summary{display:grid;place-items:center;width:100%;height:100%;border-radius:8px}
 .bin svg{width:16px;height:16px}
+.rt.bin .menu{left:auto;right:0}
 .bin:hover{color:var(--ink)}
-.bin:focus-visible{color:var(--ink);outline:2px solid var(--forest);outline-offset:-2px}
+.bin summary:focus-visible{color:var(--ink);outline:2px solid var(--forest);outline-offset:-2px}
 /* the arrow of a company with others under it; closed: its totals for its list */
 .tg{position:absolute;top:6px;left:-9px;display:grid;place-items:center;width:28px;height:28px;padding:0 0 0 4px;border:0;border-radius:8px;color:var(--muted)}
 .tg svg{width:14px;height:14px}
@@ -623,9 +625,9 @@ function totalsHtml(c: OverviewCompany, under: OverviewCompany[]): string {
 }
 
 const BIN_ICON = stroke(`<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>`);
-/** To the company's delete page, for its owner only */
+/** Delete ▾, for its owner only: in their AI (deleteCompany asks first, the trash keeps it 7 days) */
 const bin = (c: OverviewCompany): string =>
-  c.role === "owner" ? `<a class="bin" href="${companyPath(c.id)}/delete" title="Delete ${escapeHtml(c.name)}" aria-label="Delete ${escapeHtml(c.name)}">${BIN_ICON}</a>` : "";
+  c.role === "owner" ? promptMenu({ message: `Delete my company ${c.name} (${c.slug}).`, label: `Delete ${c.name}`, summary: BIN_ICON, cls: "bin" }) : "";
 
 const depthOf = (c: OverviewCompany) => Math.max(0, Math.min(3, Math.floor(Number(c.depth) || 0)));
 
@@ -652,6 +654,11 @@ export function siteFooter(brand: Brand): string {
 const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
+/** The dashboard's Add to ▾: Claude (the connector link), Grok (its guide)
+ *  and every other AI (/agents); a menu like Turn on daily ideas' */
+const addTo = (brand: Brand) =>
+  `<details class="rt"><summary class="cta">Add to${CHEVRON}</summary><div class="menu"><a class="it" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok">Grok</a><a class="it" href="/agents">Other</a></div></details>`;
+
 /** An empty dashboard's way out for a founder who signed in with another
  *  address than the one their companies are on: Log out, then the sign-in
  *  page (with Google's account chooser). The same words for everyone: it
@@ -670,11 +677,11 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const body = n
-    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addToClaude(brand)}</div></div>
-${i.routines ? ROUTINES_LINE : ""}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
+    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
+${ROUTINES_LINE}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n && i.routines ? ROUTINES_SCRIPT : ""] });
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""] });
 }
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and

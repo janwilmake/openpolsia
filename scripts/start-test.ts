@@ -564,7 +564,7 @@ await test("/dashboard: Turn on daily ideas for the signed-in founder, in their 
   main.prepare(`DELETE FROM company WHERE id = 'c9'`).run();
 });
 
-await test("Turn on daily ideas: one app opens with the message in it, several a menu, none the choice of an AI; both brands, every language", () => {
+await test("Turn on daily ideas: one app opens with the message in it, several a menu, none the choice of an AI; both brands, every language. On: what the last run sent, its ideas, change or stop", () => {
   const brand = (o: string) => brandOfHost(new URL(o).hostname);
   const html = (list: (typeof CLAUDE)[], o: { lang?: Lang; phone?: boolean; on?: string } = {}) =>
     routinesButton({ clients: list.map(nameClient), lang: o.lang ?? "en", phone: o.phone ?? false }, brand(o.on ?? FIRMKIT));
@@ -597,13 +597,47 @@ await test("Turn on daily ideas: one app opens with the message in it, several a
   assert.ok(menu.startsWith('<details class="rt">') && menu.includes("<span>Claude</span></a>") && menu.includes("<small>evil.example</small>") && menu.includes("<span>fake.example</span>") && !menu.includes("<img"));
   assert.equal((menu.match(/Claude/g) ?? []).length, 1);
   assert.ok(menu.includes("OpenPolsia") && !menu.includes("Firmkit"));
-  // On: one quiet line with the last run. Right after the first one: when they start
+  // On: one line with what the last run did. Right after the first one: when they start
   const at = Date.parse("2026-12-13T12:00:00Z");
-  const on = (state: "never" | "tried" | "on" | "stopped", lastRun: string | null, nextFrom: string | null = null, fresh = !!lastRun && at - Date.parse(lastRun) < 48 * 3600_000) => routinesButton({ clients: [CLAUDE].map(nameClient), ideas: { state, lastRun, nextFrom, fresh }, timeZone: "Europe/Amsterdam", lang: "en", phone: false }, brand(FIRMKIT), at);
-  assert.equal(on("on", "2026-12-12T08:00:00Z"), '<span class="ideas-on">Daily ideas on<small>last run yesterday</small></span>');
+  type Last = Parameters<typeof routinesButton>[0]["last"];
+  const on = (state: "never" | "tried" | "on" | "stopped", lastRun: string | null, nextFrom: string | null = null, fresh = !!lastRun && at - Date.parse(lastRun) < 48 * 3600_000, last: Last = null, clients = [CLAUDE], o: { phone?: boolean; lang?: Lang } = {}) =>
+    routinesButton({ clients: clients.map(nameClient), ideas: { state, lastRun, nextFrom, fresh }, last, timeZone: "Europe/Amsterdam", lang: o.lang ?? "en", phone: o.phone ?? false }, brand(FIRMKIT), at);
   assert.equal(on("tried", "2026-12-13T08:00:00Z"), '<span class="ideas-on">Daily ideas start tomorrow</span>');
   assert.ok(on("tried", "2026-12-13T11:30:00Z", "2026-12-14T07:30:00Z").includes("Daily ideas start in 2 days"));
-  for (const h of [on("never", null), on("tried", "2026-12-01T08:00:00Z"), on("stopped", "2026-12-13T08:00:00Z")]) assert.ok(h.includes("Turn on daily ideas") && h.includes("claude.ai"));
+  // Off in every way (never, tried long ago, stopped, on but not known, not known at all): the button
+  const noStatus = routinesButton({ clients: [CLAUDE].map(nameClient), ideas: null, lang: "en", phone: false }, brand(FIRMKIT), at);
+  for (const h of [on("never", null), on("tried", "2026-12-01T08:00:00Z"), on("stopped", "2026-12-13T08:00:00Z"), on("stopped", null), on("on", null), noStatus]) assert.ok(h.includes(">Turn on daily ideas") && h.includes("claude.ai") && !h.includes("ideas-on"), h);
+  const idea = (title: string, o: { app?: string | null; lang?: string; company?: string; code?: string } = {}) => ({ title, code: o.code ?? "K7F2", app: o.app === undefined ? "claude" : o.app, lang: o.lang ?? "en", company: o.company ?? "Acme" });
+  const today: Last = { at: "2026-12-13T08:05:00Z", ideas: [idea("Fix the <b>form</b>", { company: "Acme & Co" }), idea("Call Ann", { code: "Q2W3" }), idea("Raise the price", { code: "ZX12", lang: "nl" })] };
+  const sent = on("on", "2026-12-13T08:00:00Z", null, true, today);
+  assert.ok(sent.startsWith('<div class="ideas-on">Daily ideas: <details class="rt"><summary>3 ideas emailed today<svg'), sent);
+  // Each idea opens the AI it was written in, with the email button's own message, in its language; titles escaped
+  const items = [...sent.matchAll(/<a class="it" href="([^"]*)"[^>]*><span>([^<]*)<\/span><small>([^<]*)<\/small><\/a>/g)];
+  assert.deepEqual(items.map((m) => [new URL(m[1].replaceAll("&amp;", "&")).searchParams.get("q"), m[2], m[3]]), [
+    ["Let's do this idea from Firmkit: Fix the <b>form</b> (K7F2)", "Fix the &lt;b&gt;form&lt;/b&gt;", "Acme &amp; Co"],
+    ["Let's do this idea from Firmkit: Call Ann (Q2W3)", "Call Ann", "Acme"],
+    [fill(LANGS.nl.ideas.message, { brand: "Firmkit", title: "Raise the price", code: "ZX12" }), "Raise the price", "Acme"]
+  ]);
+  assert.ok(!sent.includes("<b>form"));
+  // change or stop: their AI, with the message in the founder's language, not sent
+  const change = /<a class="chg" href="([^"]*)"[^>]*>change or stop<\/a><\/div>$/.exec(sent);
+  assert.equal(new URL(change![1].replaceAll("&amp;", "&")).searchParams.get("q"), "I want to change or stop my daily ideas from Firmkit.");
+  assert.equal(new URL(/class="chg" href="([^"]*)"/.exec(on("on", "2026-12-13T08:00:00Z", null, true, today, [CLAUDE], { lang: "nl" }))![1].replaceAll("&amp;", "&")).searchParams.get("q"), "Ik wil mijn dagelijkse ideeën van Firmkit wijzigen of stoppen.");
+  for (const lang of LANG_CODES) assert.ok(!/[{}]/.test(fill(LANGS[lang].ideas.changeMessage, { brand: "Firmkit" })) && LANGS[lang].ideas.changeMessage.includes("{brand}"), lang);
+  // One idea; yesterday's run
+  assert.ok(on("on", "2026-12-12T08:00:00Z", null, true, { at: "2026-12-12T08:01:00Z", ideas: [idea("One")] }).includes("<summary>1 idea emailed yesterday<svg"));
+  // A run that sent nothing: said so; the menu has the last ones, with their day
+  const none = on("on", "2026-12-13T08:00:00Z", null, true, { at: "2026-12-11T08:01:00Z", ideas: [idea("Older")] });
+  assert.ok(none.includes("<summary>nothing new today<svg") && none.includes('<div class="menu"><small class="hd">Emailed 11 Dec</small>') && none.includes("<span>Older</span>"), none);
+  const nothing = on("on", "2026-12-13T08:00:00Z");
+  assert.ok(nothing.startsWith('<div class="ideas-on">Daily ideas: <span>nothing new today</span><a class="chg" href="https://claude.ai/new?q=') && !nothing.includes("<details"), nothing);
+  // Written in an AI we can't open, or in Claude Code on a phone: copied; change or stop in the one used last
+  const copied = on("on", "2026-12-13T08:00:00Z", null, true, { at: "2026-12-13T08:01:00Z", ideas: [idea("Odd", { app: null }), idea("Term", { app: "claude-code" })] }, [GPT, CLAUDE], { phone: true });
+  assert.ok(copied.includes(`<button type="button" class="it" data-copy="Let's do this idea from Firmkit: Odd (K7F2)" data-ai="your AI"><span>Odd</span>`), copied);
+  assert.ok(copied.includes(`<button type="button" class="it" data-copy="Let's do this idea from Firmkit: Term (K7F2)" data-ai="Claude Code"><span>Term</span>`), copied);
+  assert.ok(/<a class="chg" href="https:\/\/chatgpt\.com\/\?prompt=[^"]*" target="_blank" rel="noopener" data-copy="I want to change or stop my daily ideas from Firmkit\." data-ai="ChatGPT">change or stop<\/a>/.test(copied), copied);
+  // No AI connected any more: copied for whichever they use
+  assert.ok(on("on", "2026-12-13T08:00:00Z", null, true, null, []).includes('<button type="button" class="chg" data-copy="I want to change or stop my daily ideas from Firmkit." data-ai="your AI">change or stop</button>'));
   // One link, for an email: only where it is sure to fill the message in
   assert.equal(param(`href="${turnOnUrl(brand(FIRMKIT), "en", "claude")}"`, "q"), many);
   for (const app of ["chatgpt", "claude-code", "cursor", "x", null]) assert.equal(turnOnUrl(brand(FIRMKIT), "en", app), "https://firmkit.ai/dashboard");
@@ -814,11 +848,18 @@ await test("connected with something built already: /start/done and /dashboard t
   const now = Date.now();
   for (const at of [now - 86400_000, now]) main.prepare(`INSERT INTO ideas_run (user_id, day, asked, at, grant_id) VALUES (?, ?, 0, ?, 'g')`).run(id, new Date(at).toISOString().slice(0, 10), new Date(at).toISOString());
   assert.equal(await done(), undefined, "on");
-  assert.ok((await dashboard()).includes("Daily ideas on<small>last run today</small>") && !(await dashboard()).includes("Turn on daily ideas"));
+  const nothing = await dashboard();
+  assert.ok(nothing.includes("Daily ideas: <span>nothing new today</span>") && !nothing.includes("Turn on daily ideas"));
+  // Today's run emailed: the line says so and opens its ideas
+  const iso = new Date(now).toISOString();
+  main.prepare(`INSERT INTO ideas_email (id, user_id, at, subject, grant_id) VALUES ('e1', ?, ?, 's', 'g')`).run(id, iso);
+  main.prepare(`INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, app, lang, kind, title, pitch, prompt, sent_at) VALUES ('i1', ?, 'v1', 'e1', 'K7F2', 'h', 'claude', 'en', 'fix', 'Fix the form', 'p', 'p', ?)`).run(id, iso);
+  const emailed = await dashboard();
+  assert.ok(emailed.includes("<summary>1 idea emailed today<svg") && emailed.includes("<span>Fix the form</span><small>Vic</small>") && emailed.includes(">change or stop</a>"), emailed.slice(emailed.indexOf('class="head"'), emailed.indexOf('class="head"') + 1500));
   main.prepare(`INSERT INTO ideas_state (user_id, stopped_at) VALUES (?, 'x')`).run(id);
   assert.equal(await done(), undefined, "stopped");
   assert.ok((await dashboard()).includes("Turn on daily ideas"));
-  main.exec(`DELETE FROM company WHERE id = 'v1'; DELETE FROM company_app`);
+  main.exec(`DELETE FROM company WHERE id = 'v1'; DELETE FROM company_app; DELETE FROM idea; DELETE FROM ideas_email`);
 });
 
 // ---------- Languages ----------

@@ -40,7 +40,7 @@ import { forgetCompanyIdeas } from "../src/platform/ideas/forget";
 import { mailText } from "../src/platform/ideas/mime";
 import { FORWARDS_PER_DAY, ideasMailLeft } from "../src/platform/ideas/mail-limit";
 import { ideasFunnel } from "../src/platform/ideas/funnel";
-import { daysToEmail, ideasForAnswer, ideasStatus, nextMorning } from "../src/platform/ideas/state";
+import { daysToEmail, ideasForAnswer, ideasStatus, lastIdeas, nextMorning } from "../src/platform/ideas/state";
 import { ideasFunnelSection } from "../src/platform/pages/admin-metrics";
 import { newText } from "../src/platform/ideas/replies";
 import { isStop } from "../src/platform/ideas/stop-words";
@@ -335,7 +335,7 @@ await test("sendIdeas: one email to the founder's own address, from and to ideas
   const links = hrefs(m.html);
   assert.equal(links.length, 4, "a button for each, delete for the one nobody visits or works on, and stop");
   assert.equal(links.filter((l) => /^https:\/\/openpolsia\.com\/i\/[A-Za-z0-9_-]{24}$/.test(l)).length, 2);
-  assert.ok(links.includes("https://openpolsia.com/dashboard/a2/delete") && links.includes(stop));
+  assert.ok(links.includes("https://openpolsia.com/dashboard") && links.includes(stop));
   for (const l of links) assert.ok(plain.includes(l), `the text part has ${l}`);
   assert.ok(!m.html.includes(q(`SELECT prompt FROM idea LIMIT 1`)[0].prompt.slice(0, 40)), "the brief isn't in the email");
   assert.equal(q(`SELECT COUNT(*) AS n FROM idea WHERE user_id = 'ann' AND app = 'claude'`)[0].n, 2);
@@ -1231,6 +1231,27 @@ await test("an email in the last 20 hours: the run sends none and says from when
   assert.equal(days(null, null, "2026-12-14T09:00:00Z"), 1);
 });
 
+await test("the dashboard's line: the last email's ideas, in their order, with the AI and language they were written in; never another founder's, nor one of a company that went", async () => {
+  reset();
+  company("line1", "ann", "Gamma");
+  assert.equal(await lastIdeas(DB, "ann"), null);
+  await send("ann", [idea("a1", { title: "Yesterday's" })], T0 - DAY);
+  const sent = await send("ann", [idea("a1", { title: "One" }), idea("line1", { title: "Two" })], T0 + 2 * HOUR, { lang: "nl" });
+  assert.equal(sent.isError, false, sent.text);
+  await send("bob", [idea("b1", { title: "Bob's" })], T0 + 3 * HOUR);
+  const last = (await lastIdeas(DB, "ann"))!;
+  assert.equal(last.at, iso(T0 + 2 * HOUR));
+  assert.deepEqual(last.ideas.map((i) => [i.title, i.company, i.app, i.lang]), [["One", "Acme 24", "claude", "nl"], ["Two", "Gamma", "claude", "nl"]]);
+  assert.deepEqual(last.ideas.map((i) => i.code), q(`SELECT code FROM idea WHERE user_id = 'ann' AND title IN ('One', 'Two') ORDER BY title`).map((r) => r.code));
+  // A company handed over: its ideas aren't the old owner's any more
+  run(`UPDATE company SET user_id = 'bob' WHERE id = 'line1'`);
+  assert.deepEqual((await lastIdeas(DB, "ann"))!.ideas.map((i) => i.title), ["One"]);
+  run(`UPDATE company SET user_id = 'bob' WHERE id = 'a1'`);
+  assert.equal(await lastIdeas(DB, "ann"), null, "all its companies gone: no line to open");
+  run(`UPDATE company SET user_id = 'ann' WHERE id = 'a1'`);
+  run(`DELETE FROM company WHERE id = 'line1'`);
+});
+
 await test("sendIdeas: a when that isn't one of ours is refused, nothing goes out or is planned", async () => {
   reset();
   mails = [];
@@ -1411,7 +1432,7 @@ await test("the figures above an idea: no 'was' for a company that was never mea
     const numbers = (await numbersOf(DB, [id], at)).get(id)!;
     const c = q(`SELECT c.created_at, (SELECT MAX(at) FROM company_audit WHERE company_id = c.id) AS changed FROM "company" c WHERE id = ?`, id)[0];
     const m = ideasEmail({ brand: BRANDS.openpolsia, lang: "en", now: at, stopUrl: "https://openpolsia.com/ideas/stop/x", ideas: [{ company: { id, name: "Old" }, lastActive: String(c.changed ?? c.created_at), numbers, status: "", title: "t", pitch: "p", button: "b", url: "https://openpolsia.com/i/x" }] });
-    const there = [m.text, m.html].map((s) => s.includes(`/dashboard/${id}/delete`) && s.includes("Delete Old"));
+    const there = [m.text, m.html].map((s) => s.includes("https://openpolsia.com/dashboard") && s.includes("Delete Old"));
     assert.equal(there[0], there[1]);
     assert.doesNotMatch(m.html, /class="d"><\/div>/);
     return there[0];

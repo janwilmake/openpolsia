@@ -104,10 +104,10 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
   );
 }
 
-/** What a move needs of who asks (an agent's session; the delete page) */
+/** What a move needs of who asks (an agent's session; deleteCompany's move) */
 export type Mover = Pick<McpState, "origin"> & { grant: Pick<McpState["grant"], "user_id" | "client_name"> };
 
-/** onlyRegistration (the delete page, never the tool): a bought domain
+/** onlyRegistration (deleteCompany's move, never the tool): a bought domain
  *  without its addresses, email and "*" (domain-manage.ts planDomainMove).
  *  lock: the source's, held by the delete it runs for. */
 export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>, o: { onlyRegistration?: boolean; lock?: CompanyLock } = {}): Promise<McpCallAnswer> {

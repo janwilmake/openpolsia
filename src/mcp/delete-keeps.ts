@@ -1,10 +1,10 @@
 // What outlives a deleted company, or costs money: the domains bought here
-// and its phone numbers. deleteCompany's first answer and the dashboard's
-// delete page (delete-company.ts) list them and ask one thing for all of
-// them: move to another company of the founder, or delete too.
+// and its phone numbers. deleteCompany's first answer (delete-company.ts)
+// lists them and asks one thing for all of them: move to another company of
+// the founder, or delete too.
 // - Moving (mcp-move.ts) runs before anything is deleted. All of it is
 //   checked first; what can't move stops the delete, with why. What moved
-//   before a stop stays moved, and the page then lists only the rest.
+//   before a stop stays moved, and the next list has only the rest.
 // - A domain goes as a registration (renewal, DNS zone): its addresses,
 //   email and "*" are the deleted company's and go with it.
 // - Deleting them: the domain's auto-renew off (it stays the founder's
@@ -20,7 +20,6 @@ import { getAccount } from "../capabilities/payments/stripe-connect";
 import type { CompanyLock } from "../platform/company-lock";
 import { effectiveParents, placementRows } from "../platform/company-tree";
 import { answered, runMoveTool, type Mover } from "./mcp-move";
-import type { DeleteChoiceView } from "./pages/mcp-consent";
 
 interface Co {
   id: string;
@@ -84,20 +83,25 @@ export async function readKeeps(env: Env, companyId: string, userId: string): Pr
   return out;
 }
 
-/** For the page (null: nothing to say, the page as it always was). */
-export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string; did?: string } = {}, now = Date.now()): DeleteChoiceView | null {
-  const keys = keysOf(k);
-  if (!keys.length && !k.stripe && !o.error) return null;
+/** What the company has that outlives it, for deleteCompany's answer: one
+ *  choice for all of it, nothing chosen yet. */
+export interface DeleteChoiceView {
+  items: string[];
+  deleteHint: string;
+  targets: { id: string; name: string }[];
+  notes: string[];
+}
+
+/** The list and the choice (null: nothing bought here) */
+export function choiceView(k: Keeps, now = Date.now()): DeleteChoiceView | null {
+  if (!keysOf(k).length) return null;
   const [d, n] = [k.domains.length, k.numbers.length];
   const ends = k.domains.map((r) => ({ domain: r.domain, end: endOf(r) }));
   // No transfer in a new domain's first 60 days (domain-sales.ts requestTransferOut)
   const free = Math.max(0, ...k.domains.map((r) => (r.registered_at ? Date.parse(r.registered_at) + DOMAIN_SALES.transferLockDays * 86_400_000 : 0)));
   const code = d === 1 ? "its transfer code" : "their transfer codes";
   return {
-    title: [d ? (d === 1 ? "domain" : "domains") : "", n ? (n === 1 ? "phone number" : "phone numbers") : ""].filter(Boolean).join(" and "),
     items: [...k.domains.map((r) => r.domain), ...k.numbers.map((x) => formatPhone(x.number, x.country))],
-    moveHint: k.numbers.some((x) => x.app) ? "With the app that answers the calls. Keep this page open while it moves." : "",
-    deleteLabel: keys.length === 1 ? "Delete it too" : "Delete them too",
     deleteHint: [
       n ? (n === 1 ? "The number is gone for good." : "The numbers are gone for good.") : "",
       ...ends.map((e) => `${e.domain} isn't renewed and ends on ${e.end ?? "its date"}.`),
@@ -106,14 +110,8 @@ export function choiceView(k: Keeps, o: { f?: URLSearchParams; error?: string; d
     ]
       .filter(Boolean)
       .join(" "),
-    domains: d > 0,
     targets: k.targets,
-    notes: k.notes,
-    seen: keys.join(" "),
-    stripe: k.stripe,
-    error: o.error && `${o.error} ${o.did || "Nothing was deleted."}`,
-    with: o.f?.get("with") ?? "",
-    to: o.f?.get("to") ?? ""
+    notes: k.notes
   };
 }
 

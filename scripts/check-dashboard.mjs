@@ -5,7 +5,9 @@
 // /account, /billing and the domain pages (/dashboard/:id/domain, where
 // Connect with Cloudflare comes back), each with the menu (account-nav.ts).
 // The worker's routes are in scripts/move-test.ts.
-// - The signed-in pages: Add to Claude with the landing page's own link,
+// - The signed-in pages: Add to ▾ (Claude with the landing page's own
+//   link, Grok's guide, all AIs), the bin's menu (Open in Claude, Open in
+//   Grok, Copy prompt) with the company's name and slug,
 //   the Code tab hint, connected agents with Revoke (escaped) and the
 //   landing's "Also works in" row, the menu (the brand to /, Billing,
 //   Agents, Account, Log out); a notice only from the fixed list; no
@@ -135,8 +137,10 @@ const check = (name, ok, detail) => {
   const agents = m.agentsPageHTML({ email, grants });
   const pages = [html, agents, m.accountPageHTML({ email }), m.companyPageHTML({ email, company })];
   check(
-    "dashboard: Add to Claude (new tab); with no company Get started",
-    html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
+    "dashboard: Add to ▾, a menu: Claude (new tab), Grok's guide, every AI; with no company Get started",
+    html.includes(`<details class="rt"><summary class="cta">Add to<svg`) &&
+      html.includes(`<div class="menu"><a class="it" href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">Claude</a><a class="it" href="/grok">Grok</a><a class="it" href="/agents">Other</a></div></details>`) &&
+      !html.includes("Add to Claude") &&
       m.dashboardHTML({ email, companies: [] }).includes('href="/start">Get started</a>')
   );
   {
@@ -151,8 +155,8 @@ const check = (name, ok, detail) => {
     const odd = { ref: null, name: 'Bot"><img src=x>', host: "bot.example" };
     const on = (clients, companies = [company]) => m.dashboardHTML({ email, companies, routines: { clients, lang: "en", phone: false } });
     check(
-      "dashboard: Turn on daily ideas next to Add to Claude, in the head; not without a company",
-      on([claude]).includes('href="https://claude.ai/new?q=') && on([claude]).indexOf("Turn on daily ideas<") < on([claude]).indexOf("Add to Claude</a>") &&
+      "dashboard: Turn on daily ideas next to Add to ▾, in the head; not without a company",
+      on([claude]).includes('href="https://claude.ai/new?q=') && on([claude]).indexOf("Turn on daily ideas<") < on([claude]).indexOf("Add to<svg") &&
         on([]).includes('href="/start/ai">Turn on daily ideas</a>') && !on([claude], []).includes("Turn on daily ideas") && !html.includes("Turn on daily ideas")
     );
     const menu = on([claude, odd]);
@@ -163,9 +167,10 @@ const check = (name, ok, detail) => {
   const mailRow = m.companyPageHTML({ email, company, mail: "12 sent · replies unknown" });
   check("company page: one row with its email's numbers, only when something was sent", mailRow.includes('<li><span class="name">Email, 30 days</span><span class="end mail">12 sent · replies unknown</span></li>') && !companyHtml.includes("Email, 30 days"));
   check(
-    "dashboard: the owner's row ends with a bin to the company's delete page, the name escaped; no bin for an admin or a member",
-    /<\/span><a class="bin" href="\/dashboard\/c1\/delete" title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/a><\/li>/.test(html) &&
-      ["admin", "member"].every((role) => !m.dashboardHTML({ email, companies: [{ ...company, role }] }).includes('class="bin"'))
+    "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",
+    /<\/span><details class="rt bin"><summary title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/summary><div class="menu"><a class="it" href="https:\/\/claude\.ai\/new\?q=Delete%20my%20company%20Acme%20%3Cb%3E[^"]*%20\(acme\)\."[^>]*>Open in Claude<\/a><a class="it" href="https:\/\/grok\.com\/"[^>]* data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="Grok">Open in Grok<\/a><button type="button" class="it" data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="your AI">Copy prompt<\/button><\/div><\/details><\/li>/.test(html) &&
+      !html.includes("/delete") &&
+      ["admin", "member"].every((role) => !m.dashboardHTML({ email, companies: [{ ...company, role }] }).includes('class="rt bin"'))
   );
   const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
   const T = ' target="_blank" rel="noopener"';
@@ -393,7 +398,7 @@ const check = (name, ok, detail) => {
     ];
     const page = m.dashboardHTML({ email, me: { id: 'u"1' }, companies: tree });
     const lis = page.slice(page.indexOf('<ul class="rows cos">'), page.indexOf("</ul>", page.indexOf('<ul class="rows cos">'))).split("<li").slice(1);
-    const totals = (i) => (lis[i].match(/<span class="doms sum"><span class="soc">(.*?)<\/span><\/span>(?=<a class="bin"|<\/li>)/)?.[1] || "").replace(/<svg.*?<\/svg>/g, "").split("</span>").filter(Boolean).map((s) => s.replace(/<span(?: class="rev")?(?: role="img")?(?: title="([^"]*)")?>/, (_, t) => (t ? `${t} = ` : "")));
+    const totals = (i) => (lis[i].match(/<span class="doms sum"><span class="soc">(.*?)<\/span><\/span>(?=<details class="rt bin"|<\/li>)/)?.[1] || "").replace(/<svg.*?<\/svg>/g, "").split("</span>").filter(Boolean).map((s) => s.replace(/<span(?: class="rev")?(?: role="img")?(?: title="([^"]*)")?>/, (_, t) => (t ? `${t} = ` : "")));
     check(
       "dashboard tree: a company's totals are its own and those of every level under it, each currency on its own, only what isn't zero",
       JSON.stringify(totals(0)) ===

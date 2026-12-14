@@ -147,6 +147,7 @@ export const de: Strings = {
   },
   ideas: {
     turnOnMessage: "Schalte meine täglichen Ideen von {brand} ein.",
+    changeMessage: "Ich möchte meine täglichen Ideen von {brand} ändern oder stoppen.",
     turnOn: "Tägliche Ideen einschalten",
     everyDay: "Jeden Tag erhalten",
     active: "Zuletzt aktiv: {when}",

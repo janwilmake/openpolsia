@@ -1,6 +1,6 @@
-// Deleting a company: by the founder's AI in two calls, or by the founder on
-// the dashboard's page (mcp-account.ts handleDeletePage). Both end in
-// deleteForOwner: into the trash for 7 days (platform/company-trash.ts).
+// Deleting a company: by the founder's AI in two calls (the dashboard's bin
+// only hands their AI the message). It ends in deleteForOwner: into the
+// trash for 7 days (platform/company-trash.ts).
 //
 // deleteCompany {company} deletes nothing: it answers what would go, what a
 // restore doesn't bring back, and a code (company_delete_code, migration
@@ -33,7 +33,7 @@ export const DELETE_META = "com.openpolsia/delete";
 
 export type Deleted = { name: string; until: string; again: string[] } | { gone: true } | { busy: LockFor } | { error: string; did?: string };
 
-/** Delete it for its owner. f: the choice for what was bought here and the
+/** Delete it for its owner (deleteCompany's second call). f: the choice for what was bought here and the
  *  list it was made for (delete-keeps.ts). Under the lock and before
  *  anything changes: agreed, what the caller checks first, and claim, what
  *  it uses up last; a text stops the delete.
@@ -88,8 +88,8 @@ export async function deleteForOwner(
 }
 
 /** The owner hears of every delete, with the way back: nothing here can
- *  prove that they said yes themselves. connection: the AI's name; none:
- *  on the dashboard. The link is the delete page's own address. */
+ *  prove that they said yes themselves. connection: the AI's name. The way
+ *  back is their AI (restoreFromTrash), as the message to give it. */
 async function tellOwner(env: Env, o: { companyId: string; userId: string; name: string; until: string; connection?: string }, now = Date.now()): Promise<void> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(o.userId).first<{ email: string | null; brand: string | null }>();
   if (!u?.email || !env.RESEND_API_KEY) return;
@@ -102,10 +102,9 @@ async function tellOwner(env: Env, o: { companyId: string; userId: string; name:
     textIsData: true,
     subject: `${name} was deleted`,
     text: [
-      `${name} was deleted on ${at(now)}, ${o.connection === undefined ? "on your dashboard" : `by ${clientLabel(o.connection)}`}.`,
+      `${name} was deleted on ${at(now)}${o.connection === undefined ? "" : `, by ${clientLabel(o.connection)}`}.`,
       "",
-      `Undo it until ${at(o.until)}:`,
-      `https://${brand.siteDomain}/dashboard/${o.companyId}/delete`,
+      `Undo it until ${at(o.until)}: ask your AI "Restore my company ${name}."`,
       "",
       brand.name
     ].join("\n")
