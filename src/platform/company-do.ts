@@ -958,6 +958,16 @@ export class CompanyDO extends DurableObject<Env> {
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
   }
 
+  /** Comments, mentions and DMs a poll or webhook read (social/inbox.ts
+   *  ingestSocialMessages): stored once each; what was new. */
+  async socialInboxIngest(msgs: unknown[]): Promise<{ id: string; network: string; kind: string }[]> {
+    const { storeInboxMessages } = await late();
+    await this.ensureInit();
+    const added = storeInboxMessages(this.ctx.storage.sql, (Array.isArray(msgs) ? msgs : []) as any);
+    if (added.length) this.onTaskData("social");
+    return added;
+  }
+
   /** The pending post cards for a colleague's accounts (the invite email's
    *  link lists them: social-team.ts waitingForColleague). */
   async socialColleagueCards(_company: McpAppCompany, channels: string[]): Promise<{ id: string; title: string }[]> {
@@ -977,8 +987,16 @@ export class CompanyDO extends DurableObject<Env> {
     who: string,
     seen?: string
   ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
-    const { colleagueDecide, companyRequest } = await late();
+    const { colleagueDecide, companyRequest, decideSocialReplyForColleague } = await late();
     await this.ensureInit();
+    // An answer to a comment or DM on their account (social/inbox.ts), not a post
+    const kind = ([...this.ctx.storage.sql.exec("SELECT kind FROM card WHERE id = ?", String(id))][0] as { kind?: string } | undefined)?.kind;
+    if (kind === "social_reply") {
+      const out = await decideSocialReplyForColleague(this.env, this.ctx.storage.sql, company.id, String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve");
+      if ("status" in out) markDecidedBy(this.ctx.storage.sql, String(id), String(who).slice(0, 40), "colleague link");
+      this.onTaskData("card");
+      return out;
+    }
     const deps = await this.founderCardDeps(companyRequest(company));
     const out = await colleagueDecide(this.ctx.storage.sql, await deps.site(), String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve", String(who).slice(0, 40), {
       publisher: deps.publisher!,
@@ -1036,7 +1054,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  x-company-* headers (the worker's, after it checked the owner). Only
    *  the founder's decision passes the founder-only card actions. */
   private async founderCardDeps(request: Request): Promise<FounderCardDeps> {
-    const { adsCardActions, docImage, repoCardActions, socialPublisher, stripeCardActions } = await late();
+    const { adsCardActions, docImage, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
     return {
@@ -1060,7 +1078,9 @@ export class CompanyDO extends DurableObject<Env> {
         // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
         ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe }),
         // Ads: the founder's confirmed campaign is approved and launched (ads.ts)
-        ...adsCardActions({ env: this.env, sql, companyId })
+        ...adsCardActions({ env: this.env, sql, companyId }),
+        // An answer to a comment, mention or DM goes out (social/inbox.ts)
+        ...socialReplyCardActions({ env: this.env, sql, companyId })
       })
     };
   }

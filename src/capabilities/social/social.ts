@@ -172,8 +172,10 @@ export const SOCIAL_SCOPES = {
   linkedin_page: "w_organization_social r_organization_admin",
   // Post (with images: media.write), read the account's own id and
   // username, and a refresh token. Connections made before media.write was
-  // asked for post text only until connected again (X_MEDIA_RECONNECT)
-  x: "tweet.read tweet.write users.read offline.access media.write",
+  // asked for post text only until connected again (X_MEDIA_RECONNECT).
+  // dm.read and dm.write: X Chat (the social inbox's DMs, inbox-x.ts), asked
+  // now so connections are ready; older ones connect again for them
+  x: "tweet.read tweet.write users.read offline.access media.write dm.read dm.write",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
   tiktok: "user.info.basic,video.publish"
 } as const;
@@ -912,7 +914,10 @@ function jwtScope(jwt: string): string {
 }
 
 /** A session at the account's PDS with the app password. */
-export async function blueskySession(pds: string, did: string, password: string): Promise<{ accessJwt: string; handle?: string } | { error: string; status: number }> {
+/** An app password's session scopes: "privileged" when it was made with
+ *  "Allow access to your direct messages" (the social inbox's DMs) */
+const APP_PASS_SCOPES = ["com.atproto.appPass", "com.atproto.appPassPrivileged"];
+export async function blueskySession(pds: string, did: string, password: string): Promise<{ accessJwt: string; handle?: string; privileged?: boolean } | { error: string; status: number }> {
   const r = await call(`${pds}/xrpc/com.atproto.server.createSession`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -920,8 +925,9 @@ export async function blueskySession(pds: string, did: string, password: string)
   });
   if (r.status === 200 && r.json?.did === did && typeof r.json?.accessJwt === "string") {
     // An app password's session only (its token's scope): never the account's own password
-    if (jwtScope(r.json.accessJwt) !== "com.atproto.appPass") return { error: "That isn't an app password. Make one in Bluesky: Settings → Privacy and security → App passwords.", status: 403 };
-    return { accessJwt: r.json.accessJwt, handle: blueskyHandle(r.json.handle) || undefined };
+    const scope = jwtScope(r.json.accessJwt);
+    if (!APP_PASS_SCOPES.includes(scope)) return { error: "That isn't an app password. Make one in Bluesky: Settings → Privacy and security → App passwords.", status: 403 };
+    return { accessJwt: r.json.accessJwt, handle: blueskyHandle(r.json.handle) || undefined, privileged: scope === "com.atproto.appPassPrivileged" };
   }
   return { error: r.status === 401 ? "Bluesky refused this handle and app password." : `Bluesky didn't answer (${r.status || "no answer"}).`, status: r.status };
 }
@@ -1160,6 +1166,13 @@ export function blueskyRefOf(ref: string): { uri: string; cid: string } | null {
   const [uri, cid] = ref.split(" ");
   return /^at:\/\/did:[a-z0-9:._-]{1,200}\/app\.bsky\.feed\.post\/[A-Za-z0-9._~:-]{1,512}$/.test(uri || "") && /^[a-z0-9]{8,200}$/.test(cid || "") ? { uri, cid } : null;
 }
+
+/** A reply on Bluesky from the account (the social inbox: inbox-bluesky.ts):
+ *  chain is [the thread's root ref, the parent's ref] (blueskyRef). */
+export const blueskyReplyPost = (env: Env, row: AccountRow, text: string, chain: string[]) => postBluesky(env, row, text, chain);
+/** A reply on X from the account (the social inbox: inbox-x.ts). The
+ *  caller took the x_post cap's place. */
+export const xReplyPost = (env: Env, row: AccountRow, text: string, replyTo: string) => postX(env, row, text, false, replyTo);
 
 async function postBluesky(env: Env, row: AccountRow, text: string, chain?: string[], media?: PostImages): Promise<Posted> {
   const imgs = media?.paths.length ? await readImages(env, row.company_id, "bluesky", media.paths, media.alt, media.docs) : [];
@@ -1992,9 +2005,16 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     .first<SealedRow>()
     .catch(() => null);
   if (!gone) return false;
-  if (env) await revokeSealed(env, companyId, row.network, gone);
+  if (env) {
+    // Before the token is revoked: what else holds the account (the social inbox's state, a Telegram webhook)
+    for (const f of onAccountGone) await f(env, companyId, { ...row, ...(gone as Partial<AccountRow>) } as AccountRow).catch(() => {});
+    await revokeSealed(env, companyId, row.network, gone);
+  }
   return true;
 }
+
+/** Run when an account is disconnected (inbox.ts registers its own) */
+export const onAccountGone: ((env: Env, companyId: string, row: AccountRow) => Promise<void>)[] = [];
 
 /** What disconnecting tells (where the founder or colleague can also remove access) */
 export function disconnectNote(network: SocialNetwork): string {

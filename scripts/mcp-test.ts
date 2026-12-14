@@ -4906,7 +4906,7 @@ await test("retries: 503 twice then 200 is one run (after 1 s and 4 s); 5xx each
 });
 
 await test("the daily cap, per event: at the most runs a day an event waits for the next UTC day; other events still go", async () => {
-  assert.deepEqual(RUNS_PER_DAY, { email: 6, signup: 6, app_error: 6, payment: 10, refund_or_dispute: 10, founder_email: 10 });
+  assert.deepEqual(RUNS_PER_DAY, { email: 6, social: 6, signup: 6, app_error: 6, payment: 10, refund_or_dispute: 10, founder_email: 10 });
   await setTrigger("app_error");
   await setTrigger("payment");
   const day = new Date().toISOString().slice(0, 10);

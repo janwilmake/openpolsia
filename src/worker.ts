@@ -19,6 +19,8 @@ import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } 
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
+import { pollSocialInboxes } from "./capabilities/social/inbox";
+import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -437,6 +439,8 @@ const worker = {
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
+      // The social inbox (social/inbox.ts): comments, mentions and DMs read from the networks that are polled
+      ctx.waitUntil(pollSocialInboxes(env).then((r) => r.added && console.log("social inbox", r.polled, "polled", r.added, "new")).catch((e) => console.log("social inbox poll failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
       // Events that waited out their 15 minutes start the founder's routines
@@ -768,6 +772,10 @@ const worker = {
     if (url.pathname === "/webhooks/resend-inbound" && request.method === "POST") {
       return handleResendInbound(request, env, (p) => ctx.waitUntil(p));
     }
+
+    // --- A founder's Telegram bot: what people write to it (no auth: the
+    // secret Telegram sends back is checked; social/inbox-telegram.ts) ---
+    if (url.pathname.startsWith(TELEGRAM_HOOK_PATH)) return handleTelegramWebhook(request, env, (p) => ctx.waitUntil(p));
 
     // --- RealtimeKit's webhook: events of the companies' calls, forwarded
     // to their apps (no auth, RSA signature verified; meet-events.ts) ---

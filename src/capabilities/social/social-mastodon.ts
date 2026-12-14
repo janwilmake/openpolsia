@@ -48,7 +48,12 @@ import { resolveMedia, tierOf, type DocLookup, type MediaItem } from "./social-m
 import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 
-export const MASTODON_SCOPES = "write:statuses write:media read:accounts";
+/** read:notifications and read:statuses: the social inbox (inbox-mastodon.ts,
+ *  from December 2026). Our apps registered before with fewer scopes stay
+ *  for their accounts' tokens (revoking), but new sign-ins use an app
+ *  registered with these (appOf: the scopes kept with its redirect URIs);
+ *  accounts connected before connect again for the inbox (its note says so). */
+export const MASTODON_SCOPES = "write:statuses write:media read:accounts read:notifications read:statuses";
 export const MASTODON_CLIENT_NAME = "Firmkit";
 export const MASTODON_WEBSITE = `https://${BRANDS.firmkit.siteDomain}`;
 /** New servers a company may register our app on per UTC day, and sign-ins it may start */
@@ -108,7 +113,7 @@ interface Answer {
 }
 /** One request to a server: its status (0: no answer) and JSON (read up to
  *  JSON_MAX). Never follows a redirect, never throws; logs the host only. */
-async function call(url: string, init: RequestInit = {}, ms = mastodonTiming.fetchMs): Promise<Answer> {
+export async function call(url: string, init: RequestInit = {}, ms = mastodonTiming.fetchMs): Promise<Answer> {
   try {
     const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(ms) });
     let json: any = null;
@@ -123,7 +128,7 @@ async function call(url: string, init: RequestInit = {}, ms = mastodonTiming.fet
   }
 }
 const accept = { Accept: "application/json" };
-const bearer = (token: string) => ({ Authorization: `Bearer ${token}`, Accept: "application/json" });
+export const bearer = (token: string) => ({ Authorization: `Bearer ${token}`, Accept: "application/json" });
 const formPost = (o: Record<string, string>, headers: Record<string, string> = {}) => ({
   method: "POST",
   headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", ...headers },
@@ -191,15 +196,20 @@ interface AppRow {
   secret_enc: string;
   redirect_uris: string;
 }
-async function appOf(env: Env, host: string, row: AppRow | null): Promise<(App & { redirectUris: string[] }) | null> {
+/** The scopes of apps registered before the inbox (their rows keep a bare list of redirect URIs) */
+const FIRST_SCOPES = "write:statuses write:media read:accounts";
+async function appOf(env: Env, host: string, row: AppRow | null): Promise<(App & { redirectUris: string[]; scopes: string }) | null> {
   if (!row) return null;
   const secret = await open(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host, row.client_id), row.secret_enc);
   if (!secret) return null;
-  let redirectUris: unknown = [];
+  // A list (registered before the inbox: FIRST_SCOPES), or {uris, scopes}
+  let kept: any = [];
   try {
-    redirectUris = JSON.parse(row.redirect_uris);
+    kept = JSON.parse(row.redirect_uris);
   } catch {}
-  return { clientId: row.client_id, secret, redirectUris: Array.isArray(redirectUris) ? redirectUris.map(String) : [] };
+  const uris = Array.isArray(kept) ? kept : Array.isArray(kept?.uris) ? kept.uris : [];
+  const scopes = !Array.isArray(kept) && typeof kept?.scopes === "string" ? kept.scopes : FIRST_SCOPES;
+  return { clientId: row.client_id, secret, redirectUris: uris.map(String), scopes };
 }
 
 /** One of our apps on a server, by its client id (the one an account or a
@@ -223,7 +233,8 @@ async function currentApp(env: Env, host: string, redirectUri: string): Promise<
     .all<AppRow>();
   for (const row of results || []) {
     const app = await appOf(env, host, row);
-    if (app && app.redirectUris.includes(redirectUri)) return app;
+    // Only one registered with the scopes asked now (an older one can't grant more)
+    if (app && app.redirectUris.includes(redirectUri) && app.scopes === MASTODON_SCOPES) return app;
   }
   return null;
 }
@@ -264,7 +275,7 @@ async function registerApp(env: Env, companyId: string, host: string, redirectUr
   await env.DB.prepare(
     `INSERT INTO social_mastodon_app (instance, client_id, secret_enc, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(instance, client_id) DO NOTHING`
   )
-    .bind(host, id, await seal(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host, id), secret), JSON.stringify(uris), new Date().toISOString())
+    .bind(host, id, await seal(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host, id), secret), JSON.stringify({ uris, scopes: MASTODON_SCOPES }), new Date().toISOString())
     .run();
   return (await appById(env, host, id)) || { error: `Our app on ${host} couldn't be kept. Try again.` };
 }
@@ -543,7 +554,7 @@ function refused(status: number): string {
   return `Mastodon refused the post (${status}). Approve again to retry.`;
 }
 
-async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
+export async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
   await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`)
     .bind(new Date().toISOString(), row.company_id, row.network, row.account_id, row.updated_at)
     .run();
@@ -628,7 +639,7 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
 // ---------- Replies, deleting, numbers (social-posts.ts) ----------
 
 /** The server and token of the company's account, or null (connect again). */
-async function hostAndToken(env: Env, row: AccountRow): Promise<{ host: string; token: string } | null> {
+export async function hostAndToken(env: Env, row: AccountRow): Promise<{ host: string; token: string } | null> {
   const host = mastodonHost(row.pds);
   const token = host ? await open(env.BETTER_AUTH_SECRET, row.company_id, "social:mastodon:token", row.token_enc) : null;
   return host && token ? { host, token } : null;

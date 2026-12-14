@@ -1,0 +1,130 @@
+// X in the social inbox (inbox.ts), with the account's own OAuth token
+// (social.ts accessToken: refreshed when it ran out).
+//
+// - What came in: GET /2/users/:id/mentions (owned reads) after the cursor
+//   (since_id; the first poll: the last day), hourly. X bills each post read
+//   (about $0.001) and isn't metered into the company's usage yet: at most
+//   20 a poll, SOCIAL_READS_PER_DAY polls (caps.ts), and every post read
+//   takes a place of the platform's x_read cap.
+// - Answering: X lets an app reply only to a post that mentions the account
+//   on purpose or quotes it (not the @names a reply carries in front by
+//   itself): canReply says so otherwise. A reply is a post in reply
+//   (social.ts xReplyPost), billed (about $0.015): the platform's x_post
+//   cap and SOCIAL_REPLIES_PER_DAY.
+// - DMs: X moved them to X Chat (/2/chat/*, end-to-end encrypted; the
+//   legacy DM endpoints end 31 December 2026). Sending or reading needs the
+//   Chat XDK's keys (docs.x.com/xchat): not here yet, so no X DMs are read
+//   and canDm says to answer in the X app. dm.read and dm.write are asked
+//   on connect already (social.ts SOCIAL_SCOPES.x).
+import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
+import type { Env } from "../../platform/types";
+import { registerInboxProvider, InboxError, type InboxProvider } from "./inbox-providers";
+import { metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
+import { X_API, X_HANDLE, accessToken, call, markReconnect, xReplyPost, type AccountRow } from "./social";
+
+export const X_PER_POLL = 20;
+export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";
+export const X_DM_RULE = "X DMs are end-to-end encrypted now (X Chat) and can't be answered from here yet: answer in the X app.";
+const ID = /^\d{1,25}$/;
+
+/** Whether the text names the account on purpose: an @mention after the
+ *  @names a reply starts with (those X puts there by itself). */
+export function mentionsOnPurpose(text: string, handle: string | null, isReply: boolean): boolean {
+  if (!handle || !X_HANDLE.test(handle)) return false;
+  const rest = isReply ? text.replace(/^(\s*@[A-Za-z0-9_]{1,15})+\s*/, "") : text;
+  return new RegExp(`(^|[^A-Za-z0-9_])@${handle}(?![A-Za-z0-9_])`, "i").test(rest);
+}
+
+const mentionsUrl = (id: string, since: string | null, now: number) => {
+  const q = new URLSearchParams({
+    max_results: String(X_PER_POLL),
+    "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets",
+    expansions: "author_id,referenced_tweets.id",
+    "user.fields": "username,name"
+  });
+  if (since && ID.test(since)) q.set("since_id", since);
+  else q.set("start_time", new Date(now - 86400_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
+  return `${X_API.tweets.replace(/\/tweets$/, "")}/users/${encodeURIComponent(id)}/mentions?${q}`;
+};
+
+async function readMentions(env: Env, row: AccountRow, since: string | null, retried = false): Promise<any | null> {
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") {
+    await setInboxNote(env, row, token.error);
+    return null;
+  }
+  const r = await call(mentionsUrl(row.account_id, since, Date.now()), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !retried) return readMentions(env, row, since, true);
+  if (r.status === 401) {
+    await markReconnect(env.DB, row);
+    return null;
+  }
+  if (r.status !== 200) {
+    console.log("x mentions failed", r.status);
+    return null;
+  }
+  return r.json;
+}
+
+const x: InboxProvider = {
+  network: "x",
+  pollEveryMs: 60 * 60_000,
+  async poll(env, row, since) {
+    if (!ID.test(row.account_id)) return [];
+    // Each post read is billed: the platform's day takes the most a poll reads, the rest given back
+    const day = capDay();
+    if (!(await reserveDailyAmount(env.DB, "x_read", X_PER_POLL, DAILY_CAPS.x_read, day))) return [];
+    const j = await readMentions(env, row, since);
+    const data: any[] = Array.isArray(j?.data) ? j.data : [];
+    await releaseDailyAmount(env.DB, "x_read", X_PER_POLL - Math.min(data.length, X_PER_POLL), day);
+    if (!j) return [];
+    await setInboxNote(env, row, null);
+    const users = new Map<string, any>((Array.isArray(j.includes?.users) ? j.includes.users : []).map((u: any) => [String(u?.id), u]));
+    const tweets = new Map<string, any>((Array.isArray(j.includes?.tweets) ? j.includes.tweets : []).map((t: any) => [String(t?.id), t]));
+    const out: InboxMessage[] = [];
+    // Newest first: read oldest first
+    for (const t of [...data].reverse()) {
+      const id = String(t?.id || "");
+      const author = String(t?.author_id || "");
+      if (!ID.test(id) || !ID.test(author) || author === row.account_id || typeof t.text !== "string") continue;
+      const refs: any[] = Array.isArray(t.referenced_tweets) ? t.referenced_tweets : [];
+      const repliedTo = refs.find((r) => r?.type === "replied_to" && ID.test(String(r.id)));
+      const quoted = refs.find((r) => r?.type === "quoted" && ID.test(String(r.id)));
+      const quotesUs = !!quoted && String(tweets.get(String(quoted.id))?.author_id || "") === row.account_id;
+      const parentOurs = !!repliedTo && String(tweets.get(String(repliedTo.id))?.author_id || t.in_reply_to_user_id || "") === row.account_id;
+      const u = users.get(author);
+      const handle = typeof u?.username === "string" && X_HANDLE.test(u.username) ? u.username : null;
+      out.push({
+        network: "x",
+        accountKey: row.account_key,
+        kind: repliedTo ? "comment" : "mention",
+        externalId: id,
+        threadRef: ID.test(String(t.conversation_id || "")) ? String(t.conversation_id) : id,
+        parentRef: repliedTo ? String(repliedTo.id) : null,
+        postRef: parentOurs ? String(repliedTo.id) : quotesUs ? String(quoted.id) : null,
+        authorId: author,
+        authorName: typeof u?.name === "string" ? u.name : null,
+        authorHandle: handle,
+        body: t.text,
+        url: `https://x.com/${handle || "i"}/status/${id}`,
+        receivedAt: String(t.created_at || new Date().toISOString()),
+        meta: { mentioned: mentionsOnPurpose(t.text, row.handle, !!repliedTo), quoted: quotesUs, cursor: id }
+      });
+    }
+    return out;
+  },
+  canReply(msg: SocialMessage) {
+    const m = metaOf(msg);
+    return m.mentioned === true || m.quoted === true ? null : X_REPLY_RULE;
+  },
+  canDm() {
+    return X_DM_RULE;
+  },
+  async reply(env, row, msg, text) {
+    if (!ID.test(msg.external_id)) throw new InboxError("X: the post this answers isn't known.");
+    const p = await xReplyPost(env, row, text, msg.external_id);
+    if ("error" in p) throw new InboxError(p.error);
+    return { url: p.url };
+  }
+};
+registerInboxProvider(x);
