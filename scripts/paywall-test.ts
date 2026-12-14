@@ -99,7 +99,7 @@ await test("cardHint: how to add the card and the offer for the owner; ask the o
   assert.match(hint.offer, /^Ask the founder once, in two lines/);
   assert.doesNotMatch(JSON.stringify(hint), /trial|subscribe|Company plan/);
   assert.match((cardHint("payments", { origin: ORIGIN, notOwner: true }) as any).askOwner, /ask the owner/);
-  assert.deepEqual(cardHint("payments", { origin: ORIGIN, chatgpt: true }), { feature: "payments", why: PAYWALL_WHY.payments, pricing: `${ORIGIN}/pricing` });
+  assert.deepEqual(cardHint("payments", { origin: ORIGIN, noMoney: "ChatGPT" }), { feature: "payments", why: PAYWALL_WHY.payments, pricing: `${ORIGIN}/pricing` });
   assert.equal((cardHint("payments", { origin: ORIGIN, claimUrl: `${ORIGIN}/claim/x` }) as any).claim.link, `${ORIGIN}/claim/x`);
 });
 

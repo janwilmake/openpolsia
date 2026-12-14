@@ -15,6 +15,7 @@ import {
   GAPS,
   OTHER_TYPE,
   coveredOf,
+  coveredWithoutMoney,
   gapById,
   recordFit,
   recordHit,
@@ -32,7 +33,8 @@ const FIT_TEXT: Record<Fit, string> = {
 
 /** How the founder adds a server in the client that calls (one line). */
 export function addLine(ctx: Pick<ToolContext, "mcp" | "runBy">): string {
-  if (ctx.mcp?.chatgpt) return "ChatGPT: chatgpt.com/plugins, + → Add custom MCP server, paste the URL, OAuth.";
+  if (ctx.mcp?.noMoney === "Muse") return "Muse: tell it \"Create a custom connector for <name> at <url>\", then sign in.";
+  if (ctx.mcp?.noMoney) return "ChatGPT: chatgpt.com/plugins, + → Add custom MCP server, paste the URL, OAuth.";
   if (/claude[ -]?code/i.test(ctx.runBy || "")) return "Claude Code: claude mcp add --transport http <name> <url>, then /mcp to sign in.";
   return "Claude: Customize → Connectors → + Add → Add custom connector, paste the URL, sign in at the vendor (search the Connectors directory for the name first). Other clients: add the URL as a remote MCP server.";
 }
@@ -52,7 +54,8 @@ export function gapView(gap: Gap) {
   };
 }
 
-const KINDS = "kind: recipe = you can build it here from the platform's tools (database, email from apps, Stripe, crons); platform = not here yet; elsewhere = needs the founder's own account at another service.";
+const KINDS = (muse: boolean) =>
+  `kind: recipe = ${muse ? "another AI such as Claude builds it here, as an app with code" : "you can build it here from the platform's tools (database, email from apps, Stripe, crons)"}; platform = not here yet; elsewhere = needs the founder's own account at another service.`;
 
 export function businessFitTool(ctx: ToolContext) {
   return tool({
@@ -96,10 +99,10 @@ export function businessFitTool(ctx: ToolContext) {
       return {
         business: known ? known.name : "Other",
         ...(known ? { fit: `${known.fit}: ${FIT_TEXT[known.fit]}${known.fitNote ? ` (${known.fitNote})` : ""}` } : {}),
-        covered: coveredOf(known ?? null),
+        ...(ctx.mcp?.noMoney === "Muse" ? coveredWithoutMoney(known ?? null) : { covered: coveredOf(known ?? null) }),
         gaps: gaps.map(gapView),
         ...(known ? {} : { note: "No type fits, so no gaps are known yet: call with hit for the list of gaps." }),
-        kinds: KINDS,
+        kinds: KINDS(ctx.mcp?.noMoney === "Muse"),
         addAs,
         tell: `Tell the founder in 2-3 lines what ${brand} covers for this business, and for the gaps they need now which other MCP server to add next to ${brand} (a sign-up at that vendor; beta ones say so). Never say ${brand} covers a gap or when it will.`
       };

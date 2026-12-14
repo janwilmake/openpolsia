@@ -97,6 +97,17 @@ export const ACCESS_ITEMS = [
  *  on the saved card: agent-spend.ts; what a restore doesn't bring back:
  *  company-trash.ts notBack. */
 export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wait for your approval. Apps it builds can charge your customers.", "With your card saved, it can buy within your spending limits. Most of a deleted company can be restored for 7 days."];
+/** The same for Muse's connection: websites without code, files and email
+ *  (mcp-no-money.ts MUSE_TOOLS) */
+const NO_MONEY_SHORT = ["Start companies, run websites without code", "Read and send your company's email", "Keep documents and files"];
+const NO_MONEY_ITEMS = [
+  "Start companies and switch between them",
+  "Build and put live websites without code: pages, forms, sign-up lists",
+  "Read and send email from your company's address",
+  "Keep documents and files",
+  "Show your numbers and the email that waits for your approval"
+];
+const NO_MONEY_NOTE = ["Apps with code, payments, phone, ads, domains, keys and your wallet: only with another AI such as Claude."];
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */
@@ -113,6 +124,8 @@ export interface ConsentView {
   known?: boolean;
   /** It sends the founder back to a website (https, not this computer) */
   webRedirect?: boolean;
+  /** It gets no tools about money (Muse) */
+  noMoney?: boolean;
   /** Signed for Allow */
   hidden: Hidden;
   error?: string;
@@ -139,9 +152,9 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
 <p class="to">Sends you back to <strong>${host}</strong></p>
 ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</strong>. Only allow it if you just connected an app on that site.</div>` : ""}
 ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
-<p>${esc(ACCESS_INTRO)}</p>${list(ACCESS_SHORT)}
-<details><summary>Everything it can do</summary>${list(ACCESS_ITEMS)}</details>
-<p class="note">${ACCESS_NOTE.map(esc).join("<br>")}</p>
+<p>${esc(ACCESS_INTRO)}</p>${list(v.noMoney ? NO_MONEY_SHORT : ACCESS_SHORT)}
+<details><summary>Everything it can do</summary>${list(v.noMoney ? NO_MONEY_ITEMS : ACCESS_ITEMS)}</details>
+<p class="note">${(v.noMoney ? NO_MONEY_NOTE : ACCESS_NOTE).map(esc).join("<br>")}</p>
 ${formHTML({ ...v.hidden, ...answer }, `<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
 <p class="agree">${CONSENT_AGREE_HTML}</p>
 ${v.back ? formHTML({ ...v.back.hidden, ...askFields(v.back.ask) }, `<p class="foot"><button name="step" value="back">${esc(stringsOf(DEFAULT_LANG).start.back)}</button></p>`) : ""}`,

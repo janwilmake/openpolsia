@@ -63,6 +63,7 @@ import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertAdmins, alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
+import { isMuseClient } from "./mcp-no-money";
 import { askPageHTML, consentPageHTML, type Ask, type LinePage } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
@@ -1007,6 +1008,7 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?
   const html = consentPageHTML(
     {
       clientName: r.client.client_name,
+      noMoney: isMuseClient({ redirect_uris: JSON.stringify(r.client.redirect_uris), client_name: r.client.client_name }),
       redirectHost: redirectHostOf(r.redirect_uri),
       verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
       known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,

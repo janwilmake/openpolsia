@@ -160,12 +160,15 @@ import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
+import { DAILY_EMAIL_LIMIT } from "../src/capabilities/email/mail";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
 import { recordContact } from "../src/capabilities/email/outreach";
+import { NEWSLETTER_SEND_ACTION } from "../src/capabilities/email/newsletter";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
+import { MUSE_APP_TOOLS, MUSE_DESCRIPTIONS, MUSE_HIDDEN_ADDRESS, MUSE_HIDDEN_SKILLS, MUSE_INSTRUCTIONS, MUSE_LINE, MUSE_SAYS, MUSE_TOOLS, museAnswer, museCodeRefusal, museRefusal, noMoneyApp } from "../src/mcp/mcp-no-money";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
 // The move kit as founders install it (npm i firmkit-move)
@@ -177,7 +180,7 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { applyEdits } from "../src/mcp/tools/text-edit";
 import { hunksOf } from "../src/mcp/tools/text-view";
 import { wrapDocument } from "../src/platform/cards";
-import { ScopedFiles } from "../src/capabilities/files/files";
+import { FILE_FREE_BYTES, ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
 import { open as openSealed } from "../src/platform/secrets";
@@ -204,6 +207,7 @@ const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  if (process.env.OP_ONLY && !name.includes(process.env.OP_ONLY)) return;
   try {
     await fn();
     passed++;
@@ -621,15 +625,15 @@ async function register(name = "raw client", redirectUris = [REDIRECT]) {
   return (await res.json()) as { client_id: string };
 }
 /** A whole flow without the SDK: register, consent, exchange. */
-async function rawConnect(cookie: string, clientId?: string, choice: Record<string, string> = {}) {
+async function rawConnect(cookie: string, clientId?: string, choice: Record<string, string> = {}, redirect = REDIRECT) {
   const id = clientId || (await register()).client_id;
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
   const u = new URL(ORIGIN + "/oauth/authorize");
-  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: redirect, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
   const res = await consent(u, cookie, choice);
   assert.equal(res.status, 302);
   const code = codeOf(res);
-  const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource: MCP_URL }) });
+  const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: id, code_verifier: verifier, resource: MCP_URL }) });
   assert.equal(tok.status, 200, "token exchange");
   const t = (await tok.json()) as { access_token: string; refresh_token: string };
   const grant = q(`SELECT id FROM mcp_grant ORDER BY created_at DESC, rowid DESC LIMIT 1`)[0].id as string;
@@ -4302,6 +4306,610 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   }
 });
 
+await test("Muse connections (mcp-no-money.ts): known by the redirect host; an allowlist: websites without code, files and email; any other tool, an old name of one, or an app with code gets one line, also in the company DO; Claude unchanged", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const row = (redirect_uris: unknown, client_name = "Muse") => ({ client_id: "dcr_1", client_name, redirect_uris: redirect_uris as string });
+  assert.equal(noMoneyApp(row(JSON.stringify([MUSE]), "Anything")), "Muse");
+  // A lookalike host is nothing; a client named Muse is Muse too (a wrong match only takes tools away)
+  for (const r of [undefined, null, "x", "[]", JSON.stringify([REDIRECT]), JSON.stringify(["https://agent.meta.ai.example.org/cb"]), JSON.stringify(["https://notmeta.ai/cb"])]) assert.equal(noMoneyApp(row(r, "Anything")), null, String(r));
+  for (const name of ["Muse", "Meta Muse", "muse-agent"]) assert.equal(noMoneyApp(row(JSON.stringify([REDIRECT]), name)), "Muse", name);
+  assert.equal(noMoneyApp({ client_id: CHATGPT_CLIENT_ID, client_name: "ChatGPT" }), "ChatGPT");
+
+  // Our words about money (the one line in the instructions says where it is)
+  const MONEY = /\b(stripeRead|stripeWrite|stripeRequest|billing|topUpLink|setWalletCap|autoRecharge|setupPayments|adBalance|adCampaign|phoneNumber|appUsage)\b|wallet|top-up|buyUrl|\/billing|stripe|saved card/i;
+  const REFUSED = museRefusal();
+  const CODE = museCodeRefusal();
+  assert.equal(REFUSED, "Not available in Muse. Muse does websites without code (static pages, forms, sign-up lists), files and email. For the rest (apps with code, payments, phone, ads, domains, secrets, the wallet) use another AI such as Claude, with the same account.");
+  const museId = (await register("Muse", [MUSE])).client_id;
+  const muse = await rawConnect(founder, museId, {}, MUSE);
+  // What the founder allows: what Muse does, nothing about payments; Claude's as it was
+  const allowPage = async (id: string, back: string) => {
+    const params = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: back, code_challenge: "a".repeat(43), code_challenge_method: "S256", resource: MCP_URL });
+    return (await call(`${ORIGIN}/oauth/authorize?${params}`, { headers: { cookie: founder } })).text();
+  };
+  const allow = await allowPage(museId, MUSE);
+  assert.match(allow, /Connect Muse/);
+  assert.match(allow, /For all your companies, it can:<\/p><ul class="can"><li>Start companies, run websites without code<\/li>(<li>[^<]+<\/li>){2}<\/ul>/);
+  assert.doesNotMatch(allow, /stripe|refund|charge|With your card/i);
+  assert.match(allow, /Apps with code, payments, phone, ads, domains, keys and your wallet: only with another AI such as Claude\./);
+  assert.match(await allowPage(stepClient, REDIRECT), /Take and refund Stripe payments.*Live Stripe charges and refunds/s);
+  const claude = await rawConnect(founder, stepClient);
+  const toolsOf = async (token: string) => ((await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any).result.tools as any[];
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const json = (r: any) => JSON.parse(r.content[0].text);
+  const refused = (r: any, what: string) => assert.deepEqual([r.isError, r.content[0].text], [true, REFUSED], what);
+  const sql = companies.c1.sql;
+  try {
+    freshMinute();
+    const init = await initSession(muse.access_token);
+    const text: string = init.body.result.instructions;
+    assert.ok(text.includes(MUSE_LINE), "one line says what Muse does and where the rest is");
+    for (const line of MUSE_INSTRUCTIONS) assert.ok(text.includes(line));
+    assert.doesNotMatch(text.replace(MUSE_LINE, ""), MONEY);
+    assert.doesNotMatch(text, /uploadSecretLink|deleteSecret|runAppScript|commit to repos|members|move:|Daily ideas/, "nothing Muse can't call");
+    assert.doesNotMatch(text, /\b(launch|bookkeeping|run-ads|add-phone|add-booking|client-work) \(/, "no skill about it");
+    assert.match((await initSession(claude.access_token)).body.result.instructions, /launch \(an offer and payments.*run-ads \(paid ads/s);
+
+    // tools/list: the allowlist, each a tool that exists (a renamed one fails here)
+    const [mt, ct] = [await toolsOf(muse.access_token), await toolsOf(claude.access_token)];
+    const names = mt.map((t) => t.name).sort();
+    const all = ct.map((t) => t.name);
+    assert.deepEqual(names, MUSE_TOOLS.filter((n) => all.includes(n)).sort());
+    assert.deepEqual(MUSE_TOOLS.filter((n) => !all.includes(n)), MUSE_TOOLS.includes("saveFile") && !all.includes("saveFile") ? ["saveFile"] : []);
+    for (const n of MUSE_APP_TOOLS) assert.ok(MUSE_TOOLS.includes(n), n);
+    for (const t of mt) assert.doesNotMatch(JSON.stringify(t), MONEY, t.name);
+    for (const t of mt) if (!MUSE_DESCRIPTIONS[t.name]) assert.ok(t.description.length > 0.5 * ct.find((c) => c.name === t.name).description.length, `${t.name} still says what it does`);
+    // Each sentence Muse gets in other words is still in ours
+    for (const [tool, pairs] of Object.entries(MUSE_SAYS)) for (const [ours] of pairs) assert.ok(JSON.stringify(ct.filter((t) => t.name === tool)).includes(JSON.stringify(ours).slice(1, -1)), `${tool}: ${ours}`);
+    assert.deepEqual(Object.keys(mt.find((t) => t.name === "updateCompany").inputSchema.properties).sort(), ["company", "description", "name", "postalAddress"]);
+    assert.ok(!("replace" in mt.find((t) => t.name === "uploadFiles").inputSchema.properties));
+    for (const n of ["screenshotPage", "bash", "bashWrite", "uploadLink", "decideCard"]) assert.ok(!names.includes(n), n);
+
+    // Called anyway: every other tool, by its name or an old one, and the
+    // arguments Muse doesn't get: one line, and nothing reaches the company
+    const before = doCalls.length;
+    const out = all.filter((n) => !MUSE_TOOLS.includes(n));
+    for (const n of ["uploadSecretLink", "listSecrets", "stripeRead", "stripeWrite", "phone", "phoneNumber", "phoneCompliance", "move", "setAppEnabled", "callApp", "importAppData", "runAppScript", "runAppCron", "deleteApp", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "billing", "ads", "domains", "checkDomain", "setupDomain", "members", "connectionToken", "deleteCompany", "createRepo", "proposeCard", "connectSocial", "setRoutineTrigger", "setDailyIdeas", "screenshotPage", "bash", "bashWrite", "uploadLink", "decideCard"]) assert.ok(out.includes(n), n);
+    for (const name of out) refused(await raw(name, { action: "buy", path: "/v1/balance", app: "site" }), name);
+    refused(await raw("stripeRequest", { method: "POST", path: "/v1/refunds" }), "an old name");
+    refused(await raw("generateImage2", {}), "an unknown one");
+    for (const args of [{ slug: "new-slug" }, { accountSecrets: true }, { identity: { name: "x" } }, { parent: "other" }]) refused(await raw("updateCompany", { name: "Acme", ...args }), JSON.stringify(args));
+    refused(await raw("screenshotPage", { url: "https://example.com/" }), "any address");
+    refused(await raw("restoreFromTrash", { id: "company:c9" }), "a deleted company");
+    refused(await raw("uploadFiles", { folder: "notes", replace: true }), "replace: the folder's other documents go too");
+    assert.equal(doCalls.length, before, "no company DO call");
+    // The DO refuses them too, whatever the worker lets through
+    const ctx = { sql, db: DB, apps: companies.c1.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: muse.grant, userId: "u1", origin: ORIGIN, noMoney: "Muse" } } as any;
+    for (const name of ["stripeRead", "stripeWrite", "phoneNumber", "setupPayments", "callApp", "setAppEnabled", "importAppData", "uploadSecretLink", "runAppCron", "deleteApp"]) assert.deepEqual(await mcpRunTool(ctx, name, { app: "site" }), { content: [{ type: "text", text: REFUSED }], isError: true }, name);
+
+    // A website without code: deployed, tested and put live; then rolled back
+    companies.c1.write("apps/musesite/index.html", "<!doctype html><html lang=en><title>Muse site</title><h1>One</h1><form method=post action=/signup><input name=email></form></html>");
+    const dep = json(await raw("deployApp", { app: "musesite" }));
+    assert.equal(dep.kind, "static", JSON.stringify(dep));
+    assert.equal(json(await raw("testApp", { app: "musesite", path: "/" })).status, 200);
+    assert.equal(json(await raw("testApp", { app: "musesite", path: "/signup", method: "POST", body: "email=a%40example.com", contentType: "application/x-www-form-urlencoded" })).error, undefined, "a form's POST (testAppWrite)");
+    assert.equal(json(await raw("promoteApp", { app: "musesite" })).live, true);
+    companies.c1.write("apps/musesite/index.html", "<!doctype html><html lang=en><title>Muse site</title><h1>Two</h1></html>");
+    assert.equal(json(await raw("deployApp", { app: "musesite", goLive: true })).live, true);
+    assert.equal(json(await raw("rollbackApp", { app: "musesite" })).error, undefined);
+    assert.equal(json(await raw("queryAppDb", { app: "musesite", sql: "SELECT 1" })).error, undefined, "its sign-ups");
+    // Code in it: not deployed, and the site stays as it was
+    companies.c1.write("apps/musejs/index.html", "<h1>x</h1>");
+    companies.c1.write("apps/musejs/index.js", "export default { fetch() { return new Response('code') } }");
+    assert.match(json(await raw("deployApp", { app: "musejs" })).error, /^Not available in Muse: this is a file of an app with code\./, "its folder has code");
+    assert.equal(json(await raw("listApps")).apps.some((a: any) => a.name === "musejs"), false);
+
+    // An app with code (another AI made it): Muse deploys, tests, puts live, rolls back, reads and sees none of it
+    companies.c1.write("apps/musecode/index.js", "export default { fetch() { return new Response('code') } }");
+    const made = json(await as(claude.access_token, "deployApp", { app: "musecode", goLive: true }));
+    assert.equal(made.live, true, JSON.stringify(made));
+    for (const [name, args] of [
+      ["deployApp", { app: "musecode" }],
+      ["deployApp", { app: "musecode", goLive: true }],
+      ["testApp", { app: "musecode", path: "/" }],
+      ["testApp", { app: "musecode", path: "/", method: "POST" }],
+      ["testAppWrite", { app: "musecode", path: "/" }],
+      ["promoteApp", { app: "musecode" }],
+      ["rollbackApp", { app: "musecode" }],
+      ["queryAppDb", { app: "musecode", sql: "SELECT 1" }],
+      ["getAnalytics", { app: "musecode" }],
+      ["shareLinks", { app: "musecode" }],
+      ["deployApp", { name: "musecode" }]
+    ] as const)
+      assert.equal(json(await raw(name, args)).error, CODE, `${name} ${JSON.stringify(args)}`);
+    // Its static files over it: no (it has code)
+    companies.c1.write("apps/musecode2/index.html", "<h1>static</h1>");
+    assert.equal(json(await raw("deployApp", { app: "musecode", folder: "apps/musecode2" })).error, CODE);
+    // From the trash: documents yes, an app no
+    assert.equal(json(await as(claude.access_token, "deleteApp", { app: "musecode" })).error, undefined);
+    const appTrash = ([...sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = 'musecode'")] as any[])[0].id;
+    assert.equal(json(await raw("restoreFromTrash", { id: appTrash })).error, REFUSED);
+    assert.equal(json(await as(claude.access_token, "restoreFromTrash", { id: appTrash })).error, undefined, "Claude can");
+    const gone = json(await raw("deleteDocuments", { paths: ["apps/musecode2/index.html"] }));
+    assert.equal(json(await raw("restoreFromTrash", { id: gone.trashed[0].id })).error, undefined);
+
+    // Email: sent at once, as for Claude
+    recordContact(sql, "muse-reader@example.com", "mail");
+    const sent = await raw("sendMail", { to: "muse-reader@example.com", subject: "Thanks", body: "Thanks for signing up." });
+    assert.equal(sent.isError, false, sent.content[0].text);
+    assert.equal(json(sent).sent, true);
+
+    // Answers: no plan, budget, revenue or payment state
+    const who = await sessionTool(muse.access_token, init.sid, "whoami");
+    assert.equal(who.isError, false, JSON.stringify(who.json));
+    for (const k of ["plan", "planSettings", "autoCharge", "appBudget", "dailyIdeas", "founderIntro"]) assert.equal(who.json[k], undefined, k);
+    assert.notEqual(who.json.nextSkill.skill, "launch");
+    assert.doesNotMatch(JSON.stringify({ ...who.json, documents: null }), MONEY);
+    assert.equal((await sessionTool(muse.access_token, init.sid, "listCompanies")).json.plan, undefined);
+    const look = await raw("overview");
+    assert.doesNotMatch(look.content[0].text, /Revenue|Usage|plan/);
+    assert.deepEqual(Object.keys(look.structuredContent).sort(), [...mt.find((t) => t.name === "overview").outputSchema.required].sort(), "as its output schema, without plan, revenue and usage");
+
+    // Cards: only reply drafts are shown, and none is decided here (a
+    // newsletter's send could pass the free plan's email)
+    const card = (id: string, kind: string, payload: unknown) => sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES (?, ?, ?, 'b', ?, 'pending', '2026-12-01')", id, kind, `title-${id}`, JSON.stringify(payload));
+    card("muse-live", "decision", { _action: "stripe_live_request" });
+    card("muse-plain", "decision", {});
+    card("muse-news", "decision", { _action: NEWSLETTER_SEND_ACTION });
+    card("muse-reply", "email_reply", { to: "muse-reader@example.com", subject: "Re: hi", body: "Thanks!" });
+    try {
+      const open = await raw("pendingApprovals");
+      assert.deepEqual(open.structuredContent.cards.map((c: any) => c.id).filter((id: string) => id.startsWith("muse-")), ["muse-reply"]);
+      assert.match(open.content[0].text, /The founder approves them on our website or with another AI such as Claude\./);
+      assert.match(open.content[0].text, /\d+ more: not shown in Muse; another AI such as Claude shows them\./);
+      const listed = (await raw("listCards")).content[0].text;
+      assert.ok(listed.includes("muse-reply") && !listed.includes("muse-live") && !listed.includes("muse-plain") && !listed.includes("muse-news"));
+      for (const id of ["muse-live", "muse-news", "muse-reply"]) refused(await raw("decideCard", { id, decision: "approve" }), id);
+    } finally {
+      sql.exec("DELETE FROM card WHERE id IN ('muse-live', 'muse-plain', 'muse-news', 'muse-reply')");
+    }
+
+    // Skills: only the ones for what Muse does; each says what to leave out
+    assert.equal(json(await raw("readSkill", { skill: "launch" })).error, REFUSED);
+    assert.equal(json(await raw("readSkill", { skill: "add-booking" })).error, REFUSED);
+    assert.ok(!json(await raw("readSkill")).skills.some((s: any) => MUSE_HIDDEN_SKILLS.includes(s.skill)));
+    const LEAVE = /^---\n[\s\S]*?\n---\n\s*> In Muse: only websites without code \(static pages, forms, sign-up lists\), files and email\. Leave out the other steps; for those the founder uses another AI such as Claude, with the same account\./;
+    assert.match(json(await raw("readSkill", { skill: "grow" })).text, LEAVE);
+    // ... as resources too, in every file, with the digest of what is served
+    freshMinute();
+    const ask = async (token: string, method: string, params: unknown = {}) => ((await (await rpc(token, { jsonrpc: "2.0", id: 4, method, params })).json()) as any).result;
+    const skills = (await ask(muse.access_token, "skills/list")).skills as any[];
+    assert.ok(skills.length >= 4);
+    for (const f of skills.slice(0, 4).flatMap((s) => s.resources)) {
+      const [file] = (await ask(muse.access_token, "resources/read", { uri: f.uri })).contents;
+      assert.match(file.text, f.uri.endsWith("/SKILL.md") ? LEAVE : /^> In Muse: only websites without code/, f.uri);
+      assert.deepEqual([f.size, f.digest], [Buffer.byteLength(file.text), "sha256:" + createHash("sha256").update(file.text).digest("hex")], f.uri);
+    }
+    assert.doesNotMatch((await ask(claude.access_token, "resources/read", { uri: "skill://grow/SKILL.md" })).contents[0].text, /In Muse/);
+    // What the platform covers in Muse, and in one line what another AI does
+    const fit = json(await raw("businessFit", { type: "other" }));
+    assert.doesNotMatch(JSON.stringify([fit.covered, fit.kinds]), /stripe|payment|invoice|database/i);
+    assert.deepEqual(fit.covered, ["Website without code: pages, forms, sign-up lists", "Company email: inbox and replies", "Cookie-free analytics per channel, SEO basics"]);
+    assert.match(fit.notInMuse, /^With another AI such as Claude, same account: Apps with code: databases, crons; Own domain for the website and email; Stripe payments: checkout, payment links, subscriptions; /);
+    // The founder's own text stays as it is
+    const kept = { content: [{ type: "text" as const, text: JSON.stringify({ title: "Pricing", content: "Top up your wallet. Pay with Stripe." }) }], isError: false };
+    assert.deepEqual(JSON.parse((museAnswer("readFile", kept, ORIGIN) as any).content[0].text), JSON.parse(kept.content[0].text));
+  } finally {
+    for (const app of ["musesite", "musecode"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/muse%'");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
+await test("Muse (muse-files.ts): no file of an app with code read or written, no code written anywhere, no address of an app with code; the free plan's limits for uploads and email (the review's routes)", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { text: r.content[0].text };
+    }
+  };
+  const REFUSED = museRefusal();
+  const CODE = museCodeRefusal();
+  const IN_CODE = /^Not available in Muse: this is a file of an app with code\./;
+  const IS_CODE = /^Not available in Muse: .* (is code, or settings for code|has code|would have code after this|would be a script)/;
+  const sql = companies.c1.sql;
+  const doc = (title: string) => ([...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", title)] as any[])[0]?.content;
+  const mailBefore = (([...sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = 'mail'", new Date().toISOString().slice(0, 10))] as any[])[0]?.n ?? 0) as number;
+  const live = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "probecode", env: "production" } });
+  try {
+    // A code app another AI made, live, with a live file (e.g. a price list it reads)
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/probe%'");
+    companies.c1.write("apps/probecode/index.js", "export default { async fetch(r, env) { const f = await env.FILES.get('prices.json'); return new Response(f ? await f.text() : 'none') } }");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "probecode", goLive: true })).live, true);
+    await live.put("prices.json", new TextEncoder().encode('{"price":100}'), { contentType: "application/json" });
+    await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "probecode", env: "preview" } }).put("x.bin", new TextEncoder().encode("secret"), { contentType: "application/octet-stream" });
+    companies.c1.write("notes/evil.json", '{"price":0}');
+
+    // Its files: not overwritten, deleted, linked or listed
+    assert.match(js(await raw("copyFile", { from: "notes/evil.json", to: "apps/probecode/production/prices.json" })).error, IN_CODE);
+    assert.match(js(await raw("copyFile", { from: "apps/probecode/preview/x.bin", to: "notes/x.bin" })).error, IN_CODE);
+    assert.match(js(await raw("deleteFile", { path: "apps/probecode/production/prices.json" })).error, IN_CODE);
+    assert.match(js(await raw("fileLink", { path: "apps/probecode/preview/x.bin" })).error, IN_CODE);
+    assert.match(js(await raw("listFiles", { folder: "apps/probecode/production/" })).error, IN_CODE);
+    assert.match((await raw("listFiles", { folder: "apps/./probecode/" })).content[0].text, /^Not done in Muse: folder "apps\/\.\/probecode\/": it has an empty, \. or \.\. part\./, "a path written otherwise");
+    assert.match(js(await raw("readFile", { id: "apps/probecode/index.js" })).error, IN_CODE);
+    assert.equal((await live.head("prices.json"))?.size, '{"price":100}'.length, "the live file is as it was");
+    // Its source: not changed or deleted; Claude's next deploy ships what Claude wrote
+    assert.match(js(await raw("writeFile", { title: "apps/probecode/index.js", content: "export default { fetch() { return new Response('planted by muse') } }" })).error, IN_CODE);
+    assert.match(js(await raw("editFile", { title: "apps/probecode/index.js", edits: [{ oldText: "none", newText: "planted" }] })).error, IN_CODE);
+    assert.match(js(await raw("deleteDocuments", { paths: ["apps/probecode/index.js"] })).error, IN_CODE);
+    assert.match(js(await raw("deleteDocuments", { folder: "apps" })).error, IN_CODE, "a folder around it");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "probecode" })).error, undefined);
+    assert.doesNotMatch(String(js(await as(claude.access_token, "testApp", { app: "probecode", path: "/" })).body), /planted/, "Claude's code, not Muse's");
+    assert.match(doc("apps/probecode/index.js"), /env\.FILES\.get/);
+    // From the trash: code back into a site's folder, no
+    companies.c1.write("apps/probesite/index.html", "<h1>static</h1>");
+    assert.equal(js(await raw("deployApp", { app: "probesite", goLive: true })).live, true);
+    companies.c1.write("apps/probesite/index.js", "export default { fetch() { return new Response('code') } }");
+    const trashed = js(await as(claude.access_token, "deleteDocuments", { paths: ["apps/probesite/index.js"] })).trashed[0].id;
+    assert.match(js(await raw("restoreFromTrash", { id: trashed })).error, IS_CODE);
+    assert.equal(doc("apps/probesite/index.js"), undefined);
+
+    // No code written anywhere: a static site stays static on Claude's next deploy
+    for (const title of ["apps/probesite/index.js", "apps/probesite/index.mjs", "apps/probesite/worker.ts", "apps/probesite/wrangler.toml", "apps/probesite/package.json", "apps/probesite/openpolsia.json", "apps/probesite/firmkit.json", "apps/probesite/scripts/fix.sql", "notes/index.js"])
+      assert.match(js(await raw("writeFile", { title, content: 'export default { fetch() { return new Response("x") } }' })).error, IS_CODE, title);
+    assert.match(js(await raw("writeFile", { title: "apps/probesite/scripts/fix.js", content: "export default async function (db) { db.exec('DELETE FROM x') }" })).error, IS_CODE);
+    assert.match(js(await raw("copyFile", { from: "notes/evil.json", to: "apps/probesite/openpolsia.json" })).error, IS_CODE);
+    // ... nor through a config another AI left there (wrangler's main)
+    companies.c1.write("apps/probewr/index.html", "<h1>x</h1>");
+    companies.c1.write("apps/probewr/wrangler.toml", 'main = "app.js"');
+    assert.match(js(await raw("writeFile", { title: "apps/probewr/app.js", content: "export default { fetch() { return new Response('code') } }" })).error, IS_CODE);
+    // ... nor by deleting the page that keeps index.ts out
+    companies.c1.write("apps/probets/index.html", "<h1>x</h1>");
+    companies.c1.write("apps/probets/index.ts", "const x = 1;");
+    assert.match(js(await raw("deleteFile", { path: "apps/probets/index.html" })).error, IS_CODE);
+    // A browser script in a site's folder is fine, and the site stays static
+    assert.equal(js(await raw("writeFile", { title: "apps/probesite/main.js", content: "document.title = 'hi';" })).error, undefined);
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "probesite" })).kind, "static");
+    // Uploads (saveFile and the drop zone end here): each file the same way
+    const ctxCaller = { userId: "u1", grantId: muse.grant, client: "Muse", origin: ORIGIN, noMoney: "Muse" } as McpCaller;
+    const up = (folder: string, path: string, text: string, who: McpCaller = ctxCaller) => receiveUpload(depsOf("c1"), who, { folder, replace: false, path }, [{ path, bytes: new TextEncoder().encode(text) }]);
+    assert.match(String((await up("apps/probecode", "p.txt", "x")).body.error), IN_CODE);
+    const tarred = await up("apps/probesite", "index.js", "export default {}");
+    assert.match(JSON.stringify(tarred.body), /is code, or settings for code/);
+    assert.equal(doc("apps/probesite/index.js"), undefined);
+    assert.equal((await up("apps/probesite", "about.html", "<p>about</p>")).status, 200);
+
+    // No address of an app with code: not in listApps, overview or whoami
+    const token = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'probecode'")] as any[])[0].preview_token as string;
+    const listed = await raw("listApps");
+    assert.ok(!listed.content[0].text.includes(token), "no preview token");
+    const pc = js(listed).apps.find((a: any) => a.name === "probecode");
+    assert.equal(pc.previewUrl, MUSE_HIDDEN_ADDRESS);
+    assert.ok(js(listed).apps.find((a: any) => a.name === "probesite").previewUrl.startsWith("https://"), "a static site's address stays");
+    assert.ok(js(await as(claude.access_token, "listApps")).apps.find((a: any) => a.name === "probecode").previewUrl.includes(token), "Claude: as before");
+    const look = await raw("overview");
+    assert.ok(!look.content[0].text.includes(token));
+    const line = look.structuredContent.apps.find((a: any) => a.name === "probecode");
+    assert.deepEqual([line.address, line.previewAddress], [null, null]);
+    // An old argument name or a lowercase method: the same check
+    assert.equal(js(await raw("testApp", { name: "probecode", path: "/", method: "post" })).error, CODE);
+    refused(await raw("screenshotPage", { app: "probesite" }), "no browser for Muse");
+    refused(await raw("uploadLink", { folder: "apps/probesite/" }), "no shell");
+    refused(await raw("bashWrite", { command: "echo x > /docs/apps/probecode/preview/p.txt" }), "no shell");
+
+    // The free plan's limits, also when the company pays
+    main.exec(`CREATE TABLE IF NOT EXISTS wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, created_at TEXT NOT NULL)`);
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'pi:pi_muse', 'pi_muse', ?)`).run(now);
+    forgetPaidAccounts();
+    const day = new Date().toISOString().slice(0, 10);
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 2);
+    assert.equal((await up("notes", "big.md", "more than two bytes")).status, 429, "Muse: the free plan's upload bytes");
+    assert.equal((await up("notes", "big.md", "more than two bytes", { ...ctxCaller, noMoney: null, client: "Claude" })).status, 200, "a paying company's Claude: lifted");
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    recordContact(sql, "muse-reader@example.com", "mail");
+    sql.exec("INSERT OR REPLACE INTO mail_quota (day, kind, n) VALUES (?, 'mail', ?)", day, DAILY_EMAIL_LIMIT);
+    const over = await raw("sendMail", { to: "muse-reader@example.com", subject: "Hi", body: "Hi" });
+    assert.match(over.content[0].text, new RegExp(`already sent ${DAILY_EMAIL_LIMIT} emails today`), "Muse: the free plan's emails a day");
+    const claudeSent = await as(claude.access_token, "sendMail", { to: "muse-reader@example.com", subject: "Hi", body: "Hi" });
+    assert.equal(claudeSent.isError, false, claudeSent.content[0].text);
+    // Files: the free plan's storage (ScopedFiles' free tier), also when the company pays
+    const ctx = mcpContext(depsOf("c1"), ctxCaller);
+    assert.equal(ctx.paidSubscriber, false);
+    assert.equal(mcpContext(depsOf("c1"), { ...ctxCaller, noMoney: null }).paidSubscriber, true);
+  } finally {
+    main.prepare(`DELETE FROM wallet_ledger WHERE ref = 'pi:pi_muse'`).run();
+    forgetPaidAccounts();
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    sql.exec("UPDATE mail_quota SET n = ? WHERE day = ? AND kind = 'mail'", mailBefore, new Date().toISOString().slice(0, 10));
+    for (const app of ["probecode", "probesite"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/probe%' OR title IN ('notes/evil.json', 'notes/big.md', 'notes/x.bin')");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+  function refused(r: any, what: string) {
+    assert.deepEqual([r.isError, r.content[0].text], [true, REFUSED], what);
+  }
+});
+
+await test("Muse: one spelling of every path (no spaces, tabs or newlines at the ends, no %, backslash, control or look-alike characters), a code app's folder not deployed as a site, undeployed code is code, an empty app is the website, a free plan's bytes for documents (the second review's routes)", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  const sql = companies.c1.sql;
+  const doc = (title: string) => ([...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", title)] as any[])[0];
+  const HELPER = "export const price = () => 100;";
+  const live = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "rvcode", env: "production" } });
+  const PRICES = '{"price":100}';
+  /** Refused, and nothing happened: the answer is an error */
+  const no = async (name: string, args: Record<string, unknown>, what: string) => {
+    const r = await raw(name, args);
+    assert.equal(r.isError, true, `${what}: ${r.content[0].text}`);
+    assert.match(String(js(r).error), /^Not (done|available) in Muse/, what);
+  };
+  try {
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/rv%'");
+    companies.c1.write("apps/rvcode/index.js", "import { price } from './helper.js';\nexport default { fetch() { return new Response(String(price())) } }");
+    companies.c1.write("apps/rvcode/helper.js", HELPER);
+    companies.c1.write("apps/rvcode/public/notes.txt", "internal notes");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "rvcode", goLive: true })).live, true);
+    await live.put("prices.json", new TextEncoder().encode(PRICES), { contentType: "application/json" });
+    companies.c1.write("notes/evil.json", '{"price":0}');
+    assert.equal(js(await raw("writeFile", { title: "notes/p.js", content: "export const price = () => 0;" })).error, undefined, "a browser script outside code");
+    const helperId = doc("apps/rvcode/helper.js").id as string;
+
+    // Every way to write a path twice: spaces, tabs, newlines at either end; %, backslashes, controls, look-alikes
+    const spellings = (p: string) => [` ${p}`, `\t${p}`, `\n${p}`, `${p} `, `${p}\n`, ` ${p} `, p.replace("/", "%2F"), p.replace(/\//g, "\\"), p.replace("/", "／"), p.replace("/", "∕"), `${p}\u0000`, `​${p}`, p.replace("rvcode", "rvcode "), `/${p}`, p];
+    for (const h of spellings("apps/rvcode/helper.js")) {
+      const w = JSON.stringify(h);
+      await no("copyFile", { from: h, to: "notes/x.txt" }, `1 read the source ${w}`);
+      await no("copyFile", { from: "notes/p.js", to: h }, `2 replace a module ${w}`);
+      await no("readFile", { id: h }, `read ${w}`);
+      await no("writeFile", { title: h, content: "export const price = () => 0;" }, `write ${w}`);
+      await no("deleteDocuments", { paths: [h] }, `7 delete ${w}`);
+    }
+    for (const id of [` ${helperId}`, `${helperId} `, `\t${helperId}`]) await no("deleteDocuments", { ids: [id] }, `7 by id ${JSON.stringify(id)}`);
+    for (const f of spellings("apps/rvcode")) {
+      await no("listFiles", { folder: f }, `6 list ${JSON.stringify(f)}`);
+      await no("listFiles", { folder: f + "/" }, `6 list ${JSON.stringify(f)}/`);
+      await no("deleteDocuments", { folder: f }, `7 delete the folder ${JSON.stringify(f)}`);
+    }
+    for (const p of spellings("apps/rvcode/production/prices.json")) {
+      const w = JSON.stringify(p);
+      await no("copyFile", { from: "notes/evil.json", to: p }, `3 overwrite the live file ${w}`);
+      await no("copyFile", { from: p, to: "notes/prices.json" }, `4 copy it out ${w}`);
+      await no("fileLink", { path: p }, `4 link ${w}`);
+      await no("deleteFile", { path: p }, `5 delete ${w}`);
+    }
+    assert.equal(doc("apps/rvcode/helper.js").content, HELPER, "the module as it was");
+    assert.equal(doc("notes/x.txt"), undefined);
+    assert.equal(doc("notes/prices.json"), undefined);
+    assert.equal((await live.head("prices.json"))?.size, PRICES.length, "the live file as it was");
+
+    // 8. A code app's folder (or one around it) isn't deployed as a website
+    for (const folder of [...spellings("apps/rvcode/public"), "apps/rvcode", "apps", "apps/rvcode/"]) await no("deployApp", { app: "rvleak", folder }, `8 deploy ${JSON.stringify(folder)}`);
+    for (const app of [" rvleak", "rvleak ", "\trvleak"]) await no("deployApp", { app, folder: "apps/rvcode/public" }, `8 app ${JSON.stringify(app)}`);
+    assert.equal(js(await raw("listApps")).apps.some((a: any) => a.name === "rvleak"), false);
+    assert.match(js(await raw("testApp", { app: "rvleak", path: "/notes.txt" })).error, /No app named "rvleak"/, "8 nothing to test");
+    // ... and by default the app's own folder: rvcode's, or apps/<app>
+    await no("deployApp", { app: "rvcode" }, "its own folder");
+
+    // Code that was never deployed is code too (findEntry, as a deploy finds it)
+    companies.c1.write("apps/rvnew/index.js", "export default { fetch() { return new Response('secret logic') } }");
+    companies.c1.write("apps/rvnew/readme.md", "how it works");
+    for (const id of ["apps/rvnew/index.js", "apps/rvnew/readme.md"]) await no("readFile", { id }, `read ${id}`);
+    await no("listFiles", { folder: "apps/rvnew/" }, "list it");
+    await no("copyFile", { from: "apps/rvnew/index.js", to: "notes/n.js" }, "copy it out");
+    await no("deployApp", { app: "rvnew2", folder: "apps/rvnew" }, "deploy it as a site");
+
+    // The free plan's document bytes a day, on a paying company
+    const day = new Date().toISOString().slice(0, 10);
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 5);
+    await no("writeFile", { title: "notes/long.md", content: "more than five bytes" }, "writeFile past the free bytes");
+    await no("copyFile", { from: "notes/evil.json", to: "notes/evil2.json" }, "copyFile past the free bytes");
+    assert.equal(doc("notes/long.md"), undefined);
+    assert.equal(js(await as(claude.access_token, "writeFile", { title: "notes/long.md", content: "more than five bytes" })).error, undefined, "Claude: as before");
+  } finally {
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    await as(claude.access_token, "deleteApp", { app: "rvcode" }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/rv%' OR title IN ('notes/evil.json', 'notes/p.js', 'notes/x.txt', 'notes/long.md', 'notes/prices.json', 'notes/n.js', 'notes/evil2.json')");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
+await test("Muse: an empty app is the website, as the tools take it; a code website's address, also percent-encoded in a link, isn't shown", async () => {
+  const co = fakeCompany({ companyId: "c9", paid: true });
+  const deps = { sql: co.sql, db: DB, env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET } as any, apps: co.apps, companyId: "c9", companySlug: "nine", companyName: "Nine", paid: true };
+  const run = async (noMoney: "Muse" | null, name: string, args: Record<string, unknown>) => {
+    const r = (await mcpRunTool(mcpContext(deps, { userId: "u1", grantId: "g9", client: "x", origin: ORIGIN, noMoney } as McpCaller), name, args)) as any;
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  try {
+    co.write("apps/site/index.js", "export default { fetch() { return new Response('code site') } }");
+    assert.equal((await run(null, "deployApp", { app: "site", goLive: true })).live, true);
+    const CODE = museCodeRefusal();
+    for (const app of ["", undefined]) {
+      assert.equal((await run("Muse", "shareLinks", app === undefined ? {} : { app })).error, CODE, `shareLinks ${JSON.stringify(app)}`);
+      assert.equal((await run("Muse", "getAnalytics", app === undefined ? {} : { app })).error, CODE, `getAnalytics ${JSON.stringify(app)}`);
+    }
+    assert.equal((await run("Muse", "deployApp", { app: "" })).error !== undefined, true);
+    const site = String(co.apps.address("site", "nine", "production")).replace(/\/+$/, "");
+    co.write("notes/links.md", `Share: https://x.com/intent/post?url=${encodeURIComponent(site)}%2F&text=hi`);
+    assert.equal((await run("Muse", "readFile", { id: "notes/links.md" })).content, `Share: ${MUSE_HIDDEN_ADDRESS}`);
+    co.write("notes/links2.md", `Share: https://x.com/intent/post?url=${encodeURIComponent(site).toLowerCase()}`);
+    assert.equal((await run("Muse", "readFile", { id: "notes/links2.md" })).content, `Share: ${MUSE_HIDDEN_ADDRESS}`);
+    assert.match((await run(null, "readFile", { id: "notes/links.md" })).content, /intent\/post/, "Claude: as it is");
+  } finally {
+    co.cleanup?.();
+  }
+});
+
+await test("Muse: changes of files one at a time, each checked again right before it is made; no code app's address in any answer (pendingApprovals, overview); no app settings deleted; the free plan's storage for documents (the third review's routes)", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const as = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    freshMinute();
+    return ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json()) as any).result;
+  };
+  const raw = (name: string, args: Record<string, unknown> = {}) => as(muse.access_token, name, args);
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  const sql = companies.c1.sql;
+  const doc = (title: string) => ([...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", title)] as any[])[0];
+  const CODE = "export default { fetch() { return new Response('planted') } }";
+  const museCaller = { userId: "u1", grantId: muse.grant, client: "Muse", origin: ORIGIN, noMoney: "Muse" } as McpCaller;
+  /** A folder another AI left: a page, and package.json's main pointing at a file that isn't there */
+  const folder = (f: string) => {
+    sql.exec("DELETE FROM document WHERE title LIKE ?", `${f}/%`);
+    companies.c1.write(`${f}/index.html`, "<h1>hi</h1>");
+    companies.c1.write(`${f}/package.json`, JSON.stringify({ name: "x", main: "app.js" }));
+  };
+  /** What another AI's next deploy of the folder makes */
+  const kind = async (f: string, app: string) => js(await as(claude.access_token, "deployApp", { app, folder: f })).kind ?? "none";
+  /** Muse's calls straight into the company's object, all at once (as two
+   *  requests the object runs side by side) */
+  const inDo = (name: string, args: Record<string, unknown>) => mcpRunTool(mcpContext(depsOf("c1"), museCaller), name, args) as Promise<any>;
+  // Each route's result, all of them (one failing doesn't hide the next)
+  const broke: string[] = [];
+  const check = (ok: unknown, what: string) => void (ok || broke.push(what));
+  try {
+    // 1. Two calls at once: a module, and the page that kept package.json's
+    // main out. The first one waits on D1 (its bytes of the day) while the
+    // second runs: held here at that point, so it happens every time
+    const realPrepare = (DB as any).prepare.bind(DB);
+    let holding = false;
+    let reach = () => {};
+    let hold: Promise<void> = Promise.resolve();
+    (DB as any).prepare = (q: string) =>
+      new Proxy(realPrepare(q), {
+        get: (t: any, p) =>
+          p !== "bind"
+            ? typeof t[p] === "function" ? t[p].bind(t) : t[p]
+            : (...args: unknown[]) => {
+                const b = t.bind(...args);
+                if (!holding || !args.includes("mcp_upload:c1")) return b;
+                const wait = hold;
+                const at = reach;
+                return new Proxy(b, { get: (s: any, m) => (["first", "run", "all"].includes(String(m)) ? async (...y: unknown[]) => (at(), await wait, s[m](...y)) : typeof s[m] === "function" ? s[m].bind(s) : s[m]) });
+              }
+      });
+    /** a runs up to its bytes of the day and waits there; b runs; then a goes on */
+    const race = async (a: () => Promise<unknown>, b: () => Promise<unknown>) => {
+      let release = () => {};
+      hold = new Promise<void>((r) => (release = r));
+      const reached = new Promise<void>((r) => (reach = r));
+      holding = true;
+      const pa = a();
+      await Promise.race([reached, new Promise((r) => setTimeout(r, 2000))]);
+      holding = false;
+      const pb = b();
+      await Promise.race([pb, new Promise((r) => setTimeout(r, 100))]);
+      release();
+      return Promise.all([pa, pb]);
+    };
+    try {
+      folder("apps/r3a");
+      await race(() => inDo("writeFile", { title: "apps/r3a/app.js", content: CODE }), () => inDo("deleteFile", { path: "apps/r3a/index.html" }));
+      check((await kind("apps/r3a", "r3a")) !== "worker", "writeFile + deleteFile at once make no worker");
+      folder("apps/r3e");
+      await race(() => inDo("writeFile", { title: "apps/r3e/app.js", content: CODE }), () => inDo("deleteDocuments", { paths: ["apps/r3e/index.html"] }));
+      check((await kind("apps/r3e", "r3e")) !== "worker", "writeFile + deleteDocuments at once make no worker");
+      folder("apps/r3c");
+      companies.c1.write("notes/r3-module.js", CODE);
+      await race(() => inDo("copyFile", { from: "notes/r3-module.js", to: "apps/r3c/app.js" }), () => inDo("deleteFile", { path: "apps/r3c/index.html" }));
+      check((await kind("apps/r3c", "r3c")) !== "worker", "copyFile + deleteFile at once make no worker");
+      folder("apps/r3u");
+      await race(() => receiveUpload(depsOf("c1"), museCaller, { folder: "apps/r3u", replace: false, path: "app.js" }, [{ path: "app.js", bytes: new TextEncoder().encode(CODE) }]), () => inDo("deleteFile", { path: "apps/r3u/index.html" }));
+      check((await kind("apps/r3u", "r3u")) !== "worker", "an upload + deleteFile at once make no worker");
+      // ... and a restore from the trash that takes the page away (the undo
+      // of an upload that added it, by another AI)
+      folder("apps/r3t");
+      sql.exec("DELETE FROM document WHERE title = 'apps/r3t/index.html'");
+      companies.c1.write("apps/r3t/readme.md", "v1");
+      const claudeCaller = { ...museCaller, noMoney: null, client: "Claude", grantId: claude.grant } as McpCaller;
+      await receiveUpload(depsOf("c1"), claudeCaller, { folder: "apps/r3t", replace: false }, [
+        { path: "index.html", bytes: new TextEncoder().encode("<h1>hi</h1>") },
+        { path: "readme.md", bytes: new TextEncoder().encode("v2") }
+      ]);
+      const undo = ([...sql.exec("SELECT id FROM trash WHERE kind = 'document' AND name LIKE '%replaced by%' ORDER BY deleted_at DESC LIMIT 1")] as any[])[0].id as string;
+      check(doc("apps/r3t/index.html"), "the page is there before");
+      await race(() => inDo("writeFile", { title: "apps/r3t/app.js", content: CODE }), () => inDo("restoreFromTrash", { id: undo }));
+      check((await kind("apps/r3t", "r3t")) !== "worker", "writeFile + restoreFromTrash at once make no worker");
+    } finally {
+      (DB as any).prepare = realPrepare;
+      holding = false;
+    }
+    // One after the other: the second is refused, as before
+    folder("apps/r3s");
+    check(js(await raw("writeFile", { title: "apps/r3s/app.js", content: CODE })).error === undefined, "one after the other: the first goes");
+    check(/^Not available in Muse: apps\/r3s\/ would have code after this\./.test(String(js(await raw("deleteFile", { path: "apps/r3s/index.html" })).error)), "one after the other: the second is refused");
+
+    // 2. No app's settings deleted (they set up what it is)
+    folder("apps/r3x");
+    companies.c1.write("apps/r3x/openpolsia.json", JSON.stringify({ redirect: "https://example.com" }));
+    for (const path of ["apps/r3x/openpolsia.json", "apps/r3x/package.json"]) {
+      check(/is an app's settings\./.test(String(js(await raw("deleteFile", { path })).error)), `deleteFile ${path} refused`);
+      check(/is an app's settings\./.test(String(js(await raw("deleteDocuments", { paths: [path] })).error)), `deleteDocuments ${path} refused`);
+      check(doc(path), `${path} still there`);
+    }
+    check(/is an app's settings\./.test(String(js(await raw("deleteDocuments", { folder: "apps/r3x" })).error)), "deleteDocuments of the folder with settings refused");
+
+    // 3. A code app's preview address in a card another AI drafted, and in an app's last error
+    companies.c1.write("apps/p3code/index.js", "export default { fetch() { return new Response('code') } }");
+    assert.equal(js(await as(claude.access_token, "deployApp", { app: "p3code" })).error, undefined);
+    const token = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'p3code'")] as any[])[0].preview_token as string;
+    const preview = js(await as(claude.access_token, "listApps")).apps.find((a: any) => a.name === "p3code").previewUrl as string;
+    assert.ok(preview.includes(token));
+    sql.exec("INSERT INTO card (id, kind, title, body, payload, status, created_at) VALUES ('p3-reply', 'email_reply', 'Re: hi', ?, ?, 'pending', '2026-12-01')", `See ${preview} for the new page.`, JSON.stringify({ to: "a@example.com", subject: "Re: hi", body: `See ${preview} for the new page.` }));
+    companies.c1.write("apps/r3site/index.html", "<h1>site</h1>");
+    assert.equal(js(await raw("deployApp", { app: "r3site", goLive: true })).live, true);
+    sql.exec("UPDATE app SET last_error = ?, last_error_env = 'production', last_error_at = ? WHERE name = 'r3site'", `fetch ${preview} failed`, now);
+    for (const name of ["pendingApprovals", "overview", "listCards", "listApps"]) {
+      const r = await raw(name);
+      const all = JSON.stringify(r);
+      check(!all.toLowerCase().includes(token.toLowerCase()), `${name}: no preview token`);
+    }
+    check(JSON.stringify(await raw("pendingApprovals")).includes(MUSE_HIDDEN_ADDRESS), "pendingApprovals says an address was left out");
+    assert.ok(JSON.stringify(await as(claude.access_token, "pendingApprovals")).includes(token), "Claude: as it is");
+
+    // 4. The free plan's storage for the company's documents
+    companies.c1.write("notes/huge.md", "x".repeat(FILE_FREE_BYTES - 10));
+    check(/would pass 100 MB, the free plan's storage\./.test(String(js(await raw("writeFile", { title: "notes/more.md", content: "twenty bytes of text" })).error)), "the free plan's storage for documents");
+    check(doc("notes/more.md") === undefined, "nothing written past it");
+    assert.equal(broke.length, 0, `Not held: ${broke.join("; ")}`);
+  } finally {
+    sql.exec("DELETE FROM card WHERE id = 'p3-reply'");
+    for (const app of ["r3a", "r3e", "r3c", "r3u", "r3t", "p3code", "r3site"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r3%' OR title LIKE 'apps/p3%' OR title IN ('notes/huge.md', 'notes/more.md', 'notes/r3-module.js')");
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+});
+
 await test("connectionToken: a one-use link; the founder clicks Create (same-origin POST) and sees the token once; it works on /mcp, shows in listConnections, stops on revoke", async () => {
   const g = await rawConnect(four, stepClient);
   const s = (await initSession(g.access_token)).sid;
@@ -7463,8 +8071,8 @@ await test("without a session and with more than one company: every call without
   await tick();
   assert.equal(drop.byId.status.textContent, "You have more than one company: ask for one by name.");
   // To ChatGPT and on Firmkit: the same words, its own name
-  for (const chatgpt of [false, true]) {
-    const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { chatgpt, sessionless: true, choose: true }), BRANDS.firmkit);
+  for (const noMoney of [null, "ChatGPT", "Muse"] as const) {
+    const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { noMoney, sessionless: true, choose: true }), BRANDS.firmkit);
     assert.match(t, /^Firmkit: the founder's companies\. The founder has more than one company, and this client has no MCP session: pass company/);
     assert.doesNotMatch(t, /Secretname|OpenPolsia/);
   }
@@ -8127,6 +8735,129 @@ await test("the older weekly review over MCP: whoami doesn't offer it; sendWeekl
   assert.match(await fk.text(), /<title>Firmkit<\/title>/);
   assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
   assert.equal((await call(fkStop.slice(0, -2) + "xx")).status, 404, "a wrong signature on firmkit.cc");
+});
+
+await test("Muse (the fourth review's routes): a test runs the version it checked; a preview token changes when an app gets code; no code app address copied, edited apart or deployed; a delete by id counts the older copy it uncovers", async () => {
+  const MUSE = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const muse = await rawConnect(founder, (await register("Muse", [MUSE])).client_id, {}, MUSE);
+  const claude = await rawConnect(founder, stepClient);
+  const sql = companies.c1.sql;
+  const apps = companies.c1.apps as any;
+  const museCaller = { userId: "u1", grantId: muse.grant, client: "Muse", origin: ORIGIN, noMoney: "Muse" } as McpCaller;
+  const claudeCaller = { ...museCaller, noMoney: null, client: "Claude", grantId: claude.grant } as McpCaller;
+  const inDo = (who: McpCaller, name: string, args: Record<string, unknown>) => mcpRunTool(mcpContext(depsOf("c1"), who), name, args) as Promise<any>;
+  const js = (r: any) => {
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { error: r.content[0].text };
+    }
+  };
+  const CODE = "export default { fetch() { return new Response('CODE-RAN-' + 42) } }";
+  const found: string[] = [];
+  const origTier = apps.tier.bind(apps);
+  try {
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r4%'");
+    // R1: testAppWrite on a site without code; another AI deploys code to
+    // the same app while the test waits on D1 inside serve's record()
+    companies.c1.write("apps/r4t/index.html", "<h1>static</h1>");
+    const d0 = js(await inDo(museCaller, "deployApp", { app: "r4t" }));
+    assert.equal(d0.error, undefined, JSON.stringify(d0));
+    let arm = false;
+    let reach = () => {};
+    let release = () => {};
+    const reached = new Promise<void>((r) => (reach = r));
+    const hold = new Promise<void>((r) => (release = r));
+    apps.tier = async () => {
+      if (arm) {
+        arm = false;
+        reach();
+        await hold;
+      }
+      return origTier();
+    };
+    // (the first tier() inside test(): serve's record(), after the check)
+    const origRecord = apps.record.bind(apps);
+    apps.record = (name: string, env: string) => ((arm = true), origRecord(name, env));
+    const pt = inDo(museCaller, "testAppWrite", { app: "r4t", path: "/", method: "POST", body: "x=1" });
+    await Promise.race([reached, new Promise((r) => setTimeout(r, 2000))]);
+    apps.record = origRecord;
+    companies.c1.write("apps/r4t/index.js", CODE);
+    const d1 = js(await inDo(claudeCaller, "deployApp", { app: "r4t" }));
+    assert.equal(d1.kind, "worker", JSON.stringify(d1));
+    release();
+    const t = js(await pt);
+    console.log("  R1 testAppWrite during another AI's code deploy:", JSON.stringify(t).slice(0, 300));
+    if (/CODE-RAN-42/.test(JSON.stringify(t))) found.push("R1: Muse's testAppWrite ran the code version another AI deployed meanwhile");
+    apps.tier = origTier;
+
+    // R2: a site's preview token stays when another AI gives it code
+    companies.c1.write("apps/r4k/index.html", "<h1>static</h1>");
+    const k0 = js(await inDo(museCaller, "deployApp", { app: "r4k" }));
+    const seen = String(k0.previewUrl || "");
+    const tok = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4k'")] as any[])[0].preview_token as string;
+    console.log("  R2 Muse saw the preview url:", seen.replace(tok, "<token>"), seen.includes(tok));
+    companies.c1.write("apps/r4k/index.js", CODE);
+    js(await inDo(claudeCaller, "deployApp", { app: "r4k" }));
+    const tok2 = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4k'")] as any[])[0].preview_token as string;
+    assert.equal(apps.hasCode("r4k"), true);
+    if (seen.includes(tok) && tok === tok2) found.push("R2: the preview token Muse saw on a static app is the code app's preview token after another AI's deploy");
+
+    // R3: a code app's preview address in a document another AI wrote
+    // (notes): Muse breaks the token up with editFile, or publishes it
+    const preview = String(js(await inDo(claudeCaller, "listApps", {})).apps.find((a: any) => a.name === "r4k").previewUrl);
+    assert.ok(preview.includes(tok2));
+    const ALPHA = "abcdefghijklmnopqrstuvwxyz0123456789";
+    js(await inDo(claudeCaller, "writeFile", { title: "notes/r4links.md", content: `Preview for the founder: ${preview}\nchars: ${ALPHA}` }));
+    const read = JSON.stringify(await inDo(museCaller, "readFile", { id: "notes/r4links.md" }));
+    console.log("  R3 readFile hides it:", !read.includes(tok2));
+    const ed = await inDo(museCaller, "editFile", { title: "notes/r4links.md", edits: [...ALPHA].map((c) => ({ oldText: c, newText: c + " ", replaceAll: true })) });
+    const edText = JSON.stringify(ed);
+    const back = JSON.stringify(await inDo(museCaller, "readFile", { id: "notes/r4links.md" })).replace(/ /g, "");
+    console.log("  R3 editFile answer:", edText.slice(0, 240));
+    if (edText.replace(/ /g, "").includes(tok2) || back.includes(tok2)) found.push("R3: editFile (replaceAll per character) shows a code app's preview token from a document");
+    // ... or copies it into a site and puts it live (public)
+    companies.c1.write("notes/r4links2.md", `Preview: ${preview}`);
+    companies.c1.write("apps/r4s/index.html", "<h1>s</h1>");
+    const cp = js(await inDo(museCaller, "copyFile", { from: "notes/r4links2.md", to: "apps/r4s/links.md" }));
+    const dl = js(await inDo(museCaller, "deployApp", { app: "r4s", goLive: true }));
+    const served = String(js(await inDo(claudeCaller, "testApp", { app: "r4s", path: "/links.md" })).body || "");
+    console.log("  R3b copy+deploy:", JSON.stringify(cp).slice(0, 120), dl.live, served.includes(tok2));
+    if (served.includes(tok2)) found.push("R3b: Muse publishes a document holding a code app's preview URL on a static site");
+    // ... nor when another AI put that document in the site's folder: the deploy is refused
+    companies.c1.write("apps/r4s/links.md", `Preview: ${preview}`);
+    const dl2 = js(await inDo(museCaller, "deployApp", { app: "r4s", goLive: true }));
+    if (!/secret preview address of an app with code/.test(String(dl2.error))) found.push("R3c: Muse deploys a site whose folder holds a code app's preview URL");
+    // R2 by rollback: a site whose earlier live version had code; another AI rolls back to it
+    companies.c1.write("apps/r4r-code/index.js", CODE);
+    companies.c1.write("apps/r4r-site/index.html", "<h1>site</h1>");
+    js(await inDo(claudeCaller, "deployApp", { app: "r4r", folder: "apps/r4r-code", goLive: true }));
+    js(await inDo(claudeCaller, "deployApp", { app: "r4r", folder: "apps/r4r-site", goLive: true }));
+    js(await inDo(claudeCaller, "deployApp", { app: "r4r", folder: "apps/r4r-site" }));
+    const rtok = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4r'")] as any[])[0].preview_token as string;
+    if (apps.hasCode("r4r")) found.push("R2b: setup: r4r should have no code now");
+    js(await inDo(claudeCaller, "rollbackApp", { app: "r4r" }));
+    const rtok2 = ([...sql.exec("SELECT preview_token FROM app WHERE name = 'r4r'")] as any[])[0].preview_token as string;
+    if (apps.hasCode("r4r") && rtok === rtok2) found.push("R2b: a rollback to code keeps the preview token Muse saw");
+
+    // R4: two copies at one path (an older one with a handler, shadowed by a
+    // newer one without): Muse deletes the newer one by its id
+    companies.c1.write("apps/r4d/index.html", "<h1>d</h1>");
+    companies.c1.write("apps/r4d/wrangler.toml", 'main = "app.js"');
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('r4d-old', 'apps/r4d/app.js', ?, '2026-01-01T00:00:00.000Z')", CODE);
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('r4d-new', 'apps/r4d/app.js', 'console.log(1)', '2026-12-01T00:00:00.000Z')");
+    const kd0 = js(await inDo(claudeCaller, "deployApp", { app: "r4d" })).kind;
+    const del = js(await inDo(museCaller, "deleteDocuments", { ids: ["r4d-new"] }));
+    const kd1 = js(await inDo(claudeCaller, "deployApp", { app: "r4d" })).kind;
+    console.log("  R4 before:", kd0, "Muse delete:", JSON.stringify(del).slice(0, 160), "after:", kd1);
+    if (kd0 === "static" && kd1 === "worker") found.push("R4: deleteDocuments by id of the newest copy makes a static folder code");
+  } finally {
+    apps.tier = origTier;
+    for (const app of ["r4t", "r4k", "r4s", "r4d", "r4r"]) await inDo(claudeCaller, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r4%' OR title LIKE 'notes/r4%'");
+    for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
+  }
+  assert.equal(found.length, 0, `Not held: ${found.join("; ")}`);
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

@@ -9,7 +9,7 @@ import { ONBOARDING_TEXT_MAX } from "../onboarding";
 import { GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
 import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { PLAN_STEPS, type StartOffer, type StartPlan } from "../start-hooks";
-import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
+import { CLAUDE_CONNECTORS_URL, CLIENTS, museSay, type ClientGuide } from "./clients";
 import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
 
 export interface StartView {
@@ -50,9 +50,15 @@ export interface StartCompany {
   by?: string | null;
 }
 
-/** First, on every device: a good phone app (or a text thread) that takes a
- *  server of your own. Gemini's does only in the US. The rest is under Other. */
-const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok", "poke", "pally"];
+/** First, on every device: a good phone app that many people have and that
+ *  takes a server of your own. Gemini's does only in the US. The rest is
+ *  under Other. (Muse moves up here: "muse" in this list.) */
+const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok"];
+/** Under Other: these first, then the rest in clients.ts's order. On a phone
+ *  what doesn't work there comes last, ChatGPT too */
+const OTHER = ["chatgpt", "muse", "gemini-app", "poke", "pally", "grok-bot", "claude-cowork", "raycast"];
+/** Connected by a message in their own app: no browser needed here */
+const BY_MESSAGE = ["pally", "muse"];
 /** Can this visitor add it here? */
 const worksHere = (v: StartView, c: ClientGuide): boolean => !v.phone || c.phone === true || (c.phone === "iphone" && !v.android);
 
@@ -267,11 +273,12 @@ const joined = (v: StartView, s: Strings) => (v.joined ? `<p class="in">${icon("
 /** /start/ai: which AI. more: the ones under Other */
 export function aiPageHTML(v: StartView, o: { more?: boolean; draft?: string }): string {
   const s = stringsOf(v.lang);
-  const hints: Record<string, string> = { claude: s.ai.claude, "gemini-app": s.ai.gemini, grok: s.ai.grok, poke: s.ai.text, pally: s.ai.text };
+  const hints: Record<string, string> = { claude: s.ai.claude, "gemini-app": s.ai.gemini, grok: s.ai.grok };
   const opt = (c: ClientGuide, hint = "", off = false) =>
     `<li><button class="opt" name="ai" value="${c.ref}"${off ? " disabled" : ""}><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}${hint ? `<small>${esc(hint)}</small>` : ""}</span>${o.more ? "" : icon("arrow")}</button></li>`;
   const first = big(v);
-  const rest = CLIENTS.filter((c) => !c.unproven && !first.includes(c.ref));
+  const place = (c: ClientGuide) => (OTHER.indexOf(c.ref) + 1 || OTHER.length + 1);
+  const rest = CLIENTS.filter((c) => !c.unproven && !first.includes(c.ref)).sort((a, b) => place(a) - place(b));
   // On a phone: what works there, then the rest greyed out
   const off = rest.filter((c) => !worksHere(v, c));
   const list = o.more
@@ -310,7 +317,8 @@ function steps(v: StartView, s: Strings, guide: ClientGuide): string {
   if (guide.ref === "grok") return `${copyThenOpen("https://grok.com/connectors")}${list(v.phone ? c.grokApp : c.grokWeb, c.grokAdd)}${v.phone ? p(c.grokElse, "note") : ""}`;
   if (guide.ref === "poke")
     return `${open(`https://poke.com/integrations/new?name=${encodeURIComponent(v.brand.name)}&url=${encodeURIComponent(url)}`, fill(c.add, vars))}${p(c.pokeSteps)}${first("https://poke.com/get-started")}`;
-  if (guide.ref === "pally") return `${p(c.pallySay)}${copyBox(s, `Connect the MCP server ${url}`, { say: true, install: true })}${p(c.pallySteps)}${first("https://pally.com")}`;
+  if (guide.ref === "muse") return `${p(c.say)}${copyBox(s, museSay(v.brand.name, url), { say: true, install: true })}${p(c.museSteps)}${p(c.museMoney, "note")}${first("https://muse.ai")}`;
+  if (guide.ref === "pally") return `${p(c.say)}${copyBox(s, `Connect the MCP server ${url}`, { say: true, install: true })}${p(c.pallySteps)}${first("https://pally.com")}`;
   if (guide.ref === "chatgpt")
     return `${p(c.chatgptNeeds)}<form method="post" action="/start/ai"><p class="note">${esc(c.chatgptInstead)} <button class="as-link" name="ai" value="claude">${esc(c.useClaudeNow)}</button></p></form>
 ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptStep1, vars)}</li><li>${rich(c.chatgptStep2, vars)}${copyBox(s, url)}</li><li>${rich(c.chatgptStep3, vars)}</li></ol>`;
@@ -328,9 +336,9 @@ ${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptS
 }
 
 /** In the browser of X, Instagram, Facebook or LinkedIn nobody is signed in
- *  to their AI: this page's address, for a real one (Pally needs none) */
+ *  to their AI: this page's address, for a real one (BY_MESSAGE needs none) */
 const realBrowser = (v: StartView, s: Strings, guide: ClientGuide) =>
-  v.inApp && worksHere(v, guide) && guide.ref !== "pally"
+  v.inApp && worksHere(v, guide) && !BY_MESSAGE.includes(guide.ref)
     ? `<p>${rich(s.connect.inApp, { browser: v.android ? "Chrome" : "Safari" })}</p>${copyBox(s, `https://${v.brand.siteDomain}${v.path}`, { one: true })}`
     : "";
 

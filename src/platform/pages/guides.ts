@@ -64,27 +64,29 @@ const SUPPORT_LABEL: Record<Support, string> = { yes: "Yes", no: "No", part: "Pa
 const supportBadge = (s: Support, text = SUPPORT_LABEL[s]) => `<span class="${s}">${s === "yes" ? icon("check") : s === "part" ? icon("clock") : ""}${text}</span>`;
 
 const startFree = `<a class="btn btn-o" href="#setup">Start free${icon("arrow")}</a>`;
-const copyCta = (url: string, cls = "btn btn-w") => `<a class="${cls}" href="#setup" data-copy="${url}">${icon("copy")}<span>Copy connector URL</span></a>`;
+const copyCta = (url: string, cls = "btn btn-w", label = "Copy connector URL") => `<a class="${cls}" href="#setup" data-copy="${url}">${icon("copy")}<span>${label}</span></a>`;
 const addCta = (c: ClientGuide, cls = "btn btn-w") =>
-  c.add ? `<a class="${cls}" href="${c.add.href}"${c.add.href.startsWith("https:") ? ' target="_blank" rel="noopener"' : ""}>${logo(c.logo)}${c.add.label}</a>` : copyCta(urlFor(c.ref), cls);
+  c.add ? `<a class="${cls}" href="${c.add.href}"${c.add.href.startsWith("https:") ? ' target="_blank" rel="noopener"' : ""}>${logo(c.logo)}${c.add.label}</a>` : c.noMoney ? copyCta(c.connect.box, cls, "Copy the message") : copyCta(urlFor(c.ref), cls);
 
 /** What the company gets: the capability pages, files and analytics, and
  *  the networks posts go to */
+/** Not on the page of a client without our tools about money */
+const MONEY_CAPS = ["/payments", "/booking"];
 /** The capability pages as a grid of links, and one more tile */
-export function capGrid(more = `<a class="cap" href="/docs"><span class="cap-ic">${icon("chart")}</span><span><b>Analytics</b><small>Cookie-free, per channel</small></span></a>`): string {
-  return `<div class="caps">${CAPABILITIES.map((c) => `<a class="cap" href="${c.path}"><span class="cap-ic">${icon(c.ic)}</span><span><b>${c.name}</b><small>${c.short}</small></span></a>`).join("")}${more}</div>`;
+export function capGrid(more = `<a class="cap" href="/docs"><span class="cap-ic">${icon("chart")}</span><span><b>Analytics</b><small>Cookie-free, per channel</small></span></a>`, noMoney = false): string {
+  return `<div class="caps">${CAPABILITIES.filter((c) => !noMoney || !MONEY_CAPS.includes(c.path)).map((c) => `<a class="cap" href="${c.path}"><span class="cap-ic">${icon(c.ic)}</span><span><b>${c.name}</b><small>${c.short}</small></span></a>`).join("")}${more}</div>`;
 }
 
-function capStrip(): string {
+function capStrip(noMoney = false): string {
   const nets = NETWORK_STATUS.map((n) => `<span class="tile${n.status === "live" ? "" : " soon"}" title="${NETWORK_LOGOS[n.id].name}">${logo(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}</span>`).join("");
-  return `${capGrid()}
+  return `${capGrid(undefined, noMoney)}
     <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord today. <a href="/social">All networks</a></small></div>`;
 }
 
-const HOW_IT_WORKS = `<div class="grid g3 hiw">
-      <div class="card"><span class="cap-ic">${icon("plug")}</span><h3>One connector</h3><p>One URL gives your AI the website, email, domain, Stripe, social posts and files. Nothing to host yourself.</p></div>
+const howItWorks = (noMoney = false) => `<div class="grid g3 hiw">
+      <div class="card"><span class="cap-ic">${icon("plug")}</span><h3>One connector</h3><p>One URL gives your AI the website, email, domain, ${noMoney ? "" : "Stripe, "}social posts and files. Nothing to host yourself.</p></div>
       <div class="card"><span class="cap-ic">${icon("lock")}</span><h3>Sign in, no keys</h3><p>OAuth: you sign in with Google and allow the client. One connection reaches all your companies; revoke it any time.</p></div>
-      <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>Live Stripe writes, ad campaigns and deleting a company wait for your own click. Before it posts, your AI is told to ask you.</p></div>
+      <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>${noMoney ? "Deleting a company waits for your own click. For payments, use another AI such as Claude." : "Live Stripe writes, ad campaigns and deleting a company wait for your own click."} Before it posts, your AI is told to ask you.</p></div>
     </div>`;
 
 function clientCards(list: ClientGuide[], here = ""): string {
@@ -119,7 +121,7 @@ export function stepCards(c: ClientGuide, box: { label: string; text: string } =
         <h3>${c.add ? c.add.label : "Add the connector"}</h3><p>${c.connect.text}</p>${copyBox(box.label, box.text)}</div>
       <div class="card step"><div class="step-h"><span class="num">2</span>Approve<span class="badge">${icon("clock")}30 seconds</span></div>
         <h3>Sign in and allow</h3><p>Sign in with Google and allow ${c.name}. One connection reaches all your companies.</p>
-        <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}Live payments still wait for your click</div><span class="allow">Allow</span></div></div>
+        <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}${c.noMoney ? "No payments, no wallet" : "Live payments still wait for your click"}</div><span class="allow">Allow</span></div></div>
       <div class="card step"><div class="step-h"><span class="num">3</span>Ask<span class="badge live">live in ${c.name}</span></div>
         <h3>Ask for what you need</h3>${exchange({ ask: c.ask.prompt, reply: c.ask.reply, tools: c.ask.tools })}</div>
     </div>`;
@@ -155,9 +157,9 @@ ${hero({
   bullets: c.bullets,
   ctas: addCta(c) + startFree,
   hint: c.hint,
-  visual: heroMock({ client: c.name, logo: c.logo, ui: c.ui, ask: c.hero.ask, slug: c.hero.slug, domain: c.hero.domain })
+  visual: heroMock({ client: c.name, logo: c.logo, ui: c.ui, ask: c.hero.ask, slug: c.hero.slug, domain: c.hero.domain, noMoney: c.noMoney })
 })}
-${section({ h2: `What you get in ${c.name}`, sub: "One connector: everything a small company runs on.", body: capStrip() })}
+${section({ h2: `What you get in ${c.name}`, sub: c.noMoney ? "One connector, without the tools about money." : "One connector: everything a small company runs on.", body: capStrip(c.noMoney) })}
 ${section({
   id: "setup",
   h2: `Set up ${c.name} in 3 steps`,
@@ -169,7 +171,7 @@ ${section({
     </div>`
 })}
 ${section({ h2: `What to ask ${c.name}`, sub: c.usesSub, body: useCards(c.uses) })}
-${section({ h2: "How it works", sub: "A connector, a sign-in, and your OK where it matters.", body: HOW_IT_WORKS })}
+${section({ h2: "How it works", sub: "A connector, a sign-in, and your OK where it matters.", body: howItWorks(c.noMoney) })}
 ${section({
   h2: `What works in ${c.name}`,
   body: `<div class="tbl"><div class="tbl-scroll"><table><tr><th>What</th><th>In ${c.name}</th><th></th></tr>${c.works.map(([w, h, s]) => `<tr><td>${w}</td><td>${h}</td><td>${supportBadge(s)}</td></tr>`).join("")}</table></div></div>`
@@ -242,7 +244,7 @@ ${section({
   h2: "Plans and limits",
   body: `<div class="tbl"><div class="tbl-scroll"><table>${k.facts.map(([w, v]) => `<tr><td>${w}</td><td>${v}</td></tr>`).join("")}</table></div></div><p class="note">All plans: <a href="/pricing">pricing</a>. Every tool: <a href="/docs">docs</a>.</p>`
 })}
-${section({ h2: "How it works", sub: "A connector, a sign-in, and your OK where it matters.", body: HOW_IT_WORKS })}
+${section({ h2: "How it works", sub: "A connector, a sign-in, and your OK where it matters.", body: howItWorks() })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "In the AI you already use", body: clientCards(CLIENTS) })}
 ${section({ h2: "Everything else a company gets", body: capStrip() })}

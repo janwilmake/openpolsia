@@ -24,6 +24,8 @@
 import { sha256Hex } from "../platform/encode";
 import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "../platform/brand";
 import { SKILL_NAMES, type SkillName } from "./mcp-stage";
+import type { NoMoneyApp } from "./mcp-chatgpt";
+import { hiddenSkill, museRefusal } from "./mcp-no-money";
 import startSkill from "../../skills/start-my-business/SKILL.md";
 import startSignupForm from "../../skills/start-my-business/signup-form.md";
 import startAiInApps from "../../skills/start-my-business/ai-in-apps.md";
@@ -144,6 +146,11 @@ export function parseFrontmatter(text: string): Record<string, string> | null {
   return out;
 }
 
+async function skillFile(uri: string, path: string, text: string): Promise<SkillFile> {
+  const bytes = new TextEncoder().encode(text);
+  return { uri, path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
+}
+
 const built = new Map<BrandId, Promise<ServedSkill[]>>();
 
 /** The skills with their digests, in a brand (brand.ts: Firmkit's on
@@ -159,9 +166,7 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
         if (!frontmatter || frontmatter.name !== name || !frontmatter.description) throw new Error(`skill ${name}: bad frontmatter`);
         const files = await Promise.all(
           Object.entries(sources).map(async ([path, source]) => {
-            const text = brandText(source, brand);
-            const bytes = new TextEncoder().encode(text);
-            return { uri: skillUri(name, path), path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
+            return skillFile(skillUri(name, path), path, brandText(source, brand));
           })
         );
         return { name, uri: skillUri(name), frontmatter, files };
@@ -171,6 +176,23 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
     skills.catch(() => built.delete(brand.id));
   }
   return skills;
+}
+
+/** The skills a connection gets (mcp-no-money.ts hiddenSkill) */
+const skillsFor = async (brand: Brand, noMoney?: NoMoneyApp | null) => (noMoney === "Muse" ? museSkills(brand) : servedSkills(brand));
+
+/** Muse's: without the ones about money, and every file says what to leave
+ *  out (with its own digest), read as a resource or with readSkill. */
+const MUSE_LEAVE_OUT = "> In Muse: only websites without code (static pages, forms, sign-up lists), files and email. Leave out the other steps; for those the founder uses another AI such as Claude, with the same account.\n\n";
+async function museSkills(brand: Brand): Promise<ServedSkill[]> {
+  const skills = (await servedSkills(brand)).filter((s) => !hiddenSkill("Muse", s.name));
+  return Promise.all(
+    skills.map(async (s) => ({
+      ...s,
+      // (after a SKILL.md's frontmatter, which stays first)
+      files: await Promise.all(s.files.map((f) => skillFile(f.uri, f.path, f.text.replace(/^(---\n[\s\S]*?\n---\n\s*)?/, (head) => head + MUSE_LEAVE_OUT))))
+    }))
+  );
 }
 
 const entry = (s: ServedSkill) => ({
@@ -184,13 +206,13 @@ const invalid = (message: string): SkillsAnswer => ({ error: { code: -32602, mes
 const short = (v: unknown) => String(v ?? "").slice(0, 200);
 
 /** skills/list and skills/get; null for any other method. */
-export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer | null> {
+export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND, noMoney?: NoMoneyApp | null): Promise<SkillsAnswer | null> {
   if (method === "skills/list") {
     if (params?.cursor !== undefined && params?.cursor !== null) return invalid("Unknown cursor: the list has one page");
-    return { result: { skills: (await servedSkills(brand)).map(entry), ...CACHE } };
+    return { result: { skills: (await skillsFor(brand, noMoney)).map(entry), ...CACHE } };
   }
   if (method === "skills/get") {
-    const s = (await servedSkills(brand)).find((x) => x.uri === params?.uri);
+    const s = (await skillsFor(brand, noMoney)).find((x) => x.uri === params?.uri);
     if (!s) return invalid(`No skill is served at ${short(params?.uri)}`);
     return { result: { skill: entry(s), ...CACHE } };
   }
@@ -198,8 +220,8 @@ export async function skillsRequest(method: string, params: any, brand: Brand = 
 }
 
 /** resources/read of a skill:// URI. */
-export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer> {
-  for (const s of await servedSkills(brand)) {
+export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND, noMoney?: NoMoneyApp | null): Promise<SkillsAnswer> {
+  for (const s of await skillsFor(brand, noMoney)) {
     const f = s.files.find((x) => x.uri === uri);
     if (f) return { result: { contents: [{ uri: f.uri, mimeType: "text/markdown", text: f.text }], ...CACHE } };
   }
@@ -208,8 +230,8 @@ export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAN
 
 /** The skills' files for resources/list: a SKILL.md carries its skill's
  *  name and description. */
-export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Record<string, unknown>[]> {
-  return (await servedSkills(brand)).flatMap((s) =>
+export async function skillResources(brand: Brand = DEFAULT_BRAND, noMoney?: NoMoneyApp | null): Promise<Record<string, unknown>[]> {
+  return (await skillsFor(brand, noMoney)).flatMap((s) =>
     s.files.map((f) =>
       f.path === "SKILL.md"
         ? { uri: f.uri, name: s.name, description: s.frontmatter.description, mimeType: "text/markdown", size: f.size }
@@ -220,8 +242,9 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Reco
 
 /** What readSkill answers (tools/skill.ts in the company DO; mcp.ts for a
  *  founder without a company, who needs start-my-business most). */
-export async function skillText(brand: Brand, skill?: string, file?: string): Promise<Record<string, unknown>> {
-  const skills = await servedSkills(brand);
+export async function skillText(brand: Brand, skill?: string, file?: string, o: { noMoney?: NoMoneyApp | null; origin?: string } = {}): Promise<Record<string, unknown>> {
+  if (skill && hiddenSkill(o.noMoney, skill)) return { error: museRefusal(o.origin ?? "") };
+  const skills = await skillsFor(brand, o.noMoney);
   if (!skill) {
     return {
       skills: skills.map((s) => ({ skill: s.name, for: s.frontmatter.description })),

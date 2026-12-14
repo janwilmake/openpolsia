@@ -38,7 +38,6 @@ export const ptBr: Strings = {
     claude: "Qualquer plano, até o Free",
     gemini: "Conta pessoal, em inglês",
     grok: "Na web ou no app",
-    text: "Por iMessage ou WhatsApp",
     us: "Só nos EUA",
     notOnPhone: "Não disponível no celular",
     onComputer: "Está no computador? Abra *{url}* lá."
@@ -68,7 +67,9 @@ export const ptBr: Strings = {
     geminiAdd: "*+ Custom* (no celular: *+*). Cole o endereço e depois *Next*.",
     geminiSave: "Marque a caixa, *Connect*, *Agree and continue*, e entre. Depois, *Connect* mais uma vez.",
     pokeSteps: "Depois: *Create Integration*, entre e permita o acesso.",
-    pallySay: "Envie isto para o Pally:",
+    say: "Envie isto para o {ai}:",
+    museSteps: "Depois, entre e permita.",
+    museMoney: "Para pagamentos, use outra IA, como o Claude.",
     pallySteps: "Diga sim ao aviso e toque no link para entrar.",
     terminal: "Cole isto no seu terminal. O navegador abre: entre e permita o acesso.",
     terminalNote: "Sem o comando login? Digite /mcp no Claude Code.",

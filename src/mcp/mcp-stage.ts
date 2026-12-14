@@ -33,13 +33,15 @@ export interface NextSkill {
 export const STAGE_RULES =
   "No company or no live website: start-my-business. A live website without sign-ups: grow. Sign-ups but no live payments: launch. Otherwise: grow again.";
 
-/** The skill for this stage (null: the founder has no company). */
-export function nextSkill(facts: StageFacts | null): NextSkill {
+/** The skill for this stage (null: the founder has no company). noLaunch: a
+ *  connection without the payment tools (mcp-no-money.ts hiddenSkill). */
+export function nextSkill(facts: StageFacts | null, noLaunch = false): NextSkill {
   if (!facts) return { skill: "start-my-business", why: "The founder has no company yet." };
   if (!facts.liveWebsite && facts.previewOnly)
     return { skill: "start-my-business", why: 'The website has a preview, but nothing is live: nobody else can see it. Show the founder the preview and, with their OK, promoteApp "site".' };
   if (!facts.liveWebsite) return { skill: "start-my-business", why: "The website isn't live yet." };
   if (facts.signUps <= 0) return { skill: "grow", why: "The website is live but has no sign-ups yet." };
+  if (noLaunch) return { skill: "grow", why: "The website is live, with sign-ups: bring more customers." };
   if (!facts.livePayments) return { skill: "launch", why: "There are sign-ups, but live payments aren't set up yet." };
   return { skill: "grow", why: "The website is live, with sign-ups and live payments: bring more customers." };
 }

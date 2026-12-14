@@ -541,7 +541,7 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   const freeCo = await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN });
   assert.notEqual((freeCo as any).canBuy, false, JSON.stringify(freeCo));
   assert.equal((freeCo as any).buyUrl, `${ORIGIN}/dashboard/c2/domains?buy=mybakery.com&years=1`);
-  const gpt = await checkNameForAi(env, { companyId: "c1", name: "mybakery.com", origin: ORIGIN, chatgpt: true });
+  const gpt = await checkNameForAi(env, { companyId: "c1", name: "mybakery.com", origin: ORIGIN, noMoney: "ChatGPT" });
   assert.equal((gpt as any).buyUrl, undefined);
   // Without a name: the old check
   const own = await tool.execute({});

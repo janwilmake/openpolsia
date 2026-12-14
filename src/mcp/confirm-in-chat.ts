@@ -54,6 +54,7 @@ import { isBoundGrant, liveGrant, type Grant } from "./mcp-oauth";
 import { SECRET_LINK_PATH, saveSecretFromChat, secretLinkHash, secretLinkView } from "./mcp-secret";
 import { invitePage, transferPage } from "./mcp-members";
 import type { McpCallAnswer, McpCaller } from "./mcp-tools";
+import type { NoMoneyApp } from "./mcp-chatgpt";
 
 // ---------- The actions ----------
 
@@ -494,8 +495,8 @@ const usedUp = (k: Act["k"], at: number) =>
   fail(`This code was used at ${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC, so what the founder said yes to may have been done. This call did nothing more. Check with ${CHECK[k]} and tell them what you find, before anything else.`);
 const UNREAD = "This couldn't be checked just now. Nothing was done: try again in a minute, or give the founder the link.";
 
-export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; chatgpt?: boolean }, args: Record<string, any>): Promise<McpCallAnswer> {
-  if (o.chatgpt || !mayConfirm(o.grant)) return fail("Not with this connection: the founder uses the link.");
+export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; noMoney?: NoMoneyApp | null }, args: Record<string, any>): Promise<McpCallAnswer> {
+  if (o.noMoney || !mayConfirm(o.grant)) return fail("Not with this connection: the founder uses the link.");
   let x: X;
   let act: Act;
   let seen: Look;
@@ -584,8 +585,8 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
  *  own verified address: each with its code, or why it can't be accepted
  *  here. Its own tool: confirmAction does things, this accepts nothing (it
  *  saves the codes it gives, so it isn't marked read-only). */
-export async function runInvitesTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; chatgpt?: boolean }): Promise<McpCallAnswer> {
-  if (o.chatgpt || !mayConfirm(o.grant)) return fail("Not with this connection: the founder opens the link in their email.");
+export async function runInvitesTool(env: Env, ctx: ExecutionContext, o: { grant: Grant; origin: string; noMoney?: NoMoneyApp | null }): Promise<McpCallAnswer> {
+  if (o.noMoney || !mayConfirm(o.grant)) return fail("Not with this connection: the founder opens the link in their email.");
   try {
     if (!(await isOn(env.DB, o.grant.user_id))) return fail(`"${CONFIRM_LABEL}" is off: the founder opens the link in their email, or turns it on themselves at ${o.origin}/account.`);
     const who = await whoOf(env.DB, o.grant, o.origin);

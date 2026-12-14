@@ -21,7 +21,7 @@ export const WELCOME_REPLY_TO = "jan@firmkit.ai";
 
 /** Known clients by name; any other (a name a client chose itself at
  *  registration, which could carry a link) is "your AI". */
-const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok", "Le Chat", "Manus", "Lindy"];
+const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Muse", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok", "Le Chat", "Manus", "Lindy"];
 export function clientLabel(name: string | null | undefined): string {
   const s = String(name || "").trim().toLowerCase();
   return KNOWN_CLIENTS.find((k) => s === k.toLowerCase() || s.startsWith(k.toLowerCase() + " ")) || "your AI";

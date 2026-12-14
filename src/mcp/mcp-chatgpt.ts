@@ -12,7 +12,7 @@
 // Which connection is ChatGPT's: isChatGptClient, the one rule. Hiding only
 // takes tools away, so a client that wrongly claims to be ChatGPT only loses
 // them (no security check depends on it).
-import type { Grant } from "./mcp-oauth";
+import type { Grant } from "./grants";
 
 /** ChatGPT's OAuth client: its client ID metadata document (CIMD). The
  *  document is fetched and must name itself (mcp-oauth.ts fetchCimd), so a
@@ -51,6 +51,10 @@ export function isChatGptClient(grant: Pick<Grant, "client_id" | "client_name">,
   if (/^(openai-mcp|chatgpt)\b/i.test(info)) return true;
   return /^openai-mcp\//i.test(hints.userAgent || "");
 }
+
+/** The apps that get no money tools; Muse's part, and the rule for both:
+ *  mcp-no-money.ts (apart: this file is loaded by every server) */
+export type NoMoneyApp = "ChatGPT" | "Muse";
 
 /** The brand's pricing page (origin: the platform origin, the brand's host). */
 export const pricingUrl = (origin: string) => `${origin}/pricing`;

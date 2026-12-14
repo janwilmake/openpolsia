@@ -16,6 +16,8 @@ import { postImagesAtProposal } from "../../capabilities/social/social";
 import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
+// Muse: only the cards about email (mcp-no-money.ts)
+import { museCard } from "../mcp-no-money";
 
 export function mailTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -62,7 +64,7 @@ export function mailTools(ctx: ToolContext) {
           : undefined;
         if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
         const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia });
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia, freeLimit: ctx.mcp?.noMoney === "Muse" });
         if ("error" in out && out.error === COLD_MAIL_REFUSAL) return { error: `${COLD_MAIL_REFUSAL} ${CONTACTED_VIA_HINT}` };
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
@@ -215,7 +217,7 @@ export function mailTools(ctx: ToolContext) {
       execute: async () => {
         const fromOf = (c: any) => (c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email");
         return {
-          cards: listCards(sql, site()).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
+          cards: listCards(sql, site()).filter((c: any) => ctx.mcp?.noMoney !== "Muse" || museCard(c)).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
             c.origin === "customer_email" || c.origin === "meeting"
               ? {
                   ...c,

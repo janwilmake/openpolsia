@@ -32,6 +32,7 @@ import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
+import { hiddenSkill } from "../mcp-no-money";
 import { connectionApp } from "../mcp-clients";
 import { weeklyReviewState } from "../../platform/weekly-review";
 import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
@@ -127,7 +128,7 @@ export function companyInfoTools(ctx: ToolContext) {
           : name && buy === true
             ? buyAsAgent(ctx, name, years ?? 1)
             : name
-              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt })
+              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), noMoney: ctx.mcp?.noMoney })
               : checkDomainForAi(ctx.db, ctx.companyId, app, env, ctx.env)
     }),
 
@@ -490,7 +491,7 @@ export function whoamiTool(ctx: ToolContext) {
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
       const ownerId = ctx.mcp?.ownerId || ctx.mcp?.userId;
       // No plan and no trial (pricing.ts): the owner's card, limits and allowance
-      const account = ctx.env && ownerId && !notOwner && !ctx.mcp?.chatgpt ? await accountView(ctx.env, ownerId, billingUrl(platformOrigin(ctx))).catch(() => null) : null;
+      const account = ctx.env && ownerId && !notOwner && !ctx.mcp?.noMoney ? await accountView(ctx.env, ownerId, billingUrl(platformOrigin(ctx))).catch(() => null) : null;
       // The company's details are often a person's (the owner's name, phone,
       // address): only the owner sees them (members.ts)
       const identityNow = notOwner ? null : await getIdentity(ctx.db, ctx.companyId).catch(() => null);
@@ -524,13 +525,13 @@ export function whoamiTool(ctx: ToolContext) {
               domainRenewals: `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); checkDomain with the name says the date.`
             }
           : {}),
-        nextSkill: nextSkill(stage),
+        nextSkill: nextSkill(stage, hiddenSkill(ctx.mcp?.noMoney, "launch")),
         // Only for who still has the older weekly review running
         ...(weekly?.setUp ? { weeklyReview: { setUp: true, lastUpdate: weekly.lastUpdateAt } } : {}),
         plan: "free (companies are free; usage from the wallet above the allowance)",
         ...(account ?? {}),
-        // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
-        ...(ctx.mcp && !ctx.mcp.chatgpt && !notOwner && !account ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
+        // The founder's billing page (not on ChatGPT or Muse: mcp-chatgpt.ts)
+        ...(ctx.mcp && !ctx.mcp.noMoney && !notOwner && !account ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
           email: await mailAddressOf(ctx)

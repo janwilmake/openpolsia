@@ -135,8 +135,8 @@ export const MEMBERS_SEATS_TEXT = `Seats are free: up to ${MEMBERS_MAX} people b
 export const MEMBERS_SEATS_TEXT_CHATGPT = `Seats are free; list's seats.max is how many people besides the owner the company can have. `;
 
 /** A full company's refusal: its limit now, and (free) that paying raises it */
-const fullText = (name: string, max: number, paid: boolean, origin: string, chatgpt: boolean) =>
-  `"${name}" is full: ${max} people besides the owner (open invites count) is the most${paid ? "" : " on a free account"}. Remove someone or revoke an invite first.${paid ? "" : payLifts(origin, chatgpt, true)}`;
+const fullText = (name: string, max: number, paid: boolean, origin: string, noMoney: McpState["noMoney"]) =>
+  `"${name}" is full: ${max} people besides the owner (open invites count) is the most${paid ? "" : " on a free account"}. Remove someone or revoke an invite first.${paid ? "" : payLifts(origin, noMoney, true)}`;
 
 /** With TEAM_PAYER on (payer-of.ts): the owner lets someone in the team pay
  *  for the company. That person accepts on our page, never here. */
@@ -324,7 +324,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const view = { slug: c.slug, name: c.name };
   // The seat limit: higher once the owner has paid (members.ts membersMax)
   const paid = await isPaidCompany(db, c.id);
-  const full = () => fullText(c.name, membersMax(paid), paid, state.origin, !!state.chatgpt);
+  const full = () => fullText(c.name, membersMax(paid), paid, state.origin, state.noMoney);
 
   if (action === "list") {
     const invites = await openInvites(db, c.id);
@@ -348,7 +348,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         max: membersMax(paid),
         price: "free",
         // A free company: how many once its owner pays (not to ChatGPT)
-        ...(paid || state.chatgpt ? {} : { maxWhenPaid: MEMBERS_MAX_PAID, more: `Paying (a wallet top-up, topUpLink, or the billing page: ${billingUrl(state.origin)}) raises it to ${MEMBERS_MAX_PAID}; only the owner pays.` })
+        ...(paid || state.noMoney ? {} : { maxWhenPaid: MEMBERS_MAX_PAID, more: `Paying (a wallet top-up, topUpLink, or the billing page: ${billingUrl(state.origin)}) raises it to ${MEMBERS_MAX_PAID}; only the owner pays.` })
       },
       ...(pays
         ? {

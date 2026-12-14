@@ -10,14 +10,14 @@
 // computer, with at least one of the app's own. A stranger's client can't
 // get a connection that way: the code never reaches them. Real clients as
 // of 12 Dec 2026: Claude, Claude Code and ChatGPT come with their document;
-// Cursor registers itself with the two callbacks of its docs.
+// Cursor registers itself with the two callbacks of its docs, Muse with its own.
 //
 // Everything else keeps its own name, as text, with the host it connects
 // from next to it; one that uses a known app's name shows only the host.
 import { redirectHostOf } from "./mcp-oauth";
 import { CHATGPT_CLIENT_ID } from "./mcp-chatgpt";
 
-export type AppRef = "claude" | "claude-code" | "chatgpt" | "cursor" | "perplexity" | "pally" | "poke";
+export type AppRef = "claude" | "claude-code" | "chatgpt" | "cursor" | "perplexity" | "pally" | "poke" | "muse";
 
 interface KnownApp {
   ref: AppRef;
@@ -40,7 +40,8 @@ const APPS: KnownApp[] = [
   { ref: "cursor", name: "Cursor", callbacks: ["https://www.cursor.com/agents/mcp/oauth/callback"] },
   { ref: "perplexity", name: "Perplexity", ids: ["https://www.perplexity.ai/.well-known/mcp-client.json"] },
   { ref: "pally", name: "Pally", ids: ["https://agent.pally.com/integrations/mcp/oauth-client.json"] },
-  { ref: "poke", name: "Poke", callbacks: ["https://poke.com/api/v1/mcp/callback"] }
+  { ref: "poke", name: "Poke", callbacks: ["https://poke.com/api/v1/mcp/callback"] },
+  { ref: "muse", name: "Muse", callbacks: ["https://agent.meta.ai/api/hatch/oauth/callback"] }
 ];
 
 /** A connection's client, as stored: mcp_grant with its mcp_client row

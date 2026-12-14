@@ -323,7 +323,20 @@ export const typeById = (id: string): BusinessType | undefined => BUSINESS_TYPES
 export const gapById = (id: string): Gap | undefined => (Object.prototype.hasOwnProperty.call(GAPS, id) ? GAPS[id] : undefined);
 
 /** What a type is covered for, as text */
-export const coveredOf = (type: BusinessType | null): string[] => [...new Set([...BASE, ...(type?.covers ?? [])])].map((id) => COVERED[id]);
+export const coveredOf = (type: BusinessType | null): string[] => coveredIds(type).map((id) => COVERED[id]);
+const coveredIds = (type: BusinessType | null) => [...new Set([...BASE, ...(type?.covers ?? [])])];
+/** For Muse's connection (websites without code, files and email:
+ *  mcp-no-money.ts): what it covers, and apart in one line what only
+ *  another AI such as Claude does here */
+const MUSE_COVERED: Record<string, string> = { site: "Website without code: pages, forms, sign-up lists", inbox: COVERED.inbox, newsletter: COVERED.newsletter, analytics: COVERED.analytics };
+export const coveredWithoutMoney = (type: BusinessType | null) => {
+  const ids = coveredIds(type);
+  const rest = ids.filter((id) => id === "site" || !MUSE_COVERED[id]).map((id) => (id === "site" ? "Apps with code: databases, crons" : COVERED[id]));
+  return {
+    covered: ids.filter((id) => MUSE_COVERED[id]).map((id) => MUSE_COVERED[id]),
+    notInMuse: `With another AI such as Claude, same account: ${rest.join("; ")}.`
+  };
+};
 
 /** Gaps with companions, for /works-with: one row per gap that has one */
 export const gapsWithCompanions = (): Gap[] => Object.values(GAPS).filter((x) => x.use.length);

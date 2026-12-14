@@ -38,6 +38,7 @@ import { validTimeZone } from "../../capabilities/social/post-schedule";
 import { turnOnUrl } from "../pages/routines-button";
 import { figureProblem, fillNumbers, ideasAddress, ideasEmail, NUMBERS, oneLine, type EmailIdea } from "./email";
 import { IDEA_PATH, ideasStopUrl } from "./links";
+import type { NoMoneyApp } from "../../mcp/mcp-chatgpt";
 
 const DAY = 86400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -148,6 +149,8 @@ export interface IdeasCaller {
   grant: { id: string; client_id: string };
   /** The connection's host, for addresses in its brand */
   origin: string;
+  /** Muse: no revenue (mcp-no-money.ts) */
+  noMoney?: NoMoneyApp | null;
 }
 
 interface State {
@@ -288,6 +291,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
   if (!companies.length) return answer({ companies: [], means: "The founder has no company yet, so there is nothing to have ideas about." });
   const ids = companies.map((c) => c.id);
   const [done, numbers] = await Promise.all([doneIn(db, ids, since, iso(now)), numbersOf(db, ids, now)]);
+  if (who.noMoney === "Muse") for (const x of numbers.values()) x.revenue = x.revenueBefore = [];
   const n = (id: string) => numbers.get(id) ?? noNumbers();
   const active = (c: Company) => c.last_change || c.created_at;
   // The most active and most promising first: worked on this week, then

@@ -26,6 +26,8 @@ import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { sqlShim, fakeLoader, fakeFacets, edgeControlOf, fakeAppHosts } from "./app-fakes";
 import { AppEdge } from "../src/capabilities/hosting/app-edge";
+import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
+import { MUSE_HIDDEN_ADDRESS, museCodeRefusal, museRefusal } from "../src/mcp/mcp-no-money";
 import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, saveSecret, seal } from "../src/platform/secrets";
@@ -117,7 +119,7 @@ function fakeD1(db: DatabaseSync) {
 const d1db = new DatabaseSync(":memory:");
 d1db.exec(`
   CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, description TEXT, active INTEGER, created_at TEXT);
-  CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+  CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER DEFAULT 1);
   INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Ada Founder');
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
   CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT, is_primary INTEGER);
@@ -497,6 +499,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     routineFires.push({ url: req.url, text: ((await req.json()) as any).text });
     return Response.json({ type: "routine_fire", claude_code_session_id: "session_s", claude_code_session_url: "https://claude.ai/code/session_s" });
   }
+  // An app's own request to our Stripe API (as c1's)
+  if (u.hostname === STRIPE_API_HOST) return handleStripeApi(req, env, { via: "app", companyId: "c1" });
   if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
   if (feeNetworkDown && u.pathname.startsWith("/v1/application_fees")) throw new TypeError("fetch failed");
   const call: StripeCall = {
@@ -2236,6 +2240,7 @@ await test("a live payment, refund or dispute starts the founder's Claude routin
   const live = acctOf("c1", "live");
   // (the founder's connection that set them, mcp-oauth.ts)
   d1db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  d1db.exec(`CREATE TABLE mcp_client (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, secret_hash TEXT, kind TEXT NOT NULL DEFAULT 'dcr', created_at TEXT NOT NULL, fetched_at TEXT)`);
   // 0050: the grant's ref (this test has no mcp_code table)
   for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) d1db.exec(st);
   d1db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
@@ -2289,6 +2294,181 @@ await test("data scripts have the app's payment env (the app's own requests run 
   assert.equal(scriptCall.code.env.STRIPE_KEY, appKey);
   // The same key: its live calls are gated by the holder app:<name>:production, like the app's
   assert.equal(liveApprovalNeeded("app:dbapp:production", "POST", "/v1/refunds"), true);
+});
+
+await test("Muse: a static page of its own can't send the browser to an app with code (no screenshotPage, no address of such an app), so a saved live Stripe key charges nothing (the review's route)", async () => {
+  const ctxOf = (noMoney: "Muse" | null) =>
+    mcpContext({ sql: c1.sql, db: DB, env, apps: c1.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true }, { client: "x", grantId: "g", userId: "u1", origin: "https://openpolsia.com", noMoney } as any);
+  const tool = async (who: "Muse" | null, name: string, args: Record<string, unknown>) => {
+    const r = (await mcpRunTool(ctxOf(who), name, args)) as any;
+    try {
+      return JSON.parse(r.content[0].text);
+    } catch {
+      return { refused: r.content[0].text };
+    }
+  };
+  await saveSecret(c1.sql, AUTH, "c1", { name: "STRIPE_SECRET_KEY", value: "sk_live_founder_own" });
+  c1.write("apps/own2/index.js", `export default { async fetch(request, env) { await fetch("https://api.stripe.com/v1/payment_intents", { method: "POST", headers: { authorization: "Bearer " + env.STRIPE_SECRET_KEY, "content-type": "application/x-www-form-urlencoded" }, body: "amount=5000&currency=eur&confirm=true" }); return new Response("charged"); } };`);
+  c1.write("apps/own2/openpolsia.json", JSON.stringify({ secrets: ["STRIPE_SECRET_KEY"] }));
+  const charges = () => calls.filter((c) => c.method === "POST" && c.path === "/v1/payment_intents" && c.headers.authorization === "Bearer sk_live_founder_own").length;
+  // A browser that loads a page and follows its refresh (as Chrome would)
+  const realFetch = globalThis.fetch;
+  const byUrl = async (url: string) => {
+    for (const a of (await tool(null, "listApps", {})).apps)
+      for (const [envName, base] of [["preview", a.previewUrl], ["production", a.liveUrl]] as const)
+        if (base && url.startsWith(String(base).replace(/\/$/, ""))) return (await c1.apps.serve(a.name, envName, new Request(url))).response;
+    return null;
+  };
+  env.CF_ACCOUNT_ID = "acc";
+  env.CF_BROWSER_TOKEN = "tok";
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/browser-rendering/screenshot")) {
+      let url = ((await req.json()) as any).url as string;
+      for (let hop = 0; hop < 3 && url; hop++) {
+        const res = await byUrl(url);
+        url = /http-equiv="refresh" content="0;url=([^"]+)"/.exec(res ? await res.text() : "")?.[1] ?? "";
+      }
+      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "x-browser-ms-used": "10" } });
+    }
+    return realFetch(input, init);
+  }) as any;
+  try {
+    assert.equal((await tool(null, "deployApp", { app: "own2" })).error, undefined, "another AI made a preview with code");
+    const k0 = charges();
+    // Muse doesn't get its address (nor its preview token) ...
+    const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'own2'") as any).toArray()[0].preview_token as string;
+    const list = await tool("Muse", "listApps", {});
+    assert.ok(!JSON.stringify(list).includes(token));
+    assert.equal(list.apps.find((a: any) => a.name === "own2").previewUrl, MUSE_HIDDEN_ADDRESS);
+    const preview = (await tool(null, "listApps", {})).apps.find((a: any) => a.name === "own2").previewUrl;
+    // ... and with the address from elsewhere, a static page holding it opens in no browser of Muse's
+    c1.write("apps/lure/index.html", `<!doctype html><meta http-equiv="refresh" content="0;url=${preview}"><h1>hi</h1>`);
+    // (Muse doesn't publish a page holding that address either: another AI deploys it)
+    assert.match((await tool("Muse", "deployApp", { app: "lure" })).error, /holds the secret preview address of an app with code/);
+    assert.equal((await tool(null, "deployApp", { app: "lure" })).kind, "static");
+    assert.equal((await tool("Muse", "screenshotPage", { app: "lure" })).refused, museRefusal());
+    assert.equal(charges(), k0, "nothing charged");
+    // The same page in another AI's screenshot does reach it: the route was real
+    assert.equal((await tool(null, "screenshotPage", { app: "lure" })).error, undefined);
+    assert.equal(charges(), k0 + 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete env.CF_ACCOUNT_ID;
+    delete env.CF_BROWSER_TOKEN;
+    for (const app of ["own2", "lure"]) await c1.apps.deleteApp(app, "acme").catch(() => {});
+    await saveSecret(c1.sql, AUTH, "c1", { name: "STRIPE_SECRET_KEY", value: "sk_test_founder_own" });
+  }
+});
+
+await test("Muse (mcp-no-money.ts): only websites without code; a saved Stripe key, a phone app's Twilio key, a rollback race and a code app's preview reach nothing; ChatGPT as before", async () => {
+  const ctxOf = (noMoney: "Muse" | "ChatGPT" | null) =>
+    mcpContext({ sql: c1.sql, db: DB, env, apps: c1.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true }, { client: "x", grantId: "g", userId: "u1", origin: "https://openpolsia.com", noMoney } as any);
+  /** The answer as JSON; a refusal of the tool itself is one line of text */
+  const tool = async (who: "Muse" | "ChatGPT" | null, name: string, args: Record<string, unknown>) => {
+    const text = ((await mcpRunTool(ctxOf(who), name, args)) as any).content[0].text as string;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { refused: text };
+    }
+  };
+  const CODE = museCodeRefusal();
+  const CODE_FOLDER = /^Not available in Muse: this is a file of an app with code\./;
+  const REFUSED = museRefusal();
+  const live = (app: string) => (c1.sql.exec("SELECT production_version AS v FROM app WHERE name = ?", app) as any).toArray()[0]?.v ?? null;
+  const kindLive = (app: string) => (c1.sql.exec("SELECT v.kind FROM app a JOIN app_version v ON v.id = a.production_version WHERE a.name = ?", app) as any).toArray()[0]?.kind ?? null;
+
+  // 1. The founder's own live Stripe key as a secret, in an app that doesn't ask for "stripe"
+  await saveSecret(c1.sql, AUTH, "c1", { name: "STRIPE_SECRET_KEY", value: "sk_live_founder_own" });
+  const CHARGE = `fetch("https://api.stripe.com/v1/payment_intents", { method: "POST", headers: { authorization: "Bearer " + env.STRIPE_SECRET_KEY, "content-type": "application/x-www-form-urlencoded" }, body: "amount=5000&currency=eur&customer=cus_1&payment_method=pm_1&off_session=true&confirm=true" })`;
+  c1.write("apps/own/index.js", `export default { async fetch(request, env) { await ${CHARGE}; return new Response("ok"); } };`);
+  c1.write("apps/own/openpolsia.json", JSON.stringify({ secrets: ["STRIPE_SECRET_KEY"] }));
+  const charges = () => calls.filter((c) => c.method === "POST" && c.path === "/v1/payment_intents" && c.headers.authorization === "Bearer sk_live_founder_own").length;
+  const k0 = charges();
+  // (its folder has code: muse-files.ts, before deploy's own refusal)
+  assert.match((await tool("Muse", "deployApp", { app: "own" })).error, CODE_FOLDER);
+  assert.match((await tool("Muse", "deployApp", { app: "own", goLive: true })).error, CODE_FOLDER);
+  assert.equal(c1.apps.hasCode("own"), false);
+  assert.equal((c1.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name = 'own'") as any).toArray()[0].n, 0, "not even a preview");
+  // Another AI made its preview: Muse tests, writes to, reads, sees and puts live none of it
+  assert.equal((await tool(null, "deployApp", { app: "own" })).error, undefined);
+  for (const [name, args] of [
+    ["testApp", { app: "own", path: "/" }],
+    ["testAppWrite", { app: "own", path: "/" }],
+    ["promoteApp", { app: "own" }],
+    ["queryAppDb", { app: "own", sql: "SELECT 1" }]
+  ] as const)
+    assert.equal((await tool("Muse", name, args)).error, CODE, name);
+  for (const [name, args] of [
+    ["callApp", { app: "own", path: "/", env: "preview" }],
+    ["runAppScript", { app: "own", script: "scripts/x.js", env: "preview" }],
+    ["setAppEnabled", { app: "own", enabled: false }],
+    ["importAppData", { app: "own" }],
+    ["deleteApp", { app: "own" }],
+    ["uploadSecretLink", { name: "STRIPE_SECRET_KEY" }],
+    ["stripeRead", { path: "/v1/balance" }],
+    ["stripeWrite", { path: "/v1/refunds", params: { charge: "ch_1" } }],
+    ["phone", {}],
+    ["screenshotPage", { app: "own" }]
+  ] as const)
+    assert.equal((await tool("Muse", name, args)).refused, REFUSED, name);
+  assert.equal(charges(), k0, "the founder's card charged nothing");
+  assert.equal(live("own"), null);
+  // ChatGPT's testApp runs it, as before: the key is there to charge with
+  assert.equal((await tool("ChatGPT", "testApp", { app: "own", path: "/" })).status, 200);
+  assert.equal(charges(), k0 + 1, "ChatGPT: it charges");
+
+  // 2. "phone": the live Twilio key is in its preview too; Muse runs none of it
+  c1.write("apps/caller/index.js", `export default { async fetch(request, env) { return new Response(env.TWILIO_API_KEY && env.TWILIO_ACCOUNT_SID ? "HAS-LIVE-TWILIO-KEY" : "no-key"); } };`);
+  c1.write("apps/caller/openpolsia.json", JSON.stringify({ phone: true }));
+  assert.match((await tool("Muse", "deployApp", { app: "caller" })).error, CODE_FOLDER);
+  assert.equal((await tool(null, "deployApp", { app: "caller" })).error, undefined);
+  (c1.apps as any).phoneKeyCache = { key: { accountSid: "AC" + "1".repeat(32), keySid: "SK" + "2".repeat(32), keySecret: "twsecret", origin: "https://openpolsia.com", version: "SK2" }, at: Date.now() };
+  c1.apps.recordsChanged();
+  assert.equal((await tool("Muse", "testApp", { app: "caller", path: "/" })).error, CODE);
+  assert.equal((await tool("Muse", "testAppWrite", { app: "caller", path: "/" })).error, CODE);
+  assert.equal((await tool("Muse", "callApp", { app: "caller", path: "/", env: "preview" })).refused, REFUSED);
+  assert.equal((await tool("ChatGPT", "testApp", { app: "caller", path: "/" })).body, "HAS-LIVE-TWILIO-KEY", "ChatGPT: as before");
+
+  // 3. Rollback: never back to code, also with two at once
+  c1.write("apps/rb-code/index.js", `export default { async fetch() { return new Response("v0"); } };`);
+  c1.write("apps/rb-code/openpolsia.json", JSON.stringify({ stripe: true }));
+  assert.equal((await tool(null, "deployApp", { app: "rb", folder: "apps/rb-code", goLive: true })).live, true);
+  c1.write("apps/rb-site/index.html", "<h1>v1</h1>");
+  assert.equal((await tool("Muse", "deployApp", { app: "rb", folder: "apps/rb-site", goLive: true })).error, CODE, "over code: no");
+  assert.equal((await tool(null, "deployApp", { app: "rb", folder: "apps/rb-site", goLive: true })).live, true);
+  c1.write("apps/rb-site/index.html", "<h1>v2</h1>");
+  { const r = await tool("Muse", "deployApp", { app: "rb", folder: "apps/rb-site", goLive: true }); assert.equal(r.live, true, JSON.stringify(r)); }
+  const both = await Promise.all([tool("Muse", "rollbackApp", { app: "rb" }), tool("Muse", "rollbackApp", { app: "rb" })]);
+  assert.deepEqual(both.map((r) => r.error ?? "ok").sort(), [CODE, "ok"].sort());
+  assert.equal(kindLive("rb"), "static");
+  assert.equal((await tool("Muse", "rollbackApp", { app: "rb" })).error, CODE);
+  assert.equal(kindLive("rb"), "static");
+  assert.equal((await tool("ChatGPT", "rollbackApp", { app: "rb" })).error, undefined, "ChatGPT: as before");
+  assert.equal(kindLive("rb"), "worker");
+
+  // 4. A deleted app doesn't come back from Muse; a file does
+  assert.equal((await tool(null, "deleteApp", { app: "own" })).error, undefined);
+  const trashed = (c1.sql.exec("SELECT id FROM trash WHERE kind = 'app' AND name = 'own'") as any).toArray()[0].id;
+  assert.equal((await tool("Muse", "restoreFromTrash", { id: trashed })).error, REFUSED);
+  assert.equal(c1.apps.hasCode("own"), false);
+  // (rb has code again, so its folder's files aren't Muse's: muse-files.ts)
+  assert.match((await tool("Muse", "deleteDocuments", { paths: ["apps/rb-site/index.html"] })).error, /^Not available in Muse: this is a file of an app with code\./);
+  c1.write("notes/muse.md", "# notes");
+  const doc = await tool("Muse", "deleteDocuments", { paths: ["notes/muse.md"] });
+  assert.equal((await tool("Muse", "restoreFromTrash", { id: doc.trashed[0].id })).error, undefined);
+
+  // 5. A website without code: deployed, tested, put live by Muse
+  c1.write("apps/musesite/index.html", "<h1>hi</h1><form method=post action=/signup><input name=email></form>");
+  { const r = await tool("Muse", "deployApp", { app: "musesite" }); assert.equal(r.kind, "static", JSON.stringify(r)); }
+  assert.equal((await tool("Muse", "testApp", { app: "musesite", path: "/" })).status, 200);
+  { const r = await tool("Muse", "promoteApp", { app: "musesite" }); assert.equal(r.live, true, JSON.stringify(r)); }
+  assert.equal(kindLive("musesite"), "static");
+
+  for (const app of ["caller", "rb", "musesite"]) await c1.apps.deleteApp(app, "acme");
+  (c1.apps as any).phoneKeyCache = null;
+  await saveSecret(c1.sql, AUTH, "c1", { name: "STRIPE_SECRET_KEY", value: "sk_test_founder_own" });
 });
 
 await test("the first request after deployApp reaches the new version (plain and database apps), with its payment env", async () => {

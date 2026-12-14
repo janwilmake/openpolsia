@@ -11,6 +11,7 @@ import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
 import { companyAddress } from "../../platform/hosts";
 import { companyBrand } from "../../platform/brand";
+import type { NoMoneyApp } from "../mcp-chatgpt";
 
 export interface ToolContext {
   sql: any;
@@ -48,7 +49,7 @@ export interface ToolContext {
    *  platform origin its links point to (uploadLink, uploadSecretLink),
    *  and what the DO does after a secret is deleted (deleteSecret); userId:
    *  the grant's founder (stripeWrite's confirm links are for them only);
-   *  chatgpt: a ChatGPT connection (mcp-chatgpt.ts); role, ownerId and
+   *  noMoney: a ChatGPT or Muse connection (mcp-no-money.ts); role, ownerId and
    *  actor: who acts (members.ts; actor: their email, when not the owner) */
   mcp?: {
     grantId: string;
@@ -58,7 +59,7 @@ export interface ToolContext {
     onSecretChange?: (name: string, saved: boolean, accountOf?: string) => Promise<void>;
     inSession?: boolean;
     companyArg?: boolean;
-    chatgpt?: boolean;
+    noMoney?: NoMoneyApp | null;
     trial?: boolean;
     /** Jan's build (mcp-oauth.ts BUILD_TOOLS): no code written or deployed */
     build?: boolean;

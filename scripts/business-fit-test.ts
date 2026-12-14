@@ -165,7 +165,7 @@ await test("a type: covered, the gaps with companions' links, how to add one in 
 });
 
 await test("the calling client's way to add a server: ChatGPT, Claude Code; Firmkit's name over firmkit.cc", async () => {
-  assert.match((await run(ctxOf({ companyId: "c2", mcp: { grantId: "g", origin: "https://openpolsia.com", chatgpt: true } }), { type: "coach" })).addAs, /^ChatGPT: chatgpt\.com\/plugins/);
+  assert.match((await run(ctxOf({ companyId: "c2", mcp: { grantId: "g", origin: "https://openpolsia.com", noMoney: "ChatGPT" } }), { type: "coach" })).addAs, /^ChatGPT: chatgpt\.com\/plugins/);
   assert.match((await run(ctxOf({ companyId: "c2", runBy: "mcp:Claude Code" }), { type: "coach" })).addAs, /^Claude Code: claude mcp add --transport http/);
   const fk = await run(ctxOf({ companyId: "c2", mcp: { grantId: "g", origin: "https://firmkit.cc" } }), { type: "coach" });
   assert.match(fk.tell, /what Firmkit covers/);

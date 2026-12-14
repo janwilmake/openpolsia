@@ -184,7 +184,7 @@ export const DEFAULT_FLOATS: Float[] = (
 ).map(([l, label], i) => [l, label, ...spot(i)]);
 /** Floating tiles of these logos, in the usual spots */
 export const floatsOf = (items: [LogoSpec | string, string][]): Float[] => items.map(([l, label], i) => [l, label, ...spot(i)]);
-export function heroMock(o: { client: string; logo: LogoSpec; ui: ClientUi; ask: string; slug?: string; domain?: string; rows?: MockRow[]; floats?: Float[] }): string {
+export function heroMock(o: { client: string; logo: LogoSpec; ui: ClientUi; ask: string; slug?: string; domain?: string; rows?: MockRow[]; floats?: Float[]; noMoney?: boolean }): string {
   const u = o.ui;
   const rows: MockRow[] = o.rows || [
     ["site", "deployApp", "Website live", `${o.slug}.openpolsia.app`, "ok"],
@@ -194,6 +194,7 @@ export function heroMock(o: { client: string; logo: LogoSpec; ui: ClientUi; ask:
     ["social", "proposeCard", "LinkedIn + X post", "Waiting for your OK", "wait"]
   ];
   const cards = rows
+    .filter(([ic]) => !o.noMoney || ic !== "pay")
     .map(
       ([ic, tool, what, value, state], i) =>
         `<li style="--i:${i}"><span class="tc-ic">${icon(ic)}</span><span class="tc-t"><b>${what}</b><small>${value}</small></span><span class="tc-s ${state}">${state === "ok" ? icon("check") : icon("clock")}</span><code>${tool}</code></li>`
@@ -207,6 +208,7 @@ export function heroMock(o: { client: string; logo: LogoSpec; ui: ClientUi; ask:
         : `<div class="mk-bar"><i></i><i></i><i></i><span class="mk-name">${logo(o.logo)}${esc(o.client)}</span></div>`;
   const ask = u.kind === "terminal" ? `<p class="mk-cmd"><span>&gt;</span> ${o.ask}</p>` : `<p class="mk-me">${o.ask}</p>`;
   const fl = (o.floats || DEFAULT_FLOATS)
+    .filter(([l]) => !o.noMoney || l !== STRIPE_LOGO)
     .map(([l, label, x, y], i) => `<span class="fl" style="left:${x}%;top:${y}%;--d:${4 + (i % 3)}s;--dl:-${i * 0.7}s" title="${label}">${typeof l === "string" ? icon(l) : logo(l)}</span>`)
     .join("");
   return `<div class="visual" aria-hidden="true">

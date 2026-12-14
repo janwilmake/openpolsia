@@ -306,12 +306,14 @@ async function firstCall(x: SaveFileContext, params: Record<string, unknown>, ar
   const hash = await argsHash(params);
   if (!hash) return refuse("Each of files is a file from the chat (id, mimeType, size, name).");
   // Today's bytes, as receiveUpload counts them once the files are here
-  const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(db, x.company.id));
+  // (Muse: the free plan's, mcp-no-money.ts)
+  const muse = x.caller.noMoney === "Muse";
+  const perDay = dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, !muse && (await isPaidCompany(db, x.company.id)));
   const today = await db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(capDay(), `mcp_upload:${x.company.id}`).first<{ n: number }>();
   if ((Number(today?.n) || 0) + plan.bytes > perDay) {
-    return refuse(`This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was sent. Try again tomorrow, or send less.${payLifts(x.origin, x.caller.chatgpt)}`);
+    return refuse(`This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was sent. Try again tomorrow, or send less.${payLifts(x.origin, x.caller.noMoney)}`);
   }
-  const paid = await isPaidAccount(db, x.caller.userId);
+  const paid = !muse && (await isPaidAccount(db, x.caller.userId));
   const now = Date.now();
   const many = plan.files.length > 1 ? "several" : "one";
   const urlUntil = now + URL_TTL[many];
