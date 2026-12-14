@@ -87,6 +87,9 @@
 // record says otherwise; files and the website's pages are still served.
 // Bursts: requests that run app code meet a per-company rate limit
 // (APP_RATE binding, APP_RATE_LIMIT) before anything else.
+// Traffic rules ("block" in openpolsia.json, app-traffic.ts) come first of
+// all once the record is known: a blocked request is metered as one request
+// with EDGE_CPU_MS, and counted per rule in the batch (EdgeReport.blocked).
 
 import { dbTroubleResponse, isDbTrouble, retryRead } from "../../platform/db-retry";
 import { OneAtATime } from "../../platform/one-at-a-time";
@@ -143,6 +146,7 @@ import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
 import { handleStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
  *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
@@ -309,6 +313,8 @@ interface Batch {
   lineCount: number;
   errors: { app: string; env: AppEnv; message: string }[];
   hits: unknown[];
+  /** Requests blocked by traffic rules, per app environment and rule */
+  blocked: Map<string, { app: string; env: AppEnv; rule: number; n: number }>;
 }
 
 /** How AppFront runs the app on a miss (FRONT_HEADER): from the record the
@@ -732,7 +738,8 @@ export class AppEdge {
     const timing = new Timing(() => this.now(), began);
     timing.step("host");
     const res = await this.answer(request, env, ctx, target, timing);
-    noteVisit(env, target, timing, request, res, fresh);
+    // A blocked request: 1 in BLOCKED_VISIT_SAMPLE (a bot can send millions)
+    if (!wasBlocked(res) || Math.random() < 1 / BLOCKED_VISIT_SAMPLE) noteVisit(env, target, timing, request, res, fresh);
     return res;
   }
 
@@ -753,6 +760,22 @@ export class AppEdge {
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token, noindex: target.noindex });
     if ("response" in gate) return gate.response;
+    // Through the catch-all's edge worker, request.cf is the edge's: the
+    // visitor's country came signed (edge-forward.ts)
+    const country = String(forwardedCountry(request) ?? ((request as any).cf?.country || ""));
+    // The app's traffic rules (app-traffic.ts): before anything of the app runs
+    // (rules that can't be read never stop the app: not matched)
+    let rule = 0;
+    try {
+      rule = blockedBy(rec.version?.block, { headers: request.headers, path: url.pathname, country, ip: request.headers.get("cf-connecting-ip") || "" });
+    } catch (e) {
+      console.error("app edge: traffic rules not read", target.companyId, target.app, String(e).slice(0, 200));
+    }
+    if (rule) {
+      const sent = this.noteBlocked(env, target, rule);
+      if (sent) ctx.waitUntil(sent.catch((e) => console.error("app edge: block not counted", String(e).slice(0, 200))));
+      return blockedResponse(rule);
+    }
     // An unclaimed agent trial's preview (its token checked): the
     // platform's interstitial before the first page view on this host
     if (target.trial) {
@@ -821,9 +844,6 @@ export class AppEdge {
     if (target.env === "production" && !noindex) response = withCanonical(response, target.canonical, url);
     // An unclaimed agent trial's preview: its strict policy (app-serve.ts)
     if (target.trial) response = withTrialGuard(response);
-    // Through the catch-all's edge worker, request.cf is the edge's: the
-    // visitor's country came signed (edge-forward.ts)
-    const country = String(forwardedCountry(request) ?? ((request as any).cf?.country || ""));
     // CPU: a stateless worker's real CPU comes from its trace (AppTail);
     // without a tail, its wall time to the end of its body, charged at most
     // CPU_CHARGE_MAX_MS (wall time is mostly waiting); anything else (files,
@@ -856,7 +876,7 @@ export class AppEdge {
   /** The company's batch, waiting to be sent. */
   private batch(companyId: string): Batch {
     let b = this.batches.get(companyId);
-    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [], blocked: new Map() }));
     return b;
   }
 
@@ -915,6 +935,18 @@ export class AppEdge {
     return this.due(env, p.companyId, b, true);
   }
 
+  /** A request the app's traffic rules blocked: its rule's count, and one
+   *  Workers request with no app CPU (EDGE_CPU_MS, as a file or the budget
+   *  page). Not toward the daily visit limit, no hit, no log line. */
+  private noteBlocked(env: Env, target: AppTarget, rule: number): Promise<void> | undefined {
+    const b = this.batch(target.companyId);
+    const k = target.app + SEP + target.env + SEP + rule;
+    const c = b.blocked.get(k);
+    if (c) c.n++;
+    else b.blocked.set(k, { app: target.app, env: target.env, rule, n: 1 });
+    return this.meter(env, target, { requests: 1, cpu_ms: EDGE_CPU_MS });
+  }
+
   /** More usage for an app environment's batch (the rest of a response
    *  body's time). */
   private meter(env: Env, target: AppTarget, m: Record<string, number>): Promise<void> | undefined {
@@ -957,9 +989,10 @@ export class AppEdge {
       logs: [...b.logs.values()].filter((g) => g.lines.length),
       errors: b.errors,
       hits: b.hits,
-      usage: [...b.usage.values()]
+      usage: [...b.usage.values()],
+      ...(b.blocked.size ? { blocked: [...b.blocked.values()] } : {})
     };
-    if (!report.requests && !report.logs.length && !report.errors.length && !report.hits.length && !report.usage!.length) return;
+    if (!report.requests && !report.logs.length && !report.errors.length && !report.hits.length && !report.usage!.length && !report.blocked) return;
     try {
       const r = await sendReport(() => this.control(env, companyId), report, this.limits.retryMs);
       // The limit and the budget as the DO counts them now, for this
