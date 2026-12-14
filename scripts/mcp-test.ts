@@ -4789,44 +4789,93 @@ await test("Muse: changes of files one at a time, each checked again right befor
   };
   /** What another AI's next deploy of the folder makes */
   const kind = async (f: string, app: string) => js(await as(claude.access_token, "deployApp", { app, folder: f })).kind ?? "none";
+  /** Muse's calls straight into the company's object, all at once (as two
+   *  requests the object runs side by side) */
+  const inDo = (name: string, args: Record<string, unknown>) => mcpRunTool(mcpContext(depsOf("c1"), museCaller), name, args) as Promise<any>;
+  // Each route's result, all of them (one failing doesn't hide the next)
+  const broke: string[] = [];
+  const check = (ok: unknown, what: string) => void (ok || broke.push(what));
   try {
-    // 1. Two calls at once: a module, and the page that kept package.json's main out
-    folder("apps/r3");
-    const both = await Promise.all([raw("writeFile", { title: "apps/r3/app.js", content: CODE }), raw("deleteFile", { path: "apps/r3/index.html" })]);
-    assert.ok(both.some((r) => r.isError), "one of the two is refused");
-    assert.notEqual(await kind("apps/r3", "r3"), "worker");
-    // ... the same with an upload ...
-    folder("apps/r3u");
-    const [upped] = await Promise.all([
-      receiveUpload(depsOf("c1"), museCaller, { folder: "apps/r3u", replace: false, path: "app.js" }, [{ path: "app.js", bytes: new TextEncoder().encode(CODE) }]),
-      raw("deleteFile", { path: "apps/r3u/index.html" })
-    ]);
-    assert.ok(upped, "answered");
-    assert.notEqual(await kind("apps/r3u", "r3u"), "worker");
-    // ... with a module back from the trash ...
-    folder("apps/r3t");
-    companies.c1.write("apps/r3t/app.js", CODE);
-    const tid = js(await as(claude.access_token, "deleteDocuments", { paths: ["apps/r3t/app.js"] })).trashed[0].id;
-    await Promise.all([raw("restoreFromTrash", { id: tid }), raw("deleteFile", { path: "apps/r3t/index.html" })]);
-    assert.notEqual(await kind("apps/r3t", "r3t"), "worker");
-    // ... and with deleteDocuments
-    folder("apps/r3d");
-    await Promise.all([raw("writeFile", { title: "apps/r3d/app.js", content: CODE }), raw("deleteDocuments", { paths: ["apps/r3d/index.html"] })]);
-    assert.notEqual(await kind("apps/r3d", "r3d"), "worker");
+    // 1. Two calls at once: a module, and the page that kept package.json's
+    // main out. The first one waits on D1 (its bytes of the day) while the
+    // second runs: held here at that point, so it happens every time
+    const realPrepare = (DB as any).prepare.bind(DB);
+    let holding = false;
+    let reach = () => {};
+    let hold: Promise<void> = Promise.resolve();
+    (DB as any).prepare = (q: string) =>
+      new Proxy(realPrepare(q), {
+        get: (t: any, p) =>
+          p !== "bind"
+            ? typeof t[p] === "function" ? t[p].bind(t) : t[p]
+            : (...args: unknown[]) => {
+                const b = t.bind(...args);
+                if (!holding || !args.includes("mcp_upload:c1")) return b;
+                const wait = hold;
+                const at = reach;
+                return new Proxy(b, { get: (s: any, m) => (["first", "run", "all"].includes(String(m)) ? async (...y: unknown[]) => (at(), await wait, s[m](...y)) : typeof s[m] === "function" ? s[m].bind(s) : s[m]) });
+              }
+      });
+    /** a runs up to its bytes of the day and waits there; b runs; then a goes on */
+    const race = async (a: () => Promise<unknown>, b: () => Promise<unknown>) => {
+      let release = () => {};
+      hold = new Promise<void>((r) => (release = r));
+      const reached = new Promise<void>((r) => (reach = r));
+      holding = true;
+      const pa = a();
+      await Promise.race([reached, new Promise((r) => setTimeout(r, 2000))]);
+      holding = false;
+      const pb = b();
+      await Promise.race([pb, new Promise((r) => setTimeout(r, 100))]);
+      release();
+      return Promise.all([pa, pb]);
+    };
+    try {
+      folder("apps/r3a");
+      await race(() => inDo("writeFile", { title: "apps/r3a/app.js", content: CODE }), () => inDo("deleteFile", { path: "apps/r3a/index.html" }));
+      check((await kind("apps/r3a", "r3a")) !== "worker", "writeFile + deleteFile at once make no worker");
+      folder("apps/r3e");
+      await race(() => inDo("writeFile", { title: "apps/r3e/app.js", content: CODE }), () => inDo("deleteDocuments", { paths: ["apps/r3e/index.html"] }));
+      check((await kind("apps/r3e", "r3e")) !== "worker", "writeFile + deleteDocuments at once make no worker");
+      folder("apps/r3c");
+      companies.c1.write("notes/r3-module.js", CODE);
+      await race(() => inDo("copyFile", { from: "notes/r3-module.js", to: "apps/r3c/app.js" }), () => inDo("deleteFile", { path: "apps/r3c/index.html" }));
+      check((await kind("apps/r3c", "r3c")) !== "worker", "copyFile + deleteFile at once make no worker");
+      folder("apps/r3u");
+      await race(() => receiveUpload(depsOf("c1"), museCaller, { folder: "apps/r3u", replace: false, path: "app.js" }, [{ path: "app.js", bytes: new TextEncoder().encode(CODE) }]), () => inDo("deleteFile", { path: "apps/r3u/index.html" }));
+      check((await kind("apps/r3u", "r3u")) !== "worker", "an upload + deleteFile at once make no worker");
+      // ... and a restore from the trash that takes the page away (the undo
+      // of an upload that added it, by another AI)
+      folder("apps/r3t");
+      sql.exec("DELETE FROM document WHERE title = 'apps/r3t/index.html'");
+      companies.c1.write("apps/r3t/readme.md", "v1");
+      const claudeCaller = { ...museCaller, noMoney: null, client: "Claude", grantId: claude.grant } as McpCaller;
+      await receiveUpload(depsOf("c1"), claudeCaller, { folder: "apps/r3t", replace: false }, [
+        { path: "index.html", bytes: new TextEncoder().encode("<h1>hi</h1>") },
+        { path: "readme.md", bytes: new TextEncoder().encode("v2") }
+      ]);
+      const undo = ([...sql.exec("SELECT id FROM trash WHERE kind = 'document' AND name LIKE '%replaced by%' ORDER BY deleted_at DESC LIMIT 1")] as any[])[0].id as string;
+      check(doc("apps/r3t/index.html"), "the page is there before");
+      await race(() => inDo("writeFile", { title: "apps/r3t/app.js", content: CODE }), () => inDo("restoreFromTrash", { id: undo }));
+      check((await kind("apps/r3t", "r3t")) !== "worker", "writeFile + restoreFromTrash at once make no worker");
+    } finally {
+      (DB as any).prepare = realPrepare;
+      holding = false;
+    }
     // One after the other: the second is refused, as before
     folder("apps/r3s");
-    assert.equal(js(await raw("writeFile", { title: "apps/r3s/app.js", content: CODE })).error, undefined);
-    assert.match(js(await raw("deleteFile", { path: "apps/r3s/index.html" })).error, /^Not available in Muse: apps\/r3s\/ would have code after this\./);
+    check(js(await raw("writeFile", { title: "apps/r3s/app.js", content: CODE })).error === undefined, "one after the other: the first goes");
+    check(/^Not available in Muse: apps\/r3s\/ would have code after this\./.test(String(js(await raw("deleteFile", { path: "apps/r3s/index.html" })).error)), "one after the other: the second is refused");
 
     // 2. No app's settings deleted (they set up what it is)
     folder("apps/r3x");
     companies.c1.write("apps/r3x/openpolsia.json", JSON.stringify({ redirect: "https://example.com" }));
     for (const path of ["apps/r3x/openpolsia.json", "apps/r3x/package.json"]) {
-      assert.match(js(await raw("deleteFile", { path })).error, /is an app's settings\./, path);
-      assert.match(js(await raw("deleteDocuments", { paths: [path] })).error, /is an app's settings\./, path);
-      assert.ok(doc(path), path);
+      check(/is an app's settings\./.test(String(js(await raw("deleteFile", { path })).error)), `deleteFile ${path} refused`);
+      check(/is an app's settings\./.test(String(js(await raw("deleteDocuments", { paths: [path] })).error)), `deleteDocuments ${path} refused`);
+      check(doc(path), `${path} still there`);
     }
-    assert.match(js(await raw("deleteDocuments", { folder: "apps/r3x" })).error, /is an app's settings\./);
+    check(/is an app's settings\./.test(String(js(await raw("deleteDocuments", { folder: "apps/r3x" })).error)), "deleteDocuments of the folder with settings refused");
 
     // 3. A code app's preview address in a card another AI drafted, and in an app's last error
     companies.c1.write("apps/p3code/index.js", "export default { fetch() { return new Response('code') } }");
@@ -4841,19 +4890,20 @@ await test("Muse: changes of files one at a time, each checked again right befor
     for (const name of ["pendingApprovals", "overview", "listCards", "listApps"]) {
       const r = await raw(name);
       const all = JSON.stringify(r);
-      assert.ok(!all.toLowerCase().includes(token.toLowerCase()), `${name}: no preview token`);
+      check(!all.toLowerCase().includes(token.toLowerCase()), `${name}: no preview token`);
     }
-    assert.ok(JSON.stringify(await raw("pendingApprovals")).includes(MUSE_HIDDEN_ADDRESS));
+    check(JSON.stringify(await raw("pendingApprovals")).includes(MUSE_HIDDEN_ADDRESS), "pendingApprovals says an address was left out");
     assert.ok(JSON.stringify(await as(claude.access_token, "pendingApprovals")).includes(token), "Claude: as it is");
 
     // 4. The free plan's storage for the company's documents
     companies.c1.write("notes/huge.md", "x".repeat(FILE_FREE_BYTES - 10));
-    assert.match(js(await raw("writeFile", { title: "notes/more.md", content: "twenty bytes of text" })).error, /would pass 100 MB, the free plan's storage\./);
-    assert.equal(doc("notes/more.md"), undefined);
+    check(/would pass 100 MB, the free plan's storage\./.test(String(js(await raw("writeFile", { title: "notes/more.md", content: "twenty bytes of text" })).error)), "the free plan's storage for documents");
+    check(doc("notes/more.md") === undefined, "nothing written past it");
+    assert.equal(broke.length, 0, `Not held: ${broke.join("; ")}`);
   } finally {
     sql.exec("DELETE FROM card WHERE id = 'p3-reply'");
-    for (const app of ["r3", "r3u", "r3t", "r3d", "p3code", "r3site"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
-    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r3%' OR title LIKE 'apps/p3%' OR title IN ('notes/huge.md', 'notes/more.md')");
+    for (const app of ["r3a", "r3e", "r3c", "r3u", "r3t", "p3code", "r3site"]) await as(claude.access_token, "deleteApp", { app }).catch(() => {});
+    sql.exec("DELETE FROM document WHERE title LIKE 'apps/r3%' OR title LIKE 'apps/p3%' OR title IN ('notes/huge.md', 'notes/more.md', 'notes/r3-module.js')");
     main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
     for (const g of [muse, claude]) await revokeGrant(DB, g.grant);
   }
