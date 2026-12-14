@@ -135,6 +135,19 @@ export async function switchPhone(env: PhoneEnv, accountSid: string, from: { id:
     bind(`UPDATE phone_compliance SET company_id = ?2 WHERE company_id = ?1 AND ${moved}`)
   ]);
   if (!done[2]?.meta?.changes) return { ok: false, error: "The phone, or one of the two companies, changed meanwhile: try again." };
+  // Its WhatsApp sender and windows go along (whatsapp.ts), outside the
+  // batch: migration 0143 may not have run. The target had no phone, so
+  // what it has of WhatsApp is dead (a closed sender, old windows): gone
+  // first, then this account's moved. Its webhooks still name the old
+  // company; phone-hook.ts finds the account by its SID
+  await db
+    .batch([
+      db.prepare(`DELETE FROM whatsapp_sender WHERE company_id = ?2`).bind(from.id, to.id),
+      db.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?2`).bind(from.id, to.id),
+      db.prepare(`UPDATE whatsapp_sender SET company_id = ?2 WHERE company_id = ?1`).bind(from.id, to.id),
+      db.prepare(`UPDATE whatsapp_window SET company_id = ?2 WHERE company_id = ?1`).bind(from.id, to.id)
+    ])
+    .catch((e) => console.error("phone move: whatsapp not moved", String(e).slice(0, 120)));
   await Promise.all([notifyPhoneChanged(env, from.id), notifyPhoneChanged(env, to.id)]);
   return { ok: true };
 }

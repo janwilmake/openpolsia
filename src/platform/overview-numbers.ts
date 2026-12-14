@@ -58,7 +58,7 @@ export interface OverviewMoney {
   revenue: { currency: string; amount: number }[];
   /** This month's cost (USD micros), above zero, or 0 */
   costMicros: number;
-  /** Its parts, largest first: "Apps and AI", "Phone", "Domains", "Ads" */
+  /** Its parts, largest first: "Apps and AI", "Phone and WhatsApp", "Domains", "Ads" */
   costParts: { what: string; micros: number }[];
 }
 /** This month's traffic, each part only when it passes its threshold */
@@ -137,7 +137,7 @@ export function trafficShown(visitors: number, signups: number, prevVisitors: nu
   return t;
 }
 
-const WALLET_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone", domain: "Domains" };
+const WALLET_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains" };
 /** A domain payment whose money moved (finances.ts CHARGED) */
 const CHARGED = `('succeeded', 'claimed', 'refunded', 'refund_failed')`;
 

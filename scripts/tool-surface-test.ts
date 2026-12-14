@@ -199,7 +199,7 @@ const ann = (tool: string): { readOnlyHint?: boolean; destructiveHint?: boolean 
 await test("reading and changing are never in one listed tool; what can't be undone, buys or sends says so", () => {
   // Actions that only read of a tool that also changes things: the argument
   // that makes it so is fixed
-  const READS = ["team people", "team activity", "team invites", "domainStatus check", "domainStatus price", "domainStatus list", "domainStatus records", "wallet it", "phoneStatus status", "phoneStatus paperwork", "phoneStatus search", "phoneStatus requirements", "adsStatus status", "adsStatus report", "adsStatus balance"];
+  const READS = ["team people", "team activity", "team invites", "domainStatus check", "domainStatus price", "domainStatus list", "domainStatus records", "wallet it", "phoneStatus status", "phoneStatus paperwork", "phoneStatus search", "phoneStatus requirements", "phoneStatus whatsapp", "phoneStatus templates", "adsStatus status", "adsStatus report", "adsStatus balance"];
   assert.deepEqual(acts.filter((a) => a.act.reads).map((a) => `${a.l.name} ${a.key}`).sort(), [...READS].sort(), "a new one: check in its code that it changes nothing");
   for (const l of SURFACE) {
     const reads = Object.values(l.acts).map((a) => !!a.reads || (!a.changes && ann(a.tool).readOnlyHint === true));

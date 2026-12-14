@@ -1,0 +1,279 @@
+// WhatsApp's sign-up on the brand's site (whatsapp.ts), for the company's
+// owner, signed in:
+//
+//   GET  /whatsapp/connect?company=<id|slug>   the one page: the company's
+//                                              numbers, a display name and
+//                                              Meta's Embedded Signup button
+//                                              (signed out, a browser goes to
+//                                              the sign-in and back)
+//   POST /whatsapp/connect/start               on the button, beside Meta's
+//                                              popup: the number and name, a
+//                                              state (single use, 60 minutes,
+//                                              bound to the founder and the
+//                                              company)
+//   POST /whatsapp/connect/code                Meta's code texted to that
+//                                              number, for that page only
+//   POST /whatsapp/connect/done                Meta's answer (the WABA id and
+//                                              FB.login's code): the state
+//                                              taken, the WABA id checked
+//                                              with Meta (whatsapp.ts
+//                                              wabaProblem), the sender
+//                                              registered at Twilio
+//
+// One page, no confirm steps (Jan, 14 Dec: the website only where it must
+// be; status, templates and turning WhatsApp off are tool answers). Every
+// call needs the owner's session (members.ts "owner": the phone's role);
+// the POSTs are same-origin only (worker.ts isCrossSiteWrite, and here).
+// Meta's SDK runs under a CSP that allows Meta's hosts and nothing else.
+// The server calls Meta once per sign-up, to prove the WABA id (whatsapp.ts
+// wabaProblem); Twilio's Partner Solution takes it from there.
+import type { Env } from "../../platform/types";
+import { escapeHtml } from "../../platform/types";
+import type { Auth } from "../../platform/auth";
+import { companyWithRole } from "../../platform/members";
+import { signInRedirect } from "../../platform/sign-in";
+import { readCapped } from "../../mcp/mcp-secret";
+import { SECRET_PAGE_HEADERS, page, secretStateHTML } from "../../mcp/pages/mcp-secret";
+import { META_API_VERSION } from "../social/social-meta";
+import { phoneAccount, liveNumbers } from "./phone";
+import { WA_SIGNUP_TTL_MS, WA_UNAVAILABLE, WHATSAPP_PATH, cleanE164, finishSignup, signupCodes, signupHash, startSignup, whatsappAvailable, whatsappSender, type WaEnv } from "./whatsapp";
+
+const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
+const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
+const json = (o: unknown, status = 200) => Response.json(o, { status, headers: { "Cache-Control": "no-store" } });
+
+/** The second page's headers: Meta's SDK and popup, nothing else */
+function signupHeaders(nonce: string): Record<string, string> {
+  return {
+    ...SECRET_PAGE_HEADERS,
+    "Content-Security-Policy": [
+      "default-src 'none'",
+      `script-src 'nonce-${nonce}' https://connect.facebook.net`,
+      "connect-src 'self' https://*.facebook.com https://*.facebook.net",
+      "frame-src https://*.facebook.com",
+      "img-src 'self' data: https://*.facebook.com https://*.fbcdn.net",
+      "style-src 'unsafe-inline'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'"
+    ].join("; "),
+    // Meta's popup answers this page by postMessage
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "Referrer-Policy": "origin"
+  };
+}
+
+async function companyOf(db: D1Database, ref: string | null): Promise<string | null> {
+  const r = String(ref || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(r)) return null;
+  const row = await db.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1 LIMIT 1`).bind(r).first<{ id: string }>();
+  return row?.id ?? null;
+}
+
+const sameOrigin = (request: Request, url: URL) => {
+  const site = request.headers.get("sec-fetch-site");
+  if (site) return site === "same-origin";
+  const origin = request.headers.get("origin");
+  return !origin || origin === url.origin;
+};
+
+/** /whatsapp/connect...; null: not ours. */
+export async function handleWhatsAppSignup(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
+  if (url.pathname !== WHATSAPP_PATH && !url.pathname.startsWith(WHATSAPP_PATH + "/")) return null;
+  const drop = () => request.body?.cancel().catch(() => {});
+  const method = request.method;
+  const sub = url.pathname.slice(WHATSAPP_PATH.length);
+  if (method !== "GET" && method !== "HEAD" && !sameOrigin(request, url)) {
+    drop();
+    return json({ ok: false, error: "Not allowed." }, 403);
+  }
+  const wenv = env as unknown as WaEnv;
+  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+
+  // The page's calls (JSON)
+  if (sub === "/start" || sub === "/done" || sub === "/code") {
+    if (method !== "POST") {
+      drop();
+      return json({ ok: false, error: "Method not allowed" }, 405);
+    }
+    const body = await readCapped(request, 4096, 15_000);
+    if ("error" in body) return json({ ok: false, error: "Too much, or too slow." }, 400);
+    let b: any;
+    try {
+      b = JSON.parse(body.text);
+    } catch {
+      return json({ ok: false, error: "Not JSON." }, 400);
+    }
+    if (!session) return json({ ok: false, error: "Sign in again, then start again from the link." }, 401);
+    if (!whatsappAvailable(wenv)) return json({ ok: false, error: WA_UNAVAILABLE }, 503);
+    const companyId = await companyOf(env.DB, typeof b?.company === "string" ? b.company : null);
+    const co = companyId ? await companyWithRole<{ name: string }>(env.DB, companyId, session.user.id, "owner", "c.name") : null;
+    if (!companyId || !co) return json({ ok: false, error: "Only the company's owner connects its WhatsApp." }, 403);
+    if (sub === "/start") {
+      const live = await liveNumbers(env.DB, companyId).catch(() => []);
+      const number = cleanE164(b?.number);
+      const displayName = String(b?.name ?? "").trim().replace(/\s+/g, " ");
+      if (!number || !live.some((n) => n.number === number)) return json({ ok: false, error: "Pick one of the company's numbers." }, 400);
+      if (displayName.length < 3 || displayName.length > 100 || /[<>]/.test(displayName)) return json({ ok: false, error: "The display name: your business's own name, 3 to 100 characters." }, 400);
+      const s = await startSignup(wenv, companyId, session.user.id, number, displayName);
+      return "error" in s ? json({ ok: false, error: s.error }, 409) : json({ ok: true, state: s.state });
+    }
+    const st = typeof b?.state === "string" ? b.state : "";
+    if (sub === "/code") {
+      const row = await whatsappSender(env.DB, companyId);
+      const mine = !!row && row.status === "signup" && row.signup_user === session.user.id && !!row.signup_nonce && row.signup_nonce === (await signupHash(st)) && !!row.signup_at && Date.parse(row.signup_at) > Date.now() - WA_SIGNUP_TTL_MS;
+      if (!mine) return json({ ok: false, error: "This sign-up expired: start again." }, 403);
+      // The last two texts' codes, newest first: Meta's is one of them
+      const codes = row!.otp_sealed ? await signupCodes(env, companyId, row!.otp_sealed) : [];
+      return json({ ok: true, code: codes[0] ?? null, codes });
+    }
+    const r = await finishSignup(wenv, companyId, session.user.id, st, String(b?.waba_id ?? ""), typeof b?.code === "string" ? b.code.slice(0, 2000) : "");
+    if (!r.ok) return json({ ok: false, error: r.error }, r.status);
+    const ready = r.row.status === "ONLINE";
+    return json({
+      ok: true,
+      status: r.row.status,
+      line: ready
+        ? `WhatsApp is on for ${co.name}: ${r.row.number}. Messages arrive in your inbox; your AI answers them with your approval.`
+        : `${r.row.number} is being registered with WhatsApp (${r.row.status}); it usually takes a few minutes. Ask your AI for the WhatsApp status.`
+    });
+  }
+  if (sub) {
+    drop();
+    return state("Not found", "No such page.", 404);
+  }
+
+  // The page itself: read only
+  if (method !== "GET" && method !== "HEAD") {
+    drop();
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
+  }
+  if (!whatsappAvailable(wenv)) {
+    drop();
+    return state("Not available yet", WA_UNAVAILABLE, 503);
+  }
+  if (!session) {
+    drop();
+    const browser = request.headers.get("sec-fetch-mode") === "navigate";
+    if (method === "GET" && browser) return signInRedirect(request, url.pathname + url.search);
+    return state("Sign in", "Sign in as the company's owner, then open this link again.", 401);
+  }
+  const companyId = await companyOf(env.DB, url.searchParams.get("company"));
+  const co = companyId ? await companyWithRole<{ name: string }>(env.DB, companyId, session.user.id, "owner", "c.name") : null;
+  if (!companyId || !co) {
+    drop();
+    return state("Not your company", "Only the company's owner connects its WhatsApp. Signed in with another account? Sign out and in again.", 403);
+  }
+  const name = String(co.name || "");
+  const acc = await phoneAccount(env.DB, companyId);
+  const numbers = acc && acc.status === "active" ? (await liveNumbers(env.DB, companyId)).map((n) => n.number) : [];
+  if (!acc || acc.status !== "active") {
+    drop();
+    return state(`WhatsApp for ${name}`, "WhatsApp runs on the company's phone. Ask your AI: “turn on our phone and buy a number for WhatsApp”. Then open this link again.", 409);
+  }
+  if (!numbers.length) {
+    drop();
+    return state(`WhatsApp for ${name}`, "The company needs a phone number first. Ask your AI: “buy a phone number for WhatsApp”. Then open this link again.", 409);
+  }
+  const row = await whatsappSender(env.DB, companyId);
+  if (row && (row.status === "ONLINE" || row.status === "ONLINE:UPDATING")) {
+    drop();
+    return state(`WhatsApp for ${name}`, `WhatsApp is on: ${row.number}${row.display_name ? ` (${row.display_name})` : ""}.`, 200);
+  }
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  return html(
+    signupHTML({
+      nonce,
+      company: name,
+      numbers,
+      number: row?.number,
+      displayName: row?.display_name || name,
+      cfg: {
+        appId: env.META_WA_APP_ID!,
+        configId: env.META_WA_CONFIG_ID!,
+        solutionId: env.TWILIO_WA_PARTNER_SOLUTION_ID!,
+        version: /^v\d{1,3}\.\d$/.test(env.META_API_VERSION || "") ? env.META_API_VERSION! : META_API_VERSION,
+        company: companyId,
+        start: `${WHATSAPP_PATH}/start`,
+        done: `${WHATSAPP_PATH}/done`,
+        code: `${WHATSAPP_PATH}/code`,
+        ttlMs: WA_SIGNUP_TTL_MS
+      }
+    }),
+    200,
+    signupHeaders(nonce)
+  );
+}
+
+// ---------- The pages ----------
+
+const NOTES = `<ul class="can">
+<li>In Meta's window you pick or create your own Meta business and WhatsApp account. An agency that is admin of your Meta business can do it for you.</li>
+<li>The display name is your business's own name; Meta checks it.</li>
+<li>Meta texts a code to the number: it shows here. Meta's window allows 60 minutes.</li>
+</ul>`;
+
+interface SignupCfg {
+  appId: string;
+  configId: string;
+  solutionId: string;
+  version: string;
+  company: string;
+  start: string;
+  done: string;
+  code: string;
+  ttlMs: number;
+}
+
+/** JSON inside a <script> element: no "</script>" or "<!--" can close it */
+const scriptJson = (o: unknown) => JSON.stringify(o).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+
+export function signupHTML(v: { nonce: string; company: string; numbers: string[]; number?: string | null; displayName: string; cfg: SignupCfg }): string {
+  const n = escapeHtml(v.nonce);
+  const pick = v.number && v.numbers.includes(v.number) ? v.number : v.numbers[0];
+  return page(
+    `WhatsApp for ${v.company}`,
+    `<h1>WhatsApp for ${escapeHtml(v.company)}</h1>
+${v.numbers.map((x) => `<label style="display:block;margin:0 0 8px"><input type="radio" name="number" value="${escapeHtml(x)}"${x === pick ? " checked" : ""}> ${escapeHtml(x)}</label>`).join("\n")}
+<input type="text" id="wa-name" aria-label="Display name" placeholder="Display name" value="${escapeHtml(v.displayName)}" maxlength="100" required>
+<button type="button" id="wa-go" disabled>Continue with Facebook</button>
+<div class="box" hidden><span>Meta's code:</span> <strong id="wa-code"></strong><br><span id="wa-older" class="muted"></span></div>
+<p id="wa-out" role="status" aria-live="polite"></p>
+${NOTES}
+<script type="application/json" id="wa-cfg">${scriptJson(v.cfg)}</script>
+<script nonce="${n}">${SIGNUP_JS}</script>
+<script nonce="${n}" async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>`
+  );
+}
+
+/** Meta's Embedded Signup (developers.facebook.com, WhatsApp, Embedded
+ *  Signup; Twilio's Tech Provider guide): FB.login with our configuration
+ *  and Twilio's Partner Solution; the WABA id from the popup's message */
+const SIGNUP_JS = `(function(){
+var cfg=JSON.parse(document.getElementById('wa-cfg').textContent);
+var out=document.getElementById('wa-out'),go=document.getElementById('wa-go'),code=document.getElementById('wa-code'),older=document.getElementById('wa-older'),nameIn=document.getElementById('wa-name');
+var done=false,state=null,waba=null,authCode=null,called=false,poll=null;
+function say(t){out.textContent=t;}
+function post(path,o){return fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(o)}).then(function(r){return r.json();});}
+window.fbAsyncInit=function(){FB.init({appId:cfg.appId,autoLogAppEvents:true,xfbml:false,version:cfg.version});go.disabled=false;};
+window.addEventListener('message',function(ev){
+var host;try{host=new URL(ev.origin).hostname;}catch(e){return;}
+if(!/(^|\\.)facebook\\.com$/.test(host))return;
+var d;try{d=typeof ev.data==='string'?JSON.parse(ev.data):ev.data;}catch(e){return;}
+if(!d||d.type!=='WA_EMBEDDED_SIGNUP')return;
+if(d.event==='FINISH'||d.event==='FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'){waba=String((d.data&&d.data.waba_id)||'');finish();}
+else if(d.event==='CANCEL'){say('Stopped'+(d.data&&d.data.current_step?' at '+d.data.current_step:'')+'. Start again with the button.');}
+else if(d.event==='ERROR'){say('Meta: '+((d.data&&d.data.error_message)||'an error')+'.');}
+});
+function finish(){if(done||!state||!waba||!called)return;done=true;go.disabled=true;say('Registering your number with WhatsApp…');
+post(cfg.done,{company:cfg.company,state:state,waba_id:waba,code:authCode||''}).then(function(j){say(j.ok?j.line:(j.error||'It stopped.'));}).catch(function(){say('No answer. Ask your AI for the WhatsApp status.');});}
+function codes(){if(done||!state)return;post(cfg.code,{company:cfg.company,state:state}).then(function(j){if(j&&j.code){code.textContent=j.code;older.textContent=j.codes&&j.codes[1]?'or the one before: '+j.codes[1]:'';code.parentNode.hidden=false;}}).catch(function(){});}
+go.addEventListener('click',function(){
+var picked=document.querySelector('input[name=number]:checked');var name=nameIn.value.trim();
+if(!picked){say('Pick a number.');return;}if(name.length<3){say('The display name: your business\\'s own name.');return;}
+say('');done=false;state=null;waba=null;called=false;authCode=null;
+// Meta's popup first (the click opens it), our state beside it
+FB.login(function(r){called=true;authCode=r&&r.authResponse&&r.authResponse.code||null;finish();},{config_id:cfg.configId,response_type:'code',override_default_response_type:true,extras:{setup:{solutionID:cfg.solutionId},sessionInfoVersion:'3'}});
+post(cfg.start,{company:cfg.company,number:picked.value,name:name}).then(function(j){if(!j.ok){say(j.error||'It stopped.');return;}state=j.state;if(!poll)poll=setInterval(codes,4000);finish();}).catch(function(){say('No answer. Try again.');});});
+setTimeout(function(){if(poll)clearInterval(poll);if(!done){go.disabled=true;say('This page expired (60 minutes). Open the link again.');}},cfg.ttlMs);
+})();`;

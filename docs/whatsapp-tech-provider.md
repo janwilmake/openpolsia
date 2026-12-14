@@ -1,0 +1,61 @@
+# WhatsApp per company: Twilio's Tech Provider program
+
+Each company gets WhatsApp Business on its own Twilio number, in its own Twilio subaccount. We are the Tech Provider: our Meta app runs Meta's Embedded Signup on our site, and Twilio (our Partner Solution) does the rest. Our server calls Meta once per sign-up: to prove the WhatsApp Business Account the page reports (the code exchanged, then `debug_token`).
+
+Code: `src/capabilities/phone/whatsapp.ts`, `whatsapp-signup.ts`, the `_whatsapp` route in `phone-hook.ts`, migration `0143_whatsapp.sql`. Tests: `node scripts/check.mjs whatsapp`.
+
+Until the env vars and the secret below are set, WhatsApp answers "Not available yet: WhatsApp onboarding pending."
+
+## Jan: once
+
+1. **Meta Business Verification of the BV.** business.facebook.com → the BV's business portfolio → Security Center → Start verification (KvK extract, a document with the address). 1 to 5 working days.
+2. **A new Meta app** (developers.facebook.com → My Apps → Create app): use case "Other", type "Business", the BV's portfolio. No "WhatsApp" or "Meta" in its name: founders see it in the popup. Call it "Firmkit".
+   - Add the WhatsApp product. WhatsApp → Quickstart → Become a Tech Provider → Start onboarding → **Independent Tech Provider**.
+   - Settings → Basic: privacy policy URL `https://firmkit.ai/privacy`, terms `https://firmkit.ai/terms`, data deletion URL `https://firmkit.ai/privacy`, app icon, category Business.
+   - Facebook Login for Business → Settings: **Allowed domains for the JavaScript SDK**: `https://openpolsia.com`, `https://firmkit.ai`. "Login with the JavaScript SDK": on.
+3. **App Review**: request advanced access for `whatsapp_business_messaging` and `whatsapp_business_management`. Two screen recordings, no audio, about a minute each (scripts below). Meta takes about 5 working days; then complete Access Verification.
+4. **Twilio's Partner Solution.** App mode **Live**. Twilio Console → Help → new support ticket, subject "Part 2: Connect your Meta app to the Twilio Partner Solution", with the Meta App ID. 1 to 2 working days. Then in the Meta app: WhatsApp → Partner Solutions → **Accept**, reply on the ticket, and copy the **Partner Solution ID**.
+5. **The Embedded Signup configuration.** Facebook Login for Business → Configurations → Create: login variation **WhatsApp Embedded Signup**; products WhatsApp Cloud API (and Marketing Messages API for WhatsApp); permissions only `whatsapp_business_management` and `whatsapp_business_messaging`. Copy the **Configuration ID**.
+6. **Env vars** (none is a secret: `wrangler.json`, env prod, vars):
+   - `META_WA_APP_ID`: the Meta app's ID
+   - `META_WA_CONFIG_ID`: the configuration's ID (step 5)
+   - `TWILIO_WA_PARTNER_SOLUTION_ID`: the Partner Solution ID (step 4)
+   - And one secret: `META_WA_APP_SECRET`, the Meta app's secret (Settings → Basic), with `wrangler secret put META_WA_APP_SECRET --env prod` (from the clipboard, never typed into a chat). Required: our server exchanges the popup's code and asks Meta's `debug_token` whether the WhatsApp Business Account the page reports is really the one the founder granted. WhatsApp stays off without it.
+7. **Migration**: `wrangler d1 migrations apply` with `0143_whatsapp.sql` (SQL in the PR).
+8. Try it on Firmkit's own company: `phoneStatus whatsapp`, open the link, sign up with a Firmkit number, message it from a phone, answer through the inbox.
+
+### App Review video 1: sending a message (`whatsapp_business_messaging`)
+
+1. Show the Firmkit dashboard, signed in, a test company with WhatsApp on (`phoneStatus whatsapp`: "on", the number).
+2. On a phone (screen mirrored, or a second recording side by side), open WhatsApp and send "Hi" to the company's number.
+3. In Claude, connected to Firmkit: "Show my WhatsApp messages": the "Hi" appears in the inbox.
+4. "Reply: Thanks, we're open 9 to 5." Approve the reply card.
+5. The reply arrives on the phone.
+
+Reviewer note: "Firmkit lets small businesses use their own WhatsApp Business number. A business connects through Embedded Signup; messages arrive in its inbox in Firmkit, and it replies from there after approving each reply. Messages are sent through Twilio, our Partner Solution."
+
+### App Review video 2: a template (`whatsapp_business_management`)
+
+1. In Claude, connected to Firmkit: "Make a WhatsApp template order_ready: Hi {{1}}, your order is ready to pick up. Utility. Example: Ada."
+2. Show the answer: the template's ID, status "received" (sent to Meta).
+3. `phoneStatus templates`: the template with its approval status; once approved, "approved".
+4. Optional: WhatsApp Manager (business.facebook.com) showing the same template under the test business.
+
+Reviewer note: "Businesses create message templates in Firmkit for messages outside the 24-hour window (order updates, booking reminders). Firmkit submits them for approval through Twilio's Content API and shows the approval status."
+
+## A founder: each company
+
+Needs: the phone on (`setupPhone on`), one Twilio number (`buyPhoneNumber buy`), the owner signed in.
+
+1. Their AI: `phoneStatus whatsapp` gives `https://<site>/whatsapp/connect?company=<id>`.
+2. One page (the only web page WhatsApp has: Meta's SDK needs our registered domain): they pick the number and a display name (their business's own name; Meta reviews it).
+3. "Continue with Facebook" opens Meta's popup (60 minutes). They pick or create **their own** Meta business portfolio and WhatsApp Business Account. An agency that is admin of their portfolio can do it for them.
+4. Meta asks for the number and texts it a code. The text reaches our phone hook; the last two codes texted to the number show on our page (newest first); they type Meta's in the popup.
+5. Done: our page registers the number at Twilio (Senders API, the company's subaccount). "CREATING", then "ONLINE" within minutes (`phoneStatus whatsapp`).
+6. Messages arrive in the social inbox (network `whatsapp`, kind `dm`). Replies go through `replySocial` and its approval card: free-form within 24 hours of the customer's last message; outside it, an approved template (card `meta: {contentSid, variables}`). Templates: `setupPhone template`, `phoneStatus templates`.
+
+Status, templates and turning it off are tool answers in the founder's AI, never web pages. Off again: `buyPhoneNumber closeWhatsApp` (the founder's yes in the chat, confirm: true) deletes the sender at Twilio and Meta; the number stays. A number with WhatsApp on can't be released until then; closing the phone takes WhatsApp off first.
+
+Rules: a MARKETING template goes only to someone who wrote to the company's WhatsApp before (our record, kept until the phone closes); UTILITY templates and replies follow Meta's rules (the 24-hour window).
+
+Limits: 250 business-initiated conversations a day until Meta verifies the business (Meta's tier for the number; ours at most 1000 a day), 1000 replies a day, 20 new templates a day. Money: Meta's and Twilio's per-message fees land in the subaccount's usage and are charged daily with the phone's usage at + 10%; the phone's daily spend cap and pauses hold for WhatsApp too.

@@ -640,7 +640,7 @@ await test("company numbers: this month only (UTC), one read per kind for all co
     assert.deepEqual(k1.money.costParts, [
       { what: "Ads", micros: 25_000_000 },
       { what: "Domains", micros: 10_000_000 },
-      { what: "Phone", micros: 2_000_000 },
+      { what: "Phone and WhatsApp", micros: 2_000_000 },
       { what: "Apps and AI", micros: 1_500_000 }
     ]);
     assert.equal(k1.money.costMicros, 38_500_000);
@@ -683,7 +683,7 @@ await test("/dashboard: visitors (with the trend), forms sent, revenue, cost (it
     assert.match(k1, /<span title="Visitors this month, up on the same days last month"><svg[^>]*>[\s\S]*?<\/svg>1,234<span class="up">↑<\/span><\/span>/);
     assert.match(k1, /<span title="Forms sent this month, log-ins and spam included"><svg[^>]*>[\s\S]*?<\/svg>3<\/span>/);
     assert.match(k1, /<span class="rev" title="Revenue this month"><svg[^>]*>[\s\S]*?<\/svg>€40\.00<\/span>/);
-    assert.match(k1, /<span title="Cost this month: Phone \$2\.00 · Apps and AI \$1\.50"><svg[^>]*>[\s\S]*?<\/svg>\$3\.50<\/span>/);
+    assert.match(k1, /<span title="Cost this month: Phone and WhatsApp \$2\.00 · Apps and AI \$1\.50"><svg[^>]*>[\s\S]*?<\/svg>\$3\.50<\/span>/);
     assert.match(k1, /<span title="Phone"><svg[^>]*>[\s\S]*?<\/svg>\+31 20 123 4567<\/span>/);
     assert.ok(!/Visitors|Revenue|Cost|Phone|class="soc"/.test(row(html, "k5")), "nothing: no line");
     assert.ok(!/\$0|€0|>0</.test(html), "never a zero");

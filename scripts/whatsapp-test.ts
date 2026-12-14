@@ -1,0 +1,927 @@
+// Tests for WhatsApp per company (src/capabilities/phone/whatsapp.ts,
+// whatsapp-signup.ts, the _whatsapp route of phone-hook.ts): off without
+// its env; the sign-up page (sign-in, the owner only, same-origin, the
+// company's own numbers, Meta's SDK under its CSP); Meta's answer (the
+// state: single use, the founder it was made for, 60 minutes; the WABA id);
+// the sender registered with the Senders API (JSON, the subaccount's
+// credentials, our webhooks, found again rather than made twice); Meta's
+// code captured from the number's SMS for the page; Twilio's webhook
+// (signature good and bad, another account) into the inbox with its
+// 24-hour window; sending (free-form only in the window, an approved
+// template outside it, the caps); templates (made, sent for approval,
+// listed); and the bill: WhatsApp's fees in the subaccount's totalprice,
+// charged daily at + 10%. Twilio is faked; any other request fails.
+// Node's SQLite stands in for D1, with every migration applied.
+// Run: node scripts/check.mjs whatsapp
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { seal } from "../src/platform/secrets";
+import { twilioSignature } from "../src/capabilities/phone/twilio";
+import { PHONE_AUTH_NAME, PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
+import { chargeDay, closePhone, phoneAccount, releaseNumber, subCreds, PHONE_MARKUP_BPS } from "../src/capabilities/phone/phone";
+import { switchPhone } from "../src/capabilities/phone/phone-move";
+import { buildExport } from "../src/platform/account";
+import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
+import { handleWhatsAppSignup } from "../src/capabilities/phone/whatsapp-signup";
+import {
+  WA_UNAVAILABLE,
+  businessInitiatedLimit,
+  createTemplate,
+  listTemplates,
+  registerSender,
+  sendWhatsApp,
+  whatsappOff,
+  whatsappSender,
+  whatsappTick,
+  refreshSender,
+  keepTwo,
+  WA_PLATFORM_PER_DAY,
+  WHATSAPP,
+  whatsappView,
+  windowEndsAt
+} from "../src/capabilities/phone/whatsapp";
+import { sendSocialReply, storeInboxMessages, metaRefusal, inboxAccounts, answerRefusal } from "../src/capabilities/social/inbox";
+import { INBOX_PROVIDERS } from "../src/capabilities/social/inbox-providers";
+import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
+import { DAILY_CAPS } from "../src/platform/caps";
+import { USE_KINDS } from "../src/capabilities/payments/finances";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const AUTH = "test-auth-secret";
+const ORIGIN = "https://op.test";
+const SUB = "AC" + "a".repeat(32);
+const SUB_TOKEN = "subaccount-auth-token-0123456789";
+const NUMBER = "+14155550123";
+const CONTACT = "+31612345678";
+const WABA = "102938475610";
+const MAIN_SID = "AC" + "0".repeat(32);
+const MAIN_TOKEN = "main-auth-token-value";
+const META_SECRET = "meta-app-secret-value";
+/** Meta's Graph API, faked: the code it takes, the app and WABAs its debug_token names */
+const meta = { calls: [] as URL[], code: "fb-code-123456789", appId: "1234567890", targets: [WABA] as string[] };
+
+// ---------- D1 on Node's SQLite, every migration ----------
+
+function fakeD1(db: DatabaseSync) {
+  const exec = (sql: string, args: any[]) => {
+    const r = db.prepare(sql).run(...args);
+    return { meta: { changes: Number(r.changes) } };
+  };
+  const stmt = (sql: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? { ...r } : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => exec(sql, args),
+    runNow: () => exec(sql, args)
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => list.map((s) => s.runNow()) } as unknown as D1Database;
+}
+
+async function fresh(o: { migrations?: boolean } = {}) {
+  doDb = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(":memory:");
+  const dir = join(ROOT, "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+    if (o.migrations === false && f.startsWith("0143_")) continue;
+    db.exec(readFileSync(join(dir, f), "utf8"));
+  }
+  const now = new Date().toISOString();
+  db.exec(`
+    INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@other.example', 1, '${now}', '${now}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Other', 'other', 'manual', '${now}', 1), ('c3', 'u1', 'Acme Two', 'acme-two', 'manual', '${now}', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
+    INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:test', '${now}');
+    INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN${"1".repeat(32)}', 'c1', '${NUMBER}', 'US', 'local', NULL, 1150000, '2099-01-01T00:00:00.000Z', '${now}', '${now}');
+  `);
+  db.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, key_sid, key_secret_sealed, status, daily_cap_cents, dialing_set, created_at, updated_at) VALUES ('c1', 'u1', ?, ?, 'SK${"c".repeat(32)}', ?, 'active', 1000, 1, ?, ?)`).run(
+    SUB,
+    await seal(AUTH, "c1", PHONE_AUTH_NAME, SUB_TOKEN),
+    await seal(AUTH, "c1", PHONE_KEY_NAME, "restricted-key-secret"),
+    now,
+    now
+  );
+  return { db, d1: fakeD1(db) };
+}
+const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
+
+/** The company DO's SQLite (social_message, social/inbox.ts) with the DO's sql.exec shape */
+let doDb = new DatabaseSync(":memory:");
+const doSql = { exec: (query: string, ...a: any[]) => doDb.prepare(query).all(...a).map((r: any) => ({ ...r })) };
+const inboxRows = () => doSql.exec(`SELECT * FROM social_message ORDER BY rowid`);
+
+const WA_ENV = { META_WA_APP_ID: "1234567890", META_WA_CONFIG_ID: "998877665544", TWILIO_WA_PARTNER_SOLUTION_ID: "5544332211", META_WA_APP_SECRET: META_SECRET };
+function envOf(d1: D1Database, wa = true): any {
+  return {
+    DB: d1,
+    BETTER_AUTH_SECRET: AUTH,
+    BETTER_AUTH_URL: ORIGIN,
+    LOCAL_DEV: "1",
+    TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32),
+    TWILIO_API_KEY_SID: "SK" + "1".repeat(32),
+    TWILIO_API_KEY_SECRET: "main-secret-value",
+    TWILIO_AUTH_TOKEN: "main-auth-token-value",
+    COMPANY_DO: {
+      idFromName: (n: string) => n,
+      get: () => ({ fetch: async () => Response.json({ status: 200, contentType: "text/xml", body: "<Response/>" }), socialInboxIngest: async (msgs: any[]) => storeInboxMessages(doSql, msgs) })
+    },
+    ...(wa ? WA_ENV : {})
+  };
+}
+
+// ---------- Twilio, faked ----------
+
+interface Call {
+  method: string;
+  url: URL;
+  user: string;
+  json: any;
+  form: URLSearchParams;
+}
+let tw: {
+  calls: Call[];
+  senders: any[];
+  senderStatus: string;
+  refuseSender: boolean;
+  senderDown?: boolean;
+  messagesDown?: boolean;
+  contents: Map<string, { name: string; body: string; status: string; category?: string }>;
+  usage: { category: string; price: string }[];
+};
+function resetTwilio() {
+  tw = { calls: [], senders: [], senderStatus: "CREATING", refuseSender: false, contents: new Map(), usage: [] };
+  meta.targets = [WABA];
+  meta.appId = "1234567890";
+}
+resetTwilio();
+const bad = (status: number, message: string, code = 20001) => Response.json({ code, message, status }, { status });
+let n = 0;
+const sid = (p: string) => p + String(++n).padStart(32, "0");
+
+globalThis.fetch = (async (input: any, init?: any) => {
+  const req = new Request(input, init);
+  const url = new URL(req.url);
+  if (url.hostname === "graph.facebook.com") {
+    meta.calls.push(url);
+    if (url.pathname.endsWith("/oauth/access_token")) {
+      if (url.searchParams.get("client_secret") !== META_SECRET || url.searchParams.get("code") !== meta.code) return Response.json({ error: { message: "bad code" } }, { status: 400 });
+      return Response.json({ access_token: "business-token-xyz", token_type: "bearer" });
+    }
+    if (url.pathname.endsWith("/debug_token")) {
+      if (url.searchParams.get("input_token") !== "business-token-xyz" || url.searchParams.get("access_token") !== `${WA_ENV.META_WA_APP_ID}|${META_SECRET}`) return Response.json({ error: {} }, { status: 400 });
+      return Response.json({ data: { app_id: meta.appId, is_valid: true, granular_scopes: [{ scope: "whatsapp_business_messaging", target_ids: meta.targets }, { scope: "whatsapp_business_management", target_ids: meta.targets }] } });
+    }
+  }
+  if (!url.hostname.endsWith("twilio.com")) throw new Error("no internet in tests: " + url.hostname);
+  const auth = atob((req.headers.get("authorization") || "").replace(/^Basic /, ""));
+  const user = auth.split(":")[0];
+  const pass = auth.slice(user.length + 1);
+  const ct = req.headers.get("content-type") || "";
+  const text = req.method === "POST" ? await req.text() : "";
+  const json = ct.includes("application/json") && text ? JSON.parse(text) : null;
+  const form = req.method === "POST" && !json ? new URLSearchParams(text) : new URLSearchParams(url.search);
+  tw.calls.push({ method: req.method, url, user, json, form });
+  const p = url.pathname;
+  // The main account's token: only the Accounts resource (closePhone)
+  if (user === MAIN_SID && pass === MAIN_TOKEN && p === `/2010-04-01/Accounts/${SUB}.json`) return Response.json({ sid: SUB, status: form.get("Status") || "active" });
+  if (user !== SUB || pass !== SUB_TOKEN) return bad(401, "subaccount credentials expected");
+  if (url.hostname === "messaging.twilio.com") {
+    if (p === "/v2/Channels/Senders" && req.method === "GET") return Response.json({ senders: tw.senders, meta: { key: "senders", next_page_url: null } });
+    if (p === "/v2/Channels/Senders" && req.method === "POST") {
+      if (!json) return bad(400, "JSON expected");
+      if (tw.refuseSender) return bad(400, "Invalid WABA", 63100);
+      const s = { sid: sid("XE"), status: "CREATING", sender_id: json.sender_id, configuration: json.configuration, webhook: json.webhook, profile: json.profile, properties: {} };
+      tw.senders.push(s);
+      return Response.json(s, { status: 201 });
+    }
+    const m = p.match(/^\/v2\/Channels\/Senders\/(XE\w+)$/);
+    if (m) {
+      const s = tw.senders.find((x) => x.sid === m[1]);
+      if (!s) return bad(404, "not found");
+      if (tw.senderDown) return bad(503, "down");
+      if (req.method === "DELETE") {
+        tw.senders = tw.senders.filter((x) => x !== s);
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ ...s, status: tw.senderStatus, properties: { quality_rating: "GREEN", messaging_limit: "TIER_1K" } });
+    }
+  }
+  if (url.hostname === "content.twilio.com") {
+    if (p === "/v1/Content" && req.method === "POST") {
+      const id = sid("HX");
+      tw.contents.set(id, { name: json.friendly_name, body: json.types["twilio/text"].body, status: "unsubmitted" });
+      return Response.json({ sid: id, friendly_name: json.friendly_name, language: json.language, variables: json.variables, types: json.types }, { status: 201 });
+    }
+    const one = p.match(/^\/v1\/Content\/(HX\w+)$/);
+    if (one && req.method === "GET") {
+      const c = tw.contents.get(one[1]);
+      return c ? Response.json({ sid: one[1], friendly_name: c.name, types: { "twilio/text": { body: c.body } } }) : bad(404, "no content");
+    }
+    let m = p.match(/^\/v1\/Content\/(HX\w+)\/ApprovalRequests\/whatsapp$/);
+    if (m && req.method === "POST") {
+      const c = tw.contents.get(m[1]);
+      if (!c) return bad(404, "no content");
+      c.status = "received";
+      c.category = json.category;
+      return Response.json({ name: json.name, category: json.category, status: "received" }, { status: 201 });
+    }
+    m = p.match(/^\/v1\/Content\/(HX\w+)\/ApprovalRequests$/);
+    if (m) {
+      const c = tw.contents.get(m[1]);
+      if (!c) return bad(404, "no content");
+      return Response.json({ whatsapp: { name: c.name, status: c.status, category: c.category } });
+    }
+    if (p === "/v1/ContentAndApprovals") {
+      return Response.json({
+        contents: [...tw.contents].map(([id, c]) => ({ sid: id, friendly_name: c.name, language: "en", variables: {}, types: { "twilio/text": { body: c.body } }, approval_requests: { name: c.name, category: c.category, status: c.status, ...(c.status === "rejected" ? { rejection_reason: "Too promotional" } : {}) } })),
+        meta: { key: "contents", next_page_url: null }
+      });
+    }
+  }
+  if (url.hostname === "api.twilio.com") {
+    if (p === `/2010-04-01/Accounts/${SUB}/Messages.json` && req.method === "POST") return tw.messagesDown ? bad(500, "down") : Response.json({ sid: sid("SM"), status: "queued" }, { status: 201 });
+    if (p === `/2010-04-01/Accounts/${SUB}/Usage/Records/Daily.json`) return Response.json({ usage_records: tw.usage.map((u) => ({ ...u, price_unit: "usd" })) });
+    if (p === `/2010-04-01/Accounts/${SUB}/Calls.json`) return Response.json({ calls: [] });
+    if (/^\/2010-04-01\/Accounts\/AC\w+\/IncomingPhoneNumbers\/PN\w+\.json$/.test(p) && req.method === "DELETE") return new Response(null, { status: 204 });
+  }
+  return bad(404, "no such route: " + req.method + " " + url.hostname + p);
+}) as typeof fetch;
+
+// ---------- Sessions and requests ----------
+
+const authFake: any = {
+  api: {
+    getSession: async ({ headers }: { headers: Headers }) => {
+      const m = /s=(u\d)/.exec(headers.get("cookie") || "");
+      return m ? { user: { id: m[1], email: `${m[1]}@example.test` } } : null;
+    }
+  }
+};
+const page = (env: any, path: string, o: { method?: string; user?: string; body?: string; type?: string; site?: string; nav?: boolean } = {}) => {
+  const url = new URL(ORIGIN + path);
+  const headers: Record<string, string> = {};
+  if (o.user) headers.cookie = `s=${o.user}`;
+  if (o.type) headers["content-type"] = o.type;
+  if (o.site) headers["sec-fetch-site"] = o.site;
+  if (o.nav) headers["sec-fetch-mode"] = "navigate";
+  return handleWhatsAppSignup(new Request(url, { method: o.method || "GET", headers, body: o.body }), env, url, authFake) as Promise<Response>;
+};
+/** Meta's answer from the page; FB.login's code as Meta gives it unless the body names one */
+const done = (env: any, user: string | undefined, body: any, site = "same-origin") =>
+  page(env, "/whatsapp/connect/done", { method: "POST", user, body: JSON.stringify("code" in body ? body : { ...body, code: meta.code }), type: "application/json", site });
+const codeOf = (env: any, user: string, body: any) => page(env, "/whatsapp/connect/code", { method: "POST", user, body: JSON.stringify(body), type: "application/json", site: "same-origin" });
+
+const startCall = (env: any, user: string, body: any, site = "same-origin") => page(env, "/whatsapp/connect/start", { method: "POST", user, body: JSON.stringify(body), type: "application/json", site });
+
+/** The one page opened, then its button (/start beside Meta's popup): the
+ *  page, the start's answer, and the page's config with the state */
+async function startPage(env: any, user = "u1") {
+  const pg = await page(env, "/whatsapp/connect?company=acme", { user });
+  const html = await pg.text();
+  const m = /<script type="application\/json" id="wa-cfg">([^<]*)<\/script>/.exec(html);
+  const r = await startCall(env, user, { company: "c1", number: NUMBER, name: "Acme Bakery" });
+  const j: any = await r.clone().json().catch(() => ({}));
+  return { page: pg, html, r, cfg: m ? { ...JSON.parse(m[1]), state: j.state } : null };
+}
+
+/** A request from Twilio to the phone hook, signed with `token` */
+async function hook(env: any, path: string, params: Record<string, string>, token = SUB_TOKEN) {
+  const url = ORIGIN + path;
+  const body = new URLSearchParams(params).toString();
+  const sig = await twilioSignature(token, url, [...new URLSearchParams(params)]);
+  return handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": sig }, body }), env, () => {});
+}
+const inbound = (env: any, from = CONTACT, extra: Record<string, string> = {}, token?: string) =>
+  hook(env, "/api/phone/c1/_whatsapp/live/inbound", { AccountSid: SUB, MessageSid: sid("SM"), From: `whatsapp:${from}`, To: `whatsapp:${NUMBER}`, Body: "Hi, are you open on Sunday?", ProfileName: "Bea", WaId: from.slice(1), NumMedia: "0", ...extra }, token);
+
+/** A company with WhatsApp on (signed up and registered, ONLINE) */
+async function online() {
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  const { cfg } = await startPage(env);
+  const r = await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA });
+  assert.equal(r.status, 200, await r.clone().text());
+  tw.senderStatus = "ONLINE";
+  db.prepare(`UPDATE whatsapp_sender SET status = 'ONLINE', messaging_limit = 'TIER_250'`).run();
+  return { db, d1, env };
+}
+
+// ---------- The tests ----------
+
+await test("off without its env: the view and the page say WhatsApp onboarding is pending", async () => {
+  const { d1 } = await fresh();
+  const env = envOf(d1, false);
+  assert.deepEqual(await whatsappView(env, "c1"), { whatsapp: WA_UNAVAILABLE });
+  assert.equal(WA_UNAVAILABLE, "Not available yet: WhatsApp onboarding pending.");
+  const r = await page(env, "/whatsapp/connect?company=acme", { user: "u1" });
+  assert.equal(r.status, 503);
+  assert.match(await r.text(), /WhatsApp onboarding pending/);
+  assert.equal((await sendWhatsApp(env, "c1", { to: CONTACT, text: "hi" })).ok, false);
+});
+
+await test("the page: signed out to the sign-in, another person refused, the owner gets the company's numbers", async () => {
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  const out = await page(env, "/whatsapp/connect?company=acme", { nav: true });
+  assert.equal(out.status, 302);
+  assert.match(out.headers.get("location") || "", /\/sign-in\?next=%2Fwhatsapp%2Fconnect%3Fcompany%3Dacme/);
+  assert.equal((await page(env, "/whatsapp/connect?company=acme")).status, 401, "not a browser: no redirect");
+  assert.equal((await page(env, "/whatsapp/connect?company=acme", { user: "u2" })).status, 403, "not the owner");
+  const ok = await page(env, "/whatsapp/connect?company=acme", { user: "u1" });
+  assert.equal(ok.status, 200);
+  const html = await ok.text();
+  assert.match(html, new RegExp(`value="\\${NUMBER}" checked`));
+  assert.match(html, /60 minutes/);
+  assert.match(html, /your own Meta business/);
+  assert.match(html, /<button type="button" id="wa-go" disabled>Continue with Facebook<\/button>/, "one page: the number, the name and Meta's button");
+  assert.doesNotMatch(html, /<form/, "no form, no second page");
+  // The page's script parses
+  const js = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1];
+  new Function(js);
+  assert.equal((await page(env, "/whatsapp/connect?company=acme", { user: "u1", method: "POST", body: "x", type: "text/plain", site: "same-origin" })).status, 405, "the page takes no POST");
+  assert.equal(q(db, `SELECT * FROM whatsapp_sender`).length, 0, "opening the page changes nothing");
+  assert.match(ok.headers.get("content-security-policy") || "", /default-src 'none'/);
+});
+
+await test("the page: a company without a number, or without phone, says what to do first", async () => {
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  db.exec(`UPDATE phone_number SET released_at = '2026-01-01'`);
+  const r = await page(env, "/whatsapp/connect?company=acme", { user: "u1" });
+  assert.equal(r.status, 409);
+  assert.match(await r.text(), /buy a phone number for WhatsApp/);
+  db.exec(`UPDATE phone_account SET status = 'setup'`);
+  assert.match(await (await page(env, "/whatsapp/connect?company=acme", { user: "u1" })).text(), /turn on our phone/);
+});
+
+await test("the button's start: same-origin only, the company's own number only; then Meta's SDK under its CSP with our app, configuration and Twilio's solution", async () => {
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  assert.equal((await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme" }, "cross-site")).status, 403);
+  assert.equal((await startCall(env, "u1", { company: "c1", number: "+14155550199", name: "Acme" })).status, 400, "not the company's number");
+  assert.equal((await startCall(env, "u1", { company: "c1", number: NUMBER, name: "A" })).status, 400, "a name too short");
+  assert.equal((await startCall(env, "u2", { company: "c1", number: NUMBER, name: "Acme" })).status, 403, "not the owner");
+  assert.equal(q(db, `SELECT * FROM whatsapp_sender`).length, 0);
+  const { page: pg, r, html, cfg } = await startPage(env);
+  assert.equal(pg.status, 200);
+  assert.equal(r.status, 200);
+  const csp = pg.headers.get("content-security-policy") || "";
+  const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
+  assert.ok(nonce && html.includes(`<script nonce="${nonce}"`), "the scripts carry the nonce");
+  assert.match(csp, /script-src 'nonce-[^']+' https:\/\/connect\.facebook\.net;/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.equal(pg.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
+  assert.equal(cfg.appId, WA_ENV.META_WA_APP_ID);
+  assert.equal(cfg.configId, WA_ENV.META_WA_CONFIG_ID);
+  assert.equal(cfg.solutionId, WA_ENV.TWILIO_WA_PARTNER_SOLUTION_ID);
+  assert.match(html, /solutionID:cfg\.solutionId/);
+  assert.match(html, /WA_EMBEDDED_SIGNUP/);
+  assert.match(cfg.state, /^[A-Za-z0-9_-]{43}$/);
+  const row = q(db, `SELECT * FROM whatsapp_sender`)[0];
+  assert.equal(row.status, "signup");
+  assert.equal(row.number, NUMBER);
+  assert.equal(row.display_name, "Acme Bakery");
+  assert.equal(row.signup_user, "u1");
+  assert.notEqual(row.signup_nonce, cfg.state, "only its hash is kept");
+});
+
+await test("Meta's answer: session, owner, state (single use, this founder, 60 minutes), WABA id; then the sender at Twilio", async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  const { cfg } = await startPage(env);
+  assert.equal((await done(env, undefined, { company: "c1", state: cfg.state, waba_id: WABA })).status, 401, "signed out");
+  assert.equal((await done(env, "u2", { company: "c1", state: cfg.state, waba_id: WABA })).status, 403, "not the owner");
+  assert.equal((await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA }, "cross-site")).status, 403, "another site");
+  assert.equal((await done(env, "u1", { company: "c1", state: "x".repeat(43), waba_id: WABA })).status, 403, "a state not made");
+  assert.equal((await done(env, "u1", { company: "c1", state: cfg.state, waba_id: "<script>" })).status, 400, "a WABA id is digits");
+  assert.equal(tw.calls.length, 0, "nothing at Twilio yet");
+  const r = await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA });
+  assert.equal(r.status, 200);
+  const j: any = await r.json();
+  assert.equal(j.ok, true);
+  assert.equal(j.status, "CREATING");
+  const post = tw.calls.find((c) => c.method === "POST" && c.url.pathname === "/v2/Channels/Senders")!;
+  assert.equal(post.user, SUB, "the subaccount's own credentials");
+  assert.deepEqual(post.json, {
+    sender_id: `whatsapp:${NUMBER}`,
+    configuration: { waba_id: WABA },
+    webhook: { callback_url: `${ORIGIN}/api/phone/c1/_whatsapp/live/inbound`, callback_method: "POST", status_callback_url: `${ORIGIN}/api/phone/c1/_whatsapp/live/status`, status_callback_method: "POST" },
+    profile: { name: "Acme Bakery" }
+  });
+  const row = q(db, `SELECT * FROM whatsapp_sender`)[0];
+  assert.equal(row.waba_id, WABA);
+  assert.match(row.sender_sid, /^XE/);
+  assert.equal(row.signup_nonce, null, "the state is spent");
+  assert.equal((await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA })).status, 403, "used once");
+  // An expired state
+  const again = await startPage(env);
+  db.prepare(`UPDATE whatsapp_sender SET signup_at = ?`).run(new Date(Date.now() - 61 * 60_000).toISOString());
+  assert.equal((await done(env, "u1", { company: "c1", state: again.cfg.state, waba_id: WABA })).status, 403, "past 60 minutes");
+});
+
+await test("registration: found again rather than made twice; a refusal kept and retried; the status read again", async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  const { cfg } = await startPage(env);
+  tw.refuseSender = true;
+  const r: any = await (await done(env, "u1", { company: "c1", state: cfg.state, waba_id: WABA })).json();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /Invalid WABA/);
+  assert.equal(q(db, `SELECT status FROM whatsapp_sender`)[0].status, "failed");
+  tw.refuseSender = false;
+  const again = await registerSender(env, "c1");
+  assert.ok(again.ok);
+  assert.equal(tw.senders.length, 1);
+  // Its answer lost: the row has no SID, Twilio has it: found by number
+  db.exec(`UPDATE whatsapp_sender SET sender_sid = NULL, status = 'failed'`);
+  assert.ok((await registerSender(env, "c1")).ok);
+  assert.equal(tw.senders.length, 1, "not made twice");
+  tw.senderStatus = "ONLINE";
+  const v: any = await whatsappView(env, "c1");
+  assert.equal(v.whatsapp, "on");
+  assert.equal(v.qualityRating, "GREEN");
+  assert.equal(v.messagingLimit, "TIER_1K");
+  assert.equal(v.startedPerDay, 1000);
+});
+
+await test("Meta's code to the Twilio number during the sign-up: shown to that founder's page only; a bad signature captures nothing", async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const env = envOf(d1);
+  const { cfg } = await startPage(env);
+  const sms = { AccountSid: SUB, MessageSid: sid("SM"), From: "+15550001111", To: NUMBER, Body: "<#> 482-913 is your WhatsApp code. Don't share it." };
+  assert.equal((await hook(env, "/api/phone/c1/_none/live/sms", sms, "wrong-token")).status, 403);
+  assert.deepEqual(await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json(), { ok: true, code: null, codes: [] });
+  assert.equal((await hook(env, "/api/phone/c1/_none/live/sms", sms)).status, 200, "the text goes on as usual");
+  assert.deepEqual(await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json(), { ok: true, code: "482913", codes: ["482913"] });
+  assert.doesNotMatch(String(q(db, `SELECT otp_sealed FROM whatsapp_sender`)[0].otp_sealed), /482/, "sealed");
+  // A second text (Meta's resend, or anyone's): both shown, newest first; a third drops the oldest
+  await hook(env, "/api/phone/c1/_none/live/sms", { ...sms, Body: "Your WhatsApp code: 111 222" });
+  assert.deepEqual(await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json(), { ok: true, code: "111222", codes: ["111222", "482913"] });
+  await hook(env, "/api/phone/c1/_none/live/sms", { ...sms, Body: "333-444 is your WhatsApp code" });
+  assert.deepEqual(((await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json()) as any).codes, ["333444", "111222"]);
+  assert.equal((await codeOf(env, "u2", { company: "c1", state: cfg.state })).status, 403, "another person");
+  assert.equal((await codeOf(env, "u1", { company: "c1", state: "y".repeat(43) })).status, 403, "another state");
+  // Other texts: not taken
+  db.exec(`UPDATE whatsapp_sender SET otp_sealed = NULL`);
+  await hook(env, "/api/phone/c1/_none/live/sms", { ...sms, Body: "Your table for 4 at 19:30 is booked, ref 123 456" });
+  assert.deepEqual(await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json(), { ok: true, code: null, codes: [] });
+});
+
+await test("inbound: signature checked with the subaccount's token, into the social inbox as a whatsapp dm with a 24-hour window", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  assert.equal((await inbound(env, CONTACT, {}, "wrong-token")).status, 403, "bad signature");
+  assert.equal((await inbound(env, CONTACT, { AccountSid: "AC" + "f".repeat(32) })).status, 403, "another account");
+  assert.equal(doSql.exec(`SELECT name FROM sqlite_master WHERE name = 'social_message'`).length, 0, "nothing stored");
+  const before = Date.now();
+  const sms = sid("SM");
+  const r = await inbound(env, CONTACT, { MessageSid: sms });
+  assert.equal(r.status, 200);
+  assert.match(await r.text(), /<Response><\/Response>/);
+  await inbound(env, CONTACT, { MessageSid: sms });
+  const rows = inboxRows();
+  assert.equal(rows.length, 1, "Twilio's retry stored once");
+  const msg = rows[0];
+  assert.equal(msg.network, "whatsapp");
+  assert.equal(msg.kind, "dm");
+  assert.equal(msg.account_key, NUMBER.slice(1), "the number's digits (the inbox's keys have no +)");
+  assert.equal(msg.thread_ref, CONTACT);
+  assert.equal(msg.author_id, CONTACT);
+  assert.equal(msg.author_name, "Bea");
+  assert.equal(msg.body, "Hi, are you open on Sunday?");
+  assert.equal(msg.external_id, sms);
+  const ends = Date.parse(msg.window_ends_at);
+  assert.ok(ends >= before + 86_400_000 && ends <= Date.now() + 86_400_000);
+  assert.ok((await windowEndsAt(env.DB, "c1", CONTACT)) >= before + 86_400_000);
+  assert.equal(q(db, `SELECT contact FROM whatsapp_window`)[0].contact, CONTACT);
+  // The inbox shows the sender as one of the company's accounts
+  const accts = await inboxAccounts(env.DB, "c1");
+  assert.deepEqual(accts.map((x) => [x.network, x.account_key, x.handle, x.token_enc]), [["whatsapp", NUMBER.slice(1), NUMBER, ""]]);
+  // A photo without text
+  await inbound(env, "+31600000000", { Body: "", NumMedia: "1", MediaContentType0: "image/jpeg", MediaUrl0: "https://api.twilio.com/x" });
+  const photo = inboxRows()[1];
+  assert.equal(photo.body, "[a photo]");
+  assert.equal(JSON.stringify(photo).includes("api.twilio.com"), false, "no media URL (it needs the account's credentials)");
+});
+
+await test("status callbacks: a failed message's code kept on the sender", async () => {
+  const { db, env } = await online();
+  const r = await hook(env, "/api/phone/c1/_whatsapp/live/status", { AccountSid: SUB, MessageSid: sid("SM"), MessageStatus: "failed", ErrorCode: "63016" });
+  assert.equal(r.status, 204);
+  assert.equal(q(db, `SELECT last_error_code FROM whatsapp_sender`)[0].last_error_code, "63016");
+  assert.equal((await hook(env, "/api/phone/c1/_whatsapp/live/status", { AccountSid: SUB, MessageStatus: "failed" }, "nope")).status, 403);
+});
+
+await test("answers through the inbox (sendSocialReply): free-form in the window; after it only replySocial meta with an approved template", async () => {
+  resetTwilio();
+  const { env } = await online();
+  loadInboxProviders();
+  assert.ok(INBOX_PROVIDERS.whatsapp, "listed in social/inbox-all.ts");
+  const messages = () => tw.calls.filter((c) => c.url.pathname.endsWith("/Messages.json"));
+  // Nobody wrote: free-form refused, nothing sent
+  const cold = await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hello!" });
+  assert.equal(cold.ok, false);
+  assert.match((cold as any).error, /24-hour window/);
+  assert.equal(messages().length, 0);
+  // The contact writes: the founder's approved answer goes, free-form
+  await inbound(env);
+  const msg = inboxRows()[0];
+  const ok: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Yes, 9 to 5." });
+  assert.equal(ok.result, "Sent on WhatsApp.", JSON.stringify(ok));
+  const sent = messages().pop()!;
+  assert.equal(sent.form.get("From"), `whatsapp:${NUMBER}`);
+  assert.equal(sent.form.get("To"), `whatsapp:${CONTACT}`);
+  assert.equal(sent.form.get("Body"), "Yes, 9 to 5.");
+  assert.equal(sent.form.get("StatusCallback"), `${ORIGIN}/api/phone/c1/_whatsapp/live/status`);
+  // A day later: the inbox's own window refuses free-form
+  doSql.exec(`UPDATE social_message SET window_ends_at = ?`, new Date(Date.now() - 60_000).toISOString());
+  env.DB.prepare(`UPDATE whatsapp_window SET last_inbound_at = ?`).bind(new Date(Date.now() - 25 * 3_600_000).toISOString()).run();
+  const late: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Still there?" });
+  assert.match(late.error, /allows an answer to their DM only until/);
+  // replySocial meta: checked (WhatsApp's own rule), and no other network takes it
+  assert.equal(metaRefusal("whatsapp", undefined), null);
+  assert.match(metaRefusal("whatsapp", { contentSid: "nope" })!, /contentSid/);
+  assert.match(metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), to: "+1" })!, /contentSid and variables only/);
+  assert.match(metaRefusal("whatsapp", { contentSid: "HX" + "1".repeat(32), variables: { a: "x" } })!, /numbered keys/);
+  assert.match(metaRefusal("x", { contentSid: "HX" + "1".repeat(32) })!, /takes no meta/);
+  // With a template the inbox lets it past its window; Twilio is asked whether Meta approved it
+  const made: any = await createTemplate(env, "c1", { name: "order_ready", body: "Hi {{1}}, your order is ready.", category: "UTILITY", examples: { "1": "Ada" } });
+  const meta = { contentSid: made.contentSid, variables: { "1": "Ada" } };
+  assert.equal(answerRefusal(doSql, msg, "reply", Date.now(), meta), null);
+  const notYet: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada, your order is ready.", meta });
+  assert.match(notYet.error, /isn't approved/);
+  assert.equal(notYet.close, undefined, "not approved yet: the card waits");
+  tw.contents.get(made.contentSid)!.status = "approved";
+  const tpl: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada, your order is ready.", meta });
+  assert.equal(tpl.result, "Sent on WhatsApp.", JSON.stringify(tpl));
+  const t = messages().pop()!;
+  assert.equal(t.form.get("ContentSid"), made.contentSid);
+  assert.equal(t.form.get("ContentVariables"), JSON.stringify({ "1": "Ada" }));
+  assert.equal(t.form.get("Body"), null);
+  // The inbox's window_ends_at is never what decides free-form: our own record does
+  await inbound(env, "+31699999999");
+  const other = inboxRows().find((r: any) => r.author_id === "+31699999999");
+  env.DB.prepare(`DELETE FROM whatsapp_window WHERE contact = '+31699999999'`).run();
+  const lie: any = await sendSocialReply(env, doSql, "c1", { messageId: other.id, mode: "reply", text: "hi" });
+  assert.match(lie.error, /24-hour window/);
+  assert.equal(lie.close, true, "free-form after the window can never go: the card closes");
+  // The sender gone (phone closed): its messages can't be answered
+  env.DB.prepare(`UPDATE whatsapp_sender SET status = 'closed'`).run();
+  const gone: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "hi" });
+  assert.match(gone.error, /isn't connected any more/);
+  // Not a template of this account (straight)
+  env.DB.prepare(`UPDATE whatsapp_sender SET status = 'ONLINE'`).run();
+  assert.equal((await sendWhatsApp(env, "c1", { to: "+31688888888", contentSid: "HX" + "9".repeat(32) })).ok, false);
+});
+
+await test("caps: business-initiated at Meta's tier (250 unverified) and ours; replies apart", async () => {
+  assert.equal(businessInitiatedLimit(null), WHATSAPP.businessInitiatedUnverified);
+  assert.equal(businessInitiatedLimit("TIER_250"), 250);
+  assert.equal(businessInitiatedLimit("TIER_1K"), 1000);
+  assert.equal(businessInitiatedLimit("TIER_10K"), WHATSAPP.businessInitiatedMax);
+  assert.equal(businessInitiatedLimit("TIER_UNLIMITED"), WHATSAPP.businessInitiatedMax);
+  resetTwilio();
+  const { db, env } = await online();
+  const made: any = await createTemplate(env, "c1", { name: "hello", body: "Hello!", category: "UTILITY" });
+  tw.contents.get(made.contentSid)!.status = "approved";
+  const day = new Date().toISOString().slice(0, 10);
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'wa_bi:c1', 250)`).run(day);
+  const r = await sendWhatsApp(env, "c1", { to: "+31677777777", contentSid: made.contentSid });
+  assert.equal(r.ok, false);
+  assert.match((r as any).error, /250 WhatsApp messages/);
+  // A reply in the window still goes
+  await inbound(env);
+  assert.equal((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Thanks!" })).ok, true);
+  // A paused phone sends nothing
+  db.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'cap'`);
+  assert.match((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Thanks!" }) as any).error, /paused/);
+});
+
+await test("templates: checked, made through the Content API, sent to Meta, listed with the approval status", async () => {
+  resetTwilio();
+  const { env } = await online();
+  tw.calls.length = 0;
+  assert.match((await createTemplate(env, "c1", { name: "Bad Name", body: "x" }) as any).error, /name/);
+  assert.match((await createTemplate(env, "c1", { name: "a", body: "Hi {{2}}" }) as any).error, /in order/);
+  assert.match((await createTemplate(env, "c1", { name: "a", body: "Hi {{1}}" }) as any).error, /example/);
+  assert.match((await createTemplate(env, "c1", { name: "a", body: "Hi", category: "AUTHENTICATION" }) as any).error, /category/);
+  assert.equal(tw.calls.length, 0, "nothing sent for a bad one");
+  const made: any = await createTemplate(env, "c1", { name: "booking_reminder", language: "nl", body: "Hoi {{1}}, tot {{2}}!", examples: { "1": "Ada", "2": "morgen" } });
+  assert.equal(made.status, "received");
+  const c = tw.calls.find((x) => x.url.pathname === "/v1/Content")!;
+  assert.deepEqual(c.json, { friendly_name: "booking_reminder", language: "nl", variables: { "1": "Ada", "2": "morgen" }, types: { "twilio/text": { body: "Hoi {{1}}, tot {{2}}!" } } });
+  const a = tw.calls.find((x) => x.url.pathname.endsWith("/ApprovalRequests/whatsapp"))!;
+  assert.deepEqual(a.json, { name: "booking_reminder", category: "UTILITY" });
+  tw.contents.get(made.contentSid)!.status = "rejected";
+  const list: any = await listTemplates(env, "c1");
+  assert.equal(list.templates.length, 1);
+  assert.equal(list.templates[0].status, "rejected");
+  assert.equal(list.templates[0].rejected, "Too promotional");
+  assert.equal(list.templates[0].body, "Hoi {{1}}, tot {{2}}!");
+});
+
+await test("billing: WhatsApp's per-message fees in the subaccount's totalprice are charged daily at Twilio's price + 10%, labelled", async () => {
+  resetTwilio();
+  const { db, d1, env } = await online();
+  // Twilio's day: a number's fee (charged monthly by us, left out), SMS, and WhatsApp (Meta's template fee and Twilio's)
+  tw.usage = [
+    { category: "totalprice", price: "1.4000" },
+    { category: "phonenumbers", price: "1.1500" },
+    { category: "sms", price: "0.0100" },
+    { category: "channels-whatsapp", price: "0.2400" },
+    { category: "channels-whatsapp-template-utility", price: "0.2000" }
+  ];
+  const row = (await phoneAccount(d1, "c1"))!;
+  const creds = (await subCreds(env, row))!;
+  const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const charged = await chargeDay(env, row, creds, day);
+  assert.equal(PHONE_MARKUP_BPS, 1000);
+  assert.equal(charged, Math.round(0.25 * 1.1 * 1e6), "(1.40 - 1.15) + 10%");
+  const led = q(db, `SELECT * FROM wallet_ledger WHERE kind = 'phone'`);
+  assert.equal(led.length, 1);
+  assert.equal(led[0].amount_micros, -275000);
+  assert.match(led[0].note, /WhatsApp/);
+  assert.equal(await chargeDay(env, row, creds, day), 0, "a rerun charges nothing");
+  // More WhatsApp later that day: only the difference
+  tw.usage[0].price = "1.5000";
+  assert.equal(await chargeDay(env, row, creds, day), Math.round(0.1 * 1.1 * 1e6));
+  assert.equal(USE_KINDS.phone, "Phone and WhatsApp");
+});
+
+await test("review 1: with the app's secret, Meta's code is exchanged and debug_token must grant the posted WABA id", async () => {
+  resetTwilio();
+  const { db, d1 } = await fresh();
+  const env = { ...envOf(d1), META_WA_APP_SECRET: META_SECRET };
+  meta.calls.length = 0;
+  meta.targets = [WABA];
+  meta.appId = WA_ENV.META_WA_APP_ID;
+  let s = await startPage(env);
+  const noCode: any = await (await done(env, "u1", { company: "c1", state: s.cfg.state, waba_id: WABA, code: "" })).json();
+  assert.match(noCode.error, /no sign-in code/);
+  s = await startPage(env);
+  const wrongCode = await done(env, "u1", { company: "c1", state: s.cfg.state, waba_id: WABA, code: "fb-code-forged-0000" });
+  assert.equal(wrongCode.status, 403);
+  s = await startPage(env);
+  meta.targets = ["999999999999"];
+  const notGranted: any = await (await done(env, "u1", { company: "c1", state: s.cfg.state, waba_id: WABA, code: meta.code })).json();
+  assert.match(notGranted.error, /isn't the one Meta's window gave access to/);
+  s = await startPage(env);
+  meta.targets = [WABA];
+  meta.appId = "5555555555";
+  assert.equal((await done(env, "u1", { company: "c1", state: s.cfg.state, waba_id: WABA, code: meta.code })).status, 403, "another app's token");
+  assert.equal(tw.senders.length, 0, "nothing registered for a WABA not proven");
+  assert.equal(q(db, `SELECT waba_id FROM whatsapp_sender`)[0].waba_id, null);
+  s = await startPage(env);
+  meta.appId = WA_ENV.META_WA_APP_ID;
+  const ok: any = await (await done(env, "u1", { company: "c1", state: s.cfg.state, waba_id: WABA, code: meta.code })).json();
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(q(db, `SELECT waba_id FROM whatsapp_sender`)[0].waba_id, WABA);
+  assert.ok(meta.calls.some((u) => u.pathname.endsWith("/debug_token")));
+  assert.equal(JSON.stringify(q(db, `SELECT * FROM whatsapp_sender`)).includes("business-token"), false, "the business token isn't kept");
+});
+
+await test("review 1 (2nd): without the app's secret WhatsApp stays off (no first-come fallback)", async () => {
+  const { d1 } = await fresh();
+  const env = { ...envOf(d1), META_WA_APP_SECRET: undefined };
+  assert.deepEqual(await whatsappView(env, "c1"), { whatsapp: WA_UNAVAILABLE });
+  assert.equal((await page(env, "/whatsapp/connect?company=acme", { user: "u1" })).status, 503);
+  assert.equal((await startCall(env, "u1", { company: "c1", number: NUMBER, name: "Acme" })).status, 503);
+});
+
+await test("review 2: a phone move takes WhatsApp along, over a closed sender and old windows at the target", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  await inbound(env);
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO whatsapp_sender (company_id, number, status, created_at, updated_at) VALUES ('c3', '+15550009999', 'closed', ?, ?)`).run(at, at);
+  db.prepare(`INSERT INTO whatsapp_window (company_id, contact, last_inbound_at) VALUES ('c3', '+31611111111', ?)`).run(at);
+  const r = await switchPhone(env, SUB, { id: "c1" }, { id: "c3" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(q(db, `SELECT company_id, number, status FROM whatsapp_sender`), [{ company_id: "c3", number: NUMBER, status: "ONLINE" }]);
+  assert.deepEqual(q(db, `SELECT company_id, contact FROM whatsapp_window`), [{ company_id: "c3", contact: CONTACT }]);
+});
+
+await test("review 3: closing the phone deletes the sender at Twilio and forgets the contacts; its number isn't released while WhatsApp is on", async () => {
+  resetTwilio();
+  let { db, env } = await online();
+  const xe = q(db, `SELECT sender_sid FROM whatsapp_sender`)[0].sender_sid;
+  const r = await releaseNumber(env, "c1", NUMBER);
+  assert.equal(r.ok, false);
+  assert.match((r as any).error, /WhatsApp number: turn WhatsApp off first/);
+  assert.ok(!tw.calls.some((c) => c.method === "DELETE"), "nothing released");
+  assert.match(((await whatsappOff(env, "c1")) as any).ok ? "" : "x", /^$/);
+  assert.ok(tw.calls.some((c) => c.method === "DELETE" && c.url.pathname === `/v2/Channels/Senders/${xe}`));
+  assert.equal(q(db, `SELECT status FROM whatsapp_sender`)[0].status, "closed");
+  assert.equal((await releaseNumber(env, "c1", NUMBER)).ok, true, "released once WhatsApp is off");
+  // closePhone
+  resetTwilio();
+  ({ db, env } = await online());
+  await inbound(env);
+  const xe2 = q(db, `SELECT sender_sid FROM whatsapp_sender`)[0].sender_sid;
+  assert.equal(await closePhone(env, "c1", "closed by the founder"), true);
+  const del = tw.calls.findIndex((c) => c.method === "DELETE" && c.url.pathname === `/v2/Channels/Senders/${xe2}`);
+  const close = tw.calls.findIndex((c) => c.url.pathname === `/2010-04-01/Accounts/${SUB}.json` && c.form.get("Status") === "closed");
+  assert.ok(del >= 0 && close > del, "the sender deleted before the account closes");
+  assert.equal(q(db, `SELECT status FROM whatsapp_sender`)[0].status, "closed");
+  assert.equal(q(db, `SELECT * FROM whatsapp_window`).length, 0);
+});
+
+await test("review 4: signing up again on another WABA deletes the old sender and makes it anew", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  const old = tw.senders[0].sid;
+  db.exec(`UPDATE whatsapp_sender SET status = 'OFFLINE'`);
+  tw.senderStatus = "CREATING";
+  const s = await startPage(env);
+  meta.targets = ["556677889900"];
+  const r: any = await (await done(env, "u1", { company: "c1", state: s.cfg.state, waba_id: "556677889900" })).json();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(tw.calls.some((c) => c.method === "DELETE" && c.url.pathname === `/v2/Channels/Senders/${old}`));
+  assert.equal(tw.senders.length, 1);
+  assert.equal(tw.senders[0].configuration.waba_id, "556677889900");
+  assert.notEqual(tw.senders[0].sid, old);
+  // The same WABA again: found, not made twice
+  db.exec(`UPDATE whatsapp_sender SET sender_sid = NULL, status = 'failed'`);
+  assert.ok((await registerSender(env, "c1")).ok);
+  assert.equal(tw.senders.length, 1);
+});
+
+await test("review 5, 6: the tick skips paused phones without starving, and clears expired sign-ups' codes", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  db.exec(`UPDATE whatsapp_sender SET status = 'CREATING'; UPDATE phone_account SET status = 'suspended', suspend_reason = 'cap'`);
+  tw.calls.length = 0;
+  await whatsappTick(env);
+  assert.equal(tw.calls.length, 0, "a paused phone isn't read");
+  db.exec(`UPDATE phone_account SET status = 'active', suspend_reason = NULL`);
+  tw.senderStatus = "ONLINE";
+  await whatsappTick(env);
+  assert.equal(q(db, `SELECT status FROM whatsapp_sender`)[0].status, "ONLINE");
+  // An expired sign-up's code and state
+  db.exec(`UPDATE whatsapp_sender SET status = 'OFFLINE'`);
+  const s = await startPage(env);
+  await hook(env, "/api/phone/c1/_none/live/sms", { AccountSid: SUB, MessageSid: sid("SM"), From: "+15550001111", To: NUMBER, Body: "123-456 is your WhatsApp code" });
+  assert.ok(q(db, `SELECT otp_sealed FROM whatsapp_sender`)[0].otp_sealed);
+  db.prepare(`UPDATE whatsapp_sender SET signup_at = ?`).run(new Date(Date.now() - 61 * 60_000).toISOString());
+  await whatsappTick(env);
+  const row = q(db, `SELECT otp_sealed, signup_nonce FROM whatsapp_sender`)[0];
+  assert.deepEqual(row, { otp_sealed: null, signup_nonce: null });
+  assert.equal((await codeOf(env, "u1", { company: "c1", state: s.cfg.state })).status, 403);
+});
+
+await test("review 7: the account export has the sender (no state or codes) and who wrote", async () => {
+  resetTwilio();
+  const { env } = await online();
+  await inbound(env);
+  const exp = JSON.stringify(await buildExport(env, "u1"));
+  assert.ok(exp.includes('"whatsappContacts"') && exp.includes(CONTACT));
+  assert.ok(exp.includes(WABA));
+  assert.ok(!exp.includes("signup_nonce") && !exp.includes("otp_sealed"));
+});
+
+await test("review 8: a marketing template only to someone who wrote before", async () => {
+  resetTwilio();
+  const { env } = await online();
+  const made: any = await createTemplate(env, "c1", { name: "sale", body: "20% off this week!", category: "MARKETING" });
+  tw.contents.get(made.contentSid)!.status = "approved";
+  const cold = await sendWhatsApp(env, "c1", { to: "+31677777777", contentSid: made.contentSid });
+  assert.equal(cold.ok, false);
+  assert.match((cold as any).error, /marketing template goes only to someone who wrote/);
+  await inbound(env);
+  env.DB.prepare(`UPDATE whatsapp_window SET last_inbound_at = ?`).bind(new Date(Date.now() - 30 * 86_400_000).toISOString()).run();
+  assert.equal((await sendWhatsApp(env, "c1", { to: CONTACT, contentSid: made.contentSid })).ok, true, "wrote a month ago");
+});
+
+await test("2nd review 1: the platform-wide cap lives in whatsapp.ts, not in DAILY_CAPS", () => {
+  assert.equal((DAILY_CAPS as any).whatsapp_business_initiated, undefined);
+  assert.equal(WA_PLATFORM_PER_DAY, 20_000);
+});
+
+await test("2nd review 2: a new sign-up keeps the old sender until it replaces it; no number released while a sign-up is open", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  const NUMBER2 = "+14155550124";
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES (?, 'c1', ?, 'US', 'local', NULL, 1150000, '2099-01-01T00:00:00.000Z', ?, ?)`).run("PN" + "2".repeat(32), NUMBER2, at, at);
+  const old = q(db, `SELECT sender_sid FROM whatsapp_sender`)[0].sender_sid;
+  db.exec(`UPDATE whatsapp_sender SET status = 'OFFLINE'`);
+  const st: any = await (await startCall(env, "u1", { company: "c1", number: NUMBER2, name: "Acme Bakery" })).json();
+  assert.equal(q(db, `SELECT sender_sid FROM whatsapp_sender`)[0].sender_sid, old, "kept through the sign-up");
+  const rel = await releaseNumber(env, "c1", NUMBER);
+  assert.equal(rel.ok, false);
+  assert.match((rel as any).error, /sign-up is open/);
+  const r: any = await (await done(env, "u1", { company: "c1", state: st.state, waba_id: WABA })).json();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(tw.calls.some((c) => c.method === "DELETE" && c.url.pathname === `/v2/Channels/Senders/${old}`), "the old number's sender goes");
+  assert.deepEqual(tw.senders.map((x) => x.sender_id), [`whatsapp:${NUMBER2}`]);
+  assert.equal((await releaseNumber(env, "c1", NUMBER)).ok, true, "the old number, no longer WhatsApp's");
+  // A sign-up left half-way over a sender from before: no release until WhatsApp is off
+  db.exec(`UPDATE whatsapp_sender SET status = 'OFFLINE'`);
+  await startCall(env, "u1", { company: "c1", number: NUMBER2, name: "Acme Bakery" });
+  db.prepare(`UPDATE whatsapp_sender SET signup_at = ?`).run(new Date(Date.now() - 2 * 3_600_000).toISOString());
+  assert.match(((await releaseNumber(env, "c1", NUMBER2)) as any).error, /sender from before is still on/);
+});
+
+await test("2nd review 4: a Twilio error while reading the sender still takes its turn", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  db.exec(`UPDATE whatsapp_sender SET status = 'CREATING', checked_at = '2000-01-01T00:00:00.000Z'`);
+  tw.senderDown = true;
+  await refreshSender(env, "c1");
+  assert.notEqual(q(db, `SELECT checked_at FROM whatsapp_sender`)[0].checked_at, "2000-01-01T00:00:00.000Z");
+  assert.equal(q(db, `SELECT status FROM whatsapp_sender`)[0].status, "CREATING", "not marked failed for a passing error");
+});
+
+await test("2nd review 5: a template goes only when the approved text is the template as it reads", async () => {
+  resetTwilio();
+  const { env } = await online();
+  await inbound(env);
+  const msg = inboxRows()[0];
+  doSql.exec(`UPDATE social_message SET window_ends_at = ?`, new Date(Date.now() - 60_000).toISOString());
+  env.DB.prepare(`UPDATE whatsapp_window SET last_inbound_at = ?`).bind(new Date(Date.now() - 25 * 3_600_000).toISOString()).run();
+  const made: any = await createTemplate(env, "c1", { name: "order_ready", body: "Hi {{1}}, your order is ready.", category: "UTILITY", examples: { "1": "Ada" } });
+  tw.contents.get(made.contentSid)!.status = "approved";
+  const meta = { contentSid: made.contentSid, variables: { "1": "Ada" } };
+  const lie: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada, 50% off everything today!", meta });
+  assert.match(lie.error, /It reads: "Hi Ada, your order is ready\."/);
+  assert.equal(lie.close, true);
+  const noVar: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi , your order is ready.", meta: { contentSid: made.contentSid } });
+  assert.match(noVar.error, /a value for \{\{1\}\}/);
+  assert.equal(tw.calls.filter((c) => c.url.pathname.endsWith("/Messages.json")).length, 0, "nothing sent");
+  const ok: any = await sendSocialReply(env, doSql, "c1", { messageId: msg.id, mode: "reply", text: "Hi Ada,  your order is ready.", meta });
+  assert.equal(ok.result, "Sent on WhatsApp.", JSON.stringify(ok));
+});
+
+await test("2nd review 6: a message Twilio refuses gives its cap places back", async () => {
+  resetTwilio();
+  const { db, env } = await online();
+  const day = new Date().toISOString().slice(0, 10);
+  const n = (k: string) => Number((db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).get(day, k) as any)?.n ?? 0);
+  await inbound(env);
+  tw.messagesDown = true;
+  assert.equal((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hi" })).ok, false);
+  assert.equal(n("wa_reply:c1"), 0);
+  const made: any = await createTemplate(env, "c1", { name: "hello", body: "Hello!", category: "UTILITY" });
+  tw.contents.get(made.contentSid)!.status = "approved";
+  assert.equal((await sendWhatsApp(env, "c1", { to: "+31677777777", contentSid: made.contentSid })).ok, false);
+  assert.equal(n("wa_bi:c1"), 0);
+  assert.equal(n("whatsapp_business_initiated"), 0);
+  tw.messagesDown = false;
+  assert.equal((await sendWhatsApp(env, "c1", { to: "+31677777777", contentSid: made.contentSid })).ok, true);
+  assert.equal(n("wa_bi:c1"), 1);
+  assert.equal(n("whatsapp_business_initiated"), 1);
+});
+
+await test("2nd review 7: the last two codes from different senders when there are; none lost", async () => {
+  assert.deepEqual(keepTwo({ c: "333333", f: "B" }, [{ c: "222222", f: "B" }, { c: "111111", f: "A" }]), [{ c: "333333", f: "B" }, { c: "111111", f: "A" }]);
+  assert.deepEqual(keepTwo({ c: "333333", f: "B" }, [{ c: "222222", f: "B" }]), [{ c: "333333", f: "B" }, { c: "222222", f: "B" }]);
+  resetTwilio();
+  const { d1 } = await fresh();
+  const env = envOf(d1);
+  const { cfg } = await startPage(env);
+  const text = (from: string, body: string) => hook(env, "/api/phone/c1/_none/live/sms", { AccountSid: SUB, MessageSid: sid("SM"), From: from, To: NUMBER, Body: body });
+  await text("+15550001111", "482-913 is your WhatsApp code");
+  // A stranger texts twice: Meta's code stays
+  await text("+19990000000", "Your WhatsApp code is 111-111");
+  await text("+19990000000", "Your WhatsApp code is 222-222");
+  assert.deepEqual(((await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json()) as any).codes, ["222222", "482913"]);
+  // Two at once: both kept
+  await Promise.all([text("+15550001111", "555-555 is your WhatsApp code"), text("+19990000000", "Your WhatsApp code is 666-666")]);
+  const codes = ((await (await codeOf(env, "u1", { company: "c1", state: cfg.state })).json()) as any).codes;
+  assert.deepEqual([...codes].sort(), ["555555", "666666"]);
+});
+
+await test("without migration 0143: nothing breaks (no sender, the page refuses to start, hooks answer)", async () => {
+  resetTwilio();
+  const { d1 } = await fresh({ migrations: false });
+  const env = envOf(d1);
+  assert.equal(await whatsappSender(d1, "c1"), null);
+  assert.equal(((await whatsappView(env, "c1")) as any).whatsapp, "not connected");
+  const { r } = await startPage(env);
+  assert.equal(r.status, 409);
+  assert.equal((await hook(env, "/api/phone/c1/_none/live/sms", { AccountSid: SUB, MessageSid: sid("SM"), From: "+15550001111", To: NUMBER, Body: "123-456 is your WhatsApp code" })).status, 200);
+  assert.equal((await inbound(env)).status, 200);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

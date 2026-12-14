@@ -6,6 +6,7 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { MICROS, money } from "../payments/wallet";
 import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, releaseNumber, rotateAppKey, searchNumbers, setDailyCap, PHONE, PHONE_MARKUP_BPS, type PhoneEnv } from "./phone";
 import { phoneCompliance, COMPLIANCE_ACTIONS } from "./phone-compliance";
+import { createTemplate, listTemplates, registerSender, whatsappOff, whatsappView, TEMPLATE_CATEGORIES } from "./whatsapp";
 
 const noEnv = { error: "Phone isn't available here." };
 
@@ -20,15 +21,49 @@ export function phoneTools(ctx: ToolContext) {
         `[on] Turns the phone on: needs the founder's saved card with a monthly top-up or auto-recharge, and wallet credit. The add-phone skill builds the app.\n` +
         `[cap] The daily spend cap (at most the company's monthly wallet cap).\n` +
         `[rotate] Gives the apps a new key.\n` +
-        `[close] Ends the phone and releases every number for good, only after the founder said yes.`,
+        `[close] Ends the phone and releases every number for good, only after the founder said yes.\n` +
+        `[whatsapp] WhatsApp Business on one of the company's numbers: status, quality rating and daily limit, or the founder's sign-up link (Meta's popup, their own business). Messages arrive in the social inbox; replies go through replySocial.\n` +
+        `[whatsappRegister] Registers the company's WhatsApp number at Twilio again after a failed registration.\n` +
+        `[templates] The company's WhatsApp templates with Meta's approval status; outside a contact's 24-hour window only an approved one goes (replySocial meta contentSid, variables).\n` +
+        `[template] Makes a WhatsApp text template and sends it to Meta for approval. MARKETING ones go only to people who wrote to the company's WhatsApp before.\n` +
+        `[whatsappOff] Takes WhatsApp off the company's number (at Meta too), only after the founder said yes; the number stays.`,
       inputSchema: z.object({
-        action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
+        action: z.enum(["status", "on", "cap", "rotate", "close", "whatsapp", "whatsappRegister", "templates", "template", "whatsappOff"]).optional().describe("Default status"),
         dailyCapUsd: z.number().optional().describe(`cap: USD a day (${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
-        confirm: z.boolean().optional().describe("close: true, once the founder agreed")
+        confirm: z.boolean().optional().describe("close, whatsappOff: true, once the founder agreed"),
+        template: z
+          .object({
+            name: z.string().describe("lowercase_with_underscores"),
+            language: z.string().optional().describe("Like en, nl, en_US (default en)"),
+            body: z.string().describe("The text, variables as {{1}}, {{2}}"),
+            category: z.enum(TEMPLATE_CATEGORIES).optional().describe("UTILITY (default) or MARKETING"),
+            examples: z.record(z.string(), z.string()).optional().describe('An example per variable, like {"1": "Ada"}')
+          })
+          .optional()
+          .describe("template: the WhatsApp template to make")
       }),
-      execute: async ({ action, dailyCapUsd, confirm }) => {
+      execute: async ({ action, dailyCapUsd, confirm, template }) => {
         const e = env();
         if (!e?.DB) return noEnv;
+        if (action === "whatsapp") return whatsappView(e, ctx.companyId);
+        if (action === "whatsappRegister") {
+          const r = await registerSender(e, ctx.companyId);
+          if (!r.ok) return { error: r.error };
+          ctx.onDataChange?.("phone");
+          return whatsappView(e, ctx.companyId);
+        }
+        if (action === "whatsappOff") {
+          if (confirm !== true) return { error: "WhatsApp goes off the number at Meta too; signing up again takes Meta's popup. Ask the founder; with their yes, confirm: true." };
+          const r = await whatsappOff(e, ctx.companyId);
+          if (!r.ok) return { error: r.error };
+          ctx.onDataChange?.("phone");
+          return whatsappView(e, ctx.companyId);
+        }
+        if (action === "templates") return listTemplates(e, ctx.companyId);
+        if (action === "template") {
+          if (!template) return { error: "template: {name, body, category, examples}." };
+          return createTemplate(e, ctx.companyId, template);
+        }
         if (action === "on") {
           const r = await enablePhone(e, ctx.companyId);
           if (!r.ok) return { error: r.error };

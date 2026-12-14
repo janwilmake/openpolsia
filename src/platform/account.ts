@@ -358,7 +358,14 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         topUps: await by("ad_topup"),
         invoices: await by("ad_invoice")
       },
-      phone: { account: await by("phone_account"), numbers: await by("phone_number"), days: await by("phone_usage_day") },
+      phone: {
+        account: await by("phone_account"),
+        numbers: await by("phone_number"),
+        days: await by("phone_usage_day"),
+        // WhatsApp (whatsapp.ts): the sender, and when each contact last wrote
+        whatsapp: await by("whatsapp_sender", "", ["signup_nonce", "otp_sealed"]),
+        whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")
+      },
       activity: await by("company_audit", "ORDER BY id"),
       ...data
     });

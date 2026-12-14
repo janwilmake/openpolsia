@@ -97,6 +97,8 @@ import { expireCredits } from "./capabilities/payments/wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
 import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
+import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
+import { WHATSAPP_PATH, whatsappTick } from "./capabilities/phone/whatsapp";
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
 import { adsTick, reportMonth } from "./capabilities/ads/ads";
 import { handleNotice, NOTICE_PATH } from "./capabilities/ads/ads-notice";
@@ -174,7 +176,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -434,6 +436,8 @@ const worker = {
       ctx.waitUntil(missingFees(env).catch((e) => console.log("missing fee check failed", String(e).slice(0, 120))));
       // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
+      // WhatsApp senders still registering, and the others' quality (whatsapp.ts)
+      if (phoneConfigured(env)) ctx.waitUntil(whatsappTick(env).catch((e) => console.log("whatsapp tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
       // Ads (ads.ts): campaigns' numbers from the networks, caps and end dates, the kill switch, closes
@@ -647,6 +651,12 @@ const worker = {
     if (url.pathname.startsWith(SOCIAL_CONNECT_PATH)) {
       const social = await handleSocialConnect(request, env, ctx, url, auth);
       if (social) return social;
+    }
+    // ... WhatsApp's sign-up (Meta's Embedded Signup) for the company's
+    // owner, signed in (whatsapp-signup.ts)
+    if (url.pathname === WHATSAPP_PATH || url.pathname.startsWith(WHATSAPP_PATH + "/")) {
+      const wa = await handleWhatsAppSignup(request, env, url, auth);
+      if (wa) return wa;
     }
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
