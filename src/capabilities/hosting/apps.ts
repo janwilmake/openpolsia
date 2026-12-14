@@ -113,7 +113,7 @@
 // daily cap per company.
 
 import { isDbTrouble } from "../../platform/db-retry";
-import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
+import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
 import { payerOf, payersReady } from "../payments/payer-of";
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -167,6 +167,7 @@ import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wal
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
+import { PLACES_LIMITS, PLACES_OFF, isAppPlacesRequest, placesKeyEnv } from "./app-places";
 import { BROWSER_DAILY } from "./app-browser";
 import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
@@ -274,6 +275,7 @@ import { APP_MOVE_IN_SQL, APP_MOVE_OUT_SQL, MOVE_IN_WAITS_SQL, MoveIn, MoveOut, 
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { validAppName } from "./company-host";
 import { late } from "../../late";
+import { DOMAINS_ENV_NAMES, domainsEnv, isAppDomainsRequest } from "./app-domains-key";
 import {
   INDEXNOW,
   changedPaths,
@@ -303,6 +305,7 @@ import {
   MOVE_IMPORT_OP,
   SCRIPT_OP,
   RESTORE_OP,
+  oldRuntimeFtsHint,
   SCHEDULED_OP,
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
@@ -319,7 +322,8 @@ import {
   isPrivateFile,
   syncHash
 } from "./runtime-api";
-import { RUNTIMES, runtimeFor, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
+import { DOMAINS_MIN_RUNTIME, FTS_MIN_RUNTIME } from "./runtime-api";
+import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -463,6 +467,8 @@ const BUSY_LEASE_MS = 5_000;
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
 const STOP_PER_RUN = 500;
+/** mail_quota kinds of an app's Google Places calls per SKU and day (appLogs) */
+const PLACES_KIND = "places:";
 /** A deleted app's object that can't be stopped or wiped is tried this often. */
 const SWEEP_TRIES = 5;
 
@@ -793,6 +799,32 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log(`ai:${res.status}`);
       return res;
     }
+    // Google Places with Firmkit's placeholder key, answered here for this
+    // app with our real key (app-places-api.ts, behind late()); the
+    // placeholder to any other Google address: 403. Any other key is a
+    // normal fetch below. Its own limits; not an outgoing request
+    if (isAppPlacesRequest(request)) {
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      const caller = { companyId: props.companyId, app: String(props.app), env: (props.env === "production" ? "production" : "preview") as AppEnv };
+      const { handleAppPlacesApi, placesDeps } = await late();
+      const res = await handleAppPlacesApi(request, caller, placesDeps(this.env, caller));
+      log(`places:${res.status}`);
+      return res;
+    }
+    // The app's users' own domains through Cloudflare's custom_hostnames
+    // API with our placeholder token, answered here for this app
+    // (app-user-domains.ts, in the second part); any other token is a normal
+    // fetch below. Each call counts as one of the company's outgoing requests
+    if (isAppDomainsRequest(request)) {
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      const full = await this.takeFetch(props);
+      if (full) return Response.json({ success: false, errors: [{ code: 10429, message: full[0].toUpperCase() + full.slice(1) }], messages: [], result: null }, { status: 429 });
+      const res = await late()
+        .then((l) => l.handleAppDomainsApi(request, this.env, { companyId: props.companyId!, app: String(props.app), env: props.env === "production" ? "production" : "preview" }))
+        .catch(() => Response.json({ success: false, errors: [{ code: 10503, message: "Not available just now: try again in a minute." }], messages: [], result: null }, { status: 503 }));
+      log(`domains:${res.status}`);
+      return res;
+    }
     // A sign-up form's newsletter consent (handleSignup, app-runtime.ts):
     // Turnstile checked here, the double opt-in in the company DO
     // (newsletter.ts). Its own limits; not an outgoing request
@@ -969,6 +1001,8 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_CRON_SQL);
   sql.exec(APP_MOVE_IN_SQL);
   sql.exec(APP_MOVE_OUT_SQL);
+  // The live home page's speed, the latest run per app (app-pagespeed.ts)
+  sql.exec("CREATE TABLE IF NOT EXISTS app_pagespeed (app TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT NOT NULL)");
   // Deleted apps wait in the trash (trash.ts)
   sql.exec(TRASH_SQL);
   // Payment keys of the apps and the AI (stripe-apps.ts)
@@ -1268,17 +1302,17 @@ function mb(n: number): string {
 
 /** apps/<app>/openpolsia.json (or firmkit.json, `file`): {"secrets": ["NAME", ...], "crons":
  *  [{"name", "schedule"}], "stripe": ..., "email": true, "ai": true,
- *  "browser": true, "auth": true, "sitemap": ["/path", ...]}
+ *  "browser": true, "auth": true, "places": true, "sitemap": ["/path", ...]}
  *  (the secrets the app gets in its env, its scheduled jobs, see
  *  app-crons.ts, payments, see stripe-apps.ts, email, see app-mail.ts,
  *  sign-in, see app-auth.ts, env.AI, see app-ai.ts,
- *  env.BROWSER, see app-browser.ts, and pages for sitemap.xml besides its
+ *  env.BROWSER, see app-browser.ts, Google Places, see app-places.ts, and pages for sitemap.xml besides its
  *  HTML files, see app-seo.ts). Only these keys are read; anything else is
  *  refused, so a typo doesn't pass silently. */
 export function parseAppSettings(
   content: string,
   file = APP_SETTINGS_FILE
-): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: true; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings } | { error: string } {
+): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: true; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings; places?: true; domains?: true } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -1288,8 +1322,8 @@ export function parseAppSettings(
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
   // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "redirects" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "redirects" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "redirects" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1351,17 +1385,43 @@ export function parseAppSettings(
     if (clash.length) return { error: `${file} asks for "phone", which sets ${PHONE_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
     phone = { phone: parsedPhone };
   }
+  // Google Places (app-places.ts): env.GOOGLE_MAPS_API_KEY, a placeholder
+  const rawPlaces = (j as { places?: unknown }).places;
+  if (rawPlaces !== undefined && typeof rawPlaces !== "boolean") return { error: `"places" in ${file} is true or false, like {"places": true}.` };
+  const places = rawPlaces === true ? ({ places: true } as const) : {};
+  // The app's users bring their own domain (app-user-domains.ts): the
+  // Cloudflare placeholders CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID
+  const rawDomains = (j as { domains?: unknown }).domains;
+  if (rawDomains !== undefined && typeof rawDomains !== "boolean") return { error: `"domains" in ${file} is true or false, like {"domains": true}.` };
+  const domains = rawDomains === true ? ({ domains: true } as const) : {};
+  if (rawDomains === true) {
+    const clash = names.filter((n) => DOMAINS_ENV_NAMES.includes(n));
+    if (clash.length) return { error: `${file} asks for "domains", which sets ${DOMAINS_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets" (or remove "domains" to use your own Cloudflare account).` };
+  }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains };
   const stripe = parseStripeSettings(rawStripe, file);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${file} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone };
+  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone, ...places, ...domains };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
 export const MAIL_ENV_NAME = "RESEND_KEY";
+
+/** Runtime `id` is `min` or newer (runtimes/index.ts runtimeOrder) */
+const runtimeAtLeast = (id: string, min: string) => id === min || runtimeOrder([id, min])[0] === min;
+
+/** deployApp's note for an app with "domains" (app-user-domains.ts). */
+const DOMAINS_DEPLOY_NOTE = {
+  how: "Cloudflare's custom_hostnames API, unchanged: POST https://api.cloudflare.com/client/v4/zones/${env.CLOUDFLARE_ZONE_ID}/custom_hostnames with Authorization: Bearer ${env.CLOUDFLARE_API_TOKEN} and {hostname}; GET lists them, GET or DELETE .../custom_hostnames/<id> one. Only this app's own hostnames.",
+  dns: "The answer has cname_target: the user adds CNAME <hostname> -> cname_target at their DNS; for a bare domain apex_tip says how. The certificate follows by itself.",
+  serve: "Each hostname serves this app's live version: request.headers.get(\"host\") says whose it is.",
+  rules: "Added by the live version only (a preview lists them). At most 20 new ones a day per app; none already on Firmkit; no wildcards or IP addresses; pending after 7 days: removed.",
+  cost: "$0.11 per hostname a month (Cloudflare's $0.10 + 10%), from the company's wallet, charged daily from the moment it is added.",
+  recipe: "skill start-my-business, domains-and-email.md (Your app's users' own domains)"
+};
 /** env.APP_ENV: "preview" or "production", in every app (sandboxCode) */
 export const APP_ENV_NAME = "APP_ENV";
 
@@ -1387,14 +1447,14 @@ function authDeployNote(brand: string): Record<string, unknown> {
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: AuthMethods | null; sitemap: string[]; meet: MeetAppSettings | null; phone: PhoneAppSettings | null } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: AuthMethods | null; sitemap: string[]; meet: MeetAppSettings | null; phone: PhoneAppSettings | null; places?: boolean; domains: boolean } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null, phone: null };
+    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null, phone: null, domains: false };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null, phone: null };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null, phone: null, domains: false };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
   const meet = lenientMeetSettings(j.meet);
@@ -1403,7 +1463,7 @@ function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[
   // of its own; an older version's {"google": ...} only with its own "email": true, as deployed
   const auth = lenientAuthSetting(j.auth);
   const email = j.email === true || (!!auth?.links && !secrets.includes(MAIL_ENV_NAME));
-  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email, uses, auth, sitemap: lenientSitemap(j.sitemap), meet, phone: lenientPhoneSetting(j.phone) };
+  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email, uses, auth, sitemap: lenientSitemap(j.sitemap), meet, phone: lenientPhoneSetting(j.phone), places: j.places === true, domains: j.domains === true };
 }
 
 /** Every string in a value (an object, an array, a string) passed through
@@ -1434,9 +1494,11 @@ function configEnvError(
   meet: unknown,
   phone: unknown,
   stripe: unknown,
-  file = APP_SETTINGS_FILE
+  file = APP_SETTINGS_FILE,
+  domains = false
 ): string | null {
   const own = new Set<string>(["OBJECTS", "FILES", "AI", "BROWSER", "MEET"]);
+  if (domains) DOMAINS_ENV_NAMES.forEach((n) => own.add(n));
   if (email) own.add(MAIL_ENV_NAME);
   if (auth) AUTH_ENV_NAMES.forEach((n) => own.add(n));
   if (meet || uses.meet) MEET_ENV_NAMES.forEach((n) => own.add(n));
@@ -2098,10 +2160,12 @@ export class CompanyApps {
   }
 
   /** The mark-up on what calls running now may still cost, at most. */
-  private heldCost(st: UsageStatus, extra: number): number {
-    const pending = this.usage.heldUsd() + extra;
+  private heldCost(st: UsageStatus, extra: number, extraMarkedUp = false): number {
+    const all = this.usage.heldUsd() + extra;
+    // (Google Places' holds carry their own 10%: none on top)
+    const pending = this.usage.heldUsd(true) + (extraMarkedUp ? 0 : extra);
     const marked = st.wallet && monthMarkedUp(st.month, this.usage.markupFrom);
-    return pending + (marked ? (Math.min(pending, Math.max(0, st.cost + pending - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
+    return all + (marked ? (Math.min(pending, Math.max(0, st.cost + all - st.included)) * USAGE_MARKUP_BPS) / 10_000 : 0);
   }
 
   /** An app's AI call (app-ai.ts) before it runs: the most it can cost is
@@ -2112,12 +2176,25 @@ export class CompanyApps {
    *  off. */
   async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
-    const most = neurons * USAGE_PRICES.ai_neurons;
     const refused = (): string | null => {
-      const a = validAppName(name) ? this.app(name) : undefined;
-      const v = a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+      const v = this.onVersion(name, env);
       return !v ? "AI isn't available: this app is turned off or no longer here." : !this.usesOf(v).ai ? 'AI isn\'t on for this app: add "ai": true to its openpolsia.json and deploy.' : null;
     };
+    return this.holdInBudget(name, id, "ai_neurons", neurons, refused, "Send less or a lower max_tokens");
+  }
+
+  /** The version of an app environment that is there and on, if any. */
+  private onVersion(name: string, env: AppEnv): VersionRow | undefined {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    return a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+  }
+
+  /** A call's most (`amount` of its metric) held in the monthly budget next
+   *  to every other call running now (AI's, Google Places'), or why not.
+   *  Checked and held in one synchronous step, so calls at once can't pass
+   *  the budget together. */
+  private async holdInBudget(name: string, id: string, metric: "ai_neurons" | "places_micros", amount: number, refused: (tier: Tier) => string | null, less: string): Promise<string | null> {
+    const most = amount * USAGE_PRICES[metric];
     this.usage.expireHolds();
     await this.usageStatus();
     for (let tries = 0; ; tries++) {
@@ -2126,12 +2203,12 @@ export class CompanyApps {
       const month = monthOf(now);
       const raise = this.raiseAllowed(tier);
       // Synchronous from here to the hold
-      const no = refused();
+      const no = refused(tier);
       if (no) return no;
       const st = this.usage.status(tier, now, raise, cloudEnforced(this.o.env), tier === "paid" ? this.wallet.limit(month, raise, now) : null, this.wallet.skipUsd(month));
-      const cost = st.cost + this.heldCost(st, most);
+      const cost = st.cost + this.heldCost(st, most, metric === "places_micros");
       if (cost <= st.cap) {
-        this.usage.addHold(id, name, neurons, now);
+        this.usage.addHold(id, name, amount, now, metric);
         return null;
       }
       // Not yet: more of the account's allowance, then of its wallet
@@ -2140,9 +2217,61 @@ export class CompanyApps {
       if (!more) {
         if (this.unsureBudget(tier, { ...st, cost: st.cap, reached: true }, now)) return "The company's monthly budget couldn't be checked just now: try again in a minute.";
         const left = Math.max(0, st.cap - st.cost - this.heldCost(st, 0));
-        return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. Send less or a lower max_tokens, or the founder tops up the wallet or raises its cap on the billing page.`;
+        return `The company's monthly budget can't cover this call: it could cost up to $${most.toFixed(most < 0.01 ? 4 : 2)}, and $${left.toFixed(left < 0.01 ? 4 : 2)} is left${this.usage.heldUsd() > 0 ? " next to the calls running now" : ""}. ${less}, or the founder tops up the wallet or raises its cap on the billing page.`;
       }
     }
+  }
+
+  /** Google Places calls of each app in the last minute (PLACES_LIMITS.perMinute) */
+  private placesMinute = new Map<string, number[]>();
+
+  /** An app's Google Places call (app-places-api.ts) before it runs: the
+   *  app there, on and asking for "places", the founder's saved card, at
+   *  most PLACES_LIMITS.perMinute calls a minute per app (bulk scraping is
+   *  against Google's terms), and its price held in the monthly budget. */
+  async placesHold(name: string, env: AppEnv, id: string, micros: number): Promise<string | null> {
+    if (!id || !(micros >= 0) || !Number.isFinite(micros)) return "Google Places isn't available for this app.";
+    const now = Date.now();
+    const recent = (this.placesMinute.get(name) || []).filter((t) => t > now - 60_000);
+    this.placesMinute.set(name, recent);
+    if (recent.length >= PLACES_LIMITS.perMinute) return `More than ${PLACES_LIMITS.perMinute} Google Places calls a minute from ${name}: slow down. Bulk lookups and scraping are against Google's terms; look up a place when someone needs it.`;
+    const refused = (tier: Tier): string | null => {
+      const v = this.onVersion(name, env);
+      if (!v) return "Google Places isn't available: this app is turned off or no longer here.";
+      if (!this.placesOf(v)) return `Google Places isn't on for this app: add "places": true to its ${this.settingsName(v)} and deploy.`;
+      return tier === "paid" ? null : `Google Places needs the founder's saved card: ${CARD_GATE}.`;
+    };
+    // Its place in the minute is taken before the wait (calls at once can't
+    // pass it together), and given back when the hold is refused
+    recent.push(now);
+    const no = await this.holdInBudget(name, id, "places_micros", micros, refused, "Ask for fewer fields (a cheaper SKU)");
+    if (no) {
+      const list = this.placesMinute.get(name) || [];
+      const i = list.indexOf(now);
+      if (i >= 0) list.splice(i, 1);
+    }
+    return no;
+  }
+
+  /** That Places call is over: its cost (0: it failed) takes the hold's
+   *  place, and its SKU is counted for appLogs. Told twice, it counts once. */
+  async placesSettle(name: string, env: AppEnv, id: string, micros: number, sku: string): Promise<void> {
+    if (!this.usage.settleHold(id, Number.isFinite(micros) ? micros : 0)) return;
+    if (sku && validAppName(name)) {
+      addDailyCount(this.sql, `${PLACES_KIND}${name}:${env}:${String(sku).slice(0, 60)}`, 1);
+      this.sql.exec("DELETE FROM mail_quota WHERE day < ? AND substr(kind, 1, ?) = ?", new Date(Date.now() - BLOCKED_DAYS * 86400_000).toISOString().slice(0, 10), PLACES_KIND.length, PLACES_KIND);
+    }
+    if (micros > 0) {
+      await this.usageStatus("report");
+      this.mirrorLater();
+    }
+  }
+
+  /** appLogs: an app environment's Google Places calls per SKU and day. */
+  private placesCounts(app: string, env: AppEnv): { day: string; sku: string; calls: number }[] {
+    const prefix = `${PLACES_KIND}${app}:${env}:`;
+    const rows = [...this.sql.exec("SELECT day, kind, n FROM mail_quota WHERE substr(kind, 1, ?) = ? ORDER BY day DESC, kind", prefix.length, prefix)] as { day: string; kind: string; n: number }[];
+    return rows.map((r) => ({ day: r.day, sku: r.kind.slice(prefix.length), calls: Number(r.n) || 0 }));
   }
 
   /** That call is over: what it used (0: it didn't run) takes the hold's
@@ -2748,6 +2877,35 @@ export class CompanyApps {
     return f ? runtimeSettings(f.content).uses : {};
   }
 
+  /** Whether a version asks for Google Places (worker apps only; app-places.ts). */
+  private placesOf(v: VersionRow): boolean {
+    if (v.kind !== "worker") return false;
+    const f = this.settingsFile(v);
+    return !!f && !!runtimeSettings(f.content).places;
+  }
+
+  /** Whether a version asks for "domains" (worker apps only;
+   *  app-user-domains.ts). */
+  private domainsOf(v: VersionRow): boolean {
+    if (v.kind !== "worker") return false;
+    const f = this.settingsFile(v);
+    return f ? runtimeSettings(f.content).domains : false;
+  }
+
+  /** May this app add a hostname for one of its users now
+   *  (app-user-domains.ts)? on: its live version asks for "domains"; off: it
+   *  doesn't (its hostnames keep working, none is added); gone: no such app,
+   *  turned off, not live, or moving to another company. */
+  domainsSwitch(name: string): "on" | "off" | "gone" | "old" {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a || a.disabled_at || this.moveOut.isMoving(name)) return "gone";
+    const v = this.version(a.production_version);
+    if (!v) return "gone";
+    if (!this.domainsOf(v)) return "off";
+    // Its helper must make no sign-in on its users' domains (since DOMAINS_MIN_RUNTIME)
+    return runtimeAtLeast(this.runtimeOf(v).id, DOMAINS_MIN_RUNTIME) ? "on" : "old";
+  }
+
   /** A version's "meet" settings (worker apps only; meet.ts). Null: none. */
   private meetOf(v: VersionRow): MeetAppSettings | null {
     if (v.kind !== "worker") return null;
@@ -2911,11 +3069,14 @@ export class CompanyApps {
       meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per recorded minute per person`,
       meet_transcribed_minutes: `${meetPriceText("meet_transcribed_minutes")} per recorded minute`,
       meet_transcribed_other_minutes: `${meetPriceText("meet_transcribed_other_minutes")} per recorded minute`,
-      meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
+      meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`,
+      places_micros: "Google's list price per call, by its SKU (the field mask), + 10%; appLogs shows the calls per SKU"
     };
     // Storage per MB-day (Jan, 9 Dec 2026), from byte-ms
     const amount = (m: string, n: number) =>
-      STORAGE_METRICS.has(m) ? `${mbDays(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB-days` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
+      m === "places_micros"
+        ? usd(n / 1e6)
+        : STORAGE_METRICS.has(m) ? `${mbDays(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB-days` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
     // From USAGE_MARKUP_FROM on: above the included amount, cost + 10%
     const markupOn = monthMarkedUp(s.month, this.usage.markupFrom);
     return {
@@ -2968,6 +3129,9 @@ export class CompanyApps {
       out.blocked = blocked;
       out.blockedNote = `Requests the traffic rules ("block" in its ${APP_SETTINGS_FILE}, ${rules} now) answered with a 403 before the app ran, per day (UTC) and rule number: its place in "block" when it blocked (1 = the first; after an edit a number may be another rule), the last ${BLOCKED_DAYS} days. They aren't in the lines below; testApp doesn't apply the rules.`;
     }
+    // Its Google Places calls per SKU (Google's price list names), per day
+    const places = this.placesCounts(a.name, env);
+    if (places.length) out.googlePlaces = places;
     if (!rows.length) {
       out.note = !v
         ? `${a.name} has no ${env === "preview" ? "preview" : "live version"}.`
@@ -3480,6 +3644,8 @@ export class CompanyApps {
     let appAuth = false;
     let appMeet: MeetAppSettings | null = null;
     let appPhone: PhoneAppSettings | null = null;
+    let appPlaces = false;
+    let appDomains = false;
     const settings = byPath.get(settingsName);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings, settingsName);
@@ -3491,6 +3657,14 @@ export class CompanyApps {
       if (appEmail && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for "email", but only worker apps (index.js) send email: a static app's files are public. Make it a worker app, or remove "email".` };
       }
+      appDomains = parsed.domains === true;
+      if (appDomains && kind !== "worker") {
+        return { error: `${prefix}${settingsName} asks for "domains", but only worker apps (index.js) call Cloudflare's API: a static app's files are public. Make it a worker app, or remove "domains".` };
+      }
+      // Its users' domains need a helper that makes no sign-in there (runtime-api.ts DOMAINS_MIN_RUNTIME)
+      if (appDomains && !runtimeAtLeast(this.runtimes.current, DOMAINS_MIN_RUNTIME)) {
+        return { error: `${prefix}${settingsName} asks for "domains", which needs app runtime ${DOMAINS_MIN_RUNTIME} or later (this server deploys ${this.runtimes.current}). Remove "domains" for now, or deploy again once the platform is updated.` };
+      }
       appPhone = parsed.phone || null;
       if (appPhone && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for "phone", but only worker apps (index.js) answer calls: a static app's files are public. Make it a worker app, or remove "phone".` };
@@ -3501,6 +3675,9 @@ export class CompanyApps {
       }
       appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}) };
       appMeet = parsed.meet || null;
+      if (parsed.places && kind !== "worker") return { error: `${prefix}${settingsName} asks for "places", but only worker apps (index.js) get the key: a static app's files are public. Make it a worker app, or remove "places".` };
+      if (parsed.places && !this.o.env?.GOOGLE_MAPS_KEY) return { error: `${prefix}${PLACES_OFF} Remove "places" from ${settingsName}, or use a Google key of your own (a secret).` };
+      appPlaces = !!parsed.places;
       const asked = Object.keys(appUses);
       if (asked.length && kind !== "worker") {
         return { error: `${prefix}${settingsName} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
@@ -3588,7 +3765,7 @@ export class CompanyApps {
       const mainModule = build.built ? build.entrySource : byPath.get("index.js") || "";
       hasAppClass = exportsAppClass(mainModule);
       // env names of the config: each once, none of OpenPolsia's own
-      const envError = configEnvError(config, appSecrets, appUses, appEmail || appAuth, appAuth, appMeet, appPhone, appStripe, settingsName);
+      const envError = configEnvError(config, appSecrets, appUses, appEmail || appAuth, appAuth, appMeet, appPhone, appStripe, settingsName, appDomains);
       if (envError) return { error: `${prefix}${envError}` };
       // A Durable Object binding's class must be one the entry exports
       for (const [bindingName, cls] of Object.entries(config.objects || {})) {
@@ -3754,10 +3931,14 @@ export class CompanyApps {
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
       ...(appAuth ? { auth: authDeployNote((await companyBrand(this.o.env?.DB, await this.o.companyId())).name) } : {}),
       ...(appPhone ? { phone: await this.phoneDeployNote(name, appPhone) } : {}),
+      ...(appDomains ? { domains: DOMAINS_DEPLOY_NOTE } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
         ? { ai: `env.AI.run(model, inputs): text (stream: true, tools), embeddings, speech-to-text and vision models, and Claude, GPT and Gemini (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        : {}),
+      ...(appPlaces
+        ? { places: `fetch places.googleapis.com/v1 with X-Goog-Api-Key env.GOOGLE_MAPS_API_KEY and an X-Goog-FieldMask (it sets the price: Google's + 10%, from the monthly budget; at most ${PLACES_LIMITS.perMinute} calls a minute per app, $${PLACES_LIMITS.dailyUsd} a day per company). Store only place_id; show Google's attribution. Skill start-my-business, google-places.md.` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
@@ -3855,6 +4036,7 @@ export class CompanyApps {
     // live, there (ownDomainLive)
     const waiting = this.ownDomainWaiting(name, liveUrl);
     const sent = waiting ? 0 : this.indexNowLater(liveUrl, changedPaths({ kind: v.kind, ...now }, before), name);
+    const speed = this.pageSpeedLater(name, liveUrl);
     return {
       live: true,
       liveUrl,
@@ -3864,6 +4046,7 @@ export class CompanyApps {
       ...(redirected.length ? { redirected, redirectedNote: `Pages people got a 404 for (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that go on now.` } : {}),
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
+      ...this.pageSpeedShown(name, speed),
       note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
     };
   }
@@ -3881,6 +4064,48 @@ export class CompanyApps {
       if (out.length >= 10) break;
     }
     return out;
+  }
+
+  /** fetch for PageSpeed Insights (tests put a fake here) */
+  pageSpeedFetch: typeof fetch = (...a) => fetch(...a);
+
+  /** Measure the live home page on a phone with PageSpeed Insights
+   *  (app-pagespeed.ts), in the background: never in promote's way, at most
+   *  once a day per app, not without our Google key, not for an eval company
+   *  or in wrangler dev. The latest result is kept (app_pagespeed). Returns
+   *  the run, or null when none starts. */
+  pageSpeedLater(name: string, liveUrl: string): Promise<void> | null {
+    const env = this.o.env;
+    const key = env?.GOOGLE_MAPS_KEY;
+    if (!key || env.LOCAL_DEV === "1" || !/^https:\/\//.test(liveUrl)) return null;
+    if (!reserveDailyCount(this.sql, `pagespeed:${name}`, 1)) return null;
+    const doFetch = this.pageSpeedFetch;
+    const p = (async () => {
+      if (await this.o.evalCompany?.()) return;
+      const r = await (await late()).runPageSpeed(key, new URL("/", liveUrl).toString(), doFetch);
+      if (r) this.sql.exec("INSERT INTO app_pagespeed (app, at, result) VALUES (?, ?, ?) ON CONFLICT(app) DO UPDATE SET at = excluded.at, result = excluded.result", name, r.measured, JSON.stringify(r));
+    })().catch((e) => console.error("apps: pagespeed failed", String((e as Error)?.name || "Error")));
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
+    return p;
+  }
+
+  /** The latest PageSpeed result of an app's live home page, or null. */
+  pageSpeedOf(name: string): Record<string, unknown> | null {
+    try {
+      const row = [...this.sql.exec("SELECT result FROM app_pagespeed WHERE app = ?", name)][0] as { result: string } | undefined;
+      return row ? JSON.parse(row.result) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** What testApp and promoteApp say of the live home page's speed. */
+  private pageSpeedShown(name: string, running?: Promise<void> | null): Record<string, unknown> {
+    const last = this.pageSpeedOf(name);
+    if (last) return { pageSpeed: { ...last, note: "The live home page on a phone (PageSpeed Insights), at most once a day after promoteApp. Score 90+ is good; fixFirst: what would help most." } };
+    return running ? { pageSpeed: "Measuring the live home page on a phone (PageSpeed Insights): the next testApp, promoteApp or getAnalytics shows it." } : {};
   }
 
   /** A version's HTML pages with their content, and its "sitemap" paths
@@ -3933,7 +4158,7 @@ export class CompanyApps {
       const companyId = await this.o.companyId();
       // An own main address that isn't this address (yet): not here
       if (app && env.DB) {
-        const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production' ORDER BY COALESCE(is_primary, 0) DESC, created_at, hostname LIMIT 1")
+        const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production' AND added_by IS NULL ORDER BY COALESCE(is_primary, 0) DESC, created_at, hostname LIMIT 1")
           .bind(companyId, app)
           .first<{ hostname: string }>()
           .catch(() => null);
@@ -4021,12 +4246,14 @@ export class CompanyApps {
     const domains =
       (
         await db
-          .prepare("SELECT hostname, env, status FROM custom_domain WHERE company_id = ? AND app_name = ?")
+          .prepare("SELECT hostname, env, status, added_by FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY added_by IS NOT NULL, hostname LIMIT 200")
           .bind(companyId, a.name)
-          .all<{ hostname: string; env: string; status: string | null }>()
+          .all<{ hostname: string; env: string; status: string | null; added_by: string | null }>()
       ).results || [];
+    const users = domains.filter((d) => d.added_by).length;
+    if (users) out.push(`Its users' own domains (${users}${users >= 200 ? " or more" : ""}, added by the app) show nothing now. They stay while the app is in the trash: restoring brings them back; after ${TRASH_DAYS} days they are removed.`);
     for (const d of domains) {
-      if (d.status !== "active") continue;
+      if (d.status !== "active" || d.added_by) continue;
       out.push(
         `Its custom domain ${d.hostname} (${d.env}) was live and now shows nothing. It stays connected to ${a.name} while the app is in the trash: restoring brings it back; after ${TRASH_DAYS} days the domain is released.`
       );
@@ -4093,11 +4320,14 @@ export class CompanyApps {
     // Its custom domains (only released by the purge, unless the founder
     // removed one meanwhile)
     let domains: string[] = [];
+    // ... and how many it added for its own users (app-user-domains.ts)
+    let users = 0;
     try {
       const db = this.o.env?.DB;
       if (db) {
         const companyId = await this.o.companyId();
-        domains = ((await db.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ?").bind(companyId, name).all<{ hostname: string }>()).results || []).map((d) => d.hostname);
+        domains = ((await db.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL").bind(companyId, name).all<{ hostname: string }>()).results || []).map((d) => d.hostname);
+        users = Number((await db.prepare("SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by = 'app'").bind(companyId, name).first<{ n: number }>())?.n) || 0;
       }
     } catch {}
     // Its address (an own domain, when it has one)
@@ -4131,6 +4361,7 @@ export class CompanyApps {
       restored: `app ${name}`,
       ...(a.production_version ? { liveUrl: this.address(name, slug, "production") } : {}),
       ...(domains.length ? { domains } : {}),
+      ...(users ? { usersDomains: users } : {}),
       note: movedTo
         ? `The copy from before its move to ${movedTo} is back, turned off (the app runs in ${movedTo}): setAppEnabled turns it on. Tell the founder.`
         : `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`
@@ -4762,6 +4993,10 @@ export class CompanyApps {
     // Email: the placeholder only AppGateway takes (app-mail.ts; a secret of
     // that name can't be listed with "email": deployApp refuses it)
     const mailEnv: Record<string, string> = this.emailOf(v) ? { [MAIL_ENV_NAME]: APP_MAIL_KEY } : {};
+    // The app's users' own domains: Cloudflare's placeholders, only
+    // AppGateway takes them (app-domains-key.ts; a secret of those names
+    // can't be listed with "domains": deployApp refuses it)
+    const cfEnv: Record<string, string> = this.domainsOf(v) ? domainsEnv() : {};
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const methods = this.authMethods(v);
@@ -4783,11 +5018,13 @@ export class CompanyApps {
     // AI in the libraries' own formats: the placeholder only AppGateway
     // takes (app-ai-api.ts), unless the app names its own
     const aiEnv = uses.ai && config?.aiKeys ? aiKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
+    // Google Places: the placeholder only AppGateway takes (app-places.ts), unless the app names its own
+    const placesEnv = this.placesOf(v) ? placesKeyEnv([...Object.keys(vars), ...this.secretsOf(v)]) : {};
     // Which environment this is, for the app's code; its own var or secret
     // of that name wins (env is in the sandbox id)
     return {
       ...code,
-      env: { [APP_ENV_NAME]: env, ...aiEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      env: { [APP_ENV_NAME]: env, ...aiEnv, ...placesEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv, ...cfEnv },
       ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
     };
   }
@@ -6434,7 +6671,7 @@ export class CompanyApps {
     const ok = data.ok === true;
     const rawError = ok ? null : String(data.error || "The script failed.");
     const noBackup = !!rawError && rawError.includes("NO_BACKUP:");
-    const error = rawError ? mask(rawError.replace(/^(?:Error: )?NO_BACKUP: /, "")).slice(0, 2000) : null;
+    const error = rawError ? mask(oldRuntimeFtsHint(rawError.replace(/^(?:Error: )?NO_BACKUP: /, ""))).slice(0, 2000) : null;
     const rowsChanged = ok ? Math.max(0, Number(data.rowsChanged) || 0) : 0;
     const consoleLines = logs.filter((l) => l.level !== "request");
     const output = consoleLines.length ? formatLogLines(consoleLines.map((l) => ({ at: new Date(l.at).toISOString(), level: l.level, status: null, text: l.text }))).slice(0, SCRIPT_LIMITS.outputChars) : null;
@@ -6632,7 +6869,10 @@ export class CompanyApps {
       const msg = String(data.error || "The restore failed.");
       const gone = msg.includes("NO_RESTORE_POINT:");
       await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "error", text: `Restore to before ${run.path} failed: ${msg.slice(0, 300)}` }]);
-      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}`, close: gone };
+      // A restore point with full-text tables (made on FTS_MIN_RUNTIME or
+      // later) refuses an older runtime's restore (a rollback since): say how
+      const old = !gone && !runtimeAtLeast(this.runtimeOf(v).id, FTS_MIN_RUNTIME) ? ` The live version runs on an older app runtime (${this.runtimeOf(v).id}), which can't put back full-text tables: deploy the app again, then approve this again.` : "";
+      return { error: `Nothing was changed: ${msg.replace(/^(?:Error: )?NO_RESTORE_POINT: /, "").slice(0, 300)}${old}`, close: gone };
     }
     const now = new Date().toISOString();
     this.sql.exec("UPDATE app_script_run SET restored_at = ? WHERE id = ?", now, run.id);
@@ -8765,7 +9005,9 @@ export class CompanyApps {
             // The emails it sent meanwhile (app-mail.ts)
             ...testEmails(a.name, this.mail.since(a.name, "preview", started)),
             // Missing pages of the live app this preview's redirects cover
-            ...redirectedNote(this.redirectedMissing(a.name, this.version(a.preview_version), this.version(a.production_version)))
+            ...redirectedNote(this.redirectedMissing(a.name, this.version(a.preview_version), this.version(a.production_version))),
+            // The live home page's speed, from its last measure (promote)
+            ...this.pageSpeedShown(a.name)
           };
         })(),
         timeout

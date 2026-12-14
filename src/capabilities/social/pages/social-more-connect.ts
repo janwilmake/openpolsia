@@ -13,6 +13,8 @@ export interface MoreFormView {
   companyName: string;
   /** A colleague connecting through an invite (social-team.ts) */
   colleague?: boolean;
+  /** Someone connecting the company's account through a social link (social-link.ts) */
+  contributor?: boolean;
   minutesLeft: number;
   error?: string;
   /** Telegram: the channel typed before an error (never the token) */
@@ -34,7 +36,7 @@ export function moreFormHTML(network: "telegram" | "discord", v: MoreFormView): 
   return page(
     `Connect ${label} to ${v.companyName}`,
     `${connectHead(label, v.companyName)}
-<p class="muted">Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
+<p class="muted">Posts go out only when ${v.contributor ? "the company owner approves them" : v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 ${fields}

@@ -264,10 +264,12 @@ export class CompanyDO extends DurableObject<Env> {
       (async () => {
         const companyId = (await this.ctx.storage.get("companyId")) as string;
         if (!companyId) return;
-        const { removeAppDomain } = await late();
+        const { removeAppDomain, removeAppUserDomains } = await late();
         for (const env of ["production", "preview"] as const) {
           await removeAppDomain(this.env, companyId, { app: name, env }, true, deletedAt);
         }
+        // ... and the ones it added for its users (app-user-domains.ts)
+        await removeAppUserDomains(this.env, companyId, name, deletedAt);
       })().catch((e) => console.error("app domain release failed", String(e).slice(0, 200)))
     );
   }
@@ -433,6 +435,14 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.edgeReport(report);
   }
 
+  /** May this app add a hostname for one of its users now
+   *  (app-user-domains.ts): "on", "off", "gone" or "old" (its runtime). */
+  async appDomainsSwitch(app: string): Promise<"on" | "off" | "gone" | "old"> {
+    if (this.inTrash() || !this.hasApps()) return "gone";
+    await this.ensureInit();
+    return this.apps.domainsSwitch(String(app));
+  }
+
   /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
   async appAiHold(app: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!this.hasApps()) return "This company has no apps.";
@@ -443,6 +453,18 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return;
     await this.ensureInit();
     await this.apps.aiSettle(String(id), Number(neurons));
+  }
+
+  /** An app's Google Places call before it runs, and after (app-places-api.ts placesDeps). */
+  async appPlacesHold(app: string, env: AppEnv, id: string, micros: number, _sku?: string): Promise<string | null> {
+    if (!this.hasApps()) return "This company has no apps.";
+    await this.ensureInit();
+    return this.apps.placesHold(String(app), this.envOf(env), String(id), Number(micros));
+  }
+  async appPlacesSettle(app: string, env: AppEnv, id: string, micros: number, sku: string): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.placesSettle(String(app), this.envOf(env), String(id), Number(micros), String(sku || ""));
   }
 
   // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---

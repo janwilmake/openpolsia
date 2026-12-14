@@ -137,7 +137,7 @@ export function trafficShown(visitors: number, signups: number, prevVisitors: nu
   return t;
 }
 
-const WALLET_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", social: "Social accounts" };
+const WALLET_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", social: "Social accounts", app_domain: "App users' domains" };
 /** A domain payment whose money moved (finances.ts CHARGED) */
 const CHARGED = `('succeeded', 'claimed', 'refunded', 'refund_failed')`;
 

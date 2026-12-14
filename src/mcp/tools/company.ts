@@ -25,6 +25,7 @@ import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { wrapUntrusted } from "../../platform/cards";
+import { gscConfigured, searchForCompany } from "../../capabilities/analytics/gsc";
 import { MAIN_APP } from "../../capabilities/hosting/apps";
 import { PLATFORM_DOMAIN, SITES_DOMAIN } from "../../platform/hosts";
 import { websiteAddress } from "../../capabilities/hosting/app-address";
@@ -53,6 +54,27 @@ const accountOf = async (ctx: ToolContext): Promise<AccountSecrets> => (ctx.apps
 /** The caller is the company's owner (the account level is theirs). */
 const callerOwns = (ctx: ToolContext, account: AccountSecrets) => !!account.ownerId && (ctx.mcp?.userId ?? "") === account.ownerId;
 const ACCOUNT_OWNER_ONLY = "Account secrets are the owner's own (every company they own): only the owner sets, moves or deletes them.";
+
+/** Google search (gsc.ts): the app's own domains only, the last 28 days.
+ *  Queries and page URLs come from searchers: wrapped as untrusted. */
+async function searchSection(ctx: ToolContext, app: string): Promise<{ search?: unknown }> {
+  if (!ctx.db || !ctx.env || !gscConfigured(ctx.env)) return {};
+  const views = await searchForCompany(ctx.db, ctx.companyId, { app }).catch((e) => (console.log("gsc: read failed", String(e).slice(0, 120)), []));
+  if (!views.length) return {};
+  const m = (r: { clicks: number; impressions: number; ctr: number; position: number }) => `${r.clicks} clicks, ${r.impressions} impressions, CTR ${(r.ctr * 100).toFixed(1)}%, position ${r.position}`;
+  const list = (label: string, rows: { key: string; clicks: number; impressions: number; ctr: number; position: number }[]) =>
+    rows.length ? wrapUntrusted(`${label} (from Google searchers)`, rows.map((r) => `${String(r.key).slice(0, 150)}: ${m(r)}`).join("\n")) : "(none yet)";
+  return {
+    search: {
+      note: "Google Search Console for the app's own domain: clicks and impressions on Google, CTR, average position (1 is the top). Data comes a few days late; a new domain has none for its first days. Never invent numbers.",
+      domains: views.map((v) =>
+        v.status === "verified"
+          ? { domain: v.domain, status: v.status, from: v.from, to: v.to, totals: v.totals, daily: v.daily, topQueries: list("top Google queries", v.queries || []), topPages: list("top pages on Google", v.pages || []), ...(v.note ? { note: v.note } : {}) }
+          : { domain: v.domain, status: v.status, ...(v.note ? { note: v.note } : {}), ...(v.record ? { optionalRecord: v.record } : {}) }
+      )
+    }
+  };
+}
 
 export function companyInfoTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -187,7 +209,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     getAnalytics: tool({
       description:
-        'How the website or an app is doing: visitors, page views, forms sent, sources, top pages, missing pages (404s, where people came from), AI assistants and crawlers, errors (5xx are the real ones), for 7 or 30 days with the period before; the website also its email. Scanner probes are never visitors. Never invent or estimate numbers; no traffic: say so. The sign-ups themselves: queryAppDb.',
+        'How the website or an app is doing: visitors, page views, forms sent, sources, top pages, missing pages (404s, where people came from), AI assistants and crawlers, errors (5xx are the real ones), for 7 or 30 days with the period before; the website also its email; an own domain also its Google search (queries, clicks, position). Scanner probes are never visitors. Never invent or estimate numbers; no traffic: say so. The sign-ups themselves: queryAppDb.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the website'),
         range: z.enum(["7d", "30d"]).default("7d"),
@@ -252,7 +274,10 @@ export function companyInfoTools(ctx: ToolContext) {
           appCrashes: list("paths where the app crashed", s.exceptions),
           scannerProbes: list("paths scanners probed", s.probes),
           otherBots: list("other bot names", s.bots),
-          ...(app === MAIN_APP && env === "production" && ctx.db ? { email: mailNumbersForAi(await mailNumbers(ctx.db, ctx.companyId)) } : {})
+          ...(app === MAIN_APP && env === "production" && ctx.db ? { email: mailNumbersForAi(await mailNumbers(ctx.db, ctx.companyId)) } : {}),
+          // The live home page on a phone (PageSpeed Insights, after promoteApp)
+          ...(env === "production" && ctx.apps?.pageSpeedOf(app) ? { pageSpeed: ctx.apps.pageSpeedOf(app) } : {}),
+          ...(env === "production" ? await searchSection(ctx, app) : {})
         };
       }
     }),

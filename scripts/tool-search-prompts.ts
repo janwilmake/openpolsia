@@ -223,5 +223,7 @@ export const PROMPTS: Prompt[] = [
   // Company context and its log (company-context.ts, company-log.ts)
   p("what did we decide last week", ["companyLog", "companyOverview"]),
   p("write down what we did today", "companyLog"),
-  p("we have our first paying customer now", ["updateCompany", "companyLog"])
+  p("we have our first paying customer now", ["updateCompany", "companyLog"]),
+  // The social link (social-link.ts)
+  p("a freelancer sets up and connects the Instagram and TikTok of all my businesses", "connectSocial link")
 ];

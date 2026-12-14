@@ -158,7 +158,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
 /** One address of an app environment, by name. */
 async function appDomainByHostname(db: D1Database, companyId: string, app: string, domainEnv: DomainEnv, hostname: string): Promise<DomainRow | null> {
   return db
-    .prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND app_name = ? AND env = ?`)
+    .prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ? AND app_name = ? AND env = ? AND added_by IS NULL`)
     .bind(hostname.trim().toLowerCase(), companyId, app, domainEnv)
     .first<DomainRow>();
 }

@@ -54,6 +54,7 @@ import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos"
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
+import { searchRecordOf } from "../capabilities/analytics/gsc";
 import type { Company } from "../platform/types";
 
 /** The tools mcpDashboardTools makes (MCP_TOOL_NAMES in src/tools/index.ts). */
@@ -155,15 +156,15 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   // Its addresses: the hostname itself, every address in the zone, or the
   // address that www or the bare domain redirects to
   const { results } = await ctx.db
-    .prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR zone = ?2 OR hostname IN (SELECT primary_hostname FROM domain_alias WHERE hostname = ?2 AND company_id = ?1)) ORDER BY created_at`)
+    .prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR zone = ?2 OR hostname IN (SELECT primary_hostname FROM domain_alias WHERE hostname = ?2 AND company_id = ?1)) AND added_by IS NULL ORDER BY created_at`)
     .bind(ctx.companyId, host)
     .all<DomainRow>();
   // An app with several addresses: which one is its main address
   const { results: counts } = await ctx.db
     .prepare(
       `SELECT d.app_name, d.env, COUNT(*) AS n,
-         (SELECT m.hostname FROM custom_domain m WHERE m.company_id = d.company_id AND m.app_name = d.app_name AND m.env = d.env ORDER BY COALESCE(m.is_primary, 0) DESC, m.created_at, m.hostname LIMIT 1) AS main
-       FROM custom_domain d WHERE d.company_id = ? GROUP BY d.app_name, d.env`
+         (SELECT m.hostname FROM custom_domain m WHERE m.company_id = d.company_id AND m.app_name = d.app_name AND m.env = d.env AND m.added_by IS NULL ORDER BY COALESCE(m.is_primary, 0) DESC, m.created_at, m.hostname LIMIT 1) AS main
+       FROM custom_domain d WHERE d.company_id = ? AND d.added_by IS NULL GROUP BY d.app_name, d.env`
     )
     .bind(ctx.companyId)
     .all<{ app_name: string; env: string; n: number; main: string }>();
@@ -245,8 +246,10 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   // Use Firmkit DNS (domain-dns-move.ts): the move of the domain's DNS here
   const moveRow = await getDnsMove(ctx.db, getDomain(host) || host);
   const dnsMove = moveRow && moveRow.company_id === ctx.companyId ? dnsMoveView(moveRow) : undefined;
+  // Google Search Console (gsc.ts): the optional TXT record, when the domain's DNS is the founder's
+  const googleSearch = addresses.length ? await searchRecordOf(ctx.db, ctx.companyId, [...zones]).catch(() => null) : null;
   if (!addresses.length && !wildcards.length && !mail && !catchAll && !dnsMove) {
-    const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
+    const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
     return {
       domain: host,
       connected: false,
@@ -261,6 +264,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     ...(catchAll ? { catchAll } : {}),
     ...(dnsMove ? { firmkitDns: dnsMove } : {}),
     ...(mail ? { email: mail } : {}),
+    ...(googleSearch ? { googleSearch } : {}),
     note:
       (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
       (addresses.some((a) => "dnsHere" in a) ? "An address with dnsHere: the domain's DNS is here, its steps say what is left; nobody goes to a provider. Others: " : "") +
@@ -348,7 +352,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         if (!ctx.env) return noEnv;
         if (domain) return stepsOf(ctx, domain, share);
         // No domain: the company's only one, else which ones it has
-        const { results } = await ctx.db.prepare(`SELECT DISTINCT COALESCE(zone, hostname) AS d FROM custom_domain WHERE company_id = ? ORDER BY 1 LIMIT 20`).bind(ctx.companyId).all<{ d: string }>();
+        const { results } = await ctx.db.prepare(`SELECT DISTINCT COALESCE(zone, hostname) AS d FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY 1 LIMIT 20`).bind(ctx.companyId).all<{ d: string }>();
         const zones = (results || []).map((r) => r.d);
         if (zones.length === 1) return stepsOf(ctx, zones[0], share);
         return { error: zones.length ? `Pass domain: one of ${zones.join(", ")}.` : "This company has no domain yet: setupDomain connects one." };
@@ -428,6 +432,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
           return done({ removed: h, what: catchall && wildcard ? 'catch-all and "*"' : catchall ? "catch-all" : '"*"', ...(catchall ? { note: `Subdomains of ${zone} no longer go to an app; addresses given to an app keep working.` } : {}) });
         }
         const row = await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<DomainRow>();
+        // One an app added for its users (app-user-domains.ts): the app removes it
+        if (row?.added_by) return { error: `${h} is a domain one of the users of the app ${row.app_name} connected: that app removes it (Cloudflare's API, DELETE), or the user does in the app.` };
         if (row) {
           const r = await releaseDomain(ctx.env, row, false);
           if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };

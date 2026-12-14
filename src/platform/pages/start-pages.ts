@@ -51,9 +51,9 @@ export interface StartCompany {
   by?: string | null;
 }
 
-/** First, on every device: a good phone app (or a text thread) that takes a
+/** First, on every device: a good phone app with many users that takes a
  *  server of your own. Gemini's does only in the US. The rest is under Other. */
-const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok", "poke", "pally"];
+const big = (v: StartView): string[] => ["claude", ...(v.us ? ["gemini-app"] : []), "grok"];
 /** Can this visitor add it here? */
 const worksHere = (v: StartView, c: ClientGuide): boolean => !v.phone || c.phone === true || (c.phone === "iphone" && !v.android);
 
@@ -418,7 +418,7 @@ ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c
 ${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
-<p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a>${c ? `<a href="/start/ai">${esc(s.connect.another)}</a>` : ""}</p>`,
+<p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a></p>`,
     { script: copyScript(s), wide: !!o.draft, both: !!plan }
   );
 }

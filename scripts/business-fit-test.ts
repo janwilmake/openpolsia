@@ -111,6 +111,13 @@ await test("the map: 57 types in 11 categories; every gap, companion and covered
   // Handover shipped (members transfer, #232): covered for agencies, with its recipe
   assert.ok(!GAPS.handover && /for-someone-else\.md/.test(COVERED.handover));
   for (const id of ["agency-web", "agency-ai"]) assert.ok(typeById(id)!.covers.includes("handover") && !typeById(id)!.gaps.includes("handover"), id);
+  // The content calendar shipped (scheduled post cards, socialMedia posts): covered, no gap
+  assert.ok(!GAPS["content-calendar"] && /scheduled \(a content calendar across networks\)/.test(COVERED.posting));
+  assert.deepEqual(typeById("agency-social")!.gaps, ["social-networks", "media-generation"]);
+  // Social: each network that waits for an approval, with its own status (TODO.md "Social")
+  assert.deepEqual(GAPS["social-networks"].networks!.map((n) => n.name), ["Instagram", "Facebook Pages", "Threads", "TikTok", "YouTube", "Pinterest", "LinkedIn pages"]);
+  assert.ok(GAPS["social-networks"].networks!.every((n) => n.status.length > 10 && !/OpenPolsia|Firmkit/.test(n.status)));
+  assert.ok(!/Threads/.test(COVERED.posting), "Threads: test accounts only, so a gap");
 });
 
 await test("companions: official, hosted, https links, a note; every one used by a gap; beta where the vendor says so", () => {
@@ -154,6 +161,7 @@ await test("a type: covered, the gaps with companions' links, how to add one in 
   assert.equal(out.gaps[4].use[0].beta, true, "Square is beta");
   assert.equal(out.gaps[4].meanwhile, "a QR code to a payment link");
   assert.equal(out.gaps[1].use.length, 0, "Google Business: no companion");
+  assert.ok(out.gaps[2].networks.includes("TikTok: private posts only until TikTok's audit"), "social: each network's status");
   assert.match(out.addAs, /^Claude: Customize → Connectors → \+ Add → Add custom connector/);
   assert.match(out.tell, /what OpenPolsia covers/);
   assert.match(out.tell, /Never say OpenPolsia covers a gap/);

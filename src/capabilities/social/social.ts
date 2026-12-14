@@ -574,7 +574,7 @@ export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean }
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean }
 ): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
@@ -596,6 +596,12 @@ export async function saveAccount(
     return { error: `This ${NETWORK_LABEL[network]} account is connected to the company already, by ${same.owner_kind === "colleague" ? cleanLabel(same.label) || "a colleague" : "the company's owner"}.`, keep };
   }
   if (!same && owner.kind === "founder" && !a.add) old = await founderAccount(env.DB, companyId, network);
+  // noReplace (a social link's contributor, social-link.ts): only where the
+  // company has no account of its own on the network (the same one again
+  // renews it); also checked in the INSERT below, so two sign-ins at once
+  // can't both add one
+  const taken = `${NETWORK_LABEL[network]} has an account of the company's own already: only its owner changes it.`;
+  if (a.noReplace && !same && old) return { error: taken };
   const colleague = owner.kind === "colleague" ? owner : null;
   const fields = {
     account_id: a.profile.id,
@@ -635,11 +641,14 @@ export async function saveAccount(
     // once can't both pass a count read before)
     const done = await env.DB.prepare(
       `INSERT INTO social_account (company_id, network, ${cols.join(", ")}) SELECT ?, ?, ${cols.map(() => "?").join(", ")}
-       WHERE (SELECT COUNT(*) FROM social_account WHERE company_id = ? AND network = ?) < ? AND (SELECT COUNT(*) FROM social_account WHERE company_id = ?) < ? RETURNING account_key`
+       WHERE (SELECT COUNT(*) FROM social_account WHERE company_id = ? AND network = ?) < ? AND (SELECT COUNT(*) FROM social_account WHERE company_id = ?) < ?${
+         a.noReplace ? ` AND NOT EXISTS (SELECT 1 FROM social_account WHERE company_id = ? AND network = ? AND owner_kind = 'founder')` : ""
+       } RETURNING account_key`
     )
-      .bind(companyId, network, ...cols.map((c) => fields[c]), companyId, network, MAX_ACCOUNTS_PER_NETWORK, companyId, MAX_ACCOUNTS)
+      .bind(companyId, network, ...cols.map((c) => fields[c]), companyId, network, MAX_ACCOUNTS_PER_NETWORK, companyId, MAX_ACCOUNTS, ...(a.noReplace ? [companyId, network] : []))
       .first<{ account_key: string }>();
     if (!done) {
+      if (a.noReplace && (await founderAccount(env.DB, companyId, network))) return { error: taken };
       const here = await env.DB.prepare(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<{ n: number }>();
       return Number(here?.n) >= MAX_ACCOUNTS_PER_NETWORK
         ? { error: `The company has ${MAX_ACCOUNTS_PER_NETWORK} ${NETWORK_LABEL[network]} accounts, the most: disconnect one first.` }
@@ -861,6 +870,8 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
     .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // Sign-up codes kept for a social link's page (signup-codes.ts)
+  await env.DB.prepare(`DELETE FROM social_link_code WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
   await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
@@ -1852,13 +1863,15 @@ export async function postImagesAtProposal(env: Env | undefined, companyId: stri
 export async function createConnectLink(
   db: D1Database,
   origin: string,
-  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string }
+  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string; socialLinkId?: string }
 ): Promise<{ url: string; expiresAt: string; path: string }> {
   const token = "opsc_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + CONNECT_LINK_TTL_MS;
+  // A social link's (social-link.ts) names it; the others leave the column out
+  const cols = ["token_hash", "grant_id", "company_id", "network", "created_at", "expires_at", "invite_id", "browser_hash", "add_account", ...(l.socialLinkId ? ["social_link_id"] : [])];
   await db
-    .prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at, invite_id, browser_hash, add_account) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null)
+    .prepare(`INSERT INTO social_connect_link (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`)
+    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null, ...(l.socialLinkId ? [l.socialLinkId] : []))
     .run();
   const path = `${SOCIAL_CONNECT_PATH}${l.network}/${token}`;
   return { url: `${origin}${path}`, path, expiresAt: new Date(expires).toISOString() };
@@ -2130,7 +2143,7 @@ async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean
 /** The social inbox of these accounts (going): a Telegram bot's webhook
  *  when ours, the social_inbox rows, their messages in the company's DO
  *  (keep: the company itself is going). Best effort. */
-async function forgetInbox(env: Env, companyId: string, rows: AccountRow[], keepMessages = false): Promise<void> {
+export async function forgetInbox(env: Env, companyId: string, rows: AccountRow[], keepMessages = false): Promise<void> {
   for (const r of rows) {
     const st = await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ? RETURNING hook_id`)
       .bind(companyId, r.account_key)

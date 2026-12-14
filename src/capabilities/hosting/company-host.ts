@@ -172,7 +172,9 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
     // of the same app (it serves it too, no redirect: a POST to an API host
     // keeps working) names the app's main address as canonical, once that
     // one is active; a preview domain: noindex
-    const main = domain.is_primary ? null : own[t.app]?.[t.env];
+    // A hostname an app added for one of its own users (app-user-domains.ts)
+    // is its own canonical address: the app's main one is someone else's
+    const main = domain.is_primary || domain.added_by ? null : own[t.app]?.[t.env];
     // x and www.x: a page load on the one that isn't main goes on to the
     // main one (AppEdge.serve, as from an openpolsia.app address: GET and
     // HEAD navigations, 301, never cached: the main one can flip); every
@@ -183,8 +185,17 @@ export async function resolveCompanyHost(request: Request, env: Env, hostname: s
     // from the address that stands in as main (the marked one not live):
     // its twin goes on to it, so the two would send page loads round
     const twin =
-      main && (main === "www." + hostname || hostname === "www." + main) ? main : (!domain.is_primary && main !== hostname && domain.to_twin === 1 && domain.twin) || null;
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin, twin: true as const } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
+      main && (main === "www." + hostname || hostname === "www." + main) ? main : (!domain.is_primary && !domain.added_by && main !== hostname && domain.to_twin === 1 && domain.twin) || null;
+    return {
+      companyId: company.id,
+      slug: company.slug,
+      app: t.app,
+      env: t.env,
+      via: "custom-domain",
+      ...(twin ? { ownHost: twin, twin: true as const } : {}),
+      ...(domain.added_by ? { usersDomain: true as const } : {}),
+      ...seoTarget(company, hostname, "", t.env, main || hostname)
+    };
   }
   return null;
 }

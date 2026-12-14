@@ -15,6 +15,11 @@ export interface Env {
   AI_TTS?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
   AI_GATEWAY_TOKEN?: string;
+  /** Our Google Cloud API key (secret), restricted to Places API (New) and
+   *  PageSpeed Insights: apps' "places" (app-places.ts) and the live home
+   *  page's speed after promoteApp (app-pagespeed.ts). Unset: both off
+   *  ("not available yet"). Never logged or returned. */
+  GOOGLE_MAPS_KEY?: string;
   /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
   ARTIFACTS?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
@@ -160,6 +165,10 @@ export interface Env {
    *  Zone Read, DNS Edit, Workers Routes Edit and Workers Scripts Edit */
   CF_EDGE_PLATFORM_ACCOUNT_ID?: string;
   CF_EDGE_PLATFORM_TOKEN?: string;
+  /** Secret: Google Search Console for founders' domains (analytics/gsc.ts):
+   *  a JSON array of service-account key files (client_email, private_key),
+   *  a pool that grows by appending keys. Unset: off. Never logged. */
+  GSC_SERVICE_ACCOUNTS?: string;
   /** Where the edge worker forwards to (default BETTER_AUTH_URL's origin) */
   EDGE_PLATFORM_ORIGIN?: string;
   /** Phone (src/capabilities/phone/): our main Twilio account's SID (a

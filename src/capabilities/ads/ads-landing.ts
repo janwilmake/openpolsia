@@ -187,7 +187,7 @@ async function ownHost(env: AdsEnv, companyId: string, host: string): Promise<bo
   const h = host.toLowerCase().replace(/\.$/, "");
   if (SITES_DOMAINS.some((d) => h === `${c.slug}.${d}` || (h.endsWith(`--${c.slug}.${d}`) && !h.includes("--preview-")))) return true;
   const own = await env.DB.prepare(
-    `SELECT 1 AS x FROM custom_domain WHERE company_id = ? AND hostname = ? AND verified_at IS NOT NULL AND status IN (${LIVE_STATUSES.map(() => "?").join(", ")}) AND COALESCE(env, 'production') != 'preview' LIMIT 1`
+    `SELECT 1 AS x FROM custom_domain WHERE company_id = ? AND hostname = ? AND verified_at IS NOT NULL AND status IN (${LIVE_STATUSES.map(() => "?").join(", ")}) AND COALESCE(env, 'production') != 'preview' AND added_by IS NULL LIMIT 1`
   )
     .bind(companyId, h, ...LIVE_STATUSES)
     .first();

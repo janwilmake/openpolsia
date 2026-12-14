@@ -164,7 +164,7 @@ export function cleanAppName(input: unknown): string | null {
 export async function getAppDomain(db: D1Database, companyId: string, app: string, env: DomainEnv = "production"): Promise<DomainRow | null> {
   return db
     .prepare(
-      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER} LIMIT 1`
+      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND added_by IS NULL ORDER BY ${PRIMARY_ORDER} LIMIT 1`
     )
     .bind(companyId, app, env)
     .first<DomainRow>();
@@ -184,7 +184,7 @@ export async function getAlias(db: D1Database, primaryHostname: string): Promise
 export async function bareIsMain(db: D1Database, companyId: string, domain: string): Promise<boolean> {
   const r = await db
     .prepare(
-      `SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM custom_domain WHERE hostname = 'www.' || ?1 AND company_id = ?2)
+      `SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM custom_domain WHERE hostname = 'www.' || ?1 AND company_id = ?2 AND added_by IS NULL)
          AND (EXISTS (SELECT 1 FROM domain_registration WHERE domain = ?1 AND state = 'registered' AND sandbox = 0 AND imported_at IS NULL
              AND (company_id = ?2 OR EXISTS (SELECT 1 FROM custom_domain WHERE hostname = ?1 AND company_id = ?2 AND verified_at IS NOT NULL)))
            OR EXISTS (SELECT 1 FROM domain_alias WHERE hostname = 'www.' || ?1 AND primary_hostname = ?1 AND company_id = ?2))`
@@ -394,7 +394,9 @@ async function pointPreview(env: Env, row: DomainRow): Promise<OwnDns | null> {
   let now = await getRow(env.DB, row.hostname);
   if (now && !now.cf_id) now = (await refreshDomain(env, now, true)) as DomainRow | null;
   if (!now?.cf_id || d.state !== "missing") return d;
-  return makeOwnRecord(env, now);
+  const made = await makeOwnRecord(env, now);
+  if (made?.state === "made") await checkNow(env, [now.hostname]);
+  return made;
 }
 
 /** A preview's address that isn't live, in a zone that is the company's
@@ -513,8 +515,10 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   if (!alias.cf_id) {
     // Wait for the founder's record (nothing at Cloudflare until then; behind
     // Cloudflare's proxy it can't answer before it is made, so "maybe" will do); a
-    // move without downtime is made now (its records come first)
-    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await reachesUsNow(env, alias))) {
+    // move without downtime is made now (its records come first). A record
+    // that leads here already while its hostname isn't made is what
+    // visitors see as Cloudflare's error 1014: made at once (leadsHere)
+    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await leadsHere(env, alias))) {
       await touch();
       return getAliasByHostname(env.DB, alias.hostname);
     }
@@ -565,6 +569,46 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
   }
   await saveAlias(env.DB, alias.hostname, h, alias.move);
   return getAliasByHostname(env.DB, alias.hostname);
+}
+
+/** A bare domain's record leads to us now. In a zone of ours the record
+ *  itself says so (public DNS may not show it yet, or not answer: then the
+ *  name already reaches Cloudflare's edge with no hostname of ours, error
+ *  1014); else what public DNS shows, or the proxy's answer ("maybe" counts). */
+async function leadsHere(env: Env, alias: AliasRow): Promise<boolean> {
+  const own = await ownRecord(env, alias).catch(() => null);
+  if (own?.toUs === true) return true;
+  return !!(await reachesUsNow(env, alias));
+}
+
+/** We just made these addresses' records to us (a domain bought here, a
+ *  preview's address): their hostnames were made before (so a record never
+ *  leads to nothing of ours), but Cloudflare checked them then, without the
+ *  record, and would only look again at its next retry. Until it does,
+ *  visitors get Cloudflare's error 1014. So it is asked to check now: one
+ *  PATCH each, no waiting here, at most every 20 s per name (mayNudge); the
+ *  domain page and the 15-minute cron follow it from there. */
+export async function checkNow(env: Env, names: string[]): Promise<void> {
+  for (const hostname of names) {
+    for (const table of ["custom_domain", "domain_alias"] as const) {
+      const r = await env.DB.prepare(`SELECT hostname, cf_id, ssl_status, verification, move FROM ${table} WHERE hostname = ?`)
+        .bind(hostname)
+        .first<{ hostname: string; cf_id: string | null; ssl_status: string | null; verification: string | null; move: string | null }>();
+      if (!r?.cf_id || !mayNudge(r.hostname)) continue;
+      let txt = false;
+      try {
+        txt = JSON.parse(r.verification || "{}")?.ssl_method === "txt";
+      } catch {}
+      // A certificate validated over TXT stays so (a move's, or one already made)
+      const p = await patchCustomHostname(env, r.cf_id, r.move === MOVE_WAITING || txt ? "txt" : "http");
+      // Cloudflare didn't answer, or with no status: nothing to go by
+      if (!p.ok || !p.result.status) continue;
+      if (table === "custom_domain") {
+        const row = await getRow(env.DB, r.hostname);
+        if (row) await saveFromCloudflare(env, row, p.result);
+      } else await saveAlias(env.DB, r.hostname, p.result, r.move);
+    }
+  }
 }
 
 async function saveAlias(db: D1Database, hostname: string, h: Parameters<typeof verificationOf>[0], move?: string | null) {
@@ -886,7 +930,8 @@ async function bareNote(db: D1Database, row: DomainRow, bare: string): Promise<s
 /** Every domain of a company as stored (no Cloudflare or DNS calls), for
  *  the first render of the domain page. */
 export async function storedDomainStatuses(db: D1Database, companyId: string): Promise<DomainStatus[]> {
-  const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<DomainRow>();
+  // (not the ones an app added for its users: app-user-domains.ts)
+  const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY created_at`).bind(companyId).all<DomainRow>();
   const out: DomainStatus[] = [];
   for (const row of results || []) {
     const s = statusOf(row, await getAlias(db, row.hostname), storedDiagnosis(row), await extrasFor(db, row), await wwwOffer(db, row));
@@ -1113,7 +1158,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
   const bought = await boughtHere(db, companyId, row);
   // Its other addresses (each serves the app too; checkDomain shows the main one)
   const { results: more } = await db
-    .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? ORDER BY created_at`)
+    .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? AND added_by IS NULL ORDER BY created_at`)
     .bind(companyId, appName, domainEnv, row.hostname)
     .all<DomainRow>();
   const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainStatus steps " + m.hostname})`) : undefined;
@@ -1186,7 +1231,7 @@ async function subdomainsNote(db: D1Database, companyId: string): Promise<string
   const out: string[] = [];
   if (live.length) out.push(`"*" works on ${live.join(", ")}: setupDomain address puts an app on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
   if (pending.length) out.push(`"*" is ticked on ${pending.join(", ")} but its record isn't working yet (the domain page shows it).`);
-  if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, ask the founder to tick "*" on the domain page (one time).`);
+  if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, turn it on with setupDomain (wildcard true, www and bare false) once.`);
   return out.length ? out.join(" ") : undefined;
 }
 
@@ -1480,7 +1525,7 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   // one per company for this pass (emailLive). Not those still waiting for
   // their domain to be a day old, nor a www waiting for its bare domain.
   const { results: justLive } = await env.DB.prepare(
-    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND NOT ${FRESHLY_BOUGHT_SQL}
+    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND d.added_by IS NULL AND NOT ${FRESHLY_BOUGHT_SQL}
      AND NOT (d.hostname LIKE 'www.%' AND d.active_at > ?3 AND EXISTS (SELECT 1 FROM custom_domain b WHERE b.hostname = substr(d.hostname, 5)
        AND b.company_id = d.company_id AND b.live_emailed_at IS NULL AND NOT (b.status = 'active' AND b.ssl_status = 'active')))
      ORDER BY active_at LIMIT 100`
@@ -1492,11 +1537,12 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
   if (!cfConfigured(env)) return emailTheLive();
 
-  // Never live yet (every company's: an own domain needs no plan)
+  // Never live yet (every company's: an own domain needs no plan; an app's
+  // users' own are checked by app-user-domains.ts, without emails)
   const { results } = await env.DB.prepare(
     `SELECT d.* FROM custom_domain d
      JOIN "company" c ON c.id = d.company_id
-     WHERE d.active_at IS NULL
+     WHERE d.active_at IS NULL AND d.added_by IS NULL
      ORDER BY COALESCE(d.dns_checked_at, '') ASC LIMIT 20`
   ).all<DomainRow>();
   for (const row of results) {
@@ -1584,7 +1630,7 @@ const LAPSE_EMAIL_AFTER_MS = 60 * 60_000;
 export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<number> {
   if (!cfConfigured(env)) return 0;
   const { results } = await env.DB.prepare(
-    `SELECT * FROM custom_domain WHERE active_at IS NOT NULL AND cf_id IS NOT NULL AND verified_at IS NOT NULL AND COALESCE(updated_at, '') < ?
+    `SELECT * FROM custom_domain WHERE active_at IS NOT NULL AND cf_id IS NOT NULL AND verified_at IS NOT NULL AND added_by IS NULL AND COALESCE(updated_at, '') < ?
      ORDER BY COALESCE(updated_at, '') ASC LIMIT ?`
   )
     .bind(new Date(now - LIVE_RECHECK_MS).toISOString(), LIVE_RECHECK_BATCH)

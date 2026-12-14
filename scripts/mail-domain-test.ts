@@ -122,7 +122,7 @@ function setupDb() {
     CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, subscribed_company_count INTEGER DEFAULT 1, last_company_switch_at TEXT);
     CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
-    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT);
+    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT, added_by TEXT);
     CREATE TABLE domain_alias (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, active_at TEXT);
     CREATE TABLE domain_oauth_state (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, app_name TEXT NOT NULL, env TEXT NOT NULL DEFAULT 'production',
       hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);

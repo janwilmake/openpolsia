@@ -473,13 +473,15 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     if (isErr(refused)) return { ok: false, what, answer: fail(refused.error) };
   }
   // Its own domains: move with it (withDomains), else the exact next calls
-  const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {
+  // (not those it added for its own users, app-user-domains.ts: they always go along)
+  const userHost = (await c.env.DB.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NOT NULL LIMIT 1`).bind(c.from.id, name).first<{ hostname: string }>())?.hostname;
+  const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND added_by IS NULL ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {
     hostname: string;
     env: string;
   }[];
   let domains: DomainMovePlan | null = null;
-  if (hosts.length) {
-    if (!withDomains) {
+  if (hosts.length || userHost) {
+    if (hosts.length && !withDomains) {
       return {
         ok: false,
         what,
@@ -489,7 +491,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
         )
       };
     }
-    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0].hostname, ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0]?.hostname || userHost!, ofApp: name, app: c.as, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
     if ("error" in p) return { ok: false, answer: fail(p.error), what };
     domains = p;
   }
@@ -543,6 +545,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     ...(plan.signups ? [`${plan.signups} sign-up${plan.signups === 1 ? "" : "s"}`] : []),
     "its analytics",
     ...(domains ? domains.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""} (switches with the app)`) : []),
+    ...(domains?.appUsers ? [`${domains.appUsers.count} domain${domains.appUsers.count === 1 ? "" : "s"} its users connected (switch with the app; billed to ${c.to.slug} from then on)`] : []),
     ...(payText ? [payText.moves] : [])
   ];
   const stays = [
@@ -992,7 +995,7 @@ async function copyObject(c: Ctx, app: { name: string; there: string; incarnatio
   let page = await out(null);
   if (isErr(page)) return page;
   const schema = page.schema;
-  await put({ phase: "tables", tables: schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) });
+  await put({ phase: "tables", tables: schema.tables.map((t: { name: string; sql: string; config?: unknown }) => ({ name: t.name, sql: t.sql, ...(t.config ? { config: t.config } : {}) })) });
   let cur = page.cursor;
   for (let i = 0; cur; i++) {
     if (i >= 200_000) return { error: `${object.cls} "${object.name}" has more pages than a move copies.` };

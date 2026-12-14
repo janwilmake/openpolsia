@@ -68,18 +68,21 @@ export async function trashedCompanies(db: D1Database, userId: string, now = Dat
 /** What a restore doesn't bring back, as far as this company has it. */
 export async function notBack(db: D1Database, companyId: string): Promise<string[]> {
   const of = async (sql: string) => ((await db.prepare(sql).bind(companyId).all<{ x: string }>()).results ?? []).map((r) => r.x);
-  const [hosts, mail, social, stripe, ads, triggers, repos, payer] = await Promise.all([
-    of(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? ORDER BY hostname`),
+  const [hosts, mail, social, stripe, ads, triggers, repos, payer, users] = await Promise.all([
+    of(`SELECT hostname AS x FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY hostname`),
     of(`SELECT domain AS x FROM mail_domain WHERE company_id = ? ORDER BY domain`),
     of(`SELECT network AS x FROM social_account WHERE company_id = ? LIMIT 1`),
     of(`SELECT account_id AS x FROM stripe_account WHERE company_id = ?1 AND mode = 'live' UNION ALL SELECT account_id FROM stripe_shared_company WHERE company_id = ?1 AND ended_at IS NULL`),
     of(`SELECT id AS x FROM ad_campaign WHERE company_id = ? AND status IN ('approved', 'launching', 'active', 'paused') LIMIT 1`),
     of(`SELECT event AS x FROM routine_trigger WHERE company_id = ? LIMIT 1`),
     of(`SELECT name AS x FROM company_repo WHERE company_id = ? LIMIT 1`),
-    of(`SELECT user_id AS x FROM company_payer WHERE company_id = ? AND ended_at IS NULL`)
+    of(`SELECT user_id AS x FROM company_payer WHERE company_id = ? AND ended_at IS NULL`),
+    // The ones its apps added for their users (app-user-domains.ts)
+    of(`SELECT app_name AS x FROM custom_domain WHERE company_id = ? AND added_by IS NOT NULL LIMIT 1`)
   ]);
   return [
     hosts.length ? `own domains (${hosts.join(", ")}): connect them again` : "",
+    users.length ? "the domains its apps' users connected: they connect them again" : "",
     mail.length ? `email on ${mail.join(", ")}: set it up again` : "",
     stripe.length ? "the Stripe connection: set up payments again (the money and history stay in Stripe)" : "",
     social.length ? "social accounts: connect them again" : "",

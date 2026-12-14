@@ -79,7 +79,7 @@ writeFileSync(
     `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
     `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
-    `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
+    `export { COMPANIONS, GAPS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error", loader: { ".html": "text", ".md": "text", ".png": "binary" } });
@@ -758,7 +758,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/vs/diy", "/works-with", "/capabilities", "/cloudflare", "/mkb", "/for/smb", "/for/agencies", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/vs/diy", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/agencies", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -879,18 +879,23 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       (ww.match(/<tr><td>/g) || []).length === m.gapsWithCompanions().length &&
       wwCompanions.every((x) => ww.includes(`<a href="${x.docs.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">${x.name.replace(/&/g, "&amp;")}</a> <span class="tag">Official</span>${x.beta ? ' <span class="tag dim">Beta</span>' : ""}`))
   );
+  check(
+    "/works-with: the social networks' row says where each network stands; no content calendar gap (scheduled posts cover it)",
+    m.GAPS["social-networks"].networks.every((n) => ww.includes(`${n.name}: ${n.status.replace(/&/g, "&amp;")}`)) && !ww.includes("content calendar")
+  );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
 
-  // /mkb (mkb.ts): Dutch, for teams; the workshop CTA to /call and Add to Claude with its own ref; in the footer, not on the landing page
-  const mkb = m.GUIDE_PAGES["/mkb"];
-  check("/mkb: lang nl; Plan een workshop to /call (top and bottom); Add to Claude with ref mkb", !!mkb && mkb.includes('<html lang="nl">') && (mkb.match(/<a class="btn [^"]+" href="\/call">/g) || []).length === 2 && mkb.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dmkb"));
-  check("/mkb: 4 to 6 example tools, 3 steps, 5 questions", (mkb.match(/<div class="cap">/g) || []).length >= 4 && (mkb.match(/<div class="cap">/g) || []).length <= 6 && (mkb.match(/<span class="num">/g) || []).length === 3 && (mkb.match(/<details/g) || []).length === 5);
+  // /mkb: gone, a 301 to /for/smb (GUIDE_REDIRECTS); every guide in English
   check(
-    "/mkb: claims nothing the product doesn't have (SSO, Microsoft sign-in, ISO/SOC, EU-only data); links the DPA and the security page",
-    !/\bSSO\b|\bISO\b|\bSOC\b|in de EU|in Europa|inloggen met Microsoft/i.test(mkb) && mkb.includes('href="/dpa"') && mkb.includes('href="/security"')
+    "/mkb: gone, a 301 to /for/smb; not a page, not in the sitemap, linked nowhere; every guide in English",
+    m.GUIDE_REDIRECTS["/mkb"] === "/for/smb" &&
+      !paths.includes("/mkb") &&
+      !m.SITE_PATHS.includes("/mkb") &&
+      !m.llmsTxt("https://openpolsia.com").includes("/mkb") &&
+      Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/mkb"') && h.includes('<html lang="en">')) &&
+      !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/mkb"')
   );
-  check("/mkb: every page's footer links it; the other guides stay English; not on the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/mkb">Voor het mkb</a>')) && Object.entries(m.GUIDE_PAGES).every(([p, h]) => p === "/mkb" || h.includes('<html lang="en">')) && !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/mkb"'));
 
   // /for/smb (for-smb.ts): AI-native first, then the savings table from SAAS_PRICES with its total; /for/agencies (for-agencies.ts)
   const smb = m.GUIDE_PAGES["/for/smb"];

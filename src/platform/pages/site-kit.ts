@@ -611,7 +611,7 @@ export interface FooterLinks {
   capabilities: { path: string; name: string }[];
 }
 
-export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string; /** The page's language (default en; /mkb is nl) */ lang?: string }): string {
+export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string; /** The page's language (default en) */ lang?: string }): string {
   const url = `${SITE}${o.path}`;
   const ld = o.ld && o.ld.length ? `\n  <script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": o.ld }).replace(/</g, "\\u003c")}</script>` : "";
   const col = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
@@ -667,7 +667,6 @@ ${o.body}
         { path: "/works-with", name: "Works with" },
         { path: "/for/smb", name: "For SMBs" },
         { path: "/for/agencies", name: "For agencies" },
-        { path: "/mkb", name: "Voor het mkb" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" },
         { path: "/security", name: "Security" },

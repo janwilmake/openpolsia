@@ -47,6 +47,10 @@ export interface DomainLike {
 /** SQL ORDER BY: each app environment's main address first (PRIMARY_ORDER
  *  in domains.ts; not imported: this file imports only hosts.ts) */
 const MAIN_FIRST = "COALESCE(is_primary, 0) DESC, created_at, hostname";
+/** SQL: the founder's own rows, never a hostname an app added for one of its
+ *  users (FOUNDER_ROW in hostname.ts; migration 0146): those are never an
+ *  app's address for people */
+const FOUNDERS = "added_by IS NULL";
 
 /** An "active" row is trusted this long after Cloudflare last said so. The
  *  cron reads live domains again about hourly (recheckLiveDomains in
@@ -97,7 +101,12 @@ export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
 export async function ownDomainHosts(db: D1Database | undefined, companyId: string): Promise<Record<string, string>> {
   if (!db || !companyId) return {};
   try {
-    const { results } = await db.prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' ORDER BY ${MAIN_FIRST}`).bind(companyId).all<DomainLike>();
+    const sql = (founders: string) => `SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' ${founders} ORDER BY ${MAIN_FIRST}`;
+    const { results } = await db
+      .prepare(sql(`AND ${FOUNDERS}`))
+      .bind(companyId)
+      .all<DomainLike>()
+      .catch((e) => (before0146(e) ? db.prepare(sql("")).bind(companyId).all<DomainLike>() : Promise.reject(e)));
     const out: Record<string, string> = {};
     for (const r of results || []) if ((r.env || "production") === "production") out[r.app_name || WEBSITE] ||= r.hostname;
     return out;
@@ -108,8 +117,12 @@ export async function ownDomainHosts(db: D1Database | undefined, companyId: stri
 }
 
 /** The rows ownDomainsOf needs; companyId: SQL, "?" or a subquery */
-export const ACTIVE_DOMAINS_SQL = (companyId: string) =>
-  `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ${companyId} AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY ${MAIN_FIRST}`;
+export const ACTIVE_DOMAINS_SQL = (companyId: string, founders = `AND ${FOUNDERS}`) =>
+  `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ${companyId} AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ${founders} ORDER BY ${MAIN_FIRST}`;
+/** A read made before migration 0146 is applied (no added_by yet): asked
+ *  again without it, every row then being the founder's. A deploy before
+ *  the migration never takes the own domains down. */
+const before0146 = (e: unknown) => /no such column/i.test(String(e));
 
 /** A company's active own domains (empty when D1 can't be read: the
  *  openpolsia.app addresses are used then). */
@@ -119,7 +132,8 @@ export async function activeOwnDomains(db: D1Database | undefined, companyId: st
     const { results } = await db
       .prepare(ACTIVE_DOMAINS_SQL("?"))
       .bind(companyId)
-      .all<DomainLike>();
+      .all<DomainLike>()
+      .catch((e) => (before0146(e) ? db.prepare(ACTIVE_DOMAINS_SQL("?", "")).bind(companyId).all<DomainLike>() : Promise.reject(e)));
     return ownDomainsOf(results || []);
   } catch (e) {
     console.error("own domains not read", String(e).slice(0, 200));

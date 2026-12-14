@@ -214,9 +214,10 @@ await test("off without META_INBOX: the webhook is a 404 and the sign-in asks fo
   assert.equal(new URL(metaAuthorizeUrl(env, "facebook", "https://x/cb", "s")).searchParams.get("scope"), "pages_show_list,pages_manage_posts,pages_read_engagement");
   assert.equal(metaInboxHint(env, { network: "instagram", scopes: "instagram_business_basic" }), null);
   env.META_INBOX = "1";
-  assert.equal(new URL(metaAuthorizeUrl(env, "instagram", "https://x/cb", "s")).searchParams.get("scope"), INBOX_IG);
-  assert.equal(new URL(metaAuthorizeUrl(env, "facebook", "https://x/cb", "s")).searchParams.get("scope"), INBOX_FB);
-  assert.equal(new URL(metaAuthorizeUrl(env, "threads", "https://x/cb", "s")).searchParams.get("scope"), INBOX_TH);
+  // With the inbox: the views and Threads' delete too (one Meta review for all)
+  assert.equal(new URL(metaAuthorizeUrl(env, "instagram", "https://x/cb", "s")).searchParams.get("scope"), `${INBOX_IG},instagram_business_manage_insights`);
+  assert.equal(new URL(metaAuthorizeUrl(env, "facebook", "https://x/cb", "s")).searchParams.get("scope"), `${INBOX_FB},read_insights`);
+  assert.equal(new URL(metaAuthorizeUrl(env, "threads", "https://x/cb", "s")).searchParams.get("scope"), `${INBOX_TH},threads_manage_insights,threads_delete`);
 });
 
 await test("verification: the right verify token echoes the challenge; anything else is a 403", async () => {

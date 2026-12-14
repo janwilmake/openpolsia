@@ -14,6 +14,16 @@ import { domainsPageUrl, listOwnerDomains, ownedDnsZone, ownedReg, ownerDnsZones
 import { runMoveTool } from "./mcp-move";
 import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
+import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
+
+/** The domains apps' users connected (app-user-domains.ts), in their own group */
+function appUsersPart(groups: AppUsersGroup[]): Record<string, unknown> {
+  if (!groups.length) return {};
+  return {
+    appUsers: groups,
+    appUsersNote: `Domains the users of an app with "domains": true connected themselves: $${(APP_USER_DOMAINS.monthMicros / 1_000_000).toFixed(2)} each a month from the wallet. The app adds and removes them (Cloudflare's API); pending after ${APP_USER_DOMAINS.pendingDays} days: removed.`
+  };
+}
 
 const ACTIONS = ["list", "dns", "addRecord", "updateRecord", "deleteRecord", "autoRenew", "move", "transferOut"] as const;
 
@@ -21,7 +31,7 @@ export const DOMAINS_TOOL: McpToolDef = {
   name: "domains",
   description:
     `The domains bought (or moved) here.\n` +
-    `[list] Every domain bought or moved here, in all the founder's companies: end date, auto-renew, renewal price (Cloudflare's + 10%).\n` +
+    `[list] Every domain bought or moved here, in all the founder's companies: end date, auto-renew, renewal price (Cloudflare's + 10%); apart, the domains apps' users connected (appUsers).\n` +
     `[dns] Its DNS records, with ids; neededFor: the platform's own.\n` +
     `[addRecord] priority only for MX.\n` +
     `[updateRecord] Not SRV or CAA: delete and add again.\n` +
@@ -60,16 +70,19 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
   const a: Record<string, any> = { ...args, action: args.action ?? "list" };
   const userId = state.grant.user_id;
   if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
-  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
   if (a.action === "list") {
+    const users = appUsersPart(await appUserDomainsOfOwner(env.DB, userId).catch((e) => (console.error("app user domains not listed", String(e).slice(0, 200)), [])));
+    if (!registrarConfigured(env)) return answer({ domains: [], ...users, note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
     const list = await listOwnerDomains(env, userId, state.origin);
     const dnsHere = await ownerDnsZones(env.DB, userId);
     return answer({
       domains: list,
       ...(dnsHere.length ? { dnsHere, dnsHereNote: "Registered elsewhere, DNS here (Use Firmkit DNS): dns, addRecord, updateRecord and deleteRecord work on them." } : {}),
+      ...users,
       ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. domainStatus price checks one to buy; a domain at another provider is connected with setupDomain." })
     });
   }
+  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. domainStatus price checks one to buy." });
   if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");
   const found = await ownedReg(env.DB, userId, a.domain);
   const dnsOnly = found ? null : await ownedDnsZone(env.DB, userId, a.domain);

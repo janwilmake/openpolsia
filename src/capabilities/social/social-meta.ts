@@ -70,9 +70,19 @@ export const META_INBOX_SCOPES: Record<MetaNetwork, string> = {
   instagram: "instagram_business_manage_comments,instagram_business_manage_messages",
   facebook: "pages_manage_engagement,pages_read_user_content,pages_messaging,pages_manage_metadata"
 };
+/** A post's views (metaStats) and deleting a Threads post (metaDelete):
+ *  read only where granted. Asked with the inbox's (META_INBOX "1"), so
+ *  one Meta review covers both (docs/social-apps/meta.md). */
+export const META_EXTRA_SCOPES: Record<MetaNetwork, string> = {
+  threads: "threads_manage_insights,threads_delete",
+  instagram: "instagram_business_manage_insights",
+  facebook: "read_insights"
+};
 export const metaInboxOn = (env: Partial<Env> | undefined) => env?.META_INBOX === "1";
-/** What a sign-in asks for now: posting, and the inbox's with META_INBOX. */
-export const metaScopes = (env: Partial<Env> | undefined, n: MetaNetwork) => (metaInboxOn(env) ? `${META_SCOPES[n]},${META_INBOX_SCOPES[n]}` : META_SCOPES[n]);
+/** What a sign-in asks for now: posting, and with META_INBOX the inbox's,
+ *  the views and Threads' delete. */
+export const metaScopes = (env: Partial<Env> | undefined, n: MetaNetwork) =>
+  metaInboxOn(env) ? `${META_SCOPES[n]},${META_INBOX_SCOPES[n]},${META_EXTRA_SCOPES[n]}` : META_SCOPES[n];
 /** Graph API version of Instagram and Facebook (Meta keeps each about two
  *  years): META_API_VERSION overrides it without a deploy. Threads: v1.0. */
 export const META_API_VERSION = "v27.0";
@@ -1016,7 +1026,7 @@ export async function verifySignedRequest(secret: string, signed: string): Promi
 /** Meta says a user removed the app or asks for their data to go: every
  *  stored account of theirs on the networks whose app secret signed it is
  *  deleted (and Page choices). null: no app of ours signed it. */
-export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork }[] } | null> {
+export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork; account_key: string }[] } | null> {
   const networks: MetaNetwork[] = [];
   let userId = "";
   for (const n of META_NETWORKS) {
@@ -1028,16 +1038,16 @@ export async function metaUserGone(env: Env, signed: string): Promise<{ networks
     }
   }
   if (!networks.length) return null;
-  const companies: { company_id: string; network: MetaNetwork }[] = [];
+  const companies: { company_id: string; network: MetaNetwork; account_key: string }[] = [];
   for (const n of networks) {
     // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id
     const stmt =
       n === "facebook"
-        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network, account_id`).bind(n, userId)
-        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network, account_id`).bind(n, userId, userId);
-    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork; account_id: string }>();
+        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network, account_id, account_key`).bind(n, userId)
+        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network, account_id, account_key`).bind(n, userId, userId);
+    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork; account_id: string; account_key: string }>();
     for (const r of results || []) await forgetMetaInbox(env.DB, { companyId: r.company_id, network: n, accountId: r.account_id });
-    companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network })));
+    companies.push(...(results || []).map((r) => ({ company_id: r.company_id, network: r.network, account_key: r.account_key })));
     await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
   }
   return { networks, userId, companies };

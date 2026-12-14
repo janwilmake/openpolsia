@@ -11,7 +11,8 @@
 // hosted URLs, each checked on the vendor's own page that day. Only those
 // are here; nothing invented. Many are labelled beta by their vendors.
 // Since then: handover (ownership transfer, #232) moved from the agencies'
-// gaps to what is covered (8 Dec 2026).
+// gaps to what is covered (8 Dec 2026); the content calendar too (scheduled
+// post cards and socialMedia posts, 14 Dec 2026).
 //
 // The type is picked by the model from the list (businessFit without type
 // returns it), never by keyword matching here. Counted per company (migration 0071): the
@@ -117,13 +118,23 @@ export interface Gap {
   kind: GapKind;
   /** Where it stands on our side, when the research says (never a date) */
   status?: string;
+  /** Per network, where it stands (social-networks: TODO.md "Social");
+   *  ids: social.ts's network ids it covers; everyone: anyone can connect
+   *  an account now (not only test accounts while a review runs): the
+   *  social link's page (social-link.ts) shows the others as "coming" */
+  networks?: { name: string; status: string; ids: string[]; everyone: boolean }[];
   /** Companion ids, best first; none when the research found none */
   use: string[];
   /** What works meanwhile without another account, when there is something */
   meanwhile?: string;
 }
 
-const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: { status?: string; meanwhile?: string } = {}): Gap => ({ id, label, kind, use, ...more });
+/** Whether anyone can connect an account on this network now, by the
+ *  statuses above (a network not in them: yes, once its app's keys are set:
+ *  social.ts socialAvailable). */
+export const connectableByAnyone = (network: string): boolean => !GAPS["social-networks"]?.networks?.some((n) => n.ids.includes(network) && !n.everyone);
+
+const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: { status?: string; meanwhile?: string; networks?: Gap["networks"] } = {}): Gap => ({ id, label, kind, use, ...more });
 
 /** Every gap a type below can have (research/business-types.md). */
 export const GAPS: Record<string, Gap> = Object.fromEntries(
@@ -160,8 +171,19 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("sms", "SMS and WhatsApp messages and reminders", "platform", ["infobip", "bird"], { status: "not now" }),
     g("phone", "Phone calls", "platform", [], { status: "not now" }),
     g("google-business", "Google Business Profile and reviews", "platform", [], { status: "API access applied" }),
-    g("social-networks", "Posting on Instagram, Facebook, TikTok, YouTube, Pinterest, LinkedIn pages", "platform", ["buffer", "metricool"], { status: "built, waiting on the networks' review" }),
-    g("content-calendar", "A content calendar across networks", "platform", ["buffer", "metricool"], { meanwhile: "scheduled posts, a week approved in one sitting" }),
+    // Each network's real status (TODO.md "Social", 14 Dec 2026; the applications: docs/social-apps/)
+    g("social-networks", "Posting on Instagram, Facebook, Threads, TikTok, YouTube, Pinterest, LinkedIn pages", "platform", ["buffer", "metricool"], {
+      status: "built; each network's approval",
+      networks: [
+        { name: "Instagram", ids: ["instagram"], everyone: false, status: "built, in Meta's app review (posts, comments, DMs)" },
+        { name: "Facebook Pages", ids: ["facebook"], everyone: false, status: "built, in Meta's app review (posts, comments, Messenger)" },
+        { name: "Threads", ids: ["threads"], everyone: false, status: "test accounts only until Meta's app review" },
+        { name: "TikTok", ids: ["tiktok"], everyone: true, status: "private posts only until TikTok's audit" },
+        { name: "YouTube", ids: ["youtube"], everyone: true, status: "up to 100 accounts until Google verifies the app; videos private until YouTube's audit" },
+        { name: "Pinterest", ids: ["pinterest"], everyone: false, status: "built, Pinterest's app approval next" },
+        { name: "LinkedIn pages", ids: ["linkedin_page"], everyone: false, status: "built, LinkedIn's API approval next" }
+      ]
+    }),
     g("media-generation", "Image and video generation", "platform", ["canva", "heygen", "runway"], { status: "not now" }),
     g("ads", "Paid ads", "platform", ["meta-ads", "tiktok-ads"], { status: "first-party ads in progress" }),
     g("sequences", "Email sequences, segments, list import", "platform", ["kit", "brevo"], { meanwhile: "transactional email from apps; the newsletter (double opt-in)" }),
@@ -207,7 +229,7 @@ export const COVERED: Record<string, string> = {
   "app-email": "Email from apps: confirmations, receipts",
   newsletter: "Newsletter: double opt-in sign-ups, approved sends",
   outreach: "First emails to prospects: your AI writes them, they go from your own mailbox",
-  posting: "Posts on LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord, on approval",
+  posting: "Posts on LinkedIn, X, Bluesky, Mastodon, Telegram, Discord, on approval, now or scheduled (a content calendar across networks); replies to comments, mentions and DMs on Bluesky, Mastodon and Telegram, and to mentions on X, on approval",
   ai: "AI models, PDFs and screenshots in apps",
   analytics: "Cookie-free analytics per channel, SEO basics",
   routines: "Daily ideas, approval cards",
@@ -249,7 +271,7 @@ const nonprofit = t("Nonprofits and associations");
 export const BUSINESS_TYPES: BusinessType[] = [
   agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email", "handover"], ["cms", "agency-pricing", "white-label"]),
   agency("agency-ai", "AI and automation agency", "yellow", ["ai", "invoices", "handover"], ["client-tools", "queues", "vector-index", "document-processing"]),
-  agency("agency-social", "Social media agency", "yellow", ["posting", "invoices"], ["social-networks", "media-generation", "content-calendar"], "red for B2C brands that live on Instagram and TikTok"),
+  agency("agency-social", "Social media agency", "yellow", ["posting", "invoices"], ["social-networks", "media-generation"], "red for B2C brands that live on Instagram and TikTok"),
   agency("agency-ads", "Performance and ads agency", "red", ["invoices"], ["ads", "client-report"]),
   agency("agency-email", "Email marketing agency", "red", ["newsletter", "app-email", "invoices"], ["sequences"]),
   agency("agency-seo", "SEO and content agency", "yellow", ["invoices"], ["rank-tracking", "cms", "client-report"]),
