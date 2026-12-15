@@ -19,7 +19,7 @@
 // The filled-in copy, /dashboard/<company>/dpa, for anyone in the team:
 // both parties (the processor: whose the owner's account is, entity.ts
 // partyOf), the customer's details, who accepted and when, the version,
-// the text and the sub-processors of /security. The template is put in the
+// the text (its Annex 3 is the sub-processor list). The template is put in the
 // host's brand before the customer's own fields go in. It prints to A4.
 //
 // Kept 7 years after the company is deleted, proof of the contract
@@ -29,7 +29,6 @@
 // one is in the Worker's first part (app-part).
 import dpaPageHTML from "../../public/dpa.html";
 import { DPA_LABEL, dpaVersionOf, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
-import securityPageHTML from "../../public/security.html";
 import { recordAudit, type AuditActorKind } from "./audit";
 import { brandText, type Brand } from "./brand";
 import { sha256Hex } from "./encode";
@@ -185,8 +184,8 @@ function processorText(env: Env, ownerCreatedAt: string, now: number): string {
   return bvSignsUp(env, now) ? `${w}; up to and including ${dayOf(Date.parse(BV_ALL_FROM) - 86400_000)}. From ${dayOf(Date.parse(BV_ALL_FROM))}: ${BV.name}, ${BV.address}. KvK ${BV.kvk}, VAT ${BV.vat}` : w;
 }
 
-/** The copy for the team: both parties, the acceptance, /dpa's text and the
- *  sub-processors. The template in the host's brand first, then the
+/** The copy for the team: both parties, the acceptance and /dpa's text
+ *  (with its annexes). The template in the host's brand first, then the
  *  customer's fields, escaped (a legal name is never re-branded). */
 export async function dpaCopyHTML(
   env: Env,
@@ -195,8 +194,8 @@ export async function dpaCopyHTML(
 ): Promise<string> {
   const esc = escapeHtml;
   const a = o.accepted;
-  const [t, security] = await Promise.all([dpaText(env, now), renderPricePage("/security", securityPageHTML, env, now)]);
-  const subs = between(security, /<h3 id="subprocessors">/, `<hr class="divider" />`).replace(/^<h3 id="subprocessors">Sub-processors<\/h3>/, "");
+  // (its Annex 3 is the sub-processor list, as on /security)
+  const t = await dpaText(env, now);
   const today = day(new Date(now).toISOString());
   const changed = dpaChanged(a, t);
   // The template, with a slot per customer field
@@ -221,7 +220,6 @@ ${row("Version", a ? `${esc(a.version)}, SHA-256 ${esc(a.hash || "unknown")}` : 
 <h1>${esc(DPA_LABEL)}</h1><p class="muted">Between the parties below, under GDPR article 28. Printed ${esc(today)}.</p>
 ${parties}${note}
 <div class="doc">${t.html}</div>
-<h2>Sub-processors</h2><p class="muted">As listed on /security on ${esc(today)}.</p>${subs}
 </div></body></html>`;
   return brandText(template, o.brand).replace(/\u0000(\d+)\u0000/g, (_, n: string) => fields[Number(n)] ?? "");
 }

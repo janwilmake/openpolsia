@@ -10,7 +10,7 @@
 // parties (the processor whose the owner's account is: entity.ts partyOf,
 // before and after BV_FROM and BV_ALL_FROM), the customer's details, who
 // and when, the version and hash, /dpa's text exactly as served and the
-// sub-processors of /security, A4 print CSS; the template branded before
+// sub-processors once (its Annex 3), A4 print CSS; the template branded before
 // the customer's fields go in; a text changed since the acceptance (the card
 // and the copy say so); a member sees the state, not the form;
 // updateCompany's dpa (alone, owner or admin, the copy's link) and its log
@@ -231,10 +231,13 @@ await test("the filled-in copy: the team only; both parties, who and when, the v
   }
   const html = await (await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u3") } })).text();
   const t = await dpaText(env);
-  for (const s of ["Acme Care B.V.", "KvK 12345678", details.address, "privacy@acme.example", "admin@example.com", VERSION, t.hash, "on behalf of Acme Care B.V.", "<h3>1. Who</h3>", "Sub-processors", "Cloudflare", "@page{size:A4", 'name="robots" content="noindex"']) {
+  for (const s of ["Acme Care B.V.", "KvK 12345678", details.address, "privacy@acme.example", "admin@example.com", VERSION, t.hash, "on behalf of Acme Care B.V.", "<h3>1. Who</h3>", "Annex 3. Sub-processors", "Cloudflare", "@page{size:A4", 'name="robots" content="noindex"']) {
     assert.ok(html.includes(s), `the copy has ${s}`);
   }
   assert.ok(html.includes(t.html), "/dpa's text exactly as served");
+  assert.equal(html.match(/<table class="subs">/g)?.length, 1, "one sub-processor table: /dpa's Annex 3");
+  assert.equal(html.match(/Annex 3\. Sub-processors<\/h3>/g)?.length, 1, "Annex 3 once");
+  assert.equal(html.match(/<h2>Sub-processors<\/h2>/g), null, "no list of its own after the text");
   assert.ok(!html.includes("{{") && !html.includes("<!--if:"), "every marker and block resolved");
   assert.ok(!html.includes('class="changed"'), "the text accepted is the text now");
   // BV_FROM unset: every account is W's, as /dpa says
