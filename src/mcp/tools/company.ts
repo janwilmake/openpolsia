@@ -23,7 +23,9 @@ import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domai
 import { companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
-import { NOT_HELD_BY_OTHER_SQL, dropOwnHold, holdCurrentSlug, slugHeldByOther, slugSuggestions } from "../../platform/slug-hold";
+import { reserveDailyLimit } from "../../platform/caps";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
+import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, holdCurrentSlug, slugHeldByOther, slugSuggestions } from "../../platform/slug-hold";
 import { validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { analyticsSummary, recentTotals } from "../../capabilities/analytics/analytics-summary";
 import { wrapUntrusted } from "../../platform/cards";
@@ -511,7 +513,14 @@ export function companyInfoTools(ctx: ToolContext) {
         // The slug it had stays its own for a year (slug-hold.ts); the new one
         // only while no other company has or holds it (also a change at the
         // same time: the unique index, the hold in the same statement)
-        if (slug) await holdCurrentSlug(ctx.db, ctx.companyId, "rename");
+        if (slug) {
+          // A few renames a day (each holds a slug for a year)
+          const paid = await isPaidCompany(ctx.db, ctx.companyId);
+          if (!(await reserveDailyLimit(ctx.db, `slug_rename:${ctx.companyId}`, paidCeiling(SLUG_RENAMES_PER_DAY, paid)))) {
+            return { error: `The slug was changed ${paidCeiling(SLUG_RENAMES_PER_DAY, paid)} times today. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}` };
+          }
+          await holdCurrentSlug(ctx.db, ctx.companyId, "rename");
+        }
         const at = new Date().toISOString();
         const changed = await ctx.db
           .prepare(`UPDATE "company" SET ${updates.join(", ")} WHERE id = ?${slug ? ` AND ${NOT_HELD_BY_OTHER_SQL("?", "id", "?")}` : ""}`)

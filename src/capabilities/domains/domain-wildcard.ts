@@ -39,9 +39,10 @@
 //   the zone with the TXT record (needsOwnershipProof): the founder may add
 //   the *.<zone> record before the claim is live, and then every name in
 //   the zone reaches us.
-// - "*.<zone>" goes into domain_history when "*" is ticked (when nobody
-//   had it there before; not in a domain bought here, where the
-//   registration decides) and for the company once it proved the zone or
+// - "*.<zone>" goes into domain_history when "*" is ticked (contested,
+//   last_company_id NULL, when another company had it there and its "*"
+//   isn't live; not in a domain bought here, where the registration
+//   decides) and for the company once it proved the zone or
 //   its "*" is live: after "*" is removed or dropped, another company needs
 //   the TXT proof for the zone and for every name in it
 //   (needsOwnershipProof), so a CNAME the founder leaves behind can't be
@@ -60,6 +61,9 @@ import {
   boughtBy,
   cfConfigured,
   connectDomain,
+  deleteCustomHostname,
+  isNotFound,
+  recordReleased,
   getDomainByHostname,
   getTargetDomain,
   needsOwnershipProof,
@@ -195,6 +199,8 @@ async function demoteNewClaims(db: D1Database, zone: string, exceptCompanyId: st
 
 /** A company may have at most this many "*" claims that aren't live. */
 export const MAX_OPEN_CLAIMS = 5;
+/** New "*" claims a company may make a day (paid: paidCeiling) */
+export const WILDCARD_TICKS_PER_DAY = 10;
 
 const NOT_ELIGIBLE = "No such company.";
 
@@ -224,6 +230,14 @@ export async function addWildcard(
     .bind(companyId)
     .first<{ n: number }>();
   if ((open?.n || 0) >= MAX_OPEN_CLAIMS) return { ok: false, error: `Finish or remove one of your other "*" first (at most ${MAX_OPEN_CLAIMS} waiting at a time).`, status: 429 };
+  // New claims a day (each one writes the history of a zone): Connect with
+  // Cloudflare's proven ones don't count
+  if (!opts.proven) {
+    const paid = await isPaidCompany(env.DB, companyId);
+    if (!(await reserveDailyLimit(env.DB, `wildcard_tick:${companyId}`, paidCeiling(WILDCARD_TICKS_PER_DAY, paid)))) {
+      return { ok: false, error: `This company ticked "*" on ${paidCeiling(WILDCARD_TICKS_PER_DAY, paid)} domains today. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}`, status: 429 };
+    }
+  }
   const now = new Date().toISOString();
   const proof = opts.proven ? "cloudflare" : held || (await zoneNeedsProof(env.DB, zone, companyId)) ? null : "new";
   try {
@@ -237,6 +251,12 @@ export async function addWildcard(
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;
+  }
+  // Another company connected a name in the zone while this was being
+  // ticked (its own check ran before this row was there): this claim goes
+  if (!opts.proven && (await usedByOther(env.DB, zone, companyId))) {
+    await env.DB.prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id = ? AND created_at = ?`).bind(zone, companyId, now).run();
+    return { ok: false, error: "That domain is already connected to another company.", status: 409 };
   }
   // Ticked: from now on another company proves every name in the zone,
   // also once this claim is gone (its record may be left at the DNS)
@@ -259,13 +279,21 @@ function probeName(zone: string): string {
   return "op-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("") + "." + zone;
 }
 
-/** "*.<zone>" in domain_history for a company that ticked "*", only when
- *  nobody had it there yet: a claim proves nothing, so it never takes the
- *  history from another company (whose record may still reach us). */
+/** "*.<zone>" in domain_history for a company that ticked "*". A claim
+ *  proves nothing, so it never gives the history to this company when
+ *  another company has it: then the row is contested (last_company_id
+ *  NULL: every company proves each name in the zone), unless that company's
+ *  "*" is live now (its record is what is at the DNS). A company that
+ *  proves the zone, or whose "*" goes live, gets it (recordWildcardConnected). */
 async function recordWildcardTicked(db: D1Database, zone: string, companyId: string) {
   await db
-    .prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?) ON CONFLICT(hostname) DO NOTHING`)
-    .bind(wildcardName(zone), companyId, new Date().toISOString())
+    .prepare(
+      `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT(hostname) DO UPDATE SET last_company_id = NULL
+       WHERE domain_history.last_company_id IS NOT excluded.last_company_id
+         AND NOT EXISTS (SELECT 1 FROM domain_wildcard w WHERE w.zone = ?4 AND w.company_id = domain_history.last_company_id AND w.verified_at IS NOT NULL AND w.dns_ok_at IS NOT NULL)`
+    )
+    .bind(wildcardName(zone), companyId, new Date().toISOString(), zone)
     .run();
 }
 
@@ -317,6 +345,24 @@ export async function markWildcardProven(env: Env, zone: string, companyId: stri
   for (const row of unproven || []) {
     await releaseDomain(env, row, true);
     byCompany.set(row.company_id, [...(byCompany.get(row.company_id) || []), row.hostname]);
+  }
+  // The bare or www twins they still have in the zone (those of an address
+  // released above went with it), not proven with their own TXT
+  const { results: aliases } = await db
+    .prepare(
+      `SELECT hostname, company_id, cf_id FROM domain_alias WHERE (hostname = ?1 OR hostname LIKE ?2) AND company_id != ?3
+       AND (verified_at IS NULL OR verified_at = created_at)`
+    )
+    .bind(zone, "%." + zone, companyId)
+    .all<{ hostname: string; company_id: string; cf_id: string | null }>();
+  for (const a of aliases || []) {
+    if (a.cf_id) {
+      const r = await deleteCustomHostname(env, a.cf_id);
+      if (!r.ok && !isNotFound(r)) console.log("bare domain delete failed", r.httpStatus, "(row removed anyway)");
+    }
+    await db.prepare(`DELETE FROM domain_alias WHERE hostname = ?`).bind(a.hostname).run();
+    await recordReleased(env, a.hostname);
+    byCompany.set(a.company_id, [...(byCompany.get(a.company_id) || []), a.hostname]);
   }
   for (const [company, hosts] of byCompany) await emailReleased(env, company, zone, hosts).catch((e) => console.log("wildcard release email failed", String(e).slice(0, 120)));
 }

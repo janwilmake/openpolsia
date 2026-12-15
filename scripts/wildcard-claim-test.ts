@@ -169,7 +169,7 @@ await test("an unproven claim past its 14 days counts for nothing (it is about t
   assert.equal(await needsOwnershipProof(w.env, "foo.victim.com", "cA"), true);
 });
 
-await test("a tick never takes the history from another company: V's \"*\" was live, A ticks, V removes \"*\" (its record stays): A still proves every name", async () => {
+await test("a tick never takes the history from another company: V's \"*\" is live, A ticks (V's stays: V's record is the one at the DNS), V removes \"*\" (its record stays): A still proves every name", async () => {
   const w = world();
   starRecords.add("victim.com");
   await addWildcard(w.env, "cV", "victim.com");
@@ -184,6 +184,74 @@ await test("a tick never takes the history from another company: V's \"*\" was l
   assert.equal(await needsOwnershipProof(w.env, "foo.victim.com", "cA"), true);
   const r = await w.connect("cA", "foo.victim.com");
   assert.ok(r.ok && w.row("foo.victim.com").verified_at === null);
+});
+
+await test("the abandoned claim (security re-review): A ticks first (the history A's) and removes it; V's tick makes the history contested (NULL), V's claim never proven and dropped after 14 days: A still proves foo.victim.com", async () => {
+  const w = world();
+  await addWildcard(w.env, "cA", "victim.com");
+  assert.deepEqual(w.q(`SELECT last_company_id FROM domain_history WHERE hostname = '*.victim.com'`), [{ last_company_id: "cA" }]);
+  await removeWildcard(w.DB, "cA", "victim.com");
+  const t = await addWildcard(w.env, "cV", "victim.com");
+  assert.ok(t.ok && !t.row.verified_at, "V needs the TXT proof (A had the zone)");
+  assert.deepEqual(w.q(`SELECT last_company_id FROM domain_history WHERE hostname = '*.victim.com'`), [{ last_company_id: null }], "contested");
+  starRecords.add("victim.com");
+  // V never proves it: its claim is dropped once it is 14 days old
+  w.db.exec(`DELETE FROM domain_wildcard`);
+  for (const c of ["cA", "cV", "cC"]) assert.equal(await needsOwnershipProof(w.env, "foo.victim.com", c), true, c);
+  const before = w.posts();
+  const r = await w.connect("cA", "foo.victim.com");
+  assert.ok(r.ok && w.row("foo.victim.com").verified_at === null, "A waits for _openpolsia.foo.victim.com");
+  assert.equal(w.posts(), before, "nothing at Cloudflare");
+  // A ticking again doesn't take it back either
+  await addWildcard(w.env, "cA", "victim.com");
+  assert.deepEqual(w.q(`SELECT last_company_id FROM domain_history WHERE hostname = '*.victim.com'`), [{ last_company_id: null }]);
+});
+
+await test("a contested history goes to the company that proves the zone with TXT", async () => {
+  const w = world();
+  await addWildcard(w.env, "cA", "victim.com");
+  const t = await addWildcard(w.env, "cV", "victim.com");
+  assert.deepEqual(w.q(`SELECT last_company_id FROM domain_history WHERE hostname = '*.victim.com'`), [{ last_company_id: null }], "A's claim isn't live: contested");
+  txt.set("_openpolsia.victim.com", "openpolsia-verify=" + (t as any).row.token);
+  await checkWildcard(w.env, (t as any).row, true);
+  assert.deepEqual(w.q(`SELECT last_company_id FROM domain_history WHERE hostname = '*.victim.com'`), [{ last_company_id: "cV" }]);
+  assert.equal(await needsOwnershipProof(w.env, "foo.victim.com", "cV"), false);
+  assert.equal(await needsOwnershipProof(w.env, "foo.victim.com", "cA"), true);
+});
+
+await test("ticked while another company connects a name in the zone: the claim goes again (409); at most 10 new claims a day", async () => {
+  const w = world();
+  const base = w.env.DB;
+  const racing = {
+    ...base,
+    prepare: (sql: string) => {
+      if (/INSERT INTO domain_wildcard/.test(sql)) {
+        const now = new Date().toISOString();
+        w.db.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at) VALUES ('foo.victim.com', 'cA', 'site', 'production', 't', '${now}', '${now}', '${now}')`);
+      }
+      return base.prepare(sql);
+    }
+  };
+  const r = await addWildcard({ ...w.env, DB: racing }, "cV", "victim.com");
+  assert.deepEqual([r.ok, (r as any).status], [false, 409]);
+  assert.equal(await getWildcard(w.DB, "victim.com", "cV"), null, "no claim left");
+  assert.deepEqual(w.q(`SELECT 1 FROM domain_history WHERE hostname = '*.victim.com'`), [], "nor its history");
+  // The daily cap (removed claims count too)
+  w.db.exec(`DELETE FROM custom_domain; DELETE FROM daily_cap`);
+  for (let i = 0; i < 9; i++) {
+    const t = await addWildcard(w.env, "cC", `zone${i}-test.com`);
+    assert.ok(t.ok, JSON.stringify(t));
+    await removeWildcard(w.DB, "cC", `zone${i}-test.com`);
+  }
+  // (the race above counted one)
+  const over = await addWildcard(w.env, "cV", "other.com");
+  assert.ok(over.ok, "another company has its own");
+  for (let i = 9; i < 11; i++) {
+    const t = await addWildcard(w.env, "cC", `zone${i}-test.com`);
+    if (i === 9) assert.ok(t.ok, JSON.stringify(t));
+    else assert.deepEqual([t.ok, (t as any).status, /10 domains today/.test((t as any).error)], [false, 429, true], JSON.stringify(t));
+    await removeWildcard(w.DB, "cC", `zone${i}-test.com`);
+  }
 });
 
 await test("a claim of A on a zone nobody had: the history is A's, which gives A nothing it didn't have and asks the real owner V for the TXT proof once", async () => {
@@ -219,6 +287,9 @@ await test("V proves the zone with TXT: A's names in it connected with only the 
     INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, created_at, updated_at, added_by) VALUES
       ('user.victim.com', 'cA', 'docs', 'production', 'tk6', '${now}', 'cf-user', '${now}', '${now}', 'app');
     INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('foo.victim.com', 'cA', '${now}');
+    INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, cf_id, created_at, updated_at) VALUES
+      ('victim.com', 'proved.victim.com', 'cA', '${now}', 'cf-apex', '${now}', '${now}'),
+      ('www.other.com', 'foo.other.com', 'cA', '${now}', 'cf-www-other', '${now}', '${now}');
   `);
   txt.set("_openpolsia.victim.com", "openpolsia-verify=tokV");
   await checkWildcard(w.env, (await getWildcard(w.DB, "victim.com", "cV"))!, true);
@@ -226,7 +297,9 @@ await test("V proves the zone with TXT: A's names in it connected with only the 
   const left = w.q(`SELECT hostname FROM custom_domain ORDER BY hostname`).map((r) => r.hostname);
   assert.deepEqual(left, ["foo.other.com", "proved.victim.com", "www.victim.com"], "A's unproven names in the zone released (its app's user's too); its TXT-proven one and other zones stay");
   assert.ok(cfCalls.includes("DELETE /zones/z_saas/custom_hostnames/cf-foo") && cfCalls.includes("DELETE /zones/z_saas/custom_hostnames/cf-user"), cfCalls.join());
-  assert.ok(!cfCalls.some((c) => c.includes("cf-proved") || c.includes("cf-other")));
+  assert.ok(!cfCalls.some((c) => c.includes("cf-proved") || c.includes("cf-other") || c.includes("cf-www-other")));
+  assert.deepEqual(w.q(`SELECT hostname FROM domain_alias`).map((r) => r.hostname), ["www.other.com"], "A's unproven bare domain in the zone released too (its main address stays)");
+  assert.ok(cfCalls.includes("DELETE /zones/z_saas/custom_hostnames/cf-apex"));
   assert.ok(w.q(`SELECT last_released_at FROM domain_history WHERE hostname = 'foo.victim.com'`)[0].last_released_at, "released in the history");
   assert.ok(w.row("www.victim.com").verified_at, "V's www waited for its own TXT: the zone's proof covers it");
 });

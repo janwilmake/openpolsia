@@ -5,6 +5,8 @@
 // (<slug>.openpolsia.app, <app>--<slug>), so another company taking it
 // would get the old company's mail and links. Until it ends:
 // - no other company gets it (updateCompany, createCompanyRecord);
+// - at most SLUG_HOLDS_KEPT per company (the newest), and at most
+//   SLUG_RENAMES_PER_DAY renames a day, so a company can't hoard slugs;
 // - the company itself takes it back (updateCompany, a restore from the
 //   trash keeps its slug);
 // - mail to a renamed company's old address bounces with the new one
@@ -13,6 +15,10 @@
 // Read before the migration: no table, nothing held.
 
 export const SLUG_HOLD_DAYS = 365;
+/** A company's newest old slugs held at once; an older one is free again */
+export const SLUG_HOLDS_KEPT = 5;
+/** Slug changes a company may make a day (updateCompany; paid: paidCeiling) */
+export const SLUG_RENAMES_PER_DAY = 3;
 
 export type SlugHoldReason = "rename" | "deleted";
 
@@ -27,12 +33,15 @@ const HOLD_CURRENT_SQL = `INSERT INTO slug_hold (slug, company_id, reason, held_
   ON CONFLICT(slug) DO UPDATE SET company_id = excluded.company_id, reason = excluded.reason, held_until = excluded.held_until, created_at = excluded.created_at`;
 
 /** Hold the slug the company has now, for SLUG_HOLD_DAYS (before its row
- *  goes, or before it changes). */
+ *  goes, or before it changes); its holds past the newest SLUG_HOLDS_KEPT go. */
 export async function holdCurrentSlug(db: D1Database, companyId: string, reason: SlugHoldReason, now = Date.now()): Promise<void> {
   await db
-    .prepare(HOLD_CURRENT_SQL)
-    .bind(companyId, reason, iso(now + SLUG_HOLD_DAYS * 86_400_000), iso(now))
-    .run()
+    .batch([
+      db.prepare(HOLD_CURRENT_SQL).bind(companyId, reason, iso(now + SLUG_HOLD_DAYS * 86_400_000), iso(now)),
+      db
+        .prepare(`DELETE FROM slug_hold WHERE company_id = ?1 AND slug NOT IN (SELECT slug FROM slug_hold WHERE company_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)`)
+        .bind(companyId, SLUG_HOLDS_KEPT)
+    ])
     .catch((e) => {
       if (!noTable(e)) throw e;
     });

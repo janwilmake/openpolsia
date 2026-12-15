@@ -3232,7 +3232,14 @@ await test("updateCompany slug: a taken one names no other company's slug (sugge
     assert.equal(back.result.isError, false, back.result.content[0].text);
     assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
     assert.deepEqual(q(`SELECT slug, company_id FROM slug_hold`), [{ slug: "acme-two", company_id: "c1" }]);
+    // A few renames a day: past the day's limit, nothing changes and nothing is held
+    main.exec(`UPDATE daily_cap SET n = 999 WHERE kind = 'slug_rename:c1'`);
+    const many = await callTool(build.access_token, "updateCompany", { slug: "acme-three" });
+    assert.match(many.result.content[0].text, /times today/);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    assert.deepEqual(q(`SELECT slug FROM slug_hold`), [{ slug: "acme-two" }]);
   } finally {
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
     main.exec(`DELETE FROM "company" WHERE id = 'c9'`);
     main.exec(`DELETE FROM slug_hold`);
     main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
