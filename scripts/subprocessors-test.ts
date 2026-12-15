@@ -28,8 +28,9 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
 import { SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
-import { ATTEST_DAYS, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
-import { SwitchUnreadable } from "../src/platform/subprocessors";
+import { ATTEST_DAYS, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
+import { weeklyUpdateTool } from "../src/platform/weekly-review";
 import { forgetTrouble } from "../src/platform/db-retry";
 import { routineEvent } from "../src/mcp/routine-triggers";
 import { forwardInbound } from "../src/capabilities/email/inbound-mail";
@@ -230,7 +231,7 @@ await test("every requireDpa names a listed processor; every processor the switc
   const named = new Set<string>();
   for (const f of files) {
     const src = readFileSync(join(ROOT, f), "utf8");
-    for (const m of src.matchAll(/requireDpa\([^()]*?"([a-z-]+)"\)/g)) named.add(m[1]);
+    for (const m of src.matchAll(/requireDpa(?:Strict)?\([^()]*?"([a-z-]+)"\)/g)) named.add(m[1]);
     for (const m of src.matchAll(/requireDpa\([^()]*?\? "([a-z-]+)" : "([a-z-]+)"\)/g)) (named.add(m[1]), named.add(m[2]));
     // (where a failed read must throw, not refuse: apps.ts phoneKey, app-auth.ts appAuthEnv)
     for (const m of src.matchAll(/subprocessor\("([a-z-]+)"\)\.dpa/g)) named.add(m[1]);
@@ -250,7 +251,7 @@ await test("the AI models' makers; Cloudflare's own models need none", () => {
   assert.equal(aiProcessor("@cf/openai/whisper"), null);
 });
 
-await test("the sign-in link app email still sends: the helper's own email exactly, its own host, a token sealed with its secret for this recipient; nothing else", async () => {
+await test("the sign-in link app email still sends: the helper's own email exactly, one of the app's hosts, a token sealed with its secret for this recipient; next becomes \"/\"; nothing else goes", async () => {
   const SECRET_A = "app-auth-secret-of-this-app";
   const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
   // As app-runtime.ts seal and linkFor make it
@@ -259,8 +260,9 @@ await test("the sign-in link app email still sends: the helper's own email exact
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     return body + "." + b64u(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("link|" + body))));
   };
+  const opened = (text: string) => JSON.parse(Buffer.from(decodeURIComponent(text.match(/\?t=([^\s]+)/)![1]).split(".")[0], "base64url").toString());
   const to = "visitor@example.com";
-  const payload = { email: to, next: "/account", jti: b64u(crypto.getRandomValues(new Uint8Array(16))), exp: Date.now() + 15 * 60_000, m: 1 };
+  const payload = { email: to, next: "/account/orders?tab=open", jti: b64u(crypto.getRandomValues(new Uint8Array(16))), exp: Date.now() + 15 * 60_000, m: 1 };
   const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const mailOf = async (o: { host?: string; name?: string; data?: unknown; secret?: string } = {}) => {
     const host = o.host ?? "shop--acme.openpolsia.app";
@@ -273,24 +275,31 @@ await test("the sign-in link app email still sends: the helper's own email exact
       text: "Sign in to " + name + ": " + link + "\n\nThe link works once, for 15 minutes. If you didn't ask for it, you can ignore this email."
     };
   };
-  const check = { secret: SECRET_A, hosts: ["shop--acme.openpolsia.app", "shop.acme-care.example"], names: ["shop", "Acme Care"] };
+  const check = { secret: SECRET_A, hosts: ["shop--acme.openpolsia.app", "shop.acme-care.example", "www.acme-care.example"] };
+  const out = await signInLinkMail(await mailOf(), check);
+  assert.ok(out, "a legit link with a deep next goes out");
+  const sent = opened(out!.text);
+  assert.deepEqual(sent, { ...payload, next: "/" }, "sealed again with next \"/\": nothing of the app's rides along");
+  assert.ok(out!.html!.includes(esc(out!.text.match(/https:\/\/\S+/)![0])), "the html has the same new link");
+  // The new token opens with the app's secret, as the helper checks it
+  const tok = decodeURIComponent(out!.text.match(/\?t=([^\s]+)/)![1]);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET_A), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  assert.ok(await crypto.subtle.verify("HMAC", key, Buffer.from(tok.split(".")[1], "base64url"), new TextEncoder().encode("link|" + tok.split(".")[0])));
+  assert.ok(await signInLinkMail(await mailOf({ name: "Acme Care, the shop" }), check), "any name the app gives itself (opts.name)");
+  assert.ok(await signInLinkMail(await mailOf({ host: "www.acme-care.example" }), check), "every own hostname of the app");
+  assert.equal(await signInLinkMail(await mailOf(), null), null, "no sign-in for this app");
+  assert.equal(await signInLinkMail(await mailOf({ host: "x7sk3j9d2-data-in-the-host.evil.example" }), check), null, "another host");
+  assert.equal(await signInLinkMail(await mailOf({ name: "x".repeat(101) }), check), null, "a name over 100 characters");
+  assert.equal(await signInLinkMail(await mailOf({ secret: "another-secret" }), check), null, "not sealed with its secret");
+  assert.equal(await signInLinkMail(await mailOf({ data: { ...payload, email: "other@example.com" } }), check), null, "for another recipient");
+  assert.equal(await signInLinkMail(await mailOf({ data: { ...payload, m: 0 } }), check), null, "not an emailed link");
+  assert.equal(await signInLinkMail(await mailOf({ data: { ...payload, exp: Date.now() + 86400_000 } }), check), null, "longer than the link's minutes");
+  assert.equal(await signInLinkMail(await mailOf({ data: { ...payload, extra: "customer list" } }), check), null, "data in the token");
   const mail = await mailOf();
-  assert.ok(await signInLinkMail(mail, check));
-  assert.ok(await signInLinkMail(await mailOf({ name: "Acme Care" }), check), "the company's name");
-  assert.ok(await signInLinkMail(await mailOf({ host: "shop.acme-care.example" }), check), "its own domain");
-  assert.ok(!(await signInLinkMail(mail, null)), "no sign-in for this app");
-  assert.ok(!(await signInLinkMail(await mailOf({ host: "x7sk3j9d2-data-in-the-host.evil.example" }), check)), "another host");
-  assert.ok(!(await signInLinkMail(await mailOf({ name: "Our sale starts Monday, 50% off everything" }), check)), "a name the app isn't");
-  assert.ok(!(await signInLinkMail(await mailOf({ secret: "another-secret" }), check)), "not sealed with its secret");
-  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, email: "other@example.com" } }), check)), "for another recipient");
-  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, m: 0 } }), check)), "not an emailed link");
-  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, exp: Date.now() + 86400_000 } }), check)), "longer than the link's minutes");
-  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, next: "/" + "x".repeat(500) } }), check)), "data in next");
-  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, extra: "customer list" } }), check)), "data in the token");
-  assert.ok(!(await signInLinkMail({ ...mail, text: mail.text + "\nOur sale starts Monday!" }, check)));
-  assert.ok(!(await signInLinkMail({ ...mail, html: mail.html + "<p>Sale</p>" }, check)));
-  assert.ok(!(await signInLinkMail({ ...mail, subject: "Your order" }, check)));
-  assert.ok(!(await signInLinkMail({ ...mail, attachments: [{}] }, check)));
+  assert.equal(await signInLinkMail({ ...mail, text: mail.text + "\nOur sale starts Monday!" }, check), null);
+  assert.equal(await signInLinkMail({ ...mail, html: mail.html + "<p>Sale</p>" }, check), null);
+  assert.equal(await signInLinkMail({ ...mail, subject: "Your order" }, check), null);
+  assert.equal(await signInLinkMail({ ...mail, attachments: [{}] }, check), null);
 });
 
 // ---------- Before migration 0154 ----------
@@ -560,6 +569,57 @@ await test("a switch or a tick that can't be read: never a guess; refused with '
   forgetTrouble();
   await assert.rejects(appAuthEnv({ ...env, DB: broken }, "c9", "site", "production"), SwitchUnreadable);
   forgetTrouble();
+  await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
+});
+
+// ---------- The re-review (#654) ----------
+
+await test("sendWeeklyUpdate: not through Resend while the company holds customer data", async () => {
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
+  const out = await (weeklyUpdateTool({ db: DB, companyId: "c1", companyName: "Acme Care", resendApiKey: "re_x" } as any) as any).execute({ text: "Tried X, result Y. You have 2 things waiting for you." });
+  assert.match(out.error, /^Not sent: This company holds customer data.*Resend has none yet/);
+});
+
+await test("an invite from such a company goes out without the inviter's own words", async () => {
+  const mails: any[] = [];
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url === "https://api.resend.com/emails") return (mails.push(JSON.parse(String(init?.body))), Response.json({ id: "em_1" }));
+    throw new Error("no network in checks: " + url);
+  }) as typeof fetch;
+  try {
+    await recordAttestation(DB, { companyId: "c1", grantId: owner.grant, userId: "u1", clientName: "Claude", text: attestText("Acme Care"), via: "link" });
+    const r = await tool(owner.token, "members", { company: "acme", action: "invite", email: "newhire@example.com", role: "member", why: "Patient Jansen's follow-up needs you" });
+    assert.equal(r.isError, false, JSON.stringify(r.data));
+    assert.equal(mails.length, 1);
+    assert.ok(!JSON.stringify(mails[0]).includes("Jansen"), "the why stays out of the email");
+  } finally {
+    globalThis.fetch = before;
+  }
+});
+
+await test("a switch that can't be read: work that is tried again is tried again (forwards throw, requireDpaStrict throws), never ended as refused", async () => {
+  const broken = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 DB is overloaded. Requests queued for too long."); } }) }) } as unknown as D1Database;
+  forgetSwitch();
+  forgetTrouble();
+  await assert.rejects(requireDpaStrict(broken, "c9", "deepgram"), SwitchUnreadable);
+  forgetTrouble();
+  await assert.rejects(
+    forwardInbound({ ...env, DB: broken }, { id: "c9", slug: "x" }, { from: "Ann <ann@example.com>", fromHeaders: [], envelopeFrom: "ann@example.com", to: "x@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1"),
+    SwitchUnreadable
+  );
+  forgetTrouble();
+});
+
+await test("the dashboard says when the apps' phone key wasn't replaced at Twilio", async () => {
+  await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
+  main.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, key_sid, status, created_at, updated_at) VALUES ('c1', 'u1', 'AC00000000000000000000000000000001', 'SK1', 'active', ?, ?)`).run(nowIso, nowIso);
+  const r = await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: true }));
+  const body: any = await r.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.phoneKeyNotReplaced, PHONE_KEY_NOT_REPLACED);
+  main.prepare(`DELETE FROM phone_account WHERE company_id = 'c1'`).run();
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
 });
 

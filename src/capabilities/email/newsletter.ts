@@ -44,7 +44,7 @@
 // APP_MAIL_OFF or sendToList stop ends a send mid-way (sendToList again
 // sends the rest, after a new approval).
 
-import { requireDpa } from "../../platform/subprocessors";
+import { requireDpa, requireDpaStrict } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -1196,7 +1196,14 @@ export class CompanyList {
     }
     const companyId = await this.h.companyId();
     // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
-    const noDpa = await requireDpa(this.h.env.DB, companyId, "resend");
+    let noDpa: string | null;
+    try {
+      noDpa = await requireDpaStrict(this.h.env.DB, companyId, "resend");
+    } catch {
+      // Not read: tried again, never stopped on it
+      await giveBack(picked.length);
+      return this.later(id, again, "Waiting: the company's settings couldn't be read; trying again.");
+    }
     if (noDpa) {
       await giveBack(picked.length);
       return this.stop(id, `Stopped: ${noDpa}`, now);

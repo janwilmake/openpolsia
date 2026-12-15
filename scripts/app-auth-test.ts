@@ -15,6 +15,7 @@
 // Worker apps really run (scripts/app-fakes.ts); Google's and Microsoft's
 // token endpoints and Resend are a fake fetch.
 // Run: node scripts/check.mjs app-auth
+import { forgetSwitch } from "../src/platform/subprocessors";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1334,6 +1335,35 @@ await test("worker: /app-auth/google resolves return addresses as visitors' host
     const theirs = await call("https://openpolsia.com/api/auth/callback/google?state=Zk3pQ9aB0cD1eF2gH3iJ4kL5mN6oP7qR&code=x").catch((e) => e);
     if (theirs instanceof Response) assert.doesNotMatch(await theirs.text(), /another browser/, "Better Auth's own state is Better Auth's");
   } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a company that holds customer data (customer-data.ts): its apps sign in by email link only, and the buttons come back when it is off; its own sandbox each way", async () => {
+  const t = await setup();
+  try {
+    const url = async () => (await (await serve(t, "preview", `https://${t.previewHost}/env`)).json()).url;
+    assert.equal(await url(), "https://openpolsia.com/app-auth/google", "a warm sandbox with the buttons");
+    let on: string | null = new Date().toISOString();
+    const prepare = t.c.workerEnv.DB.prepare;
+    t.c.workerEnv.DB = { prepare: (q: string) => (/SELECT customer_data_at FROM "company"/.test(q) ? { bind: () => ({ first: async () => ({ customer_data_at: on }) }) } : prepare(q)) };
+    // The switch went on: the DO is told (worker.ts, updateCompany)
+    forgetSwitch();
+    t.c.apps.phoneChanged();
+    assert.equal(await url(), null, "email links only");
+    // The email link still goes out (app-mail.ts signInLinkMail), with next "/"
+    t.db.exec(`ALTER TABLE company ADD COLUMN customer_data_at TEXT`);
+    t.db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(on);
+    forgetSwitch();
+    const cookie = await emailSignIn(t, `https://${t.previewHost}`, "owner@acme.example");
+    assert.ok(cookie.length > 20);
+    t.db.prepare(`UPDATE company SET customer_data_at = NULL WHERE id = 'c1'`).run();
+    on = null;
+    forgetSwitch();
+    t.c.apps.phoneChanged();
+    assert.equal(await url(), "https://openpolsia.com/app-auth/google", "back");
+  } finally {
+    forgetSwitch();
     t.c.cleanup();
   }
 });

@@ -29,7 +29,7 @@
 //    taken: its retries slow down for the whole address, so one broken app
 //    mustn't slow every company's.
 
-import { requireDpa } from "../../platform/subprocessors";
+import { requireDpaStrict } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import type { AppEnv } from "../hosting/app-serve";
 import { addDailyAmount, capDay } from "../../platform/caps";
@@ -652,7 +652,12 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
   let model: string;
   // A company that holds customer data: not Deepgram's model without a DPA
   // (subprocessors.ts); Whisper (Workers AI) takes an mp3, else it stops here
-  const noDeepgram = await requireDpa(db, meeting.company_id, "deepgram");
+  let noDeepgram: string | null;
+  try {
+    noDeepgram = await requireDpaStrict(db, meeting.company_id, "deepgram");
+  } catch {
+    return retry("The company's settings couldn't be read. Trying again later.");
+  }
   if (noDeepgram && ext !== "mp3") return finish("skipped", noDeepgram);
   try {
     ({ lines, model } = await transcribeAudio(d.env.AI as unknown as MeetAi, open, { contentType: CONTENT_TYPES[ext] || "audio/mpeg", mp3: ext === "mp3", language: aiConfig(meeting).transcription?.language, noDeepgram }));

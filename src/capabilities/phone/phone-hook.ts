@@ -22,7 +22,7 @@
 // An app that makes calls itself gives Twilio env.PHONE_URL + "/its/path"
 // as the call's Url, StatusCallback and the like; relative TwiML URLs
 // ("gathered", not "/gathered") resolve under the same address.
-import { requireDpa } from "../../platform/subprocessors";
+import { requireDpaStrict } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/apps";
 import { phoneAccount, phoneAccountBySid, subAuthToken, capReached, type PhoneAccountRow, type PhoneEnv } from "./phone";
@@ -111,7 +111,14 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   const form = request.method === "POST" && /application\/x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(body) : null;
   // A company that holds customer data, and Twilio has no DPA with us yet
   // (subprocessors.ts): nothing goes on to its apps or its WhatsApp; a call hears why
-  if (await requireDpa(env.DB, companyId, "twilio")) {
+  let noDpa: string | null;
+  try {
+    noDpa = await requireDpaStrict(env.DB, companyId, "twilio");
+  } catch {
+    // Not read: Twilio tries again (or its fallback), never a refusal on a guess
+    return new Response("Try again", { status: 503, headers: { "Retry-After": "5" } });
+  }
+  if (noDpa) {
     return form?.get("CallSid") && !form.get("MessageSid") ? twiml("<Say>Sorry, this number is not taking calls right now. Goodbye.</Say><Hangup/>") : twiml("");
   }
   // The company's WhatsApp sender (whatsapp.ts): its messages and statuses

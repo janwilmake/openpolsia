@@ -43,7 +43,7 @@ import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
-import { CUSTOMER_DATA_LABEL, attestLink, setCustomerData } from "../../platform/customer-data";
+import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
@@ -358,7 +358,7 @@ export function companyInfoTools(ctx: ToolContext) {
             ...(out.on
               ? {
                   off: switchedOff(),
-                  ...(phone?.error ? { phoneKeyNotReplaced: "The apps' phone key couldn't be replaced at Twilio just now: they don't get it anymore, but one an app kept still works. Turn this off and on again to retry." } : {}),
+                  ...(phone?.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})
                 }

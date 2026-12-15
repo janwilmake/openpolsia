@@ -58,6 +58,7 @@
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
+import { requireDpa } from "../platform/subprocessors";
 import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
 import { shownAction, workingTools } from "./tool-surface";
@@ -257,8 +258,11 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
 
 /** The invite's email (a member or an admin), with `send`. false: it didn't go out. */
 async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null } }): Promise<boolean> {
+  // A company that holds customer data: the invite goes out, without the
+  // inviter's own words, while Resend has no DPA (subprocessors.ts)
+  const why = v.why && (await requireDpa(env.DB, v.companyId, "resend").catch(() => "unread")) ? null : v.why;
   const mail = async () =>
-    inviteMail({ to: v.email, url: v.url, company: v.company, by: v.by, why: v.why, card: await companyCard(env.DB, v.companyId), brand: await companyBrand(env.DB, v.companyId), days: INVITE_TTL_MS / 86400_000 });
+    inviteMail({ to: v.email, url: v.url, company: v.company, by: v.by, why, card: await companyCard(env.DB, v.companyId), brand: await companyBrand(env.DB, v.companyId), days: INVITE_TTL_MS / 86400_000 });
   return mail()
     .then((m) => send(env.RESEND_API_KEY, m, `team-invite:${v.id}`))
     .catch(() => false);

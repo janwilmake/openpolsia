@@ -95,7 +95,7 @@ import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleAttest } from "./mcp/attest";
-import { ATTEST_PATH, customerDataCard, setCustomerData } from "./platform/customer-data";
+import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
@@ -803,11 +803,14 @@ const worker = {
       // Its apps' phone key: replaced at Twilio when it goes on (phone.ts;
       // that tells the DO), else the DO is told (it forgets its copy of the
       // switch and builds its apps' env again: apps.ts phoneKey)
+      let phone: { rotated: boolean; error?: string } = { rotated: false };
       if (!("error" in out)) {
-        const rotated = out.on ? await phoneOffForCustomerData(env, customerDataMatch[1]).catch(() => ({ rotated: false })) : { rotated: false };
-        if (!rotated.rotated) ctx.waitUntil(env.COMPANY_DO.get(env.COMPANY_DO.idFromName(customerDataMatch[1])).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
+        if (out.on) phone = await phoneOffForCustomerData(env, customerDataMatch[1]).catch((e) => ({ rotated: false, error: String(e).slice(0, 200) }));
+        if (!phone.rotated) ctx.waitUntil(env.COMPANY_DO.get(env.COMPANY_DO.idFromName(customerDataMatch[1])).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
       }
-      return Response.json("error" in out ? out : { ok: true, ...out }, { status: "error" in out ? 400 : 200 });
+      if ("error" in out) return Response.json(out, { status: 400 });
+      // As updateCompany says it (tools/company.ts)
+      return Response.json({ ok: true, ...out, ...(phone.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}) });
     }
     // --- A company that holds customer data: a connection's person confirms
     // their AI account is covered by a DPA (attest.ts) ---

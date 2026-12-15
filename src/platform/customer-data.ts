@@ -30,6 +30,9 @@ export const ATTEST_NOTE = "We can't check which plan your AI account is on: thi
 
 export const ATTEST_PATH = "/attest";
 
+/** Turned on, but the apps' phone key wasn't replaced at Twilio (phone.ts phoneOffForCustomerData) */
+export const PHONE_KEY_NOT_REPLACED = "The apps' phone key couldn't be replaced at Twilio just now: they don't get it anymore, but one an app kept still works. Turn this off and on again to retry.";
+
 /** The audit actions */
 export const SWITCH_ACTION = "company.customerData";
 export const ATTEST_ACTION = "ai.attest";

@@ -221,61 +221,69 @@ function fail(status: number, name: string, message: string, headers?: Record<st
 
 /** One email as an app asked for it, checked. */
 /** What a sign-in link of this app environment may look like
- *  (signInLinkMail): the app's AUTH_SECRET (app-auth.ts appSessionSecret),
- *  its own hosts, and the names it may give itself. */
+ *  (signInLinkMail): the app's AUTH_SECRET (app-auth.ts appSessionSecret)
+ *  and every host it answers on. */
 export interface SignInLinkCheck {
   secret: string;
   hosts: string[];
-  names: string[];
 }
 /** The helper's link minutes (app-runtime.ts LINK_MINUTES) */
 const LINK_MINUTES = 15;
-/** A sealed link token (app-runtime.ts linkFor: email, next, jti, exp, m)
- *  is well under this; nothing else rides in it */
-const TOKEN_MAX = 700;
-const NEXT_MAX = 120;
-const SIGN_IN_TEXT = /^Sign in to ([^\n]{1,100}): (https:\/\/([a-z0-9.-]{1,253})\/auth\/email\?t=([A-Za-z0-9%._~-]{1,700}))\n\nThe link works once, for 15 minutes\. If you didn't ask for it, you can ignore this email\.$/;
+/** A sealed link token (app-runtime.ts linkFor: email, next, jti, exp, m;
+ *  next at most 1,000: localPath) is under this */
+const TOKEN_MAX = 2_000;
+const SIGN_IN_TEXT = /^Sign in to ([^\n]{1,100}): (https:\/\/([a-z0-9.-]{1,253})\/auth\/email\?t=([A-Za-z0-9%._~-]{1,2000}))\n\nThe link works once, for 15 minutes\. If you didn't ask for it, you can ignore this email\.$/;
 const SIGN_IN_HTML = (name: string, link: string) =>
   `<p>Click to sign in to ${escapeHtml(name)}:</p><p><a href="${escapeHtml(link)}">Sign in</a></p><p>The link works once, for 15 minutes. If you didn't ask for it, you can ignore this email.</p>`;
+const signInText = (name: string, link: string) => `Sign in to ${name}: ${link}\n\nThe link works once, for 15 minutes. If you didn't ask for it, you can ignore this email.`;
+const hmacKey = (secret: string, use: "sign" | "verify") => crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [use]);
 
 /** The sign-in helper's email link (app-runtime.ts sendSignInLink, the same
- *  in every runtime), and nothing else, so it can carry no other data. Sent
- *  with the switch "This company holds customer data" on (customer-data.ts),
- *  when other app email isn't. Checked: the helper's text exactly; a name
- *  the app may give itself; a link to one of its own hosts; a token sealed
- *  with its AUTH_SECRET for this recipient, a link the helper emails
- *  (m: 1), within the link's minutes, a short local next. */
-export async function signInLinkMail(e: Pick<AppEmail, "to" | "subject" | "text" | "html"> & { attachments?: unknown[] }, check: SignInLinkCheck | null, now = Date.now()): Promise<boolean> {
-  if (!check || (e.attachments && e.attachments.length)) return false;
+ *  in every runtime), and nothing else: sent with the switch "This company
+ *  holds customer data" on (customer-data.ts), when other app email isn't.
+ *  Checked: the helper's text exactly (a name of at most 100 characters);
+ *  a link to one of the app's own hosts; a token sealed with its
+ *  AUTH_SECRET for this recipient, a link the helper emails (m: 1), within
+ *  the link's minutes, nothing else in it. Its `next` (the page after
+ *  sign-in) is set to "/" and the token sealed again, so no app data rides
+ *  along: the email as it goes out, or null (not such a link). */
+export async function signInLinkMail(
+  e: Pick<AppEmail, "to" | "subject" | "text" | "html"> & { attachments?: unknown[] },
+  check: SignInLinkCheck | null,
+  now = Date.now()
+): Promise<{ subject: string; text: string; html?: string } | null> {
+  if (!check || (e.attachments && e.attachments.length)) return null;
   const m = SIGN_IN_TEXT.exec(e.text ?? "");
-  if (!m) return false;
+  if (!m) return null;
   const [, name, link, host, t] = m;
-  if (e.subject !== `Your sign-in link for ${name}`) return false;
-  if (e.html !== undefined && e.html !== SIGN_IN_HTML(name, link)) return false;
-  if (!check.hosts.includes(host)) return false;
-  if (!check.names.includes(name) && name !== host) return false;
+  if (e.subject !== `Your sign-in link for ${name}`) return null;
+  if (e.html !== undefined && e.html !== SIGN_IN_HTML(name, link)) return null;
+  if (!check.hosts.includes(host)) return null;
   let token: string;
   try {
     token = decodeURIComponent(t);
   } catch {
-    return false;
+    return null;
   }
-  if (token.length > TOKEN_MAX) return false;
+  if (token.length > TOKEN_MAX) return null;
   const dot = token.indexOf(".");
-  if (dot < 1) return false;
+  if (dot < 1) return null;
   const body = token.slice(0, dot);
   try {
-    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(check.secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    if (!(await crypto.subtle.verify("HMAC", key, fromB64url(token.slice(dot + 1)), new TextEncoder().encode("link|" + body)))) return false;
+    if (!(await crypto.subtle.verify("HMAC", await hmacKey(check.secret, "verify"), fromB64url(token.slice(dot + 1)), new TextEncoder().encode("link|" + body)))) return null;
     const d = JSON.parse(new TextDecoder().decode(fromB64url(body)));
-    if (!d || typeof d !== "object" || Object.keys(d).sort().join(",") !== "email,exp,jti,m,next") return false;
-    if (d.m !== 1 || typeof d.email !== "string" || d.email !== String(e.to).trim().toLowerCase()) return false;
-    if (typeof d.exp !== "number" || d.exp <= now || d.exp > now + (LINK_MINUTES + 1) * 60_000) return false;
-    if (typeof d.jti !== "string" || !/^[A-Za-z0-9_-]{20,24}$/.test(d.jti)) return false;
-    if (typeof d.next !== "string" || d.next.length > NEXT_MAX || !/^\/(?!\/)[A-Za-z0-9\/_.~?=&%#-]*$/.test(d.next)) return false;
-    return true;
+    if (!d || typeof d !== "object" || Object.keys(d).sort().join(",") !== "email,exp,jti,m,next") return null;
+    if (d.m !== 1 || typeof d.email !== "string" || d.email !== String(e.to).trim().toLowerCase()) return null;
+    if (typeof d.exp !== "number" || d.exp <= now || d.exp > now + (LINK_MINUTES + 1) * 60_000) return null;
+    if (typeof d.jti !== "string" || !/^[A-Za-z0-9_-]{20,24}$/.test(d.jti)) return null;
+    if (typeof d.next !== "string") return null;
+    // Sealed again with next "/" (the helper's own order of fields)
+    const again = b64url(new TextEncoder().encode(JSON.stringify({ email: d.email, next: "/", jti: d.jti, exp: d.exp, m: 1 })));
+    const sig = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(check.secret, "sign"), new TextEncoder().encode("link|" + again))));
+    const out = `https://${host}/auth/email?t=${encodeURIComponent(again + "." + sig)}`;
+    return { subject: e.subject, text: signInText(name, out), ...(e.html !== undefined ? { html: SIGN_IN_HTML(name, out) } : {}) };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1166,8 +1174,8 @@ export interface AppMailHost {
   onPaused?: (reason: string, ownerKnows?: boolean) => void;
   waitUntil?: (p: Promise<unknown>) => void;
   /** The app environment's sign-in (signInLinkMail): its AUTH_SECRET, a
-   *  preview's token and its own domain; null without "auth" */
-  signInLink?: (app: string, env: AppEnv) => Promise<{ secret: string; previewToken: string | null; ownHost: string | null } | null>;
+   *  preview's token and every active own hostname of it; null without "auth" */
+  signInLink?: (app: string, env: AppEnv) => Promise<{ secret: string; previewToken: string | null; ownHosts: string[] } | null>;
 }
 
 interface CompanyFacts {
@@ -1220,14 +1228,16 @@ export class CompanyAppMail {
   }
 
 /** What this app environment's sign-in links may look like (signInLinkMail):
-   *  its hosts on every brand's apps domain and its own domain, its names. */
+   *  its hosts on every brand's apps domain and its own hostnames. */
   private async signInCheck(app: string, env: AppEnv): Promise<SignInLinkCheck | null> {
     const [auth, facts] = await Promise.all([this.h.signInLink?.(app, env).catch(() => null) ?? null, this.facts().catch(() => null)]);
     if (!auth || !facts) return null;
     if (env === "preview" && !auth.previewToken) return null;
     const hosts = SITES_DOMAINS.map((d) => new URL(platformAppUrl(app, facts.slug, env, auth.previewToken, d)).hostname);
-    if (auth.ownHost) hosts.push(auth.ownHost.toLowerCase());
-    return { secret: auth.secret, hosts, names: [app, facts.name] };
+    // The website's live version answers on its app address too
+    if (app === "site" && env === "production") hosts.push(...SITES_DOMAINS.map((d) => `site--${facts.slug}.${d}`));
+    hosts.push(...auth.ownHosts.map((h) => h.toLowerCase()));
+    return { secret: auth.secret, hosts };
   }
 
   /** Paused live app email: when and why, or null. */
@@ -1417,11 +1427,16 @@ export class CompanyAppMail {
     if (appMailOff(this.h.env)) return refuse(fail(503, "application_error", "App email is turned off on OpenPolsia for now. Try again later."));
     // A company that holds customer data: its apps' email goes through
     // Resend only with a DPA (subprocessors.ts). The sign-in helper's own
-    // link (signInLinkMail, exactly its text) still goes out: else nobody
-    // signs in to its apps, as Google and Microsoft are off too
+    // link (signInLinkMail, exactly its text, its next set to "/") still
+    // goes out: else nobody signs in to its apps, as Google and Microsoft
+    // are off too
     {
       const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
-      if (noDpa && !(await signInLinkMail(email, await this.signInCheck(app, env)))) return refuse(fail(403, "restricted_api_key", noDpa));
+      if (noDpa) {
+        const link = await signInLinkMail(email, await this.signInCheck(app, env));
+        if (!link) return refuse(fail(403, "restricted_api_key", noDpa));
+        email = { ...email, ...link };
+      }
     }
     if (!opts.system && !this.h.enabled(app, env)) {
       return refuse(fail(403, "restricted_api_key", `The ${env} version of the app ${app} doesn't have email: add "email": true to its openpolsia.json and deploy it.`));

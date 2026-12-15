@@ -162,7 +162,7 @@ const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
   box.disabled = true;
   fetch('/api/company/' + encodeURIComponent(id) + '/customer-data', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) { location.reload(); return; } box.checked = !on; box.disabled = false; alert((d && d.error) || 'Try again.'); })
+    .then(function(d) { if (d && d.ok) { if (d.phoneKeyNotReplaced) alert(d.phoneKeyNotReplaced); location.reload(); return; } box.checked = !on; box.disabled = false; alert((d && d.error) || 'Try again.'); })
     .catch(function() { box.checked = !on; box.disabled = false; });
 }`;
 

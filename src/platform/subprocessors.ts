@@ -126,6 +126,14 @@ export async function holdsCustomerData(db: D1Database, companyId: string, now =
   return on;
 }
 
+/** requireDpa for work that is tried again later (a cron, a queue, a
+ *  webhook the sender repeats): a switch that can't be read throws
+ *  SwitchUnreadable, so the caller retries instead of ending it as refused. */
+export async function requireDpaStrict(db: D1Database, companyId: string, id: SubprocessorId): Promise<string | null> {
+  if (subprocessor(id).dpa) return null;
+  return dpaRefuses(await holdsCustomerData(db, companyId), id);
+}
+
 /** The one check before a company's data goes to a sub-processor: null when
  *  it may, else the refusal to show (dpaRefusal). Every call site of a
  *  processor without a DPA asks this, with that processor's id. The switch

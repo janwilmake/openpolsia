@@ -1950,11 +1950,18 @@ export class CompanyApps {
         const a = this.app(app);
         const v = a ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
         if (!a || !v || !this.authOn(v) || !o.env?.BETTER_AUTH_SECRET) return null;
-        const own = await this.ownDomains().catch(() => null);
+        const companyId = await o.companyId();
+        // Every hostname of this app environment that answers (several per app: domain-hosts)
+        const { results } = await o.env.DB.prepare(
+          `SELECT hostname FROM custom_domain WHERE company_id = ? AND COALESCE(app_name, 'site') = ? AND COALESCE(env, 'production') = ? AND status IN ('active', 'active_redeploying')`
+        )
+          .bind(companyId, app, env)
+          .all<{ hostname: string }>()
+          .catch(() => ({ results: [] as { hostname: string }[] }));
         return {
-          secret: await appSessionSecret(o.env.BETTER_AUTH_SECRET, await o.companyId(), app, env, this.authEpoch(app, env)),
+          secret: await appSessionSecret(o.env.BETTER_AUTH_SECRET, companyId, app, env, this.authEpoch(app, env)),
           previewToken: a.preview_token,
-          ownHost: own?.[app]?.[env] ?? null
+          ownHosts: (results ?? []).map((r) => r.hostname)
         };
       }
     });
@@ -4899,6 +4906,10 @@ export class CompanyApps {
     // Sign-in's session epoch: a new AUTH_SECRET, so a new sandbox
     const epoch = this.authOn(v) ? this.authEpoch(name, env) : 0;
     const epochTag = epoch ? `:e${epoch}` : "";
+    // Sign-in by email link only (a company that holds customer data:
+    // app-auth.ts appAuthEnv): its own sandbox, so the Google and Microsoft
+    // buttons come and go with the switch
+    const emailOnlyTag = this.authOn(v) && this.emailOnlyNow ? ":eo" : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
@@ -4906,7 +4917,7 @@ export class CompanyApps {
     const cpuMs = this.cpuOf(v).cpuMs;
     const cpuTag = cpuMs ? `:cpu${cpuMs}` : "";
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
@@ -5040,6 +5051,8 @@ export class CompanyApps {
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const methods = this.authMethods(v);
+    // (the switch as its sandbox id says it: emailOnly, then the env)
+    if (methods) await this.emailOnly();
     const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft) : {};
     // Calls with a webhook: the key its events are signed with (meet.ts;
     // derived, so the sandbox id needs nothing of it)
@@ -5108,6 +5121,7 @@ export class CompanyApps {
     const [tier] = await Promise.all([
       this.tier(),
       this.phoneKey().catch(() => null),
+      this.emailOnly().catch(() => null),
       this.accountSecrets().catch(() => null),
       asks && this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
       this.usageStatus().catch(() => null), // (kept: read again below)
@@ -5883,6 +5897,17 @@ export class CompanyApps {
     }
   }
 
+  /** Its apps sign in by email link only: the switch "This company holds
+   *  customer data" is on and neither Google nor Microsoft has a DPA with us
+   *  (subprocessors.ts). As last read, for sandboxId (synchronous); the
+   *  switch itself is kept SWITCH_CACHE_MS. A failed read throws. */
+  private emailOnlyNow = false;
+  async emailOnly(): Promise<boolean> {
+    const db = this.o.env?.DB;
+    this.emailOnlyNow = !!db && !subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(db, await this.o.companyId()));
+    return this.emailOnlyNow;
+  }
+
   /** The company's phone key (phone-keys.ts), kept a minute; phoneChanged
    *  drops it. */
   private phoneKeyCache: { key: PhoneKey | null; at: number } | null = null;
@@ -5975,6 +6000,7 @@ export class CompanyApps {
    *  "phone" starts again with the new one. */
   phoneChanged() {
     this.phoneKeyCache = null;
+    this.emailOnlyNow = false;
     this.maskCache = null;
     this.recordsChanged();
   }

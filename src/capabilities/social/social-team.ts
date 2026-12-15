@@ -35,6 +35,7 @@
 // - Limits: invites per connection and day, open invites per company,
 //   connect links per invite and day, emails per company and day (and the
 //   platform's social_email cap); posts: social.ts reservePost.
+import { requireDpa } from "../../platform/subprocessors";
 import { recordAudit } from "../../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -297,6 +298,9 @@ export async function emailColleagues(
     const p0 = card.payload as Record<string, unknown>;
     const when = postSchedule(p0);
     // The post's text is the model's: sent as it is (textIsData), our own lines in the brand's name
+    // A company that holds customer data: the draft's own text isn't emailed
+    // while Resend has no DPA (subprocessors.ts); the link shows it
+    const quiet = !!(await requireDpa(ctx.db, ctx.companyId, "resend"));
     const text = [
       `Hi ${p.name},`,
       "",
@@ -304,10 +308,9 @@ export async function emailColleagues(
         ? `${ctx.companyName} drafted an answer from your ${where} to ${String(p0.to || "someone")}. It goes out only once you or the company owner approve it.`
         : `${ctx.companyName} drafted a post for your ${where}. It goes out only once you or the company owner approve it${when ? ` (at ${when.label})` : ""}.`,
       "",
-      "---",
-      String(p0.text || ""),
-      ...(Array.isArray(p0.thread) ? (p0.thread as unknown[]).map((t, i) => `\n${i + 2}/ ${String(t)}`) : []),
-      "---",
+      ...(quiet
+        ? ["(Its text isn't in this email: this company holds customer data. Open the link to read it.)"]
+        : ["---", String(p0.text || ""), ...(Array.isArray(p0.thread) ? (p0.thread as unknown[]).map((t, i) => `\n${i + 2}/ ${String(t)}`) : []), "---"]),
       "",
       `Read it with its images and settings, and approve or reject it: ${approve}`,
       `(works ${APPROVAL_LINK_TTL_MS / 86400_000} days)`,
