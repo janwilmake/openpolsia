@@ -43,6 +43,7 @@ import { MEMBERS_MAX, MEMBERS_MAX_PAID, acceptInvite, atLeast, completeOwnerInvi
 import { TOOL_ROLES, toolRole } from "../src/platform/tool-roles";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
+import { POST_RULE_ACTION } from "../src/capabilities/social/post-rule";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
@@ -284,6 +285,10 @@ await test("every tool has a role; an unknown one needs the owner; live money ne
   assert.equal(toolRole("stripeWrite", {}), "owner");
   assert.equal(toolRole("stripeRule", { action: "revoke" }), "admin");
   assert.equal(toolRole("stripeRule", { action: "allow" }), "owner");
+  // Asking for the posting rule is the owner's; stopping it an admin's too
+  assert.equal(toolRole("postRule", { action: "allow" }), "owner");
+  assert.equal(toolRole("postRule", { action: "revoke" }), "admin");
+  assert.equal(toolRole("postRule", {}), "owner");
   assert.equal(toolRole("setupPayments"), "owner");
   assert.equal(toolRole("updateCompany", { identity: { name: "x" } }), "owner", "the company details are the owner's");
   assert.equal(toolRole("updateCompany", { clearIdentity: true }), "owner");
@@ -696,8 +701,9 @@ await test("cards: the proposer is the person whose call made it, also with two 
 // ---------- Approval permissions (step 3) ----------
 
 await test("who approves which card: money and the live Stripe account the owner; posts, replies, decisions, the newsletter, restores, clone links an admin", () => {
-  for (const a of ["stripe_live_request", "stripe_onboard", "stripe_app_rule", "stripe_branding_live", "ads_campaign"]) assert.equal(cardApprover(card("x", a) as any), "owner", a);
-  assert.deepEqual([...OWNER_CARD_ACTIONS].sort(), [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION].sort());
+  for (const a of ["stripe_live_request", "stripe_onboard", "stripe_app_rule", "stripe_branding_live", "ads_campaign", "post_rule"]) assert.equal(cardApprover(card("x", a) as any), "owner", a);
+  // The posting rule (post-rule.ts): the owner's consent for the company's accounts
+  assert.deepEqual([...OWNER_CARD_ACTIONS].sort(), [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION].sort());
   for (const a of ["", "newsletter_send", "restore_app_db", "repo_clone_link", "allow_script_without_undo", "add_secret"]) assert.equal(cardApprover(card("x", a) as any), "admin", a);
   const post = { ...card("p", ""), kind: "post", payload: { text: "hi", channels: ["x"] } };
   assert.equal(cardApprover(post as any), "admin");

@@ -85,6 +85,11 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
 }
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
+// The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
+// approval would (TikTok and a colleague's own account aside: their confirm link, founderApproves)
+main.exec(readFileSync(join(ROOT, "migrations/0159_post_rule.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u2', 'Beta', 'beta', 'describe', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g2', 'u2', 'c2', 'full', 'cl2', 'Claude', ?)`).run(now);
@@ -193,6 +198,22 @@ async function app(name: string, a: Record<string, unknown> = {}) {
   const r: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, name, a);
   await Promise.all(pending.splice(0));
   return { isError: r.isError as boolean, text: r.content[0].text as string, data: r.structuredContent as any };
+}
+
+/** The founder's own yes to a post the posting rule never covers (TikTok, a
+ *  colleague's own account): the agent's decideCard saves its changes and
+ *  only gets the post's confirm link; the founder's click there runs the
+ *  founder's path (company-do.ts mcpLinkCardDecision: founderCard). */
+async function founderApproves(a: Record<string, unknown>) {
+  const asked = await app("decideCard", { ...a, decision: "approve" });
+  if (asked.isError) return asked;
+  assert.match(asked.text, /^Not posted: /, "the agent's approval is only a confirm link");
+  assert.match(String(asked.data.approvalUrl), /\/mcp\/approve\/opap_/);
+  const out = await founderCard(founderDeps(), String(a.id), "decide", { action: "approve" });
+  await Promise.all(pending.splice(0));
+  return out.status === 200 && out.body.card
+    ? { isError: false, text: `Result: ${out.body.card.result || ""}`, data: { card: out.body.card } as any }
+    : { isError: true, text: JSON.stringify({ error: out.body.error }), data: {} as any };
 }
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
 async function call(input: string, init: RequestInit = {}): Promise<Response> {
@@ -648,9 +669,9 @@ await test("the approval link: only its card and the colleague's accounts; expir
   assert.deepEqual(p.channels, [bob], "Anna's account taken off");
   assert.ok(p._declined[anna]);
   assert.equal(card(id).status, "pending", "Bob's waits for the founder");
-  // The founder approves the card for Bob's account by decideCard
+  // The founder approves the card for Bob's account (a colleague's: never under the posting rule)
   const before = tweets.length;
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, false, r.text);
   assert.equal(tweets.at(-1)!.auth, "Bearer xat-bob");
   assert.equal(tweets.length, before + 1);
@@ -732,7 +753,7 @@ await test("a scheduled post with mixed accounts: the founder's approval freezes
   const r0 = await decideBy(approveLink("anna@example.com"), "approve");
   assert.equal(r0.status, 400);
   assert.match(await r0.text(), /goes out at a set time, also on other accounts: the company owner approves it/);
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, false, r.text);
   const p = payload(id);
   assert.equal(card(id).status, "scheduled");
@@ -755,7 +776,7 @@ await test("a scheduled post with mixed accounts: the founder's approval freezes
 await test("a scheduled post whose colleague account changed since the approval doesn't go out from the new one", async () => {
   const at = new Date(Date.now() + 2 * 3600_000).toISOString();
   const id = (await tool("proposeCard", { kind: "post", title: "Later 2", payload: { text: "Later again", channels: [anna], scheduledAt: at } })).json.card.id;
-  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.equal((await founderApproves({ id })).isError, false);
   main.prepare("UPDATE social_account SET account_id = 'anna-other' WHERE account_id = 'anna-li'").run();
   const li0 = liPosts.length;
   const failures = await postDueScheduled(co.sql, site, { publisher: publisher(), site: async () => site }, Date.now() + 3 * 3600_000);
@@ -773,14 +794,14 @@ await test("daily limits: per account, and per company and network (the founder'
   const key = anna.split(":")[1];
   main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 10)").run(day, `social_posts:c1:linkedin:${key}`);
   const id = (await tool("proposeCard", { kind: "post", title: "Capped", payload: { text: "Capped", channels: ["linkedin", anna] } })).json.card.id;
-  const r = await app("decideCard", { id, decision: "approve" });
+  const r = await founderApproves({ id });
   assert.equal(r.isError, true);
   assert.match(r.text, /Posted on LinkedIn: [^"]*\\nNot posted: 10 posts from this LinkedIn account today/);
   const listed = (await tool("listSocialAccounts")).json.accounts.find((a: any) => a.account === anna);
   assert.equal(listed.postsToday, 10);
   main.prepare("DELETE FROM daily_cap WHERE kind = ?").run(`social_posts:c1:linkedin:${key}`);
   main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'social_posts:c1:linkedin', 30)").run(day);
-  const r2 = await app("decideCard", { id, decision: "approve" });
+  const r2 = await founderApproves({ id });
   assert.match(r2.text, /30 posts on LinkedIn today for the company \(all its accounts\)/);
   assert.equal(q("SELECT n FROM daily_cap WHERE kind = ?", `social_posts:c1:linkedin:${key}`)[0]?.n ?? 0, 0, "the account's place given back");
   // At most so many accounts per network, checked in the statement that adds one

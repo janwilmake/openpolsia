@@ -149,6 +149,11 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
 }
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
+// The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
+// approval would (TikTok and a colleague's own account aside: their confirm link, founderApproves)
+main.exec(readFileSync(join(ROOT, "migrations/0159_post_rule.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
@@ -235,6 +240,22 @@ async function app(name: string, a: Record<string, unknown> = {}) {
   const r: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, name, a);
   await Promise.all(pending.splice(0));
   return { isError: r.isError as boolean, text: r.content[0].text as string, data: r.structuredContent as any };
+}
+
+/** The founder's own yes to a post the posting rule never covers (TikTok, a
+ *  colleague's own account): the agent's decideCard saves its changes and
+ *  only gets the post's confirm link; the founder's click there runs the
+ *  founder's path (company-do.ts mcpLinkCardDecision: founderCard). */
+async function founderApproves(a: Record<string, unknown>) {
+  const asked = await app("decideCard", { ...a, decision: "approve" });
+  if (asked.isError) return asked;
+  assert.match(asked.text, /^Not posted: /, "the agent's approval is only a confirm link");
+  assert.match(String(asked.data.approvalUrl), /\/mcp\/approve\/opap_/);
+  const out = await founderCard(founderDeps(), String(a.id), "decide", { action: "approve" });
+  await Promise.all(pending.splice(0));
+  return out.status === 200 && out.body.card
+    ? { isError: false, text: `Result: ${out.body.card.result || ""}`, data: { card: out.body.card } as any }
+    : { isError: true, text: JSON.stringify({ error: out.body.error }), data: {} as any };
 }
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
 async function call(input: string, init: RequestInit = {}): Promise<Response> {
@@ -673,7 +694,8 @@ await test("the founder approves: posted on each connected network with ?ref=<ne
     "Posted on X: https://x.com/acme_co/status/9001\nPosted on LinkedIn: https://www.linkedin.com/feed/update/urn:li:share:70001/\nPosted on Bluesky: https://bsky.app/profile/acme.bsky.social/post/3kpost1"
   );
   assert.match(r.text, /Result: Posted on X: https:\/\/x\.com\/acme_co\/status\/9001/);
-  assert.match(notes.at(-1)!, /^posted the card `Launch post`$/);
+  // (by the agent, under the founder's posting rule: the note says so)
+  assert.match(notes.at(-1)!, /^posted the card `Launch post` under your posting rule$/);
   const counts = (await tool("listSocialAccounts")).json.accounts.map((a: any) => a.postsToday);
   assert.deepEqual(counts.slice(0, 4), [1, 1, 1, 0]);
 });
@@ -1398,23 +1420,23 @@ await test("a TikTok post card: a video is required; TikTok isn't a default chan
 await test("an audience the account doesn't offer, branded content made private, a video too long: refused before any upload", async () => {
   ttCount();
   // Creator info first, every time: FOLLOWER_OF_CREATOR is a private account's option, not this one's
-  const r = await app("decideCard", { id: ttCard, decision: "approve", tiktok: { privacy_level: "FOLLOWER_OF_CREATOR" } });
+  const r = await founderApproves({ id: ttCard, tiktok: { privacy_level: "FOLLOWER_OF_CREATOR" } });
   assert.equal(r.isError, true);
   assert.match(r.text, /This TikTok account offers PUBLIC_TO_EVERYONE \(everyone\), MUTUAL_FOLLOW_FRIENDS .*, not FOLLOWER_OF_CREATOR/);
   assert.equal(sent(`${TT}/post/publish/video/init/`).length, 0);
-  const branded = await app("decideCard", { id: ttCard, decision: "approve", tiktok: { privacy_level: "SELF_ONLY", brand_content: true } });
+  const branded = await founderApproves({ id: ttCard, tiktok: { privacy_level: "SELF_ONLY", brand_content: true } });
   assert.equal(branded.isError, true);
   assert.match(branded.text, /Branded content can't be private on TikTok/);
   const edited = await app("decideCard", { id: ttCard, decision: "edit", tiktok: { brand_content: false } });
   assert.equal(edited.isError, false, edited.text);
   // A two-minute video for an account that posts one minute
   const long = (await tool("proposeCard", { kind: "post", title: "Long video", payload: { text: "Long", channels: ["tiktok"], video: "videos/long.mp4", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
-  const l = await app("decideCard", { id: long, decision: "approve" });
+  const l = await founderApproves({ id: long });
   assert.equal(l.isError, true);
   assert.match(l.text, /The video is 120 seconds; this TikTok account posts up to 60/);
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", long);
   const pdf = (await tool("proposeCard", { kind: "post", title: "Not a video", payload: { text: "x", channels: ["tiktok"], video: "notes.pdf", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
-  assert.match((await app("decideCard", { id: pdf, decision: "approve" })).text, /TikTok takes MP4, MOV or WebM videos/);
+  assert.match((await founderApproves({ id: pdf })).text, /TikTok takes MP4, MOV or WebM videos/);
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", pdf);
   assert.equal(sent(`${TT}/post/publish/video/init/`).length, 0, "nothing initialized");
 });
@@ -1423,7 +1445,7 @@ await test("until TikTok's review: a public post is refused with what to do (pri
   ttCount();
   routes[`${TT}/post/publish/video/init/`] = () => ttErr(403, "unaudited_client_can_only_post_to_private_accounts");
   const before = sent(UPLOAD.split("?")[0]).length;
-  const r = await app("decideCard", { id: ttCard, decision: "approve", tiktok: { privacy_level: "PUBLIC_TO_EVERYONE" } });
+  const r = await founderApproves({ id: ttCard, tiktok: { privacy_level: "PUBLIC_TO_EVERYONE" } });
   assert.equal(r.isError, true);
   assert.match(r.text, /TikTok takes only private posts from our app until it has reviewed it: the TikTok account must be private .* tiktok\.privacy_level \\?"SELF_ONLY/);
   assert.ok(!r.text.includes("TikTok's own words"), "never TikTok's text");
@@ -1455,7 +1477,7 @@ await test("the founder approves: creator info, then init (their settings, FILE_
           headers: { "content-type": "application/json" }
         });
   };
-  const r = await app("decideCard", { id: ttCard, decision: "approve", tiktok: { privacy_level: "PUBLIC_TO_EVERYONE", allow_comment: true, allow_duet: true, brand_organic: true } });
+  const r = await founderApproves({ id: ttCard, tiktok: { privacy_level: "PUBLIC_TO_EVERYONE", allow_comment: true, allow_duet: true, brand_organic: true } });
   assert.equal(r.isError, false, r.text);
   assert.deepEqual(order, ["creator", "init", "put", "put", "status", "status"]);
   const init = JSON.parse(sent(`${TT}/post/publish/video/init/`).at(-1)!.body);
@@ -1570,7 +1592,7 @@ await test("the approvals view shows TikTok's settings and its consent line (Bra
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
-await test("the approvals view: one Post click posts a TikTok card once (Posting to TikTok…, every button disabled), then Posted with a link to it; a failure shows why and Retry", async () => {
+await test("the approvals view: Post on a TikTok card (never under the posting rule) opens its confirm link, once; the founder's click there posts it; a failure is said on that path", async () => {
   ttCount();
   routes[`${TT}/post/publish/creator_info/query/`] = () => ttOk(creator);
   routes[`${TT}/post/publish/video/init/`] = () => ttOk({ publish_id: "v_pub_file~view", upload_url: UPLOAD });
@@ -1595,39 +1617,32 @@ await test("the approvals view: one Post click posts a TikTok card once (Posting
     for (let t = 0; t < 200 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(ok(), what);
   };
+  const inits = sent(`${TT}/post/publish/video/init/`).length;
   const run = await viewInNode(approvalsHTML, only, {
     tools: { decideApproval: decideCardTool, listApprovals: () => only },
     act: async (page) => {
       assert.ok(page.click("Post"), JSON.stringify(page.buttons()));
       assert.equal(page.click("Post"), false, "no second Post while it runs");
-      assert.equal(page.click("Reject"), false);
       await until("decideCard called", () => calls.length === 1);
       assert.deepEqual(calls, [{ id, decision: "approve" }], "approve, once, at the first click");
-      assert.match(page.text(), /Posting to TikTok…/, "the loading state at once");
-      assert.ok(page.buttons().every((b) => b.disabled), JSON.stringify(page.buttons()));
       release();
-      await until("the failure shown", () => /Retry/.test(JSON.stringify(page.buttons())));
-      assert.match(page.text(), /TikTok didn't publish the video: TikTok takes 23 to 60 frames a second\./);
-      assert.doesNotMatch(page.text(), /Posting to TikTok…/);
-      assert.ok(page.buttons().some((b) => b.label === "Retry" && !b.disabled));
-      // Retry: posted this time
-      routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
-      assert.ok(page.click("Retry"));
-      await until("decideCard called again", () => calls.length === 2);
-      assert.match(page.text(), /Posting to TikTok…/);
-      release();
-      await until("posted", () => /✓ Posted/.test(page.text()));
-      assert.doesNotMatch(page.text(), /didn't publish/);
-      assert.ok(page.click("View on TikTok"));
+      await until("the confirm link offered", () => /Confirm it on/.test(page.text()));
     }
   });
   assert.deepEqual(run.errors, [], "no error in the view");
-  assert.equal(calls.length, 2, "one decideCard per click");
-  assert.equal(card(id).status, "done");
+  assert.equal(calls.length, 1, "one decideCard per click");
+  assert.equal(card(id).status, "pending", "nothing posted from the view");
+  assert.equal(sent(`${TT}/post/publish/video/init/`).length, inits, "nothing asked of TikTok");
   const opened = run.sent.filter((m) => m.method === "ui/open-link").map((m) => m.params.url);
-  assert.deepEqual(opened, ["https://www.tiktok.com/@acme.co"], "the post's link (a private post: the profile)");
-  const told = run.sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
-  assert.deepEqual(told, [`In the approvals app the founder decided: card ${id} (post) posted.`]);
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /^https:\/\/[^/]+\/mcp\/approve\/opap_[A-Za-z0-9_-]{43}$/, "the post's confirm link");
+  // The founder's click: TikTok's failure is said, the card waits; then posted
+  const failed = await founderCard(founderDeps(), id, "decide", { action: "approve" });
+  assert.match(String(failed.body.error), /TikTok didn't publish the video: TikTok takes 23 to 60 frames a second\./);
+  assert.equal(card(id).status, "pending");
+  routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
+  assert.equal((await founderCard(founderDeps(), id, "decide", { action: "approve" })).status, 200);
+  assert.equal(card(id).status, "done");
 });
 
 await test("TikTok's processing: FAILED says why in our words (the card waits); still processing after the polls is posted with the publish id and a note; a private post links the profile", async () => {
@@ -1639,7 +1654,7 @@ await test("TikTok's processing: FAILED says why in our words (the card waits); 
   const mk = (title: string, privacy = "SELF_ONLY") =>
     tool("proposeCard", { kind: "post", title, payload: { text: title, channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: privacy } } }).then((r) => r.json.card.id as string);
   const failed = await mk("Fails");
-  const f = await app("decideCard", { id: failed, decision: "approve" });
+  const f = await founderApproves({ id: failed });
   assert.equal(f.isError, true);
   assert.match(f.text, /TikTok didn't publish the video: TikTok takes 23 to 60 frames a second\. Approve again to retry\./);
   assert.equal(card(failed).status, "pending");
@@ -1649,13 +1664,13 @@ await test("TikTok's processing: FAILED says why in our words (the card waits); 
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", failed);
   routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PROCESSING_UPLOAD" });
   const slow = await mk("Slow");
-  const s = await app("decideCard", { id: slow, decision: "approve" });
+  const s = await founderApproves({ id: slow });
   assert.equal(s.isError, false, s.text);
   assert.match(card(slow).result, /^Posted on TikTok: https:\/\/www\.tiktok\.com\/@acme\.co \(TikTok is still processing it \(publish id v_pub_file~2\); it may take a few minutes to process and show on the profile\)$/);
   assert.deepEqual(JSON.parse(card(slow).payload)._ids, { tiktok: "v_pub_file~2" });
   routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
   const priv = await mk("Private");
-  assert.equal((await app("decideCard", { id: priv, decision: "approve" })).isError, false);
+  assert.equal((await founderApproves({ id: priv })).isError, false);
   assert.match(card(priv).result, /^Posted on TikTok: https:\/\/www\.tiktok\.com\/@acme\.co \(private: only the account sees it; it may take a few minutes/);
 });
 
@@ -1666,11 +1681,11 @@ await test("TikTok's daily limit (ours) and its own (spam_risk_too_many_posts)",
   main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)").run(day, `social_posts:c1:tiktok:${key}`, POSTS_PER_DAY.tiktok);
   const id = (await tool("proposeCard", { kind: "post", title: "Cap", payload: { text: "Cap", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
   const before = seen.length;
-  assert.match((await app("decideCard", { id, decision: "approve" })).text, /5 posts from this TikTok account today, the most a day \(UTC\)/);
+  assert.match((await founderApproves({ id })).text, /5 posts from this TikTok account today, the most a day \(UTC\)/);
   assert.equal(seen.length, before);
   ttCount();
   routes[`${TT}/post/publish/creator_info/query/`] = () => ttErr(200, "spam_risk_too_many_posts");
-  assert.match((await app("decideCard", { id, decision: "approve" })).text, /reached TikTok's own limit of posts for today/);
+  assert.match((await founderApproves({ id })).text, /reached TikTok's own limit of posts for today/);
   routes[`${TT}/post/publish/creator_info/query/`] = () => ttOk(creator);
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
@@ -1681,14 +1696,14 @@ await test("TikTok's token renewed after ~24 hours (client_key, the secret, the 
   routes[`${TT}/oauth/token/`] = () => Response.json({ access_token: "act.second", expires_in: 86400, refresh_token: "rft.second", refresh_expires_in: 31536000, open_id: "x", scope: "video.publish" });
   routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
   const id = (await tool("proposeCard", { kind: "post", title: "Renew", payload: { text: "Renew", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
-  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.equal((await founderApproves({ id })).isError, false);
   assert.deepEqual(form(sent(`${TT}/oauth/token/`).at(-1)!), { client_key: "tt-client", client_secret: "tt-secret", grant_type: "refresh_token", refresh_token: "rft.first" });
   assert.equal(sent(`${TT}/post/publish/video/init/`).at(-1)!.headers.authorization, "Bearer act.second");
   // The rotated refresh token is the one used next time
   main.prepare("UPDATE social_account SET expires_at = ? WHERE network = 'tiktok'").run(Date.now() - 1000);
   routes[`${TT}/oauth/token/`] = () => Response.json({ error: "invalid_grant", error_description: "x", log_id: "l" }, { status: 400 });
   const id2 = (await tool("proposeCard", { kind: "post", title: "Refused", payload: { text: "Refused", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
-  const r = await app("decideCard", { id: id2, decision: "approve" });
+  const r = await founderApproves({ id: id2 });
   assert.equal(form(sent(`${TT}/oauth/token/`).at(-1)!).refresh_token, "rft.second");
   assert.equal(r.isError, true);
   assert.match(r.text, /The TikTok connection stopped working: the founder connects it again \(connectSocial\)/);
@@ -1711,7 +1726,7 @@ await test("TikTok: a renewal never overwrites an account the founder replaced m
     return Response.json({ access_token: "act.renewed", expires_in: 86400, refresh_token: "rft.renewed", refresh_expires_in: 31536000, scope: "video.publish" });
   };
   const id = (await tool("proposeCard", { kind: "post", title: "Race", payload: { text: "Race", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
-  await app("decideCard", { id, decision: "approve" });
+  await founderApproves({ id });
   const acct = q("SELECT * FROM social_account WHERE network = 'tiktok'")[0];
   assert.equal(acct.account_id, "other-open-id");
   assert.equal(acct.token_enc, replacedToken, "the new account keeps its own tokens");

@@ -33,9 +33,11 @@
 //   founder decides any card. Posts a day: POSTS_PER_DAY per account,
 //   COMPANY_POSTS_FACTOR times that per company and network.
 // - Posting is approve-to-post only: the agent drafts a post card
-//   (proposeCard kind post), and only the founder's approval (decideCard
-//   approve, the approvals view: founder-cards.ts) posts it, through
-//   socialPublisher on the card's networks that have an account here. Each
+//   (proposeCard kind post), and only the founder's approval posts it (its
+//   confirm link, or their yes in the chat: stripe-approval-link.ts), or
+//   the agent's decideCard approve under the founder's posting rule
+//   (post-rule.ts), through socialPublisher on the card's networks that
+//   have an account here. Each
 //   post's site links carry ?ref=<network> (cards.ts postText); the post's
 //   URL is stored on the card. POSTS_PER_DAY per company, network and UTC
 //   day; X also has a platform cap (caps.ts x_post: X bills per post).
@@ -872,6 +874,8 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // Sign-up codes kept for a social link's page (signup-codes.ts)
   await env.DB.prepare(`DELETE FROM social_link_code WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // The posting rule (post-rule.ts)
+  await env.DB.prepare(`DELETE FROM post_rule WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
   await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
@@ -1915,7 +1919,7 @@ export function socialTools(ctx: ToolContext) {
   return {
     connectSocial: tool({
       description:
-        `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account on that network. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card, never before; tokens are never shown.`,
+        `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account on that network. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card (or under their posting rule), never before; tokens are never shown.`,
       inputSchema: z.object({
         network: networkSchema,
         add: z.boolean().optional().describe("A second account on this network, next to the founder's"),

@@ -118,6 +118,11 @@ const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as an
 const now = new Date().toISOString();
 main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'u1', 'founder@example.com', 1, ?, ?)`).run(now, now);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
+// The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
+// approval would (TikTok and a colleague's own account aside: their confirm link, founderApproves)
+main.exec(readFileSync(join(ROOT, "migrations/0159_post_rule.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
@@ -240,6 +245,22 @@ async function app(name: string, a: Record<string, unknown> = {}) {
     data: r.structuredContent as any,
     raw: r
   };
+}
+
+/** The founder's own yes to a post the posting rule never covers (TikTok, a
+ *  colleague's own account): the agent's decideCard saves its changes and
+ *  only gets the post's confirm link; the founder's click there runs the
+ *  founder's path (company-do.ts mcpLinkCardDecision: founderCard). */
+async function founderApproves(a: Record<string, unknown>) {
+  const asked = await app("decideCard", { ...a, decision: "approve" });
+  if (asked.isError) return asked;
+  assert.match(asked.text, /^Not posted: /, "the agent's approval is only a confirm link");
+  assert.match(String(asked.data.approvalUrl), /\/mcp\/approve\/opap_/);
+  const out = await founderCard(founderDeps(), String(a.id), "decide", { action: "approve" });
+  await Promise.all(pending.splice(0));
+  return out.status === 200 && out.body.card
+    ? { isError: false, text: `Result: ${out.body.card.result || ""}`, data: { card: out.body.card } as any }
+    : { isError: true, text: JSON.stringify({ error: out.body.error }), data: {} as any };
 }
 const card = (id: string) => [...co.sql.exec("SELECT * FROM card WHERE id = ?", id)][0] as any;
 const payloadOf = (id: string) => JSON.parse(card(id).payload);
@@ -777,7 +798,7 @@ await test("at its time a TikTok post asks TikTok's creator info again: an audie
     })
   ).json.card.id;
   const calls = creatorInfoCalls;
-  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.equal((await founderApproves({ id })).isError, false);
   assert.equal(card(id).status, "scheduled");
   assert.equal(creatorInfoCalls, calls, "nothing asked of TikTok at approval");
   makeDue(id);
@@ -1371,7 +1392,7 @@ await test("B2: a file replaced after approval: the scheduled post goes back to 
     title: "Video changes",
     payload: { text: "Watch", channels: ["tiktok"], video: "videos/a.mp4", tiktok: { privacy_level: "PUBLIC_TO_EVERYONE" }, scheduledAt: soon(86400_000) }
   })).json.card.id;
-  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.equal((await founderApproves({ id })).isError, false);
   assert.deepEqual(payloadOf(id)._mediaHash, { "videos/a.mp4": 'etag:"e1"' });
   r2.get(await fileKey("videos/a.mp4"))!.etag = "e2";
   makeDue(id);
