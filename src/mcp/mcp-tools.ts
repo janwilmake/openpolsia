@@ -59,6 +59,9 @@ export interface McpCaller {
   /** The caller's email when they aren't the owner (the owner's: the DO's
    *  own): the proposer of the cards the call makes (cards.ts withProposer) */
   who?: string;
+  /** Not an agent: one of the company's apps, for its signed-in team member
+   *  (env.COMPANY, app-company-run.ts); actor is then always their email */
+  app?: string;
 }
 
 export interface McpToolDef {
@@ -151,7 +154,8 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       yes: caller.yes,
       role: caller.role,
       ownerId: caller.ownerId,
-      actor: caller.actor
+      actor: caller.actor,
+      ...(caller.app ? { app: caller.app } : {})
     },
     onDataChange: d.onDataChange,
     transact: d.transact,

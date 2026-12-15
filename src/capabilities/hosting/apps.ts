@@ -105,7 +105,9 @@
 // site: our Google client and Entra app) and the email placeholder key for
 // sign-in links (unless it lists a RESEND_KEY of its own); the helper
 // module's handleAuth and getUser do the rest. getUser's user.team is the
-// person's role in the company, asked live (AppGateway, /team).
+// person's role in the company, asked live (AppGateway, /team). It also
+// gives env.COMPANY: the company's own files, apps, domains, team and usage,
+// read and its files written as the signed-in team member (app-company.ts).
 //
 // AI, screenshots and PDFs: openpolsia.json "ai": true gives a worker app
 // env.AI (Workers AI, app-ai.ts), "browser": true env.BROWSER (Browser
@@ -1431,6 +1433,8 @@ function authDeployNote(brand: string): Record<string, unknown> {
   return {
     how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env): null, or {id, email, name, picture, via, team}. Key users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
     team: 'user.team: the person\'s role in this company ("owner", "admin", "member") or null, live on each request. Admin pages: if (!user?.team) return 403. An internal tool: handleAuth(request, env, { name, allowed: (email, u) => !!u.team }). Other roles: keep them in the app\'s own database.',
+    company:
+      "env.COMPANY: this company's own data, as the signed-in team member with their role. const co = await env.COMPANY.as(request.headers) (null: not signed in, or not in the team); then co.me(), overview(), listFiles(folder), readFile(path), fileLink(path), apps(), domains(), members(), usage(); writes (only from the app's own pages): writeFile(path, text), editFile(path, edits), uploadFile(path, bytes, contentType), deleteFile(path) (7-day trash). Preview writes change the real files too.",
     routes: [
       "/auth/login?next=/account: the ready sign-in page (Google, Microsoft, email link)",
       "/auth/google and /auth/microsoft?next=/account: straight to that provider, for a page of your own",
@@ -1459,7 +1463,8 @@ function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
   const meet = lenientMeetSettings(j.meet);
-  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}), ...(meet ? { meet: true } : {}) };
+  // env.COMPANY with the one switch "auth": true (not an older version's {"google": ...})
+  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}), ...(meet ? { meet: true } : {}), ...(j.auth === true ? { company: true } : {}) };
   // "auth": true sends its sign-in links with the email placeholder, unless the version lists a key
   // of its own; an older version's {"google": ...} only with its own "email": true, as deployed
   const auth = lenientAuthSetting(j.auth);
@@ -2858,6 +2863,16 @@ export class CompanyApps {
     if (!m) return { on: false };
     const only = (["google", "microsoft"] as const).filter((p) => m[p]);
     return only.length === 2 ? { on: true } : { on: true, only };
+  }
+
+  /** env.AUTH_SECRET of an app environment that signs in now ("auth" in
+   *  its deployed version, not turned off), else null: env.COMPANY checks
+   *  the helper's session cookie and the agent's proof with it
+   *  (app-company-run.ts). */
+  async authSessionKey(name: string, env: AppEnv): Promise<string | null> {
+    const info = this.authInfo(String(name || ""), env, null);
+    if ("error" in info || !info.on || !this.o.env?.BETTER_AUTH_SECRET) return null;
+    return appSessionSecret(this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), name, env, this.authEpoch(name, env));
   }
 
   /** The session epoch of an app environment (0 until raised). */
@@ -5078,7 +5093,7 @@ export class CompanyApps {
     return {
       ...code,
       env: { [APP_ENV_NAME]: env, ...aiEnv, ...placesEnv, ...vars, ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv, ...cfEnv },
-      ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
+      ...(uses.ai || uses.browser || uses.meet || uses.company ? { uses } : {})
     };
   }
 

@@ -16,7 +16,8 @@ const TESTS = {
   "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   gsc: ["gsc-test"], // Google Search Console for founders' domains (analytics/gsc.ts): the JWT with a test key, the pool and its 80% warning, the TXT record in our DNS or the founder's steps, sites.add and the sitemap, the daily pull, getAnalytics' search, never another company's data, move and removal, quotas (Google, Cloudflare and DNS faked)
-  "app-auth": ["app-auth-test", "call-app-test"], // Sign-in for apps ("auth": true): the broker, Google and Microsoft mocked, the token at the gateway, the helper end to end, email links, getUser's team; call-app-test: callApp, the founder signed in by the agent's proof
+  "app-auth": ["app-auth-test", "call-app-test", "app-company-test"], // Sign-in for apps ("auth": true): the broker, Google and Microsoft mocked, the token at the gateway, the helper end to end, email links, getUser's team; call-app-test: callApp, the founder signed in by the agent's proof; app-company-test: env.COMPANY
+  "app-company": ["app-company-test"], // env.COMPANY of apps with "auth" (app-company.ts, app-company-run.ts): who acts (session, agent's proof; owner, admin, member, stranger, forged, another app, environment or company), a removal at once, writes only from the app's own pages, the reads, the writes with the MCP's trash, mark, note and activity, file links bound to the person; also in app-auth
   "call-app": ["call-app-test"], // callApp (app-call.ts): the agent's proof (forged, stripped, another company, app or env, expired), allowed(), the caller's team, the POST rule, the tool's caps, limits and untrusted wrapping; also in app-auth
   "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
   "app-build-survey": ["app-build-survey"], // not a check: deployApp over a folder of worker repos (OP_SURVEY_DIR), a table of what fails and why
@@ -178,7 +179,7 @@ try {
             b.onResolve({ filter: /\/src\/worker$/ }, (a) => (a.importer.startsWith(join(root, "scripts")) ? { path: join(root, "src/entry.ts") } : undefined));
             b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
             b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-              contents: "export class WorkerEntrypoint {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\nexport const env = (globalThis.__workersEnv ??= {});\n",
+              contents: "export class WorkerEntrypoint {}\nexport class RpcTarget {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\nexport const env = (globalThis.__workersEnv ??= {});\n",
               loader: "js"
             }));
           }

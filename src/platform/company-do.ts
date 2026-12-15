@@ -39,6 +39,7 @@ import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/s
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
 import type { CronReport } from "../capabilities/hosting/app-cron-runner";
 import type { AppAuthInfo } from "../capabilities/hosting/app-auth";
+import type { AppCompanyAnswer, AppCompanyCreds } from "../capabilities/hosting/app-company";
 import type { ImportClaim } from "../capabilities/hosting/app-import-runner";
 import type { R2Report } from "../capabilities/hosting/import-jobs";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
@@ -658,6 +659,17 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return false;
     await this.ensureInit();
     return this.apps.authConsume(String(jti), Number(exp));
+  }
+
+  // --- env.COMPANY of apps with "auth" (app-company.ts): AppCompany calls this ---
+
+  /** One call of an app's env.COMPANY: who the app's request signs in, their
+   *  role now, then the MCP's own tools as them (app-company-run.ts). */
+  async appCompanyCall(app: string, env: AppEnv, creds: AppCompanyCreds, op: string, args: unknown[]): Promise<AppCompanyAnswer> {
+    if (!this.hasApps()) return { error: "This company has no apps.", status: 404 };
+    const { runAppCompany } = await late();
+    const deps = await this.mcpDeps();
+    return runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { session: null, agent: null, site: null }, op: String(op), args: Array.isArray(args) ? args : [] });
   }
 
   // --- Email from the apps (app-mail.ts): AppGateway, the Resend webhook,

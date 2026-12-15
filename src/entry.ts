@@ -32,6 +32,9 @@ export { AppAI } from "./capabilities/hosting/app-ai";
 export { AppBrowser } from "./capabilities/hosting/app-browser";
 // env.MEET (calls on RealtimeKit, a proxy) of worker apps that ask for it
 export { AppMeet } from "./capabilities/meet/meet";
+// env.COMPANY of worker apps with "auth": the company's own data for the
+// signed-in team member (app-company.ts; the work is in the company DO)
+export { AppCompany } from "./capabilities/hosting/app-company";
 // The tail of stateless app sandboxes: their real CPU (metering, usage.ts)
 export { AppTail } from "./capabilities/hosting/app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the

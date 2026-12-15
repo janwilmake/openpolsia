@@ -90,8 +90,8 @@ export const APP_AUTH_CALLBACK_PATH = "/auth/callback";
 /** The token's query parameter on the app's callback, and the error's */
 export const APP_AUTH_PARAM = "op_auth";
 export const APP_AUTH_ERROR_PARAM = "op_auth_error";
-/** The env names an app with "auth" gets */
-export const AUTH_ENV_NAMES = ["AUTH_SECRET", "AUTH_URL"];
+/** The env names an app with "auth" gets (COMPANY: env.COMPANY, app-company.ts) */
+export const AUTH_ENV_NAMES = ["AUTH_SECRET", "AUTH_URL", "COMPANY"];
 
 export const APP_AUTH_LIMITS = {
   /** The token handed to the app: valid this long, and single-use */
@@ -199,6 +199,24 @@ export async function sealForApp(appSecret: string, purpose: string, data: objec
   return body + "." + b64url(sig);
 }
 
+/** What sealForApp (or the helper's seal) sealed for this purpose, when
+ *  the seal holds and exp hasn't passed; else null (env.COMPANY reads the
+ *  helper's session cookie and the agent's proof with it: app-company-run.ts). */
+export async function unsealForApp<T extends { exp: number }>(appSecret: string, purpose: string, value: string | null | undefined): Promise<T | null> {
+  if (!appSecret || typeof value !== "string" || value.length > 4096) return null;
+  const i = value.indexOf(".");
+  if (i < 1) return null;
+  try {
+    const key = await crypto.subtle.importKey("raw", enc.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    // crypto.subtle.verify compares in constant time
+    if (!(await crypto.subtle.verify("HMAC", key, fromB64url(value.slice(i + 1)), enc.encode(purpose + "|" + value.slice(0, i))))) return null;
+    const data = JSON.parse(dec.decode(fromB64url(value.slice(0, i))));
+    return data && typeof data === "object" && typeof data.exp === "number" && data.exp > Date.now() ? (data as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The proof for one request, signed with that app environment's AUTH_SECRET. */
 export async function signAgentProof(
   secret: string,
@@ -234,9 +252,14 @@ export async function appAuthEnv(
   // still sends those). A switch that can't be read throws: no env is
   // built on a guess (subprocessors.ts SwitchUnreadable)
   if (!subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(env.DB, companyId))) return out;
+  return { ...out, AUTH_URL: (await brandSiteOrigin(env, companyId)) + APP_AUTH_START_PATH };
+}
+
+/** The site of the company's brand (BETTER_AUTH_URL's for OpenPolsia,
+ *  localhost in wrangler dev): the broker, and env.COMPANY's file links. */
+export async function brandSiteOrigin(env: Pick<Env, "BETTER_AUTH_URL" | "DB">, companyId: string): Promise<string> {
   const brand = await companyBrand(env.DB, companyId);
-  const origin = brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
-  return { ...out, AUTH_URL: origin + APP_AUTH_START_PATH };
+  return brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
 }
 
 /** What the broker's token says (short names: it rides in a URL). */
