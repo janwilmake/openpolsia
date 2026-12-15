@@ -555,7 +555,8 @@ await test("the 15-minute tick: the cap stops for the day and lifts the next; mo
   const env = envOf(d1);
   assert.ok((await enablePhone(env, "c1")).ok);
   assert.ok((await buyNumber(env, "c1", { number: "+14155550100" })).ok);
-  const t0 = Date.now();
+  // Noon UTC today: a minute later is still the same UTC day, whenever the test runs
+  const t0 = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
   // The cap
   tw.today = 9.5; // Twilio's $9.50 is $10.45 with the mark-up: the $10 cap counts our price
   await phoneTick(env, t0);
@@ -633,9 +634,10 @@ await test("the gate: an owner without a subscription or auto-charge is stopped 
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 60000000, 'pi:month', ?)`).run(new Date().toISOString());
   await phoneTick(env);
   assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "month");
-  await phoneTick(env, Date.now() + DAY);
+  const stoppedAt = Date.now();
+  await phoneTick(env, stoppedAt + DAY);
   const r = (await phoneAccount(d1, "c1"))!;
-  assert.equal(r.status, new Date(Date.now() + DAY).getUTCMonth() === new Date().getUTCMonth() ? "suspended" : "active", "back only in a new month");
+  assert.equal(r.status, new Date(stoppedAt + DAY).getUTCMonth() === new Date(stoppedAt).getUTCMonth() ? "suspended" : "active", "back only in a new month");
 });
 
 await test("the hook: Twilio's signature with the subaccount's token, the account checked, forwarded to the company DO, the app's TwiML back; the trigger only checks; numbers without an app", async () => {
@@ -733,9 +735,10 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   // A transfer: the new owner's wallet pays from then on
   db.exec(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u2', 'cus_bob', 'active', 1); UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u2', 'topup', 20000000, 'pi:bob', ?)`).run(new Date().toISOString());
-  const day = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+  const now = Date.now();
+  const day = new Date(now - DAY).toISOString().slice(0, 10);
   tw.dayUsage[day] = { total: 2, numbers: 0 };
-  await meterPhoneUsage(env);
+  await meterPhoneUsage(env, now);
   assert.equal(q(db, `SELECT user_id FROM wallet_ledger WHERE kind = 'phone'`)[0].user_id, "u2");
   assert.equal(balance(db), 30, "the old owner's wallet untouched");
   // Legs still running: 30 minutes each at the in-flight rate; the second would pass the $10 cap, so it is ended (no stop)
@@ -783,10 +786,11 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   assert.match(((await setDailyCap(genv, "c1", 2500)) as any).error, /\$20\.00/);
   // Closing charges today and the last days first
   tw.running = [];
-  const today = new Date().toISOString().slice(0, 10);
+  const closeAt = Date.now();
+  const today = new Date(closeAt).toISOString().slice(0, 10);
   tw.dayUsage[today] = { total: 1.5, numbers: 0 };
   const before = balance(g.db);
-  assert.ok((await (await import("../src/capabilities/phone/phone")).closePhone(genv, "c1", "test")));
+  assert.ok((await (await import("../src/capabilities/phone/phone")).closePhone(genv, "c1", "test", closeAt)));
   assert.equal(Math.round((before - balance(g.db)) * 100), 165);
   // A suspended account refuses its own credentials (and a Main key): its usage
   // is read with the main account's token, today too when asked (admin)
@@ -795,8 +799,9 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   const senv = envOf(s.d1);
   assert.ok((await enablePhone(senv, "c1")).ok);
   tw.accountStatus = "suspended";
-  tw.dayUsage[new Date().toISOString().slice(0, 10)] = { total: 0.25, numbers: 0 };
-  const m = await meterPhoneUsage(senv, Date.now(), { companyId: "c1", today: true });
+  const meterAt = Date.now();
+  tw.dayUsage[new Date(meterAt).toISOString().slice(0, 10)] = { total: 0.25, numbers: 0 };
+  const m = await meterPhoneUsage(senv, meterAt, { companyId: "c1", today: true });
   assert.equal(m.micros, 275_000);
   assert.ok(callsTo(/Usage\/Records\/Daily\.json/).some((c) => c.user === MAIN.sid), "read with the main account's token");
   // Closing a suspended account: made active for the last charge, then closed
