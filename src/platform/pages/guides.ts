@@ -1,7 +1,7 @@
 // The guides: one page per AI client (/claude, /cursor, ...: clients.ts),
 // one per thing a company gets (/website, /email, ...: capabilities.ts),
-// /agents listing the clients, and the comparison /vs/diy (/vs/polsia is
-// /alternatives/polsia now: GUIDE_REDIRECTS).
+// and /agents listing the clients (/vs/polsia is /alternatives/polsia now,
+// /vs/diy is gone: GUIDE_REDIRECTS).
 // People search "<product> for <client>", so each client gets its own
 // page: the hero in that client's colours, 3 steps, use cases, what works
 // there, FAQ (with schema.org JSON-LD), links to the others.
@@ -323,7 +323,7 @@ ${section({ h2: "What every client gets", body: capStrip() })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({
   h2: "Compare",
-  body: `<div class="grid g2"><a class="cap" href="/alternatives/polsia"><span class="cap-ic">${icon("arrow")}</span><span><b>Polsia alternative</b><small>Your AI drives, open source</small></span></a><a class="cap" href="/vs/diy"><span class="cap-ic">${icon("arrow")}</span><span><b>OpenPolsia vs doing it yourself</b><small>One connector instead of six services</small></span></a></div>`
+  body: `<div class="grid g2"><a class="cap" href="/alternatives/polsia"><span class="cap-ic">${icon("arrow")}</span><span><b>Polsia alternative</b><small>Your AI drives, open source</small></span></a><a class="cap" href="/alternatives"><span class="cap-ic">${icon("arrow")}</span><span><b>All alternatives</b><small>Each one side by side with OpenPolsia</small></span></a></div>`
 })}
   <div class="wrap"><p class="legal">Client names and logos are their owners' trademarks, shown only to say OpenPolsia works with them. OpenPolsia is not affiliated with or endorsed by them.</p></div>`;
   return page({
@@ -389,50 +389,6 @@ ${section({ h2: "Questions", body: faqBlock(faq) })}`;
   return page({ path: "/phone", title: "OpenPolsia on your phone: run your company by text or voice", description, body, footer: FOOTER, ld: [appLd("/phone", description), faqLd(faq)] });
 }
 
-/** A comparison page: a small hero and the text */
-function comparePage(o: { path: string; title: string; description: string; h1: string; bullets: [string, string, string]; body: string }): string {
-  const body = `
-${hero({
-  colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
-  chip: `<span class="us">${MARK}OpenPolsia</span><span class="plus">·</span><span>Compare</span>`,
-  h1: o.h1,
-  bullets: o.bullets,
-  ctas: `<a class="btn btn-w" href="/agents">${icon("grid")}Add to your AI</a><a class="btn btn-o" href="/pricing">Pricing${icon("arrow")}</a>`,
-  visual: ""
-})}
-  <section class="sec"><div class="wrap prose">${o.body}</div></section>`;
-  return page({ path: o.path, title: o.title, description: o.description, body, footer: FOOTER, ld: [appLd(o.path, o.description)] });
-}
-
-const vsDiy = comparePage({
-  path: "/vs/diy",
-  title: "OpenPolsia vs doing it yourself: hosting, domain, email, Stripe, analytics",
-  description: `Hosting, a database, a domain, email, Stripe and analytics, stitched by hand, or one connector. ${ONE_LINER}`,
-  h1: "OpenPolsia vs doing it yourself",
-  bullets: ["One connector instead of six services", "One sign-in, no keys in the chat", "Do it yourself when you outgrow it"],
-  body: `
-    <p>Doing it yourself: an account, keys and a bill for each service, then wiring them together. With OpenPolsia: one connector, one sign-in.</p>
-    <div class="tbl"><div class="tbl-scroll"><table>
-      <tr><th></th><th>Yourself</th><th>OpenPolsia</th></tr>
-      <tr><td>Hosting</td><td>Pick a host, set up deploys</td><td>Preview, test, live, rollback</td></tr>
-      <tr><td>Database</td><td>A database service, connection strings, backups</td><td>Each app has its own, with restore (with a saved card)</td></tr>
-      <tr><td>Domain</td><td>DNS records and SSL by hand</td><td>Connect with Cloudflare or a few records; free SSL</td></tr>
-      <tr><td>Email</td><td>A mail provider, SPF, DKIM and DMARC records, an inbox</td><td>name@openpolsia.app from day one; your own domain with a saved card</td></tr>
-      <tr><td>Payments</td><td>A Stripe account, keys and webhooks in your app</td><td>A Stripe account per company, test mode, live writes wait for your click</td></tr>
-      <tr><td>Analytics</td><td>A script, often a cookie banner</td><td>Cookie-free visitor stats, sign-ups and revenue</td></tr>
-      <tr><td>Secrets</td><td>Keys in each host's settings</td><td>By a one-time link, never in the chat</td></tr>
-      <tr><td>Your AI</td><td>Needs each service's CLI, keys or connector</td><td>One connector for all of it</td></tr>
-      <tr><td>Cost</td><td>Each service's own plan</td><td>Free companies; usage at cost + 10% above {{FREE_ALLOWANCE_USD}} a month, plus a fee on sales (<a href="/pricing">pricing</a>)</td></tr>
-    </table></div></div>
-    <h2 style="margin-top:48px">Do it yourself when</h2>
-    <ul>
-      <li>you need a stack or provider of your own choosing;</li>
-      <li>you outgrow the limits: 10 apps, 20 emails a day per company (200 once you have paid);</li>
-      <li>you want no fee on your sales.</li>
-    </ul>
-    <p>Otherwise: <a href="/agents">add OpenPolsia to your AI</a>.</p>`
-});
-
 /** Path → page, served through brandText like the pages in public/ */
 export const GUIDE_PAGES: Record<string, string> = {
   "/agents": agentsPage(),
@@ -440,7 +396,6 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...Object.fromEntries(CAPABILITIES.map((k) => [k.path, capabilityPage(k)])),
   "/features": featuresPage(),
   "/phone": phonePage(),
-  "/vs/diy": vsDiy,
   // OpenPolsia next to Polsia, Lovable and Base44, for who searches them (alternatives.ts)
   ...alternativesPages(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
@@ -462,6 +417,8 @@ export const GUIDE_PAGES: Record<string, string> = {
 export const GUIDE_REDIRECTS: Record<string, string> = {
   // The older Polsia comparison; /alternatives/polsia has what was still true
   "/vs/polsia": "/alternatives/polsia",
+  // "vs doing it yourself": taken down (15 Dec 2026); the alternatives say it better
+  "/vs/diy": "/alternatives",
   // The Dutch page for MKB teams; /for/smb says it in English, for everyone
   "/mkb": "/for/smb"
 };

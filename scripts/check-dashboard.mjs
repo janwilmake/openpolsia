@@ -729,7 +729,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   }
   const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(h));
   check("docs: links to our own pages are relative", ownLinks.length === 0, ownLinks.join(", "));
-  for (const f of ["public/mcp.html", "public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
+  // (not the home page: its footer is short, 15 Dec 2026)
+  for (const f of ["public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
     check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
   }
   // The mail guides (Gmail or Outlook keeps the mail; a routing rule copies it): linked from /docs, in the sitemap, no real addresses
@@ -758,10 +759,11 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/vs/diy", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/agencies", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/agencies", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
+  check("guides: /vs/diy is gone, to /alternatives", !paths.includes("/vs/diy") && m.GUIDE_REDIRECTS?.["/vs/diy"] === "/alternatives");
   check("guides: no per-network pages (social is one capability page)", !paths.some((p) => /^\/(post-to|networks?)\b/.test(p)));
   const titles = new Map();
   const descriptions = new Map();
@@ -990,7 +992,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !agents.includes('class="tags"') &&
       !agents.includes("Each guide: the steps")
   );
-  check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/alternatives/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
+  check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/alternatives/polsia"') && agents.includes('href="/alternatives"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
 
   // /alternatives (alternatives.ts): Polsia, Lovable and Base44, each with its H1, the table, who should choose them, the FAQ (FAQPage), the trademark line, the date checked, one CTA (Get started); the index lists them; the footer and llms.txt link it
   const altPaths = ["/alternatives/polsia", "/alternatives/lovable", "/alternatives/base44"];
@@ -1031,14 +1033,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
   // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
   const docs = m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs", { toc: true });
-  const docLinks = [...clientPaths, "/agents", "/alternatives", "/vs/diy"];
+  const docLinks = [...clientPaths, "/agents", "/alternatives"];
   check("docs: links every client page, /agents and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("landing page footer: /agents, /alternatives, /vs/diy", ['<a href="/agents">', '<a href="/alternatives">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
+  check("landing page footer: /alternatives and llms.txt; no Docs, Agents or vs DIY", ['<a href="/alternatives">', '<a href="/llms.txt">llms.txt</a>'].every((a) => landing.includes(a)) && !['href="/docs"', 'href="/agents"', 'href="/vs/diy"'].some((a) => landing.includes(a)));
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
-  check("landing page: every text filled in, the forest stays", !/<!--lp:|\{\{|\{brand\}/.test(lp) && lp.includes('id="stage"'));
-  check("landing page: one button, Get started", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<a class="cta" href="/start">Get started</a>') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
+  check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="phone" aria-hidden="true">'));
+  check("landing page: one button, GO (the waiting list)", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<form class="join" method="post" action="/waitlist">') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
   const also = m.alsoWorksIn();
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);

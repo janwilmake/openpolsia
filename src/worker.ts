@@ -1118,7 +1118,7 @@ const worker = {
       "/docs/google-workspace-mail": googleMailDocHTML,
       "/docs/microsoft-365-mail": microsoftMailDocHTML,
       // One page per AI client (/claude, /chatgpt, ..., /agents) and the
-      // comparisons (/alternatives/*, /vs/diy): pages/guides.ts
+      // comparisons (/alternatives/*): pages/guides.ts
       ...GUIDE_PAGES
     };
     const staticPage = staticPages[url.pathname];
