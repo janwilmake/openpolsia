@@ -1,3 +1,4 @@
+import type { DryRunVersion } from "../capabilities/hosting/app-trust";
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
 import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
@@ -1362,10 +1363,10 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The admin's dry run (admin.ts /admin/api/app-trust/dry-run): which
-   *  live app versions from before roles were recorded would run without
-   *  their secrets, live key or phone key once judged (app-trust.ts).
-   *  Writes nothing. */
-  async appTrustDryRun(): Promise<{ app: string; version: string; created_at: string; withheld: string[] }[]> {
+   *  app versions from before roles were recorded, live or a rollback away,
+   *  would run without their secrets, live key or phone key once judged, or
+   *  match nothing in the history (app-trust.ts). Writes nothing. */
+  async appTrustDryRun(): Promise<DryRunVersion[]> {
     await this.ensureInit();
     return this.apps.trustDryRun();
   }

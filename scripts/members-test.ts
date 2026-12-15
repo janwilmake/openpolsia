@@ -45,7 +45,7 @@ import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools"
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
-import { legacyRole, versionCall } from "../src/capabilities/hosting/app-trust";
+import { trustedAt, verdict, versionCall } from "../src/capabilities/hosting/app-trust";
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
 import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
@@ -588,6 +588,7 @@ await test("inside the company's object too: a member's promote, rollback, goLiv
     ownDomains: async () => {},
     liveLocked: async () => null,
     accountSecrets: async () => ({}),
+    settleTrust: async () => {},
     promote: (name: string, _slug: string, seen: string | undefined, by: any) => (calls.push(`promote ${name} ${seen ?? "-"} ${by.role} ${by.who ?? "-"}`), { live: true }),
     rollback: (name: string) => (calls.push(`rollback ${name}`), { live: true }),
     deploy: async (input: any) => (calls.push(`deploy ${input.name} ${input.goLive ? "live" : "preview"} ${input.by.role}`), { ok: true }),
@@ -629,14 +630,33 @@ await test("old versions are judged by the call log: what a call made, and only 
   assert.deepEqual(versionCall("deployApp", JSON.stringify({ app: "shop", goLive: true })), { app: "shop", preview: true, production: true });
   assert.deepEqual(versionCall("deployApp", '{"app":"sh'), { app: "*", preview: true, production: true }, "unreadable: any app, live too");
   assert.equal(versionCall("sendMail", "{}"), null);
+  assert.equal(versionCall("deployApp", JSON.stringify({ app: " site" }))!.app, "site", "trimmed, as deploy() does");
+  assert.equal(versionCall("promoteApp", JSON.stringify({ name: "shop " }))!.app, "shop");
   const t = Date.parse("2026-12-08T10:00:00Z");
-  const calls = [{ app: "shop", preview: false, production: true, from: t - 3000, to: t + 4000 }, { app: "*", preview: true, production: true, from: t + 60_000, to: t + 65_000 }];
-  const at = (ms: number) => new Date(t + ms).toISOString();
-  assert.equal(legacyRole(calls, { app: "shop", env: "production", created_at: at(500) }), "member");
-  assert.equal(legacyRole(calls, { app: "shop", env: "production", created_at: at(4 * 86400_000) }), "legacy", "the owner's v5 days later");
-  assert.equal(legacyRole(calls, { app: "shop", env: "preview", created_at: at(500) }), "legacy");
-  assert.equal(legacyRole(calls, { app: "blog", env: "production", created_at: at(61_000) }), "member", "unreadable: at that moment only");
-  assert.equal(legacyRole(calls, { app: "blog", env: "production", created_at: at(70_000) }), "legacy");
+  const call = (over: Record<string, unknown>) => ({ app: "shop", preview: false, production: true, from: t - 3000, to: t + 4000, trusted: false, ok: true, ...over });
+  const calls = [call({}), call({ app: "*", preview: true, from: t + 60_000, to: t + 65_000 })];
+  const of = (list: any[], app: string, env: string, ms: number) => verdict(list, { app, env, at: t + ms });
+  assert.equal(of(calls, "shop", "production", 500), "member");
+  assert.equal(of(calls, "shop", "production", 4 * 86400_000), null, "the owner's v5 days later: not this call's");
+  assert.equal(of(calls, "shop", "preview", 500), null);
+  assert.equal(of(calls, "blog", "production", 61_000), "member", "unreadable: at that moment only");
+  assert.equal(of(calls, "blog", "production", 70_000), null);
+  // A call that ended in an error may have made it; one that went through explains it better
+  assert.equal(of([call({ ok: false })], "shop", "production", 500), "member", "only a failed one");
+  assert.equal(of([call({ ok: false }), call({ trusted: true })], "shop", "production", 500), "legacy", "the owner's went through");
+  assert.equal(of([call({}), call({ trusted: true })], "shop", "production", 500), "member", "both went through: the member's");
+  // Who was trusted when: an owner only while they owned it, an admin from when they joined as one
+  const p = {
+    trustedNow: new Set(["now"]),
+    membersNow: new Set(["demoted"]),
+    owned: new Map([["maker", [{ at: 100, start: false }]], ["later", [{ at: 200, start: false }, { at: 100, start: true }]], ["again", [{ at: 100, start: false }, { at: 200, start: true }, { at: 300, start: false }]]]),
+    joinedAdmin: new Map([["admin", 50], ["demoted", 50]])
+  };
+  const at = (user: string, ms: number) => trustedAt(p, user, ms);
+  assert.deepEqual([at("maker", 10), at("maker", 150)], [true, false], "who made the company, until the handover");
+  assert.deepEqual([at("later", 50), at("later", 150), at("later", 250)], [false, true, false], "a member first, then the owner, then not");
+  assert.deepEqual([at("again", 50), at("again", 150), at("again", 250), at("again", 350)], [true, false, true, false]);
+  assert.deepEqual([at("admin", 10), at("admin", 60), at("demoted", 60), at("now", 1), at("stranger", 1)], [false, true, false, true, false]);
 });
 
 await test("a member: the owner's account tools refuse Acme (plan, deleting, wallet); members' writes are for admins", async () => {

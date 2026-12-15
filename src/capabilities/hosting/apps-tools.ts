@@ -63,6 +63,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       execute: async ({ app: name, folder, goLive }) => {
         const no = goLive ? await refused("deployApp", { app: name, goLive }) : null;
         if (no) return { error: no };
+        await apps.settleTrust();
         const out = await apps.deploy({ name, folder, goLive, filesOnly, by: by() }, slug());
         if (!out.error) changed();
         return out;
@@ -103,6 +104,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
+        await apps.settleTrust();
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
         const out = apps.promote(name, slug(), seen, by());
@@ -120,6 +122,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
+        // (what the version put back runs without is in the answer)
+        await apps.settleTrust();
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
         return out;

@@ -46,4 +46,4 @@ export { createOrGetCustomer, getStripe } from "./capabilities/payments/stripe";
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 // Old app versions judged by the company's history (apps.ts readTrust)
-export { judgeOldVersions } from "./capabilities/hosting/app-trust";
+export { judgeOldVersions, trustDryRun } from "./capabilities/hosting/app-trust";

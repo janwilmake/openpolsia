@@ -138,7 +138,7 @@ async function main() {
       idFromName: (n: string) => n,
       get: (id: string) => ({
         // The dry run of judging old app versions (app-trust.ts)
-        appTrustDryRun: async () => (id === "co1" ? [{ app: "shop", version: "v1", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] : []),
+        appTrustDryRun: async () => (id === "co1" ? [{ app: "shop", version: "v1", where: "live", status: "member", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] : []),
         funnelFacts: async () => {
           const f = FACTS[id];
           if (f === "boom") throw new Error("DO unreachable");
@@ -192,7 +192,7 @@ async function main() {
   {
     const dry = await call("GET", "/admin/api/app-trust/dry-run?limit=10");
     ok(dry.status === 200 && dry.data.judging === "off" && dry.data.scanned === 1 && dry.data.next === null, "app-trust dry run: a page of companies, judging off", dry.data);
-    ok(JSON.stringify(dry.data.companies) === JSON.stringify([{ id: "co1", slug: "acme", owner: "founder@example.com", versions: [{ app: "shop", version: "v1", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] }]), "app-trust dry run: which live versions would lose what", dry.data);
+    ok(JSON.stringify(dry.data.companies) === JSON.stringify([{ id: "co1", slug: "acme", owner: "founder@example.com", versions: [{ app: "shop", version: "v1", where: "live", status: "member", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] }]), "app-trust dry run: which live versions would lose what", dry.data);
     const page2 = await call("GET", "/admin/api/app-trust/dry-run?after=co1");
     ok(page2.status === 200 && page2.data.scanned === 0 && page2.data.companies.length === 0, "app-trust dry run: after the last company, nothing");
   }

@@ -1054,6 +1054,9 @@ export function ensureAppTables(sql: any) {
     // phone key reach only an admin's or the owner's versions (trusted)
     ["app_version", "by_role", "TEXT"],
     ["app_version", "by_who", "TEXT"],
+    // A copy of a version not judged yet (upgradeRuntime, a move here):
+    // when, in which company and app it was first made (JSON {at, in, app})
+    ["app_version", "made", "TEXT"],
     // The runner slot of a cron run (app-cron-runner.ts), and whether its
     // runner's report came (its logs and metering are taken once)
     ["app_cron_run", "slot", "INTEGER"],
@@ -1306,6 +1309,8 @@ interface VersionRow {
   by_role?: string | null;
   /** ... their email, when it wasn't the owner */
   by_who?: string | null;
+  /** Where it was first made, for a copy not judged yet (app-trust.ts) */
+  made?: string | null;
 }
 
 /** Who deploys or puts a version live (the caller's role: members.ts) */
@@ -1319,7 +1324,7 @@ const OWNER_PUT: PutBy = { role: "owner" };
 /** A version an admin or the owner put there, or an old one judged so
  *  ("legacy": app-trust.ts, behind late()) */
 export const trustedRole = (role: string | null | undefined): boolean => role === "owner" || role === "admin" || role === "legacy";
-const WITHHELD_NOTE = "Put there by someone who isn't an admin or the owner, it runs without these. Re-promote to restore them (promoteApp by an admin or the owner).";
+const WITHHELD_NOTE = "Put there by someone who isn't an admin or the owner, it runs without these. Re-promote to restore them: an admin or the owner runs promoteApp (deployApp first if the preview is other code).";
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 
@@ -2926,6 +2931,8 @@ export class CompanyApps {
    *  the company's history (app-trust.ts). A failed read is asked again a
    *  minute later; meanwhile those versions run without secrets. */
   private trustSettled = false;
+  /** Raised when versions came in (a move): a read under way doesn't settle */
+  private trustGen = 0;
   private trustTriedAt = 0;
   private trustRead: Promise<void> | null = null;
   async settleTrust(): Promise<void> {
@@ -2933,30 +2940,33 @@ export class CompanyApps {
     if (Date.now() - this.trustTriedAt < 60_000) return;
     await (this.trustRead ??= this.readTrust().finally(() => (this.trustRead = null)));
   }
-  /** The versions not judged yet (by_role NULL), with whether each is
-   *  what its app serves and what it would run without (app-trust.ts) */
-  oldVersions(): { id: string; app: string; env: string; created_at: string; current: boolean; needs: string[] }[] {
-    const rows = [...this.sql.exec("SELECT * FROM app_version WHERE by_role IS NULL")] as VersionRow[];
-    return rows.map((v) => {
+  /** The versions not judged yet (by_role NULL): where each is served
+   *  ("live"), could be put back ("rollback": older live versions), and
+   *  what it would run without. Not those still being moved here. */
+  oldVersions(): (VersionRow & { where: string; needs: string[] })[] {
+    const out: (VersionRow & { where: string; needs: string[] })[] = [];
+    for (const v of [...this.sql.exec("SELECT * FROM app_version WHERE by_role IS NULL")] as VersionRow[]) {
       const a = this.app(v.app);
-      return { id: v.id, app: v.app, env: v.env, created_at: v.created_at, current: !!a && (a.production_version === v.id || a.preview_version === v.id), needs: this.needsOf(v) };
-    });
+      if (a?.disabled_by === "move") continue;
+      const live = a && this.version(a.production_version);
+      const where = !live || v.env !== "production" ? "" : v.id === live.id ? "live" : v.created_at < live.created_at ? "rollback" : "";
+      out.push({ ...v, where, needs: this.needsOf(v) });
+    }
+    return out;
   }
 
-  /** The admin's dry run (admin.ts): what judging the old versions would
-   *  do, without writing; only live versions that would lose something */
-  async trustDryRun(): Promise<{ app: string; version: string; created_at: string; withheld: string[] }[]> {
+  /** The admin's dry run (app-trust.ts dryRun). Writes nothing. */
+  async trustDryRun() {
     const open = this.oldVersions();
-    const live = open.filter((v) => v.env === "production" && v.current && v.needs.length);
-    if (!live.length || !this.o.env?.DB) return [];
-    const roles = await (await late()).judgeOldVersions(this.o.env.DB, await this.o.companyId(), live);
-    return live.filter((_, i) => roles[i] === "member").map((v) => ({ app: v.app, version: v.id, created_at: v.created_at, withheld: v.needs }));
+    return open.length && this.o.env?.DB ? (await late()).trustDryRun(this.o.env.DB, await this.o.companyId(), open) : [];
   }
 
   private async readTrust(): Promise<void> {
+    const gen = this.trustGen;
     const open = this.oldVersions();
     if (!open.length || !this.o.env?.DB) {
-      this.trustSettled = true;
+      // (more to judge while an app is being moved here: asked again)
+      this.trustSettled = !this.sql.exec("SELECT 1 FROM app_version WHERE by_role IS NULL LIMIT 1").toArray().length || !this.o.env?.DB;
       return;
     }
     this.trustTriedAt = Date.now();
@@ -2968,7 +2978,7 @@ export class CompanyApps {
       return;
     }
     open.forEach((r, i) => this.sql.exec("UPDATE app_version SET by_role = ? WHERE id = ? AND by_role IS NULL", roles[i], r.id));
-    this.trustSettled = true;
+    this.trustSettled = this.trustGen === gen && !this.sql.exec("SELECT 1 FROM app_version WHERE by_role IS NULL LIMIT 1").toArray().length;
     this.trustTriedAt = 0;
     this.recordsChanged();
   }
@@ -4253,11 +4263,11 @@ export class CompanyApps {
    *  on its runtime. (upgradeRuntime: `v` may be a live version, `runtime`
    *  the one the copy runs on.) Synchronous, so nothing can change in
    *  between. */
-  private makeLive(name: string, v: VersionRow, by: PutBy | { role: string | null; who?: string | null }, runtime?: string): string {
+  private makeLive(name: string, v: VersionRow, by: PutBy | { role: string | null; who?: string | null; made?: string | null }, runtime?: string): string {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config, runtime, by_role, by_who) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config, runtime, by_role, by_who, made) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       v.kind,
@@ -4271,7 +4281,8 @@ export class CompanyApps {
       v.config ?? null,
       runtime ?? v.runtime ?? null,
       by.role ?? null,
-      by.who ?? null
+      by.who ?? null,
+      "made" in by ? (by.made ?? null) : null
     );
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", id, name);
     this.prune(name);
@@ -4281,6 +4292,12 @@ export class CompanyApps {
     this.changed();
     this.near.changed({ app: name, env: "production" });
     return now;
+  }
+
+  /** A copy of a live version keeps who put it there; one not judged yet
+   *  also when it was first made (app-trust.ts judges by that) */
+  private copied(v: VersionRow): { role: string | null; who: string | null; made: string | null } {
+    return { role: v.by_role ?? null, who: v.by_who ?? null, made: v.by_role ? null : v.made || JSON.stringify({ at: v.created_at }) };
   }
 
   /** Put the current preview live, right away (the AI decides; it asks the
@@ -4298,7 +4315,7 @@ export class CompanyApps {
     if (live && (live.source_version || live.id) === v.id) {
       // Live already, put there by a member (or judged so): an admin's or
       // the owner's promote vouches for it now, and it gets its secrets
-      const vouched = !trustedRole(live.by_role) && trustedRole(by.role) ? live.by_who || "a member" : null;
+      const vouched = this.memberOf(live, by);
       if (trustedRole(by.role) && !trustedRole(live.by_role)) {
         this.sql.exec("UPDATE app_version SET by_role = ?, by_who = ? WHERE id = ?", by.role, by.who ?? null, live.id);
         this.recordsChanged();
@@ -4493,6 +4510,7 @@ export class CompanyApps {
       liveUrl: this.address(name, slug, "production"),
       live: { id: prev.id, created_at: prev.created_at },
       replaced: { id: cur.id, created_at: cur.created_at },
+      ...this.withheldNote(prev, OWNER_PUT),
       note: "The previous live version is back. Its database is the same live database (data isn't rolled back). Tell the founder what you did and why."
     };
   }
@@ -5137,8 +5155,8 @@ export class CompanyApps {
         const now = this.app(name);
         if (!now || now.preview_version !== prev.id || now.production_version !== live.id) return { ...out, error: `${name} changed while its runtime was checked; try again.` };
         // (the same code as live: whoever put live there still did)
-        this.makeLive(name, prev, { role: live.by_role ?? null, who: live.by_who ?? null });
-      } else if (opts.force) this.makeLive(name, live, { role: live.by_role ?? null, who: live.by_who ?? null }, cur);
+        this.makeLive(name, prev, this.copied(live));
+      } else if (opts.force) this.makeLive(name, live, this.copied(live), cur);
       else return { ...out, error: `Live isn't the current preview, so it wasn't checked and stays on ${from}: promoteApp puts the preview (on ${cur}) live, or force: true moves live without a check.` };
       console.log(`apps: ${name} live moved from runtime ${from} to ${cur}${opts.force ? " (forced)" : ""}`);
       out.live = { from, to: cur };
@@ -5637,6 +5655,10 @@ export class CompanyApps {
         this.changed();
       },
       afterEnable: (name) => {
+        // Versions came in: those not judged yet are, with this company's own (settleTrust)
+        this.trustGen++;
+        this.trustSettled = false;
+        this.trustTriedAt = 0;
         for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
           try {
             step();

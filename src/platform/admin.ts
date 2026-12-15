@@ -756,10 +756,13 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
   }
   // GET ?after=&limit=: a page of companies (by id; "next" for the next
-  // page) and, per company, the live app versions from before roles were
-  // recorded that judging by the company's history (app-trust.ts) would
-  // leave without their secrets, live Stripe key or phone key. Read-only:
-  // run it before APP_TRUST_FROM is set (judging: "on" once it is).
+  // page) and, per company, the app versions from before roles were
+  // recorded, live or a rollback away, that judging by the company's
+  // history (app-trust.ts) would leave without their secrets, live Stripe
+  // key or phone key ("member"), or that match nothing in it since members
+  // exist ("unmatched": they keep them; check by hand). moved: the app came
+  // from another company. Read-only: run it before APP_TRUST_FROM is set
+  // (judging: "on" once it is).
   if (path === "/admin/api/app-trust/dry-run" && method === "GET") {
     await audit(env, actor, request);
     const after = url.searchParams.get("after") || "";

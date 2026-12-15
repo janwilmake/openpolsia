@@ -958,7 +958,7 @@ await test("old versions before APP_TRUST_FROM: they keep their secrets and noth
     same(await whichLive(c, "shop"), "company", "not judged yet: as before");
     assert.equal(roleOfVersion(c, shop), null, "nothing written");
     const dry = await c.apps.trustDryRun();
-    assert.deepEqual(dry.map((d) => [d.app, d.version, d.withheld]), [["shop", shop, ["KEY"]]], "only a live version that would lose something (site has no secrets)");
+    assert.deepEqual(dry.map((d) => [d.app, d.version, d.where, d.status, d.withheld]).sort(), [["blog", liveId(c, "blog"), "live", "unmatched", ["KEY"]], ["shop", shop, "live", "member", ["KEY"]]], "what would lose something, and what nothing explains (site has no secrets)");
     assert.equal(roleOfVersion(c, shop), null, "the dry run writes nothing");
     assert.equal((c.main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'app.withheld'`).get() as any).n, 0);
     // The switch on: judged as the dry run said
@@ -966,6 +966,114 @@ await test("old versions before APP_TRUST_FROM: they keep their secrets and noth
     c.apps.recordsChanged();
     same(await whichLive(c, "shop"), "none", "judged now");
     same(await whichLive(c, "blog"), "company");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions: an app name sent with a space, and a deploy that ended in an error after making its version, count; a row whose client calls itself \"page\" is still a connection's", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog", "news"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    const h = history(c);
+    asOld(c, { [liveId(c, "shop")]: "2026-12-10T10:00:00.400Z", [liveId(c, "blog")]: "2026-12-10T11:00:00.400Z", [liveId(c, "news")]: "2026-12-10T12:00:30.000Z" });
+    h.call("u2", "deployApp", { app: " shop", goLive: true }, "2026-12-10T10:00:00.000Z");
+    h.call("u2", "deployApp", { app: "blog", goLive: true }, "2026-12-10T11:00:00.000Z", 900, 0);
+    // Only in the activity, the client named "page": its time is the call's start, so the version comes after it
+    h.audit("u2", "promoteApp", { app: "news" }, "2026-12-10T12:00:00.000Z", "page");
+    same(await whichLive(c, "shop"), "none", "\" shop\" is shop");
+    same(await whichLive(c, "blog"), "none", "the call failed, its version is live");
+    same(await whichLive(c, "news"), "none", "by actor_kind, not the client's name");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions: a runtime upgrade's copy is judged by when the original was made, also one copied before copies kept that; nothing in the history: unmatched in the dry run", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    const h = history(c, false);
+    const [shop, blog] = [liveId(c, "shop"), liveId(c, "blog")];
+    asOld(c, { [shop]: "2026-12-10T10:00:00.400Z", [blog]: "2026-12-10T11:00:00.400Z" });
+    h.call("u2", "promoteApp", { app: "shop" }, "2026-12-10T10:00:00.000Z");
+    h.call("u2", "promoteApp", { app: "blog" }, "2026-12-10T11:00:00.000Z");
+    // Copies of both (as upgradeRuntime makes them): shop's keeps its first time, blog's is from before that
+    const apps = c.apps as any;
+    const row = (id: string) => [...c.sql.exec("SELECT * FROM app_version WHERE id = ?", id)][0] as any;
+    apps.makeLive("shop", row(shop), apps.copied(row(shop)));
+    apps.makeLive("blog", row(blog), { role: null });
+    assert.equal(JSON.parse(row(liveId(c, "shop")).made).at, "2026-12-10T10:00:00.400Z");
+    assert.ok(liveId(c, "shop") !== shop && liveId(c, "blog") !== blog);
+    const dry = await c.apps.trustDryRun();
+    const told = dry.map((d) => `${d.app} ${d.where} ${d.status}`).sort();
+    assert.deepEqual(told, ["blog live member", "blog rollback member", "shop live member", "shop rollback member"], "the copies, and what a rollback puts back");
+    // blog's original pruned: nothing says who made it
+    c.sql.exec("DELETE FROM app_version WHERE id = ?", blog);
+    assert.deepEqual((await c.apps.trustDryRun()).filter((d) => d.app === "blog").map((d) => [d.where, d.status]), [["live", "unmatched"]]);
+    // Judged: shop's copy loses them, and a rollback says what it runs without
+    c.workerEnv.APP_TRUST_FROM = "2026-12-01T00:00:00Z";
+    c.apps.recordsChanged();
+    same(await whichLive(c, "shop"), "none", "the copy is the member's too");
+    const back = c.apps.rollback("shop", "acme");
+    assert.deepEqual(back.withheld, ["KEY"]);
+    assert.match(String(back.withheldNote), /Re-promote to restore them/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions of an app that moved here later are judged too, by the history of the company they were made in; not while the move runs", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    const h = history(c);
+    assert.ok(!(await deployApp(c, "blog", ["KEY"])).error);
+    same(await which(c, "blog"), "company", "judging is done here");
+    assert.equal((c.apps as any).trustSettled, true);
+    // In Beta (c2, the same owner) the app was called store: its member put it live
+    h.call("u2", "promoteApp", { app: "store" }, "2026-12-10T10:00:00.000Z");
+    c.main.prepare(`UPDATE mcp_call SET company_id = 'c2' WHERE args LIKE '%store%'`).run();
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    c.apps.promote("shop", "acme");
+    const live = liveId(c, "shop");
+    c.sql.exec("UPDATE app_version SET by_role = NULL, created_at = '2026-12-10T10:00:00.400Z' WHERE id = ?", live);
+    c.sql.exec("UPDATE app SET disabled_by = 'move', disabled_at = 'x' WHERE name = 'shop'");
+    assert.equal((await c.apps.trustDryRun()).length, 0, "not while it is being moved");
+    const port = (c.apps as any).moveIn.p;
+    const done = await new MoveInSteps({ p: port } as any).enable("shop", false, [], { company: "c2", app: "store", incarnation: "i" }, true);
+    assert.deepEqual(done, { ok: true });
+    assert.equal((c.apps as any).trustSettled, false, "asked again");
+    assert.deepEqual((await c.apps.trustDryRun()).map((d) => [d.app, d.status, d.moved, d.from]), [["shop", "member", true, "c2"]]);
+    same(await whichLive(c, "shop"), "none", "Beta's member put it live");
+    same(await which(c, "blog"), "company", "the others stay");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("an owner's promote of an old version that isn't judged yet names nobody as its author", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    c.apps.promote("shop", "acme");
+    c.sql.exec("UPDATE app_version SET by_role = NULL");
+    const p = c.apps.promote("shop", "acme");
+    assert.equal(p.alreadyLive, true);
+    assert.equal(p.vouched, undefined);
+    assert.equal(roleOfVersion(c, liveId(c, "shop")), "owner");
   } finally {
     c.cleanup();
   }
