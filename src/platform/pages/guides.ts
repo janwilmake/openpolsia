@@ -49,7 +49,7 @@ import { capabilitiesPage } from "./compare";
 import { cloudflarePage } from "./cloudflare";
 import { forSmbPage } from "./for-smb";
 import { forAgenciesPage } from "./for-agencies";
-import { doorPages } from "./for-doors";
+import { doorPages, hiringPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
@@ -411,6 +411,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/for/agencies": forAgenciesPage(FOOTER),
   // One page per job a local business comes to us for: socials, Google, a website (for-doors.ts)
   ...doorPages(FOOTER, INBOX_NETWORKS.map(([n]) => n)),
+  // For businesses that need to hire: people found and approached for them (for-doors.ts)
+  "/for/hiring": hiringPage(FOOTER),
   // Jan looks for a co-founder for distribution, sales and marketing (cofounder.ts)
   "/cofounder": cofounderPage(FOOTER)
 };

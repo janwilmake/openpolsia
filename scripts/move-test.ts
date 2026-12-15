@@ -813,7 +813,7 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
         assert.ok(!/\$10 (a month )?(of apps|included)|\$10 a month included/.test(html), `${at}: no $10 included`);
         assert.ok(!/10% of each|flat 10%|at least €0\.30|Talk to us for a lower rate/.test(html), `${at}: no flat fee`);
         // The door pages quote the agency's managed prices, invoiced by the B.V. with VAT: "excl. VAT" is right there
-        if (!/^\/for\/(social-media|google|website)$/.test(path)) assert.ok(!/excl\. VAT|reverse charge|plus VAT where applicable/.test(html), `${at}: no VAT`);
+        if (!/^\/for\/(social-media|google|website|hiring)$/.test(path)) assert.ok(!/excl\. VAT|reverse charge|plus VAT where applicable/.test(html), `${at}: no VAT`);
       }
     }
     const pricing = await (await call("/pricing")).text();

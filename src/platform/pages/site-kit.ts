@@ -669,6 +669,7 @@ ${o.body}
         { path: "/for/social-media", name: "Social media" },
         { path: "/for/google", name: "Found on Google" },
         { path: "/for/website", name: "A website" },
+        { path: "/for/hiring", name: "Hiring" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" },
         { path: "/security", name: "Security" },

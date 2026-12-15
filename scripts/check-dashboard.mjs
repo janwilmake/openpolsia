@@ -951,6 +951,23 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     const html = m.GUIDE_PAGES[p];
     check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('name="op_hp"') && ["/for/social-media", "/for/google", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
   }
+  // /for/hiring (for-doors.ts hiringPage): the form, the plans by open roles, no fee per hire; not a door (no "Also included", no door links it there)
+  {
+    const html = m.GUIDE_PAGES["/for/hiring"];
+    check(
+      "/for/hiring: the waiting-list form, the plans by open roles with /call for Team, no fee per hire, no tool names; not one of the doors",
+      !!html &&
+        html.includes('<form class="join" method="post" action="/waitlist">') &&
+        html.includes("<h1>Hire without the agency fee.</h1>") &&
+        ["€400", "€800", "from €1,500", "One open role.", "Up to 3 open roles at once.", "4 or more open roles at once.", "Prices excl. VAT. Cancel monthly. No fee per hire.", '<a class="pr-cta" href="/call">Talk to us</a>'].every((t) => html.includes(t)) &&
+        !html.includes('class="dr-also"') &&
+        !html.includes('href="/start"') &&
+        !/<code>|class="mock |popular|discount|guarantee/i.test(html) &&
+        ["/for/social-media", "/for/google", "/for/website"].every((p) => !(m.GUIDE_PAGES[p].match(/<div class="dr-also">[\s\S]*?<\/div><\/div>/)?.[0] || "").includes("/for/hiring")) &&
+        m.SITE_PATHS.includes("/for/hiring") &&
+        Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/for/hiring">Hiring</a>'))
+    );
+  }
   check("home page: no prices", !/€400|€800|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
 
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
