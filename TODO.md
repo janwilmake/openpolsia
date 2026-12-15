@@ -95,6 +95,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Claude
 
+- [ ] **Daily ideas: no alarm for an app the founder turned off.** 15 Dec it reported faircompletions "down since Saturday" (turned off on purpose, 14 Dec) and gave the whole company's visitors (23,697) as that app's. Skip apps with `disabled_by = founder`, and use the app's own numbers ([src/platform/ideas](src/platform/ideas/)).
 - [ ] ⏳ Ads: the effective fee ($10 vs $25 per $100) on /alternatives/polsia, once Jan OKs the public text ([ads-competitors.md](research/ads-competitors.md)). (Claude, S)
 - [ ] Ads: video ads (Meta, Snapchat) once merged: a paused live test of a Meta video ad through `/admin/api/ads/campaign` (draft, approve, tick, network-state, stop, close, purge); Snapchat's once our Public Profile is allowed. (Claude, S)
 - [ ] Ads: Google Performance Max `validate` passed on 10 Dec. Meta Advantage+ with 3 ads in a paused live test once Firmkit's owner has done `adBalance verify` and the ad balance covers a $10 cap ([ads-build.md](research/ads-build.md#the-networks-ai-and-variations-9-dec)). (Claude, S)
