@@ -18,7 +18,8 @@ import {
   type FileRow,
   type LocalFileRows,
   type RecountAnswer,
-  prefixEnd
+  prefixEnd,
+  lowerBound
 } from "./file-index";
 
 export const BACKFILL_PAGE = 500;
@@ -78,8 +79,11 @@ const BACKFILL_PAGES = 10;
 /** One page of the backfill: by primary key. `+company_id` keeps SQLite off
  *  the index file_object_company (company_id, size): with it, every page
  *  sorted all of a large company's rows (654 ms a page on a copy with
- *  657,000, against 12 ms walking the key; file-index-test checks the plan). */
-export const BACKFILL_PAGE_SQL = `SELECT ${ROW_COLS} FROM file_object WHERE key >= ? AND key < ? AND key > ? AND +company_id = ? ORDER BY key LIMIT ?`;
+ *  657,000, against 12 ms walking the key; file-index-test checks the plan).
+ *  One lower bound (lowerBound): the cursor once there is one. ?1 the lower
+ *  bound, ?2 the end, ?3 the company, ?4 the limit. */
+export const backfillPageSql = (start: string, cursor: string) =>
+  `SELECT ${ROW_COLS} FROM file_object WHERE key ${lowerBound(start, cursor).op} ?1 AND key < ?2 AND +company_id = ?3 ORDER BY key LIMIT ?4`;
 
 /** Copy the next pages of D1's rows into the DO; when every row is here,
  *  nothing waits in redo and D1's own count agrees, the DO decides from
@@ -118,7 +122,7 @@ export async function backfillHost(h: FileIndexHost, o: BackfillOptions = {}): P
       if (s.mode === "d1") h.setState({ mode: "copy", cursor: "", copied: 0 });
       const cursor = h.state().cursor ?? "";
       if (cursor !== end) {
-        const r = await h.o.db.prepare(BACKFILL_PAGE_SQL).bind(start, end, cursor, h.o.companyId, pageSize).all<Record<string, unknown>>();
+        const r = await h.o.db.prepare(backfillPageSql(start, cursor)).bind(lowerBound(start, cursor).key, end, h.o.companyId, pageSize).all<Record<string, unknown>>();
         // Others went on meanwhile: this page may be older than they are
         if (late()) return false;
         const rows = (r.results || []).map(asRow);
