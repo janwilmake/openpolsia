@@ -58,6 +58,7 @@ import type { RepoCtx } from "../capabilities/git/repos";
 import { indexedApps, indexedDocuments, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
+import type { postSeenOf } from "../capabilities/social/post-approval";
 import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
@@ -1114,10 +1115,9 @@ export class CompanyDO extends DurableObject<Env> {
     return out;
   }
 
-  /** A post card's confirm page (stripe-approval-link.ts): the post as it
-   *  shows, with its media's fingerprints (post-approval.ts); null:
-   *  no such post. */
-  async mcpPostSeen(company: McpAppCompany, id: string): Promise<string | null> {
+  /** A post card's confirm page (stripe-approval-link.ts): the post and
+   *  its hash, from one read of the card (post-approval.ts postSeenOf) */
+  async mcpPostSeen(company: McpAppCompany, id: string): ReturnType<typeof postSeenOf> {
     const { companyRequest, postSeenOf } = await late();
     await this.ensureInit();
     return postSeenOf(this.ctx.storage.sql, (await this.founderCardDeps(companyRequest(company))).publisher, String(id));

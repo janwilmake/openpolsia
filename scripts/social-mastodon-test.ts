@@ -61,6 +61,8 @@ let fixedLengths: number[] = [];
 };
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -131,7 +133,7 @@ async function sessionCookie(userId: string): Promise<string> {
 class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
-    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } };
   }
   async head(key: string) {
     const o = this.objects.get(key);

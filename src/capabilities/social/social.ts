@@ -132,6 +132,7 @@ import {
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
 import { forgetPostRule } from "./post-rule";
+import { approvedMedia } from "./approved-media";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import {
   X_MEDIA_RECONNECT,
@@ -1732,6 +1733,12 @@ export async function mediaFingerprints(env: Env, companyId: string, paths: stri
   return out;
 }
 
+/** A network stopped because a file isn't the approved one (approved-media.ts) */
+export const mediaChanged = (paths: string[]) => {
+  const videos = paths.filter((p) => /\.(mp4|m4v|mov|webm)$/i.test(p)).length;
+  return `The ${!videos ? "image" : videos === paths.length ? "video" : "media"} changed after you approved it. Approve again.`;
+};
+
 /** A post card's media paths (cards.ts payload.media) */
 const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
 
@@ -1800,7 +1807,17 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     publish: async (channel, text, payload) => {
       const id = await companyId();
       if (!id || !netOf(channel)) return { error: "No account here." };
-      return publishPost(env, id, channel, text, payload, docs);
+      // Only the files as they were approved, whenever this runs (approved-media.ts)
+      const paths = [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)];
+      const m = await approvedMedia(env, id, paths, payload._mediaHash, docs);
+      if ("error" in m) return m;
+      try {
+        const out = await publishPost(m.env, id, channel, text, payload, m.docs);
+        return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
+      } catch (e) {
+        if (await m.changed()) return { error: mediaChanged(paths) };
+        throw e;
+      }
     },
     label: (channel) => {
       if (labels[channel]) return labels[channel];

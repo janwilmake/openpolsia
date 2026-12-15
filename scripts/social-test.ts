@@ -77,7 +77,10 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, readAppResource, runAppTool, APPROVALS_URI } from "../src/mcp/mcp-apps";
-import { decideCard } from "../src/platform/cards";
+import { decideCard, postDueScheduled } from "../src/platform/cards";
+import { approvedMedia } from "../src/capabilities/social/approved-media";
+import { linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
+import { postSeen } from "../src/capabilities/social/post-approval";
 import {
   accountProfile,
   blueskyFacets,
@@ -104,6 +107,8 @@ import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -189,7 +194,7 @@ const r2Ranges: { offset?: number; length?: number }[] = [];
 const FILES = {
   head: async (key: string) => {
     const o = r2Objects.get(key);
-    return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } } : null;
+    return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } } : null;
   },
   get: async (key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) => {
     const o = r2Objects.get(key);
@@ -198,7 +203,7 @@ const FILES = {
     if (r) r2Ranges.push(r);
     const from = r?.suffix !== undefined ? o.bytes.byteLength - r.suffix : r?.offset || 0;
     const bytes = r ? o.bytes.slice(from, r.length !== undefined ? from + r.length : undefined) : o.bytes;
-    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
+    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
   }
 };
 const env: any = {
@@ -943,6 +948,131 @@ await test("images: several on LinkedIn are a multiImage; an image document (dro
   assert.equal(reply.text, "more");
   assert.equal(reply.embed, undefined, "the reply has no image");
 });
+
+// The next checks post a few times: today's counters as they were after them
+const capsBefore = q("SELECT day, kind, n FROM daily_cap");
+/** While fn runs, `swap` happens right after X took the post */
+async function swappedAfterX(swap: () => void, fn: () => Promise<void>) {
+  const plain = routes["https://api.x.com/2/tweets"];
+  routes["https://api.x.com/2/tweets"] = (s) => {
+    const r = plain(s);
+    swap();
+    return r;
+  };
+  try {
+    await fn();
+  } finally {
+    routes["https://api.x.com/2/tweets"] = plain;
+  }
+}
+const SWAPPED = /The image changed after you approved it\. Approve again\./;
+const launch = () => r2Objects.get("c1/files/posts/launch.png")!;
+
+await test("a file or an image document swapped after the first network posted never goes out on the next: that network stops; approving again posts what is there then, only where it is missing", async () => {
+  const approved = launch().bytes;
+  const other = new Uint8Array([...PNG_IMG, 9, 9, 9]);
+  const propose = async (media: string) => (await tool("proposeCard", { kind: "post", title: "Swap", payload: { text: "Swap", media: [media], channels: ["x", "linkedin"] } })).json.card.id as string;
+  const id = await propose("posts/launch.png");
+  const li = liBodies.length, inits = liInits.length, t = tweets;
+  await swappedAfterX(() => (launch().bytes = other), async () => {
+    const r = await app("decideCard", { id, decision: "approve" });
+    assert.equal(r.isError, true);
+    assert.match(r.text, SWAPPED);
+  });
+  assert.equal(tweets, t + 1, "X has the approved one");
+  assert.deepEqual([liBodies.length, liInits.length], [li, inits], "LinkedIn got nothing, not even an upload");
+  assert.equal(card(id).status, "pending");
+  const p = JSON.parse(card(id).payload);
+  assert.ok(p._posted.x && !p._posted.linkedin);
+  assert.match(p._errors.linkedin, SWAPPED);
+  // Approved again: the file as it is now, on LinkedIn only
+  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.equal(tweets, t + 1, "X not twice");
+  assert.deepEqual(sent("https://www.linkedin.com/dms-uploads/").at(-1)!.bytes, other);
+  launch().bytes = approved;
+  // An image kept as a document
+  const doc = (b: Uint8Array) => co.sql.exec("UPDATE document SET content = ? WHERE id = 'd-hero'", Buffer.from(b).toString("base64"));
+  const d = await propose("posts/hero.jpg");
+  const li2 = liInits.length;
+  await swappedAfterX(() => doc(new Uint8Array([...JPEG_IMG, 1, 2, 3])), async () => assert.match((await app("decideCard", { id: d, decision: "approve" })).text, SWAPPED));
+  assert.equal(liInits.length, li2);
+  doc(JPEG_IMG);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", d);
+});
+
+await test("a scheduled post: a file swapped before its time posts nowhere, one swapped between two networks stops the second; the founder is told", async () => {
+  const approved = launch().bytes;
+  const due = async () => {
+    const at = new Date(Date.now() + 2 * 86400_000).toISOString();
+    const id = (await tool("proposeCard", { kind: "post", title: "Later", payload: { text: "Later", media: ["posts/launch.png"], channels: ["x", "linkedin"], scheduledAt: at } })).json.card.id as string;
+    const r = await app("decideCard", { id, decision: "approve" });
+    assert.equal(card(id).status, "scheduled", r.text);
+    return id;
+  };
+  const fire = () => postDueScheduled(co.sql, site, { publisher: founderDeps().publisher!, site: async () => site }, Date.now() + 3 * 86400_000);
+  const swap = () => (launch().bytes = new Uint8Array([...PNG_IMG, 5]));
+  const first = await due();
+  const before = seen.length;
+  swap();
+  const f = await fire();
+  assert.match(f[0].error, SWAPPED);
+  assert.equal(seen.length, before, "nothing sent to any network");
+  assert.equal(card(first).status, "pending");
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", first);
+  launch().bytes = approved;
+  const second = await due();
+  const t = tweets, li = liInits.length;
+  await swappedAfterX(swap, async () => assert.match((await fire())[0].error, /Posted on X: [^\n]*\nNot posted: The image changed after you approved it/));
+  assert.deepEqual([tweets, liInits.length], [t + 1, li]);
+  assert.equal(card(second).status, "pending");
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", second);
+  launch().bytes = approved;
+});
+
+await test("what a publish reads is bound to the approval (approved-media.ts): a version swapped after the check isn't given, nor any other file; no fingerprints kept: nothing posts", async () => {
+  const approved = launch().bytes;
+  const prints = (await founderDeps().publisher!.mediaFingerprint!({ media: ["posts/launch.png"] })) as Record<string, string>;
+  const m = await approvedMedia(env, "c1", ["posts/launch.png"], prints);
+  assert.ok("env" in m);
+  const key = "c1/files/posts/launch.png";
+  assert.ok(await m.env.FILES!.get(key));
+  assert.equal(await m.changed(), false);
+  await assert.rejects(m.env.FILES!.get("c1/files/posts/second.png"), /changed after you approved/);
+  const again = await approvedMedia(env, "c1", ["posts/launch.png"], prints);
+  assert.ok("env" in again);
+  launch().bytes = new Uint8Array([...PNG_IMG, 7]);
+  await assert.rejects(again.env.FILES!.get(key, { range: { offset: 0, length: 4 } }), /changed after you approved/);
+  assert.equal(await again.changed(), true);
+  launch().bytes = approved;
+  assert.match(((await approvedMedia(env, "c1", ["posts/launch.png"], undefined)) as any).error, SWAPPED);
+});
+
+await test("media that can't be read match nothing: the same error twice refuses the post on its confirm link", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Gone", payload: { text: "Gone", media: ["posts/launch.png"], channels: ["x"] } })).json.card.id as string;
+  const kept = launch();
+  const payload = JSON.parse(card(id).payload);
+  const ok: any = await postSeen(payload, founderDeps().publisher);
+  assert.match(ok.seen, /^[0-9a-f]{32}$/);
+  r2Objects.delete("c1/files/posts/launch.png");
+  const before = seen.length;
+  const bad: any = await postSeen(payload, founderDeps().publisher);
+  assert.match(bad.error, /There is no file posts\/launch\.png/);
+  assert.equal(bad.seen, undefined, "no hash to match");
+  for (const s of [ok.seen, String(bad.seen), ""]) {
+    const r = await linkCardDecision({ sql: co.sql, deps: founderDeps(), id, decision: "approve", via: "link", seen: s });
+    assert.equal(r.status, 400);
+  }
+  assert.equal(seen.length, before, "nothing sent");
+  assert.equal(card(id).status, "pending");
+  // Back as it was: the page's hash fits, and what it showed is what is kept
+  r2Objects.set("c1/files/posts/launch.png", kept);
+  const done = await linkCardDecision({ sql: co.sql, deps: founderDeps(), id, decision: "approve", via: "link", seen: ok.seen });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(JSON.parse(card(id).payload)._mediaHash, ok.media);
+});
+
+main.prepare("DELETE FROM daily_cap").run();
+for (const c of capsBefore) main.prepare("INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)").run(c.day, c.kind, c.n);
 
 await test("an X connection from before images (no media.write): the proposal says to connect X again; approving refuses before anything posts anywhere; X's own 403 on the upload says the same", async () => {
   resetX("tweet.read tweet.write users.read offline.access");

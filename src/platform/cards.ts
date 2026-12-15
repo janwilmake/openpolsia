@@ -130,8 +130,8 @@ export interface PostPublisher {
    *  a scheduled post goes out only from the account it was approved for */
   accountOf?(network: string): Promise<string | null>;
   /** A fingerprint of each of the post's media files ({path: etag or
-   *  hash}), or why they can't be read: a scheduled post goes out only with
-   *  the media it was approved with */
+   *  hash}), or why they can't be read: kept as payload._mediaHash when it
+   *  is approved, and publish posts only those versions */
   mediaFingerprint?(payload: Record<string, unknown>): Promise<Record<string, string> | { error: string }>;
 }
 export type ReplyMode = "chain" | "comment" | null;
@@ -849,8 +849,9 @@ export async function decideCard(
   /** The founder's decision: approving a post posts it from the company's
    *  connected accounts (social.ts). Never given otherwise. same: is this
    *  payload still the post its confirm page showed (post-approval.ts
-   *  postSeenHash)? One changed since isn't posted or marked. */
-  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<boolean> }
+   *  postSeen)? Its media's fingerprints then, else null: one changed
+   *  since isn't posted or marked. */
+  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<Record<string, string> | null> }
 ): Promise<
   { card: Card; followUp?: { title: string; description: string }; reply?: Record<string, unknown> } | { error: string; card?: Card }
 > {
@@ -952,7 +953,7 @@ async function approvePost(
   slug: SiteRef,
   row: any,
   next: { body: string; payload: Record<string, unknown> },
-  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<boolean> },
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<Record<string, string> | null> },
   /** A colleague's approval (decidePostForAccounts): only their channels; who: their name */
   colleague?: { channels: string[]; who: string }
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
@@ -961,7 +962,8 @@ async function approvePost(
   // From its confirm page: the post as the founder read it, its media too.
   // The claim below takes only this row's payload (AND payload = ?), so an
   // edit after this check can't slip in either
-  if (post.same && !(await post.same(row.payload))) return { error: POST_CHANGED, card: card() };
+  const seen = post.same && (await post.same(row.payload));
+  if (seen === null) return { error: POST_CHANGED, card: card() };
   // What a scheduled approval froze before is decided again now
   const { _targets: _t, _mediaHash: _m, _firedAt: _f, ...fresh } = next.payload;
   next = { ...next, payload: fresh };
@@ -970,6 +972,12 @@ async function approvePost(
   // How each network takes the replies, frozen now: a permission granted
   // later can't post the first comment a second time
   next.payload._replyMode = { ...plan.modes, ...((next.payload._replyMode as Record<string, string>) || {}) };
+  // Its media as approved, kept on the card: each network posts only these
+  // files, whenever it reads them (social.ts publish, approved-media.ts).
+  // From the confirm page: the ones it showed, not read again here
+  const media = seen || (post.publisher.mediaFingerprint ? await post.publisher.mediaFingerprint(next.payload) : {});
+  if ("error" in media) return { error: String(media.error), card: card() };
+  next.payload._mediaHash = media;
   const when = postSchedule(next.payload);
   if (when) {
     if (Date.parse(when.at) <= Date.now() + 30_000) {
@@ -977,17 +985,14 @@ async function approvePost(
     }
     const held = ([...sql.exec("SELECT COUNT(*) AS n FROM card WHERE kind = 'post' AND status = 'scheduled'")][0] as any).n;
     if (held >= MAX_SCHEDULED_POSTS) return { error: `${MAX_SCHEDULED_POSTS} posts are scheduled already, the most at once: post or cancel some first.`, card: card() };
-    // It goes out only from these accounts, with these media (postDueScheduled)
+    // It goes out only from these accounts (postDueScheduled)
     const targets: Record<string, string> = {};
     for (const n of plan.targets) {
       const account = post.publisher.accountOf ? await post.publisher.accountOf(n) : "";
       if (account === null) return { error: `${post.publisher.label(n)} has no working account now (socialMedia accounts).`, card: card() };
       targets[n] = account;
     }
-    const media = post.publisher.mediaFingerprint ? await post.publisher.mediaFingerprint(next.payload) : {};
-    if ("error" in media) return { error: String(media.error), card: card() };
     next.payload._targets = targets;
-    next.payload._mediaHash = media;
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
     const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.`;
     const moved = [...sql.exec(
@@ -1302,8 +1307,7 @@ export async function postDueScheduled(
     try {
       const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
       const plan = await postPlan(rest, post, only);
-      const changed = "error" in plan ? null : await mediaChanged(rest, post.publisher);
-      out = "error" in plan ? plan : changed ? { error: changed } : await postClaimed(sql, row.id, next, post.publisher, plan);
+      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, post.publisher, plan);
     } catch (e) {
       out = { error: `Posting didn't work on our side: ${String((e as Error)?.message || e).slice(0, 200)}` };
     }
@@ -1318,17 +1322,6 @@ export async function postDueScheduled(
     }
   }
   return failures;
-}
-
-/** Why a scheduled post's media aren't the ones approved (a file replaced,
- *  gone or added), or null. */
-async function mediaChanged(payload: Record<string, unknown>, publisher: PostPublisher): Promise<string | null> {
-  const approved = payload._mediaHash;
-  if (!approved || typeof approved !== "object" || !publisher.mediaFingerprint) return null;
-  const now = await publisher.mediaFingerprint(payload);
-  const before = approved as Record<string, string>;
-  const same = !("error" in now) && Object.keys(now).length === Object.keys(before).length && Object.entries(now).every(([k, v]) => before[k] === v);
-  return same ? null : "Its media changed since it was approved (a file replaced or gone): check them, then approve again.";
 }
 
 /** When the next scheduled post is due (ms), or null. */

@@ -167,7 +167,7 @@ import { decideCard } from "../src/platform/cards";
 import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
 import { docImage } from "../src/capabilities/social/social-meta";
 import { cleanRuleInput, postRuleCard, postRuleCardActions, ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
-import { postSeenHash, postSeenOf } from "../src/capabilities/social/post-approval";
+import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
@@ -468,6 +468,8 @@ function founderDeps(id: string, company: { id: string; slug: string; name: stri
 }
 /** Every get() of a company's object: whose, and with which options */
 const doGets: { id: string; opts: unknown }[] = [];
+/** What happens to a card between the page's two calls to its object */
+let beforePostSeen: ((cardId: string) => void) | null = null;
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string, opts?: unknown) => (doGets.push({ id, opts }), {
@@ -514,7 +516,7 @@ const COMPANY_DO = {
       return linkCardDecision({ sql: depsOf(id).sql, deps: founderDeps(id, company), id: cardId, decision, by, via, seen, markOnly });
     },
     // A post's confirm page (company-do.ts)
-    mcpPostSeen: async (company: any, cardId: string) => postSeenOf(depsOf(id).sql, founderDeps(id, company).publisher, cardId),
+    mcpPostSeen: async (company: any, cardId: string) => (beforePostSeen?.(cardId), postSeenOf(depsOf(id).sql, founderDeps(id, company).publisher, cardId)),
     // postRule allow (company-do.ts)
     mcpPostRuleCard: async (company: any, rule: { networks: string[]; maxPerDay: number | null }) => postRuleCard({ sql: depsOf(id).sql, slug: company.slug }, rule),
     // stripeRule allow (company-do.ts)
@@ -6642,6 +6644,15 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.match(String(stale.body.error), /changed since this page was opened/);
     assert.equal(tweets.length, 0);
     assert.equal(c1Card(id).status, "pending");
+    // An edit while the page is being made: it shows the text its hash is of, never the older one
+    beforePostSeen = (cardId) => companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$.text', 'Edited in between') WHERE id = ?", cardId);
+    const between = await (await openLink(link, founder)).text();
+    beforePostSeen = null;
+    assert.match(between, /Edited in between/);
+    assert.doesNotMatch(between, /We launched today/);
+    const read = (await COMPANY_DO.get("c1").mcpPostSeen({ id: "c1", slug: "acme", name: "Acme" }, id)) as any;
+    assert.equal(seenOf(between), read.shown.seen);
+    companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$.text', 'We launched today!!') WHERE id = ?", id);
     // Read again, Post: posted once, decided by the founder on the link
     const again = await (await openLink(link, founder)).text();
     assert.match(again, /We launched today!!/);
@@ -6749,19 +6760,20 @@ await test("the posting rule's limits: TikTok and a colleague's own account are 
   assert.equal(ruleGap(rule, ["linkedin:own2"], mine), null, "another account of the owner's own");
   assert.match(String(ruleGap({ ...rule, networks: ["linkedin"] }, ["x", "linkedin"], mine)), /doesn't cover X$/);
   assert.deepEqual(cleanRuleInput({}), { networks: [], maxPerDay: null });
-});
-
-await test("a post's confirm page hash (postSeenHash): its words and its media's own fingerprints, never a link", async () => {
-  const payload = { text: "Hi", channels: ["x"], media: ["images/a.png"] };
-  const fp = (etag: string) => ({ mediaFingerprint: async () => ({ "images/a.png": etag }) });
-  assert.equal(await postSeenHash(payload, fp("etag:1")), await postSeenHash({ ...payload }, fp("etag:1")));
-  assert.notEqual(await postSeenHash(payload, fp("etag:1")), await postSeenHash(payload, fp("etag:2")), "the same path, another image");
-  assert.notEqual(await postSeenHash(payload, fp("etag:1")), await postSeenHash({ ...payload, text: "Hi!" }, fp("etag:1")));
-  assert.notEqual(await postSeenHash(payload, fp("etag:1")), await postSeenHash(payload, { mediaFingerprint: async () => ({ error: "There is no file images/a.png" }) }), "a file gone");
   assert.deepEqual(cleanRuleInput({ networks: ["X", "linkedin", "x"], maxPerDay: 3 }), { networks: ["x", "linkedin"], maxPerDay: 3 });
   assert.match((cleanRuleInput({ networks: ["tiktok"] }) as any).error, /TikTok/);
   assert.match((cleanRuleInput({ networks: ["myspace"] }) as any).error, /unknown myspace/);
   assert.match((cleanRuleInput({ maxPerDay: 51 }) as any).error, /1 to 50/);
+});
+
+await test("a post's confirm page hash (postSeen): its words and its media's own fingerprints, never a link; media that can't be read give no hash", async () => {
+  const payload = { text: "Hi", channels: ["x"], media: ["images/a.png"] };
+  const fp = (etag: string) => ({ mediaFingerprint: async () => ({ "images/a.png": etag }) });
+  const hash = async (p: Record<string, unknown>, etag: string) => ((await postSeen(p, fp(etag))) as any).seen;
+  assert.equal(await hash(payload, "etag:1"), await hash({ ...payload }, "etag:1"));
+  assert.notEqual(await hash(payload, "etag:1"), await hash(payload, "etag:2"), "the same path, another image");
+  assert.notEqual(await hash(payload, "etag:1"), await hash({ ...payload, text: "Hi!" }, "etag:1"));
+  assert.deepEqual(await postSeen(payload, { mediaFingerprint: async () => ({ error: "There is no file images/a.png" }) }), { error: "There is no file images/a.png" });
 });
 
 await test("overview: the seeded company's apps, visitors, errors, sign-ups, revenue this month, waiting cards and mail, domains, usage and plan (text too)", async () => {

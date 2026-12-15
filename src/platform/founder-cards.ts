@@ -21,7 +21,7 @@ export interface FounderCardDeps {
    *  (social.ts socialPublisher); without it a post is only marked done */
   publisher?: PostPublisher;
   /** A post from its confirm page: still as the page showed it? (decideCard post.same) */
-  same?: (payload: string) => Promise<boolean>;
+  same?: (payload: string) => Promise<Record<string, string> | null>;
 }
 
 /** What follows from a decision, for the connected agent (MCP) */

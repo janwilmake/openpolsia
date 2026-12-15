@@ -30,6 +30,7 @@
 // - Never revoked at Google (one Google user may manage locations of
 //   several accounts and companies here).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,6 +49,8 @@ import { accessToken } from "../src/capabilities/social/social";
 import { open } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -118,7 +121,7 @@ const r2Objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
 const r2 = {
   head: async (key: string) => {
     const o = r2Objects.get(key);
-    return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), etag: "e1", httpMetadata: { contentType: o.contentType } } : null;
+    return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } } : null;
   },
   get: async (key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) => {
     const o = r2Objects.get(key);
@@ -126,7 +129,7 @@ const r2 = {
     const r = opts?.range;
     const from = r?.suffix !== undefined ? o.bytes.byteLength - r.suffix : r?.offset || 0;
     const bytes = r ? o.bytes.slice(from, r.length !== undefined ? from + r.length : undefined) : o.bytes;
-    return { key, size: o.bytes.byteLength, uploaded: new Date(), etag: "e1", httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
+    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
   }
 };
 const PHOTO = new Uint8Array(20 * 1024);

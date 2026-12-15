@@ -1400,7 +1400,7 @@ await test("B2: a file replaced after approval: the scheduled post goes back to 
   makeDue(id);
   const calls = creatorInfoCalls;
   const f = await fire();
-  assert.match(f[0].error, /media changed since it was approved/);
+  assert.match(f[0].error, /The video changed after you approved it\. Approve again\./);
   assert.equal(creatorInfoCalls, calls, "nothing asked of TikTok");
   assert.equal(card(id).status, "pending");
   r2.get(await fileKey("videos/a.mp4"))!.etag = "e1";

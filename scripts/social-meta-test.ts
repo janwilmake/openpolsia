@@ -32,6 +32,7 @@
 //   (signature, algorithm), the user's accounts deleted, the status URL and
 //   code; disconnect revokes Facebook only when no company keeps that user.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,6 +49,8 @@ import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -117,7 +120,7 @@ async function sessionCookie(userId: string): Promise<string> {
 class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
-    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } };
   }
   async head(key: string) {
     const o = this.objects.get(key);
@@ -668,6 +671,11 @@ await test("Instagram: an image document (an uploaded image) is fetched from the
   const got = await call(igCreated.at(-1)!.image_url);
   assert.equal(got.status, 200);
   assert.deepEqual(new Uint8Array(await got.arrayBuffer()), JPEG);
+  // Instagram fetches it later: a link is for the approved version only, also of a document
+  const row = [...co.sql.exec("SELECT id, content FROM document WHERE title = 'brand/hero.jpg'")][0] as any;
+  co.sql.exec("UPDATE document SET content = ? WHERE id = ?", Buffer.from(new Uint8Array([...JPEG, 1, 2, 3])).toString("base64"), row.id);
+  assert.equal((await call(igCreated.at(-1)!.image_url)).status, 404, "swapped since: not served");
+  co.sql.exec("UPDATE document SET content = ? WHERE id = ?", row.content, row.id);
   const png = (await tool("proposeCard", { kind: "post", title: "PNG", payload: { text: "Logo", media: ["images/logo.png"], channels: ["instagram", "threads"] } })).json.card.id;
   const before = seen.filter((s) => s.method === "POST").length;
   const r = await app("decideCard", { id: png, decision: "approve" });

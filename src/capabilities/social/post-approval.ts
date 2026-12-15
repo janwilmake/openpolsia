@@ -3,8 +3,8 @@
 // (post-rule.ts), the model's decideApproval approve on a post gives the
 // founder this page's link; their click there, or their yes in the chat
 // (confirm-in-chat.ts reads and presses the same page), posts it. The form
-// carries the post's hash (cards.ts postContentHash): a card edited after
-// the page was read isn't posted (postSeenHash: its media's
+// carries the post's hash: a card edited after the page was read isn't
+// posted (postSeen: its media's
 // fingerprints too, made in the company's object: mcpPostSeen). The media
 // links expire, so they are marked data-volatile: confirm-in-chat.ts leaves
 // them out of the words it compares (the hash in the form covers them).
@@ -47,27 +47,33 @@ const label = (ch: string, labels: Record<string, string>) => {
   return n === ch ? base : `${base} (${ch})`;
 };
 
-/** A post card as its confirm page shows it, as a hash: what it says
- *  (cards.ts postContentHash) and its media's own fingerprints (an image
- *  replaced under the same path counts), never a link (those expire). */
-export async function postSeenHash(payload: Record<string, unknown>, publisher?: Pick<PostPublisher, "mediaFingerprint">): Promise<string> {
-  const media = publisher?.mediaFingerprint ? await publisher.mediaFingerprint(payload).catch((e) => ({ error: String((e as Error)?.message || e) })) : {};
-  return (await sha256Hex(JSON.stringify([await postContentHash(payload), media]))).slice(0, 32);
+export interface PostSeen {
+  /** Its words (cards.ts postContentHash) and its media's fingerprints, as one hash */
+  seen: string;
+  media: Record<string, string>;
+}
+/** A post card as its confirm page shows it: the hash its form carries and
+ *  its media's fingerprints (an image replaced under the same path counts;
+ *  never a link, those expire). Media that can't be read: the error, never
+ *  a hash, so it matches nothing. */
+export async function postSeen(payload: Record<string, unknown>, publisher?: Pick<PostPublisher, "mediaFingerprint">): Promise<PostSeen | { error: string }> {
+  const media = publisher?.mediaFingerprint ? await publisher.mediaFingerprint(payload).catch(() => ({ error: "Its media can't be read now. Try again in a minute." })) : {};
+  if ("error" in media) return { error: String(media.error) };
+  return { seen: (await sha256Hex(JSON.stringify([await postContentHash(payload), Object.entries(media).sort()]))).slice(0, 32), media };
 }
 
-/** A post as its confirm page shows it (company-do.ts mcpPostSeen): its
- *  words and its media's fingerprints (postSeenHash), or null. */
-export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeenHash>[1], id: string): Promise<string | null> {
-  const row = [...sql.exec("SELECT kind, payload FROM card WHERE id = ?", id)][0] as { kind?: string; payload?: string } | undefined;
-  if (row?.kind !== "post") return null;
-  let payload: Record<string, unknown> = {};
-  try {
-    payload = JSON.parse(row.payload || "{}");
-  } catch {}
-  return postSeenHash(payload, publisher);
+/** The waiting post and what its page shows of it, from one read of the
+ *  card (company-do.ts mcpPostSeen); null: it isn't waiting. */
+export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeen>[1], id: string): Promise<{ card: Pick<Card, "payload">; shown: PostSeen | { error: string } } | null> {
+  const row = [...sql.exec("SELECT payload FROM card WHERE id = ? AND kind = 'post' AND status = 'pending'", id)][0] as { payload?: string } | undefined;
+  if (!row) return null;
+  const payload = JSON.parse(row.payload || "{}") as Record<string, unknown>;
+  return { card: { payload }, shown: await postSeen(payload, publisher) };
 }
 
 const MEDIA_TTL_MS = 15 * 60_000;
+/** The page's link opens the very version its hash is of */
+const linkedVersion = (path: string, print = "") => (print.startsWith("doc:") ? { path, kind: "doc" as const, etag: print } : { path, kind: "file" as const, ...(print.startsWith("etag:") ? { etag: print.slice(5) } : {}) });
 
 /** Where approving a post card posts it now (as mcp-apps.ts cardView), and
  *  whether it only marks it as posted. */
@@ -81,7 +87,7 @@ export async function postTargets(env: Env, companyId: string, card: Pick<Card, 
   return { postsTo, posted, labels: conn.labels, markOnly: !postsTo.length && !posted.length };
 }
 
-export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Card, origin: string, seen: string): Promise<PostApprovalView> {
+export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Pick<Card, "payload">, origin: string, { seen, media: prints }: PostSeen): Promise<PostApprovalView> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const { postsTo, posted, labels, markOnly } = await postTargets(env, company.id, card);
@@ -93,7 +99,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
   const media = await Promise.all(
     [...new Set(paths)].slice(0, 10).map(async (path) => ({
       name: path.split("/").pop() || path,
-      url: env.BETTER_AUTH_SECRET && /\.(mp4|mov|jpe?g|png|gif)$/i.test(path) ? await mediaLink(env, company.id, { path, kind: /\.(mp4|mov)$/i.test(path) ? "file" : "any" }, { origin, ttlMs: MEDIA_TTL_MS }).catch(() => null) : null
+      url: env.BETTER_AUTH_SECRET && /\.(mp4|mov|jpe?g|png|gif)$/i.test(path) ? await mediaLink(env, company.id, linkedVersion(path, prints[path]), { origin, ttlMs: MEDIA_TTL_MS }).catch(() => null) : null
     }))
   );
   return {
