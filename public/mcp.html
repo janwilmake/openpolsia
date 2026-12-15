@@ -227,7 +227,7 @@
 
     <form class="join" method="post" action="/waitlist">
       <input type="hidden" name="lang" value="{{langCode}}">
-      <div class="hp" aria-hidden="true"><label>Leave this empty <input name="name" tabindex="-1" autocomplete="off"></label></div>
+      <div class="hp" aria-hidden="true"><label>Leave this empty <input name="op_hp" tabindex="-1" autocomplete="off"></label></div>
       <label class="vh" for="w-url">{{url}}</label>
       <input id="w-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required maxlength="300" placeholder="{{url}}" value="{{urlValue}}">
       <button class="cta" type="submit">{{cta}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>

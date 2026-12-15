@@ -53,6 +53,7 @@ import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { reserveDailyLimit } from "./caps";
 import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
+import { WAITLIST_THANKS_PATH, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
 import { ideasStatus, somethingBuilt } from "./ideas/state";
@@ -520,6 +521,8 @@ interface Carried {
   a: Onboarding | null;
   s: FirstTouch | null;
   n: string;
+  /** The waiting list's address (waitlist.ts), when next is its thank-you page */
+  w?: string | null;
 }
 
 /** The sign-in page for `next` in an app's browser, signed out: where to
@@ -534,7 +537,8 @@ export async function carryToBrowser(request: Request, env: Env, url: URL, next:
   if (!(await reserveDailyLimit(env.DB, `start_carry_ip:${ip.slice(0, 32)}:${new Date().getUTCHours()}`, CARRY_PER_IP_HOUR))) return null;
   const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
   // Where to go after: only where an emailed link may go (a short address; else the dashboard)
-  const data: Carried = { a: isStartPath(next) ? (readStartCookie(request, url)?.answer ?? null) : null, s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n: linkNext(next, url.origin) };
+  const n = linkNext(next, url.origin);
+  const data: Carried = { a: isStartPath(next) ? (readStartCookie(request, url)?.answer ?? null) : null, s: readFirstTouch(request.headers.get("cookie")) ?? firstTouchOf(request, url), n, w: n === WAITLIST_THANKS_PATH ? waitlistGiven(request, url) : null };
   const now = Date.now();
   try {
     await env.DB.batch([
@@ -558,8 +562,8 @@ async function carriedBy(db: D1Database, code: string, take: boolean): Promise<C
     .catch(() => null);
   if (!row) return null;
   try {
-    const o = JSON.parse(row.data) as { a?: unknown; s?: FirstTouch | null; n?: unknown };
-    return { a: parseOnboarding(JSON.stringify(o.a ?? null)), s: o.s ? readFirstTouch(firstTouchHeader(o.s)) : null, n: typeof o.n === "string" ? o.n : START_PATH };
+    const o = JSON.parse(row.data) as { a?: unknown; s?: FirstTouch | null; n?: unknown; w?: unknown };
+    return { a: parseOnboarding(JSON.stringify(o.a ?? null)), s: o.s ? readFirstTouch(firstTouchHeader(o.s)) : null, n: typeof o.n === "string" ? o.n : START_PATH, w: waitlistUrl(o.w) };
   } catch {
     return null;
   }
@@ -589,6 +593,9 @@ async function openCarried(request: Request, env: Env, ctx: Pick<ExecutionContex
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const set: string[] = [];
   if (carry.a) set.push(startCookie(url, carry.a, undefined, undefined, true));
+  // The waiting list's address, checked again; saved after sign-in only
+  // where it fills an empty list (waitlist.ts)
+  if (carry.w) set.push(waitlistCookie(url, carry.w));
   const own = readFirstTouch(request.headers.get("cookie"));
   // (a code someone else made never replaces a first visit this browser had)
   if (carry.s && !own?.t) set.push(firstTouchCookie(carry.s, url));

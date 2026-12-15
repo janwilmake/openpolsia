@@ -16,8 +16,11 @@
 // another browser has no cookie: the thank-you page, no address.
 //
 // Waiting: a founder intro with a link, no company and no connected AI.
-// A hidden field people leave empty: filled, back home, nothing kept. The
-// address is never logged.
+// A hidden field people leave empty (WAITLIST_HONEYPOT): filled, back
+// home, nothing kept. Someone already in (a company, an AI connected) goes to
+// the dashboard, nothing written. Opened inside an app (Instagram, X ...),
+// the address goes along to the phone's own browser (start-flow.ts
+// carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX } from "./founder-intro";
 import { brandOfHost, brandText } from "./brand";
 import type { Auth } from "./auth";
@@ -28,6 +31,8 @@ import type { Env } from "./types";
 
 export const WAITLIST_PATH = "/waitlist";
 export const WAITLIST_THANKS_PATH = "/waitlist/thanks";
+/** The hidden field people leave empty (a name no autofill knows) */
+export const WAITLIST_HONEYPOT = "op_hp";
 const COOKIE_DAYS = 1;
 const cookieName = (url: URL) => (url.protocol === "https:" ? "__Host-op_waitlist" : "op_waitlist");
 const cookie = (url: URL, value: string, maxAge: number) => `${cookieName(url)}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
@@ -40,8 +45,12 @@ export function waitlistUrl(raw: unknown): string | null {
   return s && s.length <= LINK_MAX ? introLink(s) : null;
 }
 
+/** The cookie that keeps a checked address in this browser (also set again
+ *  in the phone's own browser after an app's: start-flow.ts openCarried) */
+export const waitlistCookie = (url: URL, link: string): string => cookie(url, link, COOKIE_DAYS * 86400);
+
 /** The address this browser gave, checked again (the cookie comes from the browser) */
-function given(request: Request, url: URL): string | null {
+export function waitlistGiven(request: Request, url: URL): string | null {
   const raw = (request.headers.get("cookie") || "").match(new RegExp(`(?:^|;\\s*)${cookieName(url)}=([^;]{1,1000})`))?.[1];
   if (!raw) return null;
   try {
@@ -63,6 +72,19 @@ async function keepLink(db: D1Database, userId: string, link: string): Promise<v
     .catch((e) => console.error("waitlist link not stored", String((e as Error)?.message || e).slice(0, 120)));
 }
 
+/** They own or are in a company, or have an AI connected. A failed read: no */
+async function alreadyIn(db: D1Database, userId: string): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `SELECT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1) OR EXISTS (SELECT 1 FROM company_member WHERE user_id = ?1)
+          OR EXISTS (SELECT 1 FROM mcp_grant WHERE user_id = ?1 AND revoked_at IS NULL) AS x`
+    )
+    .bind(userId)
+    .first<{ x: number }>()
+    .catch((e) => (console.error("waitlist: account not read", String((e as Error)?.message || e).slice(0, 120)), null));
+  return !!r?.x;
+}
+
 const see = (to: string, cookies: string[] = []) => {
   const headers = new Headers({ Location: to, "Cache-Control": "no-store" });
   for (const c of cookies) headers.append("Set-Cookie", c);
@@ -77,9 +99,12 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   const p = url.pathname;
   if (p === WAITLIST_THANKS_PATH) {
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-    const link = given(request, url);
+    const link = waitlistGiven(request, url);
     // Signed out: to the sign-in page with what they gave, else home
     if (!session) return link ? toSignIn(url) : see("/");
+    // Someone already in (a company, or an AI connected): not a waiting
+    // list's; the dashboard, nothing written
+    if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard", link ? [cookie(url, "", 0)] : []);
     if (link) await keepLink(env.DB, session.user.id, link);
     const lang = langOf(request);
     const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
@@ -91,13 +116,14 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 4000 ? body : "");
   // The hidden field: a bot. Home, nothing kept
-  if (form.get("name")) return see("/");
+  if (form.get(WAITLIST_HONEYPOT)) return see("/");
   const asked = form.get("lang");
   const lang: Lang = isLang(asked) ? asked : langOf(request);
-  const typed = String(form.get("url") || "").trim().slice(0, LINK_MAX);
-  const link = waitlistUrl(typed);
-  if (!link) return landingPage(request, url, lang, { error: stringsOf(lang).landing.badUrl, url: typed });
-  const keep = cookie(url, link, COOKIE_DAYS * 86400);
+  // Checked as sent; only the copy shown back is cut
+  const raw = String(form.get("url") || "");
+  const link = waitlistUrl(raw);
+  if (!link) return landingPage(request, url, lang, { error: stringsOf(lang).landing.badUrl, url: raw.trim().slice(0, LINK_MAX) });
+  const keep = waitlistCookie(url, link);
   // Signed in already: kept now, on to the thank-you page
   const session = request.headers.has("cookie") ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
   return session ? see(WAITLIST_THANKS_PATH, [keep]) : toSignIn(url, [keep]);

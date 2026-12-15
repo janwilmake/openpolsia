@@ -278,7 +278,7 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
 const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
 main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
 /** GO on the home page: where it goes, and the browser's cookies after */
-const go = (b: Browser, url: string, lang = "en") => b.post("/waitlist", { lang, name: "", url });
+const go = (b: Browser, url: string, lang = "en") => b.post("/waitlist", { lang, op_hp: "", url });
 
 await test("waiting list: GO keeps the address in this browser only, then sign-in, then the thank-you page with the link saved; no email, no AI step", async () => {
   const b = new Browser();
@@ -335,6 +335,24 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   assert.deepEqual(JSON.parse(intro(userId("wl-gina@example.com")).links), ["https://x.com/wl_gina"]);
 });
 
+await test("waiting list: someone already in (a company, or an AI connected) goes to the dashboard; nothing written", async () => {
+  const b = new Browser();
+  await signIn(b, "wl-owner@example.com");
+  main.prepare(`INSERT INTO "company" (id, user_id, name) VALUES (?, ?, ?)`).run("co-wl-owner", userId("wl-owner@example.com"), "Owner Co");
+  const res = await go(b, "owner.example");
+  assert.equal(res.headers.get("location"), "/waitlist/thanks");
+  const t = await b.get("/waitlist/thanks");
+  assert.equal(t.headers.get("location"), "/dashboard");
+  assert.match(t.headers.getSetCookie().join(), /op_waitlist=; .*Max-Age=0/);
+  assert.equal(intro(userId("wl-owner@example.com")), undefined);
+  const c = new Browser();
+  await signIn(c, "wl-connected@example.com");
+  grant("wl-connected@example.com", "Claude");
+  await go(c, "connected.example");
+  assert.equal((await c.get("/waitlist/thanks")).headers.get("location"), "/dashboard");
+  assert.equal(intro(userId("wl-connected@example.com")), undefined);
+});
+
 await test("waiting list: social profiles and http are taken as https; nonsense and long fields get the form again; bots, other sites and GET change nothing", async () => {
   for (const [given, want] of [
     ["x.com/rosebakery", "https://x.com/rosebakery"],
@@ -349,11 +367,16 @@ await test("waiting list: social profiles and http are taken as https; nonsense 
     assert.ok(html.includes(`<p class="err" role="alert">${en.landing.badUrl}</p>`), url);
     assert.equal(res.headers.get("set-cookie"), null, url);
   }
+  // Checked as sent, never cut first: 300 characters that would pass cut are refused
+  const long = "example.com/" + "a".repeat(290) + " " + "b".repeat(50);
+  assert.equal((await go(new Browser(), long)).status, 400);
   // What they typed comes back, escaped
   const back = await (await go(new Browser(), '"><b>x')).text();
   assert.ok(back.includes('value="&quot;&gt;&lt;b&gt;x"'));
   // A bot fills the hidden field: home, nothing kept
-  const bot = await new Browser().post("/waitlist", { name: "Bot", url: "spam.example" });
+  const bot = await new Browser().post("/waitlist", { op_hp: "Bot", url: "spam.example" });
+  // A name field autofill knows is no honeypot: a person's name there changes nothing
+  assert.equal((await new Browser().post("/waitlist", { name: "Ada", url: "ada.example" })).headers.get("location"), "/sign-in?next=%2Fwaitlist%2Fthanks");
   assert.deepEqual([bot.status, bot.headers.get("location"), bot.headers.get("set-cookie")], [303, "/", null]);
   // Only from our own pages, only POST
   assert.equal((await new Browser().post("/waitlist", { url: "x.example" }, { "sec-fetch-site": "cross-site" })).status, 403);
@@ -1553,6 +1576,23 @@ await test("opened in the phone's own browser: the line filled in on its page, t
   const s = q(`SELECT utm_source, utm_campaign, landing_path FROM signup_source WHERE user_id = ?`, userId("zoe@example.com"))[0];
   assert.deepEqual({ ...s }, { utm_source: "instagram", utm_campaign: "bio", landing_path: "/" });
   for (const x of [...safari.seen, ...b.seen]) assert.ok(!/zebra/i.test(decodeURIComponent(x)), x);
+});
+
+await test("waiting list from inside Instagram: GO, then the sign-in step carries the address to the phone's own browser; signed in there, it is saved", async () => {
+  const ig = new Browser(IG_IOS);
+  await ig.get("/");
+  const res = await go(ig, "instagram.com/wl_ivy");
+  assert.equal(res.headers.get("location"), "/sign-in?next=%2Fwaitlist%2Fthanks");
+  const step = await ig.go("/sign-in?next=%2Fwaitlist%2Fthanks");
+  assert.match(step.path, /^\/start\/open\/[A-Za-z0-9_-]{32}$/);
+  assert.ok(!ig.seen.some((x) => /wl_ivy/.test(decodeURIComponent(x))), "never in an address");
+  const safari = new Browser(IPHONE);
+  const there = await safari.get(step.path);
+  assert.equal(there.headers.get("location"), "/sign-in?next=%2Fwaitlist%2Fthanks");
+  assert.ok(safari.jar.has("__Host-op_waitlist"), "the address in the phone's own browser");
+  const end = await openLink(safari, await emailLink(safari, "wl-ivy@example.com", "/waitlist/thanks"));
+  assert.equal(end.path, "/waitlist/thanks");
+  assert.deepEqual(JSON.parse(intro(userId("wl-ivy@example.com")).links), ["https://instagram.com/wl_ivy"]);
 });
 
 await test("the code: 30 minutes, then the start page; a first visit that browser had stays; a code someone else made shows their line but does nothing until sent", async () => {
