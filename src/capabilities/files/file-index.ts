@@ -232,7 +232,7 @@ async function coldD1(db: D1Database, companyId: string, op: FileIndexOp): Promi
       return { files: Number(row?.n) || 0, bytes: Number(row?.b) || 0 };
     }
     case "forgetPrefix":
-      await db.prepare("DELETE FROM file_object WHERE company_id = ? AND substr(key, 1, ?) = ? AND updated_at <= ?").bind(companyId, op.prefix.length, op.prefix, op.until).run();
+      await db.prepare(FORGET_PREFIX_SQL).bind(op.prefix, prefixEnd(op.prefix), companyId, op.until).run();
       return null;
     case "fix":
       for (const f of op.fixes) {
@@ -468,6 +468,17 @@ export interface BackfillAnswer {
 /** A turn in the queue that doesn't end lets the next one go after this
  *  (a request that went away never goes on) */
 const TURN_MS = 30_000;
+
+/** Every key that starts with `prefix` is >= prefix and < prefixEnd(prefix)
+ *  (the last character one up): a walk of the primary key. */
+export function prefixEnd(prefix: string): string {
+  return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+}
+/** A cleanup's rows in D1: by primary key range. `company_id = ? AND
+ *  substr(key, ...)` walked file_object_company and read every row of the
+ *  company (657,000 for one: D1 answered "overloaded" on each try, and the
+ *  backfill stopped there). `+company_id` keeps SQLite off that index. */
+export const FORGET_PREFIX_SQL = "DELETE FROM file_object WHERE key >= ?1 AND key < ?2 AND +company_id = ?3 AND updated_at <= ?4";
 
 export interface FileIndexHostOptions {
   sql: Sql;

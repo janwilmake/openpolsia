@@ -26,6 +26,7 @@ import { reconcileFileUsage, copyAppFilesPage } from "../src/capabilities/files/
 import { FileIndexObject, fileIndex, type FileIndexOp } from "../src/capabilities/files/file-index";
 import * as move from "../src/capabilities/files/file-index-move";
 import { BACKFILL_PAGE_SQL, moveFileIndexes } from "../src/capabilities/files/file-index-move";
+import { FORGET_PREFIX_SQL, prefixEnd } from "../src/capabilities/files/file-index";
 import { forgetCounts } from "../src/platform/file-total";
 
 let failures = 0;
@@ -464,6 +465,46 @@ console.log("the page query walks the primary key");
   ok(plan.some((d) => /USING (INTEGER )?PRIMARY KEY|sqlite_autoindex_file_object_1/.test(d)) && !plan.some((d) => /file_object_company|TEMP B-TREE/.test(d)), "a page walks the key (not file_object_company, no sort)", plan);
   const plain = planOf(BACKFILL_PAGE_SQL.replace("+company_id", "company_id"));
   ok(plain.some((d) => /file_object_company|TEMP B-TREE/.test(d)), "(with a plain company_id = ? it would take file_object_company and sort: what + avoids)", plain);
+}
+
+// ---------- The cleanup's delete in D1 ----------
+console.log("a cleanup's delete walks the key range, and deletes exactly the prefix");
+{
+  const db = d1();
+  const add = db.raw.prepare("INSERT INTO file_object VALUES (?, ?, ?, 'v', ?)");
+  for (let i = 0; i < 3000; i++) add.run(`big/files/${String(i).padStart(5, "0")}`, "big", 1, "2026-01-01");
+  add.run("big/files0", "big", 1, "2026-01-01");
+  add.run("big/filesX/a", "big", 1, "2026-01-01");
+  add.run("big/files/late", "big", 1, "2026-12-01");
+  add.run("big/other/a", "big", 1, "2026-01-01");
+  ok(prefixEnd("big/files/") === "big/files0" && prefixEnd("c1/") === "c10", "the end of a prefix: its last character one up");
+  const plan = rowsOf(db.raw, "EXPLAIN QUERY PLAN " + FORGET_PREFIX_SQL, "big/files/", prefixEnd("big/files/"), "big", "2026-06-01").map((r: any) => String(r.detail));
+  ok(plan.some((d) => /USING (INTEGER )?PRIMARY KEY|sqlite_autoindex_file_object_1/.test(d)) && !plan.some((d) => /file_object_company/.test(d)), "the delete walks the key (not every row of the company)", plan);
+  db.raw.prepare(FORGET_PREFIX_SQL).run("big/files/", prefixEnd("big/files/"), "big", "2026-06-01");
+  const left = rowsOf(db.raw, "SELECT key FROM file_object WHERE company_id = ? ORDER BY key", "big").map((r: any) => String(r.key));
+  ok(same(left, ["big/files/late", "big/files0", "big/filesX/a", "big/other/a"]), "only rows under the prefix and not newer than until", left);
+}
+
+// ---------- A cleanup still waiting when the backfill comes ----------
+console.log("a cleanup waiting in redo: the backfill does it on both sides and goes on");
+{
+  const db = d1();
+  const co = companies(db, 40);
+  for (let i = 0; i < 4; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v0', '2026-01-01')").run(`c1/apps/x1/k${i}`);
+  for (let i = 0; i < 4; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v0', '2026-01-01')").run(`c1/files/k${i}`);
+  const o = co.object("c1");
+  await o.door.fileIndexBackfill("c1", { pages: 1, pageSize: 3 });
+  o.sql.db.prepare("INSERT INTO file_index_redo_prefix (prefix, until) VALUES (?, ?)").run("c1/apps/x1/", "9");
+  let b: any = null;
+  let err = "";
+  try {
+    for (let i = 0; i < 10 && b?.mode !== "do"; i++) b = await o.door.fileIndexBackfill("c1", { pages: 5, pageSize: 3 });
+  } catch (e) {
+    err = String(e);
+  }
+  const waiting = (o.sql.db.prepare("SELECT COUNT(*) AS n FROM file_index_redo_prefix").get() as any).n;
+  ok(!err && b?.mode === "do" && waiting === 0, "no error, nothing left waiting, the copy finished", { err, b, waiting });
+  ok(!d1Rows(db, "c1").some((r: any) => r.key.startsWith("c1/apps/x1/")) && same(doRows(o), d1Rows(db, "c1")), "the prefix gone on both sides, the rest exactly D1's", [doRows(o), d1Rows(db, "c1")]);
 }
 
 // ---------- A queue of writes (the turn's time counts from its start) ----------

@@ -17,7 +17,8 @@ import {
   type FileIndexOp,
   type FileRow,
   type LocalFileRows,
-  type RecountAnswer
+  type RecountAnswer,
+  prefixEnd
 } from "./file-index";
 
 export const BACKFILL_PAGE = 500;
@@ -33,7 +34,7 @@ export function coldLocal(rows: LocalFileRows, op: FileIndexOp): unknown {
       return { files: Number(r?.n) || 0, bytes: Number(r?.b) || 0 };
     }
     case "forgetPrefix": {
-      const keys = [...sql.exec("SELECT key FROM file_object WHERE substr(key, 1, ?) = ? AND updated_at <= ?", op.prefix.length, op.prefix, op.until)].map((r) => String(r.key));
+      const keys = [...sql.exec("SELECT key FROM file_object WHERE key >= ? AND key < ? AND updated_at <= ?", op.prefix, prefixEnd(op.prefix), op.until)].map((r) => String(r.key));
       for (const k of keys) rows.drop(k);
       return null;
     }
@@ -100,7 +101,8 @@ export async function backfillHost(h: FileIndexHost, o: BackfillOptions = {}): P
         const p = { op: "forgetPrefix" as const, prefix: String(prefix.prefix), until: String(prefix.until) };
         await h.d1(p);
         if (late()) return false;
-        h.rows.run(p);
+        // rows.run knows no forgetPrefix (it threw here, every run)
+        coldLocal(h.rows, p);
         h.o.sql.exec("DELETE FROM file_index_redo_prefix WHERE prefix = ? AND until = ?", p.prefix, p.until);
         return false;
       }
