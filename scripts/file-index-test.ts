@@ -485,6 +485,28 @@ console.log("a cleanup's delete walks the key range, and deletes exactly the pre
   ok(same(left, ["big/files/late", "big/files0", "big/filesX/a", "big/other/a"]), "only rows under the prefix and not newer than until", left);
 }
 
+// ---------- A cleanup still waiting when the backfill comes ----------
+console.log("a cleanup waiting in redo: the backfill does it on both sides and goes on");
+{
+  const db = d1();
+  const co = companies(db, 40);
+  for (let i = 0; i < 4; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v0', '2026-01-01')").run(`c1/apps/x1/k${i}`);
+  for (let i = 0; i < 4; i++) db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v0', '2026-01-01')").run(`c1/files/k${i}`);
+  const o = co.object("c1");
+  await o.door.fileIndexBackfill("c1", { pages: 1, pageSize: 3 });
+  o.sql.db.prepare("INSERT INTO file_index_redo_prefix (prefix, until) VALUES (?, ?)").run("c1/apps/x1/", "9");
+  let b: any = null;
+  let err = "";
+  try {
+    for (let i = 0; i < 10 && b?.mode !== "do"; i++) b = await o.door.fileIndexBackfill("c1", { pages: 5, pageSize: 3 });
+  } catch (e) {
+    err = String(e);
+  }
+  const waiting = (o.sql.db.prepare("SELECT COUNT(*) AS n FROM file_index_redo_prefix").get() as any).n;
+  ok(!err && b?.mode === "do" && waiting === 0, "no error, nothing left waiting, the copy finished", { err, b, waiting });
+  ok(!d1Rows(db, "c1").some((r: any) => r.key.startsWith("c1/apps/x1/")) && same(doRows(o), d1Rows(db, "c1")), "the prefix gone on both sides, the rest exactly D1's", [doRows(o), d1Rows(db, "c1")]);
+}
+
 // ---------- A queue of writes (the turn's time counts from its start) ----------
 console.log("a queue of writes");
 {

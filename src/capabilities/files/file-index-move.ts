@@ -101,7 +101,8 @@ export async function backfillHost(h: FileIndexHost, o: BackfillOptions = {}): P
         const p = { op: "forgetPrefix" as const, prefix: String(prefix.prefix), until: String(prefix.until) };
         await h.d1(p);
         if (late()) return false;
-        h.rows.run(p);
+        // rows.run knows no forgetPrefix (it threw here, every run)
+        coldLocal(h.rows, p);
         h.o.sql.exec("DELETE FROM file_index_redo_prefix WHERE prefix = ? AND until = ?", p.prefix, p.until);
         return false;
       }
