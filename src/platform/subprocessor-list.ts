@@ -44,8 +44,9 @@ const DETAILS: readonly Detail[] = [
   { id: "meta-ads", row: "ads", listedFrom: LISTED, off: "New ads on Meta" },
   { id: "snap-ads", row: "ads", listedFrom: LISTED, off: "New ads on Snapchat" },
   { id: "microsoft-ads", row: "ads", listedFrom: LISTED, off: "New ads on Microsoft" },
-  // Wilmake's own Claude (Jan, 15 Dec 2026): building in a company when asked ("Jan builds", start-build.ts) and support
-  { id: "anthropic-claude", row: "anthropic-claude", uses: "Only when you ask us to build in your company, or for support: what Claude reads there for that work (Claude Team, under Anthropic's commercial terms and data processing addendum)", region: "US", listedFrom: "2026-12-15", off: null, stays: "only on your request; with the switch on, our connection too needs the AI confirmation" },
+  // Wilmake's own Claude (Jan, 15 Dec 2026): building in a company when asked ("Jan builds", start-build.ts) and support;
+  // on the page from the day its notice (move-subprocessors-2027-01) gives, 30 days after it
+  { id: "anthropic-claude", row: "anthropic-claude", uses: "Only when you ask us to build in your company, or for support: what Claude reads there for that work (Claude Team, under Anthropic's commercial terms and data processing addendum)", region: "US", listedFrom: "2027-01-16", off: null, stays: "only on your request; with the switch on, our connection too needs the AI confirmation" },
   // Not on the public page yet: 30 days' notice first (dpa.html §5)
   { id: "microsoft-signin", row: "microsoft-signin", uses: "Sign-in, yours and your apps' customers'", region: "US", listedFrom: null, off: "Sign-in with Microsoft in its apps (email links still work)" },
   { id: "google-apis", row: "google-apis", uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data", region: "US", listedFrom: null, off: "Google Places and PageSpeed in its apps; Search Console" },

@@ -189,7 +189,7 @@
     <p>
       When you ask us to build in your company, or for support, we work with Claude (Anthropic) on a Claude Team
       account under Anthropic's commercial terms and data processing addendum: Anthropic is then our sub-processor
-      for what Claude reads there. Not our sub-processors: services you choose to connect and send data to, such as
+      for what Claude reads there (in Annex 3 once the 30 days' notice above has run). Not our sub-processors: services you choose to connect and send data to, such as
       social networks and your own AI app. They work under their own terms.
     </p>
 
@@ -282,7 +282,7 @@
     <table>
       <tr><td>Where</td><td>Platform database (accounts, companies, billing, logs): Cloudflare D1, Western Europe, no read copies. Files: Cloudflare R2, Western Europe. Each company's data (documents, app databases, email, activity): its own Cloudflare Durable Object (SQLite), placed where first used, no region pin. Git repos: Cloudflare Artifacts. Apps with code: each in its own Cloudflare Workers sandbox. Copies of apps' code and static files: near visitors worldwide, the code encrypted with our own key, gone within 7 days after last use</td></tr>
       <tr><td>Encryption</td><td>HTTPS (TLS) to our sites, apps and MCP endpoint and to every provider we call. Cloudflare encrypts D1, Durable Objects, R2 and KV at rest. Secrets and tokens also AES-256-GCM with our own key, bound to the company, never shown back. Card numbers only at Stripe</td></tr>
-      <tr><td>Customers' access</td><td>Google or Microsoft sign-in, or an emailed link. Each connected AI app has its own grant, revocable on the dashboard. Roles per company: owner, admin, member; only the owner moves live money, buys domains, deletes the company or hands it over; a tool with no role set needs the owner</td></tr>
+      <tr><td>Customers' access</td><td>Google sign-in or an emailed link (Microsoft sign-in once Microsoft is in Annex 3, after its notice). Each connected AI app has its own grant, revocable on the dashboard. Roles per company: owner, admin, member; only the owner moves live money, buys domains, deletes the company or hands it over; a tool with no role set needs the owner</td></tr>
       <tr><td>Our access</td><td>One admin: the director of Wilmake B.V. Web: Google sign-in plus a passkey, 12 hours. API: a device code approved with the passkey, a token for 30 days that stops at once when the person is no longer an admin. Every admin call logged (who, what, the company, when); a call on one company (its data, apps, ads, domains, files) also in that company's activity once it ran; reports across all companies in the admin log only. Direct access to our Cloudflare account is not in these logs</td></tr>
       <tr><td>Logs</td><td>Company activity (each change, who, from which app): 1 year. Tool calls (secrets masked): 30 days. App logs: 7 days. Admin calls: no end date yet</td></tr>
       <tr><td>Backups and restore</td><td>Trash: 7 days. Point-in-time history of the platform database (D1 Time Travel) and of each company's database (Durable Objects): 30 days. App databases: a restore point before each live script run, the last 2, up to 7 days. Git repos: every committed version. Files: no copy beyond the trash</td></tr>

@@ -220,11 +220,14 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   }
   // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026
   const rows = [...table.matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  // ...and Anthropic for our own building and support work (Jan, 15 Dec 2026)
-  assert.deepEqual(rows, ["Cloudflare", "Cloudflare Registrar and the registry", "Stripe", "Resend", "Google", "Twilio", "Anthropic, OpenAI, Google", "Google Ads, Meta, Snap, Microsoft Advertising", "Anthropic (Claude)"]);
-  // A processor's day comes: its row appears then, and not before
-  const later = subprocessorRows(Date.parse("2099-01-01"));
-  assert.equal(later, subprocessorRows(), "nothing has a listedFrom in the future now");
+  assert.deepEqual(rows, ["Cloudflare", "Cloudflare Registrar and the registry", "Stripe", "Resend", "Google", "Twilio", "Anthropic, OpenAI, Google", "Google Ads, Meta, Snap, Microsoft Advertising"]);
+  // A processor's day comes: its row appears then, and not before. Only
+  // Anthropic for our building and support work has a day (Jan, 15 Dec
+  // 2026: after the notice of 16 Dec, from 16 January 2027)
+  const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["anthropic-claude", "2027-01-16"]]);
+  assert.ok(!at("2027-01-15T23:59:59Z").includes("Anthropic (Claude)") && at("2027-01-16T00:00:00Z").includes("Anthropic (Claude)"), "Anthropic (Claude) from 16 January 2027");
+  assert.deepEqual(at("2099-01-01"), [...rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake")), "Anthropic (Claude)"], "nothing else has a day");
 });
 
 await test("every requireDpa names a listed processor; every processor the switch turns off is checked somewhere", () => {
