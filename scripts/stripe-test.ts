@@ -1172,12 +1172,18 @@ await test("a live version a member put there gets no live key nor signing secre
   assert.equal(off.key, LIVE_OFF_KEY, "never the live key");
   assert.equal(off.whsec, null);
   assert.deepEqual(c1.apps.list("acme").find((a) => a.name === "shop")!.production!.withheld, ["the live Stripe key"]);
+  // Never silent: stripeStatus says which live app lacks the live key, and how to restore it
+  const stripeStatus = () => (stripeTools({ sql: c1.sql, env, companyId: "c1", slug: () => "acme", apps: c1.apps }) as any).stripeStatus.execute({}, { toolCallId: "t", messages: [] });
+  const status = await stripeStatus();
+  assert.deepEqual(status.liveKeyWithheld.map((w: any) => [w.app, w.withheld]), [["shop", ["the live Stripe key"]]]);
+  assert.match(status.liveKeyWithheld[0].note, /Re-promote to restore them/);
   // An admin promotes the same code (the preview is the member's: theirs now once an admin deploys it)
   c1.write("apps/shop/index.js", SHOP_JS + "\n// an admin's look\n");
   await c1.apps.deploy({ name: "shop", by: { role: "admin", who: "olive@example.com" } }, "acme");
   c1.apps.promote("shop", "acme", undefined, { role: "admin", who: "olive@example.com" });
   const back = await appEnv(c1, "shop", "production");
   assert.equal(back.key, live.key, "the same live key again");
+  assert.equal((await stripeStatus()).liveKeyWithheld, undefined, "nothing to say any more");
   assert.match(back.whsec!, /^whsec_/);
   // The original code again, by the owner (later checks expect it)
   c1.write("apps/shop/index.js", SHOP_JS);

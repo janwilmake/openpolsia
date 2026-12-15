@@ -187,7 +187,7 @@ async function world() {
   const deps = (id: string): any => ({ sender: { sql: doOf(id).sql }, site: async () => ({}), sql: doOf(id).sql, actions: () => stripeCardActions({ env, sql: doOf(id).sql, companyId: async () => id, stripe: { keyOf: async () => null } as any }) });
   const ctx = (id: string): any => ({
     sql: doOf(id).sql, env, companyId: id, slug: () => id, founderDriving: true, linkOrigin: "https://firmkit.cc",
-    apps: { stripe: { available: () => true, aiKey: async () => null, aiLiveKey: async () => null }, stripeApps: () => [] },
+    apps: { stripe: { available: () => true, aiKey: async () => null, aiLiveKey: async () => null }, stripeApps: () => [], settleTrust: async () => {}, liveWithheld: () => [] },
     approvalLink: (cardId: string) => makeApprovalLink(DB, { grantId: "g1", userId: "u1", origin: "https://firmkit.cc", companyId: id, cardId })
   });
   const run = (t: any, args: any): Promise<any> => t.execute(args, {});
