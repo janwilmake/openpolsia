@@ -50,6 +50,7 @@ import { saveSecret, seal } from "../src/platform/secrets";
 import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/domain-sales";
 import { pruneDailyCaps } from "../src/platform/caps";
 import { sha256Hex } from "../src/platform/encode";
+import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 const SECRET = "test-auth-secret";
@@ -216,9 +217,12 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
   /** Runs before a company's step (what happens meanwhile) */
   const before = new Map<string, () => unknown>();
   const slug = (id: string) => q(`SELECT slug FROM "company" WHERE id = ?`, id)[0]?.slug ?? id;
+  // The companies' file index: in their objects (file-index.ts)
+  const fileIdx = fileObjects(DB);
   const COMPANY_DO = {
     idFromName: (n: string) => n,
     get: (id: string) => ({
+      ...fileIdx.door(id),
       moveStep: async (_: string, step: string, a: any) => {
         steps.push(`${id}:${step}`);
         await before.get(step)?.();

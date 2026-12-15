@@ -4,8 +4,7 @@
 // Here the platform's own code runs in a worker, a request starts it and
 // ends without waiting, and the next request must not pay for it: bytes
 // that wait for file pacing (app-files.ts), a read that is being retried
-// (db-retry.ts), a company's count (file-total.ts), a host lookup
-// (app-edge.ts). And a visitor who leaves while an app's file or code loads
+// (db-retry.ts), a host lookup (app-edge.ts). And a visitor who leaves while an app's file or code loads
 // (app-edge.ts): a call through a service binding that is cancelled, which
 // ends the request as a closed connection does on Cloudflare (Miniflare's
 // own front door doesn't pass one on).
@@ -33,7 +32,6 @@ const WORKER = `
 import { paceFiles } from "./src/capabilities/hosting/app-files";
 import { AppEdge } from "./src/capabilities/hosting/app-edge";
 import { retryRead } from "./src/platform/db-retry";
-import { countCompany } from "./src/platform/file-total";
 
 const MB = 1024 * 1024;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,8 +39,6 @@ const never = () => new Promise(() => {});
 const full = { limit: async () => ({ success: false }) };
 const edge = new AppEdge();
 const target = { companyId: "c1", slug: "acme", app: "shop", env: "production", via: "subdomain" };
-let reads = 0;
-const db = (first) => ({ prepare: () => ({ bind: () => ({ first: () => (reads++, first()) }) }) });
 const overloaded = () => Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."));
 
 // An app's visits, as worker.ts hands them over: its company DO takes 800 ms
@@ -71,12 +67,10 @@ const steps = {
   drop() {
     for (let i = 0; i < 3; i++) paceFiles(full, "c1", new Uint8Array(10 * MB)).catch(() => {});
     retryRead(overloaded, "k", [1000, 1000]).catch(() => {});
-    countCompany(db(never), "c1").catch(() => {});
     edge.target("shop.example.com", never).catch(() => {});
   },
   // The same, but it goes while others already wait for it
   async leave() {
-    countCompany(db(never), "c2").catch(() => {});
     edge.target("two.example.com", never).catch(() => {});
     await sleep(600);
   },
@@ -86,11 +80,6 @@ const steps = {
     let n = 0;
     await retryRead(async () => (n++ ? "ok" : overloaded()), "k", [10]);
     return n;
-  },
-  async count(key) {
-    reads = 0;
-    const all = await Promise.all(Array.from({ length: 20 }, () => countCompany(db(async () => (await sleep(20), { bytes: 7 })), key)));
-    return { bytes: all.every((x) => x === 7), reads };
   },
   async host(key) {
     let n = 0;
@@ -194,26 +183,21 @@ try {
   const dropped = Date.now();
   await go("drop");
   // At once: whoever waits for the read of a request that is gone takes it over, one of them
-  const count = await go("count/c1");
   const host = await go("host/shop.example.com");
   const leaving = go("leave");
   await new Promise((r) => setTimeout(r, 200));
-  const waited = await Promise.all([go("count/c2"), go("host/two.example.com")]);
+  const waited = await Promise.all([go("host/two.example.com")]);
   await leaving;
-  console.log(JSON.stringify({ count: count.ms, host: host.ms, waited: waited.map((w) => w.ms) }));
+  console.log(JSON.stringify({ host: host.ms, waited: waited.map((w) => w.ms) }));
   await test("file pacing: what waits counts, also of a request that just went away", async () => {
     assert.equal((await go("put")).got, "refused");
   });
-  await test("a company's count started by a request that is gone: the next ones count themselves, once", () => {
-    assert.deepEqual(count.got, { bytes: true, reads: 1 });
-    assert.ok(count.ms < 4000, String(count.ms));
-  });
-  await test("a host lookup: the same", () => {
+  await test("a host lookup started by a request that is gone: the next ones look it up themselves, once", () => {
     assert.deepEqual(host.got, { found: true, reads: 1 });
     assert.ok(host.ms < 4000, String(host.ms));
   });
-  await test("both, when it goes while others wait: one of them takes it over within 3 seconds", () => {
-    assert.deepEqual(waited.map((w) => w.got), [{ bytes: true, reads: 1 }, { found: true, reads: 1 }]);
+  await test("when it goes while others wait: one of them takes it over within 3 seconds", () => {
+    assert.deepEqual(waited.map((w) => w.got), [{ found: true, reads: 1 }]);
     assert.ok(waited.every((w) => w.ms < 4000), JSON.stringify(waited));
   });
   await test("a retried read: after 3 seconds the next caller may retry again", async () => {

@@ -53,6 +53,7 @@ import { BUILD_TOOLS, buildRefuses } from "../src/mcp/mcp-oauth";
 import { TRIAL_TOOLS, trialArgsProblem } from "../src/mcp/trial-rules";
 import { DOC_REV_SQL, MCP_DOC_SOURCE, documentSource, markMcpDocuments } from "../src/platform/doc-store";
 import { firmMdOnce, firmMdRename } from "../src/platform/firm-md";
+import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -156,9 +157,12 @@ const co = (id: string) => {
 };
 const rowOf = (id: string) => q(`SELECT c.slug, c.name, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`, id)[0] || { slug: "x", name: "X", email: "x@example.com" };
 const fakeKv = new Map<string, unknown>();
+// The companies' file index: in their objects (file-index.ts)
+const fileIdx = fileObjects(DB);
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    ...fileIdx.door(id),
     mcpCall: async (caller: McpCaller, name: string, args: unknown) => {
       const row = rowOf(id);
       return mcpRunTool(mcpContext({ sql: co(id).sql, db: DB, apps: co(id).apps, companyId: id, companySlug: row.slug, companyName: row.name, userEmail: row.email, paid: true, mailDryRun: true } as any, caller), name, args);
