@@ -10,7 +10,9 @@
 // lists here after any request that may have changed them (company-do.ts:
 // fetch, mcpCall, the alarm), only when they differ from the lists it
 // wrote last. A DO that hasn't run since is filled in by the admin's
-// backfill (admin.ts, POST /admin/api/repo-index/backfill).
+// backfill (admin.ts, POST /admin/api/repo-index/backfill). With them, its
+// number of documents (company_documents, migrations/0150; doc-store.ts
+// document_count), for /dashboard's files icon.
 
 import { storedConfig } from "../hosting/app-config";
 
@@ -81,13 +83,23 @@ function appRows(sql: any, filter: string): IndexedApp[] | null {
   return rows.map((r) => ({ name: String(r.name), live: !!r.live, ...(r.live && storedConfig(r.config)?.redirect ? { redirect: true } : {}) }));
 }
 
+/** The documents in the DO (doc-store.ts document_count); undefined: not counted */
+export function indexedDocuments(sql: any): number | undefined {
+  try {
+    const n = ([...sql.exec("SELECT n FROM document_count WHERE id = 1")][0] as { n?: number } | undefined)?.n;
+    return n === undefined ? undefined : Number(n) || 0;
+  } catch {
+    return undefined;
+  }
+}
+
 const mark = (a: IndexedApp) => (a.redirect ? "!" : a.live ? "" : "?");
 
 /** What was written, to compare with next time (a list from before the
  *  apps, the repos' apps, the previews or the website were indexed never
  *  matches: written once more) */
-export const repoIndexKey = (repos: IndexedRepo[], apps: IndexedApp[] = [], site?: IndexedApp | null) =>
-  `${repos.map((r) => `${r.name}>${r.app || ""}`).join("\n")}\n\napps4:${apps.map((a) => `${a.name}${mark(a)}`).join("\n")}\n\nsite:${site === undefined ? "?" : site ? `site${mark(site)}` : "-"}`;
+export const repoIndexKey = (repos: IndexedRepo[], apps: IndexedApp[] = [], site?: IndexedApp | null, docs?: number) =>
+  `${repos.map((r) => `${r.name}>${r.app || ""}`).join("\n")}\n\napps4:${apps.map((a) => `${a.name}${mark(a)}`).join("\n")}\n\nsite:${site === undefined ? "?" : site ? `site${mark(site)}` : "-"}\n\ndocs:${docs ?? "?"}`;
 
 /** company_app.live: 1, 0 with only a preview, 2 a live redirect (no
  *  column of its own: migrations/0107); -1 only for the website, which
@@ -99,7 +111,7 @@ const liveOf = (a: IndexedApp) => (a.redirect ? 2 : a.live ? 1 : 0);
 /** The company's rows in company_repo and company_app become these (one
  *  batch: a transaction in D1); site: the website's row ("site"; null:
  *  none deployed; undefined: no row). */
-export async function writeRepoIndex(db: D1Database, companyId: string, repos: IndexedRepo[], apps: IndexedApp[] = [], site?: IndexedApp | null): Promise<void> {
+export async function writeRepoIndex(db: D1Database, companyId: string, repos: IndexedRepo[], apps: IndexedApp[] = [], site?: IndexedApp | null, docs?: number): Promise<void> {
   const rows: [string, number][] = apps.filter((a) => a.name !== "site").map((a) => [a.name, liveOf(a)]);
   if (site !== undefined) rows.push(["site", site ? liveOf(site) : SITE_NONE]);
   await db.batch([
@@ -108,4 +120,7 @@ export async function writeRepoIndex(db: D1Database, companyId: string, repos: I
     db.prepare(`DELETE FROM company_app WHERE company_id = ?`).bind(companyId),
     ...rows.map(([name, live]) => db.prepare(`INSERT OR IGNORE INTO company_app (company_id, name, live) VALUES (?, ?, ?)`).bind(companyId, name, live))
   ]);
+  // On its own: before migration 0150 the rest is still written
+  if (docs !== undefined)
+    await db.prepare(`INSERT OR REPLACE INTO company_documents (company_id, n) VALUES (?, ?)`).bind(companyId, docs).run().catch((e) => console.error("document count not written", String(e).slice(0, 120)));
 }

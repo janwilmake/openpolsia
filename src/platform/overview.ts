@@ -18,7 +18,7 @@ import { effectiveParents, placementRows, treeOrder } from "./company-tree";
 import { brandOf, type Brand } from "./brand";
 import { siteHostOf } from "./hosts";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
-import { repoPageUrl } from "../capabilities/git/repos";
+import { FILES_REPO, repoPageUrl } from "../capabilities/git/repos";
 import { SITE_NONE } from "../capabilities/git/repo-index";
 import { NETWORK_LABEL, accountProfile, isSocialNetwork } from "../capabilities/social/social";
 import { companyExtras, type OverviewMoney, type OverviewPhone, type OverviewTraffic } from "./overview-numbers";
@@ -137,6 +137,9 @@ export interface OverviewCompany {
   money?: OverviewMoney;
   /** /dashboard only: what it is, its stage and this week's momentum (company-context.ts) */
   context?: OverviewContext;
+  /** /dashboard only: its documents and stored files (null: not read,
+   *  before migration 0150) and their page, /repo/<slug>/files (files-repo.ts) */
+  files?: { n: number | null; url: string };
 }
 
 /** A company's context as /dashboard shows it: only what is set */
@@ -279,6 +282,11 @@ const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NU
     AND NOT EXISTS (SELECT 1 FROM custom_domain o WHERE o.company_id = g.company_id AND (o.hostname = g.domain OR substr(o.hostname, -length(g.domain) - 1) = '.' || g.domain))
     AND NOT EXISTS (SELECT 1 FROM domain_wildcard w WHERE w.company_id = g.company_id AND w.zone = g.domain)`;
 
+/** Each company's documents (company_documents, repo-index.ts) and stored
+ *  files (file_total, file-total.ts): counts kept as they change, no sum */
+const FILES = (where: string) => `SELECT c.id AS company_id, COALESCE(d.n, 0) + COALESCE(t.files, 0) AS n FROM "company" c
+  LEFT JOIN company_documents d ON d.company_id = c.id LEFT JOIN file_total t ON t.company_id = c.id WHERE ${where}`;
+
 type SocialRow = { company_id: string; network: string; account_id: string; handle: string | null; name: string | null; pds: string | null; stale: number | null };
 
 /** The connected accounts of the companies `where` allows (c), in one
@@ -304,7 +312,7 @@ export function socialOf(r: SocialRow): OverviewSocial | null {
  *  user put under it, A to Z: depth) with their own domains and repos. */
 export async function accountOverview(db: D1Database, userId: string, site?: string, now = Date.now()): Promise<OverviewCompany[]> {
   const order = `ORDER BY LOWER(c.name), c.id`;
-  const [companies, domains, placed, socials, extras] = await Promise.all([
+  const [companies, domains, placed, socials, extras, files] = await Promise.all([
     withMembers(
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?1")} AS role, ${REPOS}, ${APPS}, ${PEOPLE} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<CompanyRow>(),
       () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, ${APPS}, ${OWNER_ONLY} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<CompanyRow>()
@@ -328,8 +336,17 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
       console.error("overview socials not read", String(e).slice(0, 200));
       return { results: [] as SocialRow[] };
     }),
-    companyExtras(db, userId, now)
+    companyExtras(db, userId, now),
+    withMembers(
+      () => db.prepare(FILES(accessSql("?1"))).bind(userId).all<{ company_id: string; n: number }>(),
+      () => db.prepare(FILES("c.user_id = ?1")).bind(userId).all<{ company_id: string; n: number }>()
+    ).catch((e) => {
+      // (before migration 0150)
+      console.error("overview files not read", String(e).slice(0, 200));
+      return { results: [] as { company_id: string; n: number }[] };
+    })
   ]);
+  const fileCount = new Map((files.results || []).map((r) => [r.company_id, Number(r.n) || 0]));
   const rows = domains.results || [];
   const byCompany = new Map<string, OverviewSocial[]>();
   for (const r of socials.results || []) {
@@ -338,7 +355,8 @@ export async function accountOverview(db: D1Database, userId: string, site?: str
   }
   const list = (companies.results || []).map((c) => {
     const x = extras.get(c.id);
-    return { ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [], ...(x ? { traffic: x.traffic, phones: x.phones, money: x.money, ...(x.mcpCalls ? { mcpCalls: x.mcpCalls } : {}) } : {}) };
+    const files = { n: fileCount.get(c.id) ?? null, url: repoPageUrl(c.slug, FILES_REPO, site || brandOf(c.brand).siteDomain) };
+    return { ...companyOf(c, rows, site), socials: byCompany.get(c.id) || [], files, ...(x ? { traffic: x.traffic, phones: x.phones, money: x.money, ...(x.mcpCalls ? { mcpCalls: x.mcpCalls } : {}) } : {}) };
   });
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   // What each is, its stage and momentum (company-context.ts): none before migration 0134

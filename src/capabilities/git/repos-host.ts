@@ -6,6 +6,8 @@
 //   /repo/<slug>/<repo>/tree/<path>, /blob/<path>   a folder, a file
 //   /repo/<slug>/<repo>/commits                the last commits
 //   /repo/<slug>/<repo>/raw/<path>             302 to the raw host (below)
+//   /repo/<slug>/files                         all of the company's files, for its team
+//                                              alone: a repo without Git (files-repo.ts)
 //   /repo/<slug>/<repo>(.git)/info/refs?service=git-upload-pack,
 //   POST /repo/<slug>/<repo>(.git)/git-upload-pack   the read-only clone proxy for
 //                                              PUBLIC repos (git clone https://<site>/repo/<slug>/<repo>.git)

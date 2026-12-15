@@ -53,7 +53,7 @@ const TRAFFIC_SYNC_MS = 5 * 60_000;
 import { WINDOW_MS, WritePace } from "./write-pace";
 import { REPO_TABLE_SQL, REPO_COLUMN_MIGRATIONS, REPO_PROXY_TOKEN_TABLE_SQL } from "../capabilities/git/repo-tables";
 import type { RepoCtx } from "../capabilities/git/repos";
-import { indexedApps, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
+import { indexedApps, indexedDocuments, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
 import type { ColleaguePost } from "../capabilities/social/social-team";
@@ -114,10 +114,11 @@ export class CompanyDO extends DurableObject<Env> {
       const names = indexedRepos(this.ctx.storage.sql);
       const apps = indexedApps(this.ctx.storage.sql);
       const site = indexedSite(this.ctx.storage.sql);
-      const key = repoIndexKey(names, apps, site);
+      const docs = indexedDocuments(this.ctx.storage.sql);
+      const key = repoIndexKey(names, apps, site, docs);
       const counts = { repos: names.length, apps: apps.length };
       if (!force && key === this.repoIndexWritten) return counts;
-      await writeRepoIndex(this.env.DB, companyId, names, apps, site);
+      await writeRepoIndex(this.env.DB, companyId, names, apps, site, docs);
       this.repoIndexWritten = key;
       await this.ctx.storage.put("repoIndex", key);
       return counts;
@@ -2064,7 +2065,9 @@ export class CompanyDO extends DurableObject<Env> {
       companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "unknown",
       companySlug: await this.slug(request),
       companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined,
-      authSecret: this.env.BETTER_AUTH_SECRET
+      authSecret: this.env.BETTER_AUTH_SECRET,
+      // (the files repo reads the stored files: files-repo.ts)
+      env: this.env
     };
   }
 

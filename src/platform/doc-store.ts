@@ -118,8 +118,10 @@ export function recentNetLog(sql: any, limit = 100): Record<string, unknown>[] {
 }
 
 /** A revision per document, counted up by SQLite on every insert and
- *  update (whoever writes), and where a document came from (document_source;
- *  any other write clears it). Created in ensureInit. */
+ *  update (whoever writes), where a document came from (document_source;
+ *  any other write clears it), and how many there are (document_count:
+ *  counted once, then kept by the triggers; repo-index.ts copies it to D1
+ *  for /dashboard). Created in ensureInit. */
 export const DOC_REV_SQL = `
   CREATE TABLE IF NOT EXISTS document_rev (id TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0);
   CREATE TRIGGER IF NOT EXISTS document_rev_insert AFTER INSERT ON document BEGIN
@@ -131,6 +133,10 @@ export const DOC_REV_SQL = `
   CREATE TRIGGER IF NOT EXISTS document_rev_delete AFTER DELETE ON document BEGIN
     DELETE FROM document_rev WHERE id = OLD.id;
   END;
+  CREATE TABLE IF NOT EXISTS document_count (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
+  INSERT OR IGNORE INTO document_count (id, n) SELECT 1, COUNT(*) FROM document WHERE NOT EXISTS (SELECT 1 FROM document_count);
+  CREATE TRIGGER IF NOT EXISTS document_count_insert AFTER INSERT ON document BEGIN UPDATE document_count SET n = n + 1 WHERE id = 1; END;
+  CREATE TRIGGER IF NOT EXISTS document_count_delete AFTER DELETE ON document BEGIN UPDATE document_count SET n = n - 1 WHERE id = 1; END;
   CREATE TABLE IF NOT EXISTS document_source (id TEXT PRIMARY KEY, host TEXT NOT NULL, saved_at TEXT NOT NULL);
   CREATE TRIGGER IF NOT EXISTS document_source_update AFTER UPDATE ON document BEGIN
     DELETE FROM document_source WHERE id = NEW.id;

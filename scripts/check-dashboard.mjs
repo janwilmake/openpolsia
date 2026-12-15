@@ -179,6 +179,21 @@ const check = (name, ok, detail) => {
   const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
   const T = ' target="_blank" rel="noopener"';
   const at = (s) => row.indexOf(s);
+  {
+    // Its files (files-repo.ts): a small icon with the count, to /repo/<slug>/files; none or not read: nothing
+    const filesRow = (files) => m.dashboardHTML({ email, companies: [{ ...company, files }] });
+    const url = "https://firmkit.ai/repo/acme/files";
+    const one = filesRow({ n: 1234, url });
+    check(
+      "dashboard: a company's files as a small icon with their count, to their page in a new tab; none or not read: not shown",
+      one.includes(`<span class="soc"><a href="${url}"${T} title="1,234 files"><svg`) &&
+        one.includes("</svg>1,234</a>") &&
+        filesRow({ n: 1, url }).includes('title="1 file"') &&
+        !filesRow({ n: 0, url }).includes(url) &&
+        !filesRow({ n: null, url }).includes(url) &&
+        !html.includes("/repo/acme/files")
+    );
+  }
   check(
     "dashboard: an app without an own domain by its name, to its apps-domain address; the website's to the company's",
     row.includes(`<span><a href="https://pipeline--acme.openpolsia.app"${T}>pipeline</a></span>`) &&

@@ -59,6 +59,7 @@ import { b64url, fromB64url } from "../../platform/encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 import { paywall, type PaywallFeature } from "../../platform/paywall";
+import { filesRepoRoute } from "./files-repo";
 
 /** Repos per company while the owner doesn't pass the card gate
  *  (pricing.ts); none once they do (Jan, 9 Dec 2026) */
@@ -343,6 +344,7 @@ function folderTitles(sql: any, folder: string): Map<string, string> {
 function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined): { name: string; artifactName: string } | Err {
   const name = normalizeRepoName(rawName);
   if (!name) return fail("name is required: letters, digits, dots, dashes or underscores (max 25).");
+  if (name === FILES_REPO) return fail(`"${FILES_REPO}" is taken: it is the page of all the company's files. Pick another name.`);
   const folder = normalizeFolder(rawFolder);
   if (folder === null) return fail('folder must be a document folder such as "apps/booking" or "apps/site" (no "..", ".git" or empty parts), or empty for all files.');
   if (getRow(ctx.sql, name)) return fail(`A repo named "${name}" already exists.`);
@@ -1689,7 +1691,10 @@ export function hostRepoList(sql: any, owner: boolean) {
     .filter((r) => owner || r.public)
     .map((r) => ({ ...r, files: fileCount(getRow(sql, r.name)!) }));
 }
-export type HostRepo = ReturnType<typeof hostRepoList>[number];
+/** virtual: the company's files (files-repo.ts), no Git behind it */
+export type HostRepo = ReturnType<typeof hostRepoList>[number] & { virtual?: boolean };
+/** The name of that one, at /repo/<slug>/files: no real repo can take it (reserveRow) */
+export const FILES_REPO = "files";
 
 /** What the repo pages show and read. The files of the last commit are the
  *  repo row's `files` (path -> blob sha, written by commitRow), so folder
@@ -1715,6 +1720,8 @@ export interface HostCommit {
 export interface HostEntry {
   name: string;
   dir: boolean;
+  /** The files repo: the real repo that mirrors this folder */
+  repo?: string;
 }
 export interface HostReadme {
   path: string;
@@ -1738,6 +1745,8 @@ export interface HostRepoPage {
   commits: HostCommit[] | null;
   /** The history has more than `commits` */
   commitsMore: boolean;
+  /** The files repo: the real repo that mirrors this folder */
+  folderRepo?: string;
 }
 /** One file of a repo. */
 export interface HostBlobPage {
@@ -1749,6 +1758,8 @@ export interface HostBlobPage {
   content: string | null;
   /** The file couldn't be read from Artifacts right now */
   unavailable?: boolean;
+  /** The files repo: a stored file not shown here, only its download (raw) */
+  download?: boolean;
 }
 export type HostRedirect = { redirect: "tree" | "blob"; repo: string };
 
@@ -1770,7 +1781,7 @@ function pagePath(p: unknown): string | null {
 }
 
 /** The folder's direct entries; null when `path` isn't a folder of the repo. */
-function folderEntries(files: Map<string, string>, path: string): HostEntry[] | null {
+export function folderEntries(files: Map<string, unknown>, path: string): HostEntry[] | null {
   const prefix = path ? path + "/" : "";
   const dirs = new Set<string>();
   const out: HostEntry[] = [];
@@ -2218,6 +2229,8 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
     return Response.json({ repos: hostRepoList(sql, owner) });
   }
   const q = (k: string) => url.searchParams.get(k) || "";
+  // The company's files (files-repo.ts): only for the company's people
+  if (owner && request.method === "GET" && q("name") === FILES_REPO && /^(repo|blob|raw|commits)$/.test(route)) return filesRepoRoute(ctx, route, q("path"), q("content") === "1");
   if (route === "repo" && request.method === "GET") {
     const page = await hostRepoPage(ctx, q("name"), owner, q("path"));
     return page ? Response.json(page) : notFound();

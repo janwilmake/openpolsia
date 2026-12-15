@@ -26,7 +26,9 @@ import {
   type GitProxyDeps,
   type RepoViewer
 } from "../src/capabilities/git/repos-host";
-import { handleRepoHostRoute, repoTools, repoPageUrl, type RepoCtx } from "../src/capabilities/git/repos";
+import { handleRepoHostRoute, repoTools, repoPageUrl, createRepo, importRepo, type RepoCtx } from "../src/capabilities/git/repos";
+import { DOC_REV_SQL } from "../src/platform/doc-store";
+import { readFileSync } from "node:fs";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -1350,6 +1352,143 @@ await test("admin writes: own origin or a bearer without Origin, JSON only", () 
       req("POST", "/admin/passkey/auth/verify", { origin: "http://localhost:8787", ...JSON_CT })?.status === 403,
     "local dev origin only on the local server"
   );
+});
+
+// ---------- The files repo (files-repo.ts): all of the company's files ----------
+
+/** setup() with documents, stored files (R2 and its index in D1) and an app */
+function filesSetup() {
+  const s = setup();
+  s.sql.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
+  s.sql.exec(DOC_REV_SQL);
+  s.sql.exec("CREATE TABLE app (name TEXT PRIMARY KEY)");
+  s.sql.exec("INSERT INTO app (name) VALUES ('shop')");
+  for (const f of ["0022_files", "0120_file_total"]) s.db.raw.exec(readFileSync(`migrations/${f}.sql`, "utf8"));
+  s.db.raw.prepare("INSERT INTO file_total VALUES ('c1', 0, 0, '2026-12-01')").run();
+  const objects = new Map<string, { bytes: Uint8Array; type: string }>();
+  const meta = (key: string, o: { bytes: Uint8Array; type: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.type } });
+  const bucket = {
+    head: async (key: string) => (objects.has(key) ? meta(key, objects.get(key)!) : null),
+    get: async (key: string) => (objects.has(key) ? { ...meta(key, objects.get(key)!), body: new Response(objects.get(key)!.bytes as Uint8Array<ArrayBuffer>).body } : null)
+  };
+  s.ctx.env = { FILES: bucket as any, COMPANY_DO: s.env.COMPANY_DO };
+  let n = 0;
+  const doc = (title: string, content: string) => s.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", "d" + ++n, title, content, new Date(Date.now() + n).toISOString());
+  const file = (path: string, bytes: Uint8Array, type: string) => {
+    const app = /^apps\/shop\/preview\/(.+)$/.exec(path);
+    const key = app ? `c1/apps/shop/preview/${app[1]}` : `c1/files/${path}`;
+    objects.set(key, { bytes, type });
+    s.db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', ?, ?, '2026-12-01')").run(key, bytes.byteLength, "v" + ++n);
+  };
+  doc("README.md", `# Our files ${EVIL}\n\n![logo](brand/logo.png)`);
+  doc("Mission.md", `Mission ${EVIL}`);
+  doc("notes.txt", "line one\nline two");
+  doc("brand/logo.png", btoa(String.fromCharCode(...PNG)));
+  doc("apps/booking/index.js", "SECRET-CODE");
+  file("reports/q3.pdf", new Uint8Array(600 * 1024).fill(7), "application/pdf");
+  file("reports/small.pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0, 1, 2]), "application/pdf");
+  file("photos/a.png", PNG, "image/png");
+  file("apps/shop/preview/hero.png", PNG, "image/png");
+  return { ...s, doc, file, objects };
+}
+
+await test("files repo: only the company's team; never visitors, share links, Git or another repo's raw token", async () => {
+  const { env } = filesSetup();
+  for (const as of ["owner", "admin", "member"] as const) {
+    const r = await site(env, "/repo/acme/files", as);
+    assert.equal(r.status, 200, as);
+    assert.ok((await r.text()).includes('href="/repo/acme/files/tree/reports"'), as);
+  }
+  for (const as of [null, "outsider"] as const) {
+    for (const p of ["", "/tree/reports", "/blob/Mission.md", "/blob/reports/q3.pdf", "/commits"]) {
+      const res = await site(env, "/repo/acme/files" + p, as);
+      const missing = await site(env, "/repo/acme/nothere" + p, as);
+      assert.equal(res.status, 404, `${as} ${p}`);
+      assert.equal((await res.text()).replace(/acme%2Ffiles/g, "X"), (await missing.text()).replace(/acme%2Fnothere/g, "X"), `${as} ${p}: as a missing repo`);
+    }
+  }
+  // The raw host: a token for this company's "files" and someone in it, nothing else
+  const raw = (t: string | null, p = "/files/raw/Mission.md") => old(env, p + (t ? `?t=${encodeURIComponent(t)}` : ""));
+  assert.equal((await raw(null)).status, 404, "no token");
+  assert.equal((await raw(await rawToken({ r: "secret" }))).status, 404, "another repo's token");
+  assert.equal((await raw(await rawToken({ r: "files", u: "u4" }))).status, 404, "someone outside");
+  assert.equal(await (await raw(await rawToken({ r: "files" }))).text(), `Mission ${EVIL}`, "the team's token");
+  // No share or clone links, no settings, no Git
+  for (const a of ["share-link", "clone-link", "public", "delete"]) assert.equal((await act(env, "files", a, { public: true, confirmName: "files" })).status, 404, a);
+  const git = await site(env, "/repo/acme/files.git/info/refs?service=git-upload-pack");
+  assert.equal(git.status, 404);
+  // Not in the list of repos
+  assert.ok(!(await page(env, "/repo/acme", "owner")).includes('href="/repo/acme/files"'));
+});
+
+await test("files repo: documents and stored files in one tree, folders first, README, repo links, no Git controls", async () => {
+  const { env } = filesSetup();
+  const html = await page(env, "/repo/acme/files", "member");
+  const names = [...html.matchAll(/<td class="name"><a href="([^"]+)">([^<]+)<\/a>/g)].map((m) => m[2]);
+  assert.deepEqual(names, ["apps", "brand", "photos", "reports", "Mission.md", "notes.txt", "README.md"]);
+  assert.ok(html.includes(">Our files &quot;&gt;&lt;script&gt;") && !html.includes("<script>alert(1)"), "README rendered, escaped");
+  assert.ok(html.includes(`<img src="${RAW}/files/raw/brand/logo.png?t=`), "an image document in the README, from the raw host");
+  assert.ok(html.includes("9 files"), "the count: 5 documents, 4 stored files");
+  for (const not of ["Commits", "Clone", 'data-act="', "data-api=", "Settings", "Mirrors", "main</span>"]) assert.ok(!html.includes(not), not);
+  // A folder a real repo mirrors links to it (in the list and on its page)
+  const apps = await page(env, "/repo/acme/files/tree/apps", "member");
+  assert.ok(apps.includes('<a href="/repo/acme/files/tree/apps/booking">booking</a> <a class="pill" href="/repo/acme/secret">repo →</a>'), "repo link");
+  assert.ok(apps.includes('href="/repo/acme/files/tree/apps/shop"'), "an app's preview files");
+  assert.ok((await page(env, "/repo/acme/files/tree/apps/booking", "member")).includes('<a class="pill" href="/repo/acme/secret">repo →</a>'));
+  assert.ok((await page(env, "/repo/acme/files/tree/apps/shop/preview", "member")).includes('href="/repo/acme/files/blob/apps/shop/preview/hero.png"'));
+  // Redirects and misses as in a repo
+  assert.equal((await site(env, "/repo/acme/files/tree/Mission.md", "member")).headers.get("location"), "https://firmkit.ai/repo/acme/files/blob/Mission.md");
+  assert.equal((await site(env, "/repo/acme/files/blob/reports", "member")).headers.get("location"), "https://firmkit.ai/repo/acme/files/tree/reports");
+  for (const p of ["/tree/nope", "/blob/nope.txt", "/commits"]) assert.equal((await site(env, "/repo/acme/files" + p, "member")).status, 404, p);
+});
+
+await test("files repo: a document's text, images whether document or stored, stored files as a download", async () => {
+  const { env } = filesSetup();
+  const text = await page(env, "/repo/acme/files/blob/notes.txt", "member");
+  assert.ok(text.includes('<td class="lc">line two</td>') && text.includes("2 lines"));
+  assert.ok((await page(env, "/repo/acme/files/blob/Mission.md", "member")).includes("Mission &quot;&gt;&lt;script&gt;"));
+  for (const p of ["brand/logo.png", "photos/a.png", "apps/shop/preview/hero.png"]) {
+    const html = await page(env, "/repo/acme/files/blob/" + p, "member");
+    const src = html.match(/<img src="([^"]+)"/)?.[1].replace(/&amp;/g, "&");
+    assert.ok(src?.startsWith(`${RAW}/files/raw/${p}?t=`), p);
+    const res = await old(env, new URL(src!).pathname + new URL(src!).search);
+    assert.equal(res.headers.get("content-type"), "image/png", p);
+    assert.deepEqual(new Uint8Array(await res.arrayBuffer()), PNG, p);
+  }
+  // A large stored file: only its download, through the raw host (an attachment)
+  const pdf = await page(env, "/repo/acme/files/blob/reports/q3.pdf", "member");
+  const href = pdf.match(/<a href="([^"]+)">Download<\/a> &middot; 600 KB/)?.[1].replace(/&amp;/g, "&");
+  assert.ok(href?.startsWith(`${RAW}/files/raw/reports/q3.pdf?t=`), "a download link");
+  const dl = await old(env, new URL(href!).pathname + new URL(href!).search);
+  assert.equal(dl.status, 200);
+  assert.ok(String(dl.headers.get("content-disposition")).startsWith("attachment"));
+  assert.equal(dl.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+  assert.equal((await dl.arrayBuffer()).byteLength, 600 * 1024);
+  // A small binary one: read, and still only a download
+  assert.ok((await page(env, "/repo/acme/files/blob/reports/small.pdf", "member")).includes("Binary file, 7 Bytes."));
+  // The Raw button: the raw host, never the site
+  assert.ok(text.includes(`<a class="btn btn-sm" href="${RAW}/files/raw/notes.txt?t=`));
+});
+
+await test("files repo: a large folder shows the first 1000 entries", async () => {
+  const { env, doc } = filesSetup();
+  for (let i = 0; i < 1002; i++) doc(`many/f${String(i).padStart(4, "0")}.txt`, "x");
+  const html = await page(env, "/repo/acme/files/tree/many", "member");
+  assert.equal((html.match(/<td class="name"><a href="\/repo\/acme\/files\/blob\//g) || []).length, 1000);
+  assert.ok(html.includes("and 2 more</span>") && !html.includes("clone the repository"));
+});
+
+await test("files repo: the name is reserved; an older real repo of that name stays for visitors", async () => {
+  const { ctx, env, sql } = filesSetup();
+  for (const name of ["files", "Files", " FILES "]) {
+    assert.match(String((await createRepo(ctx, { name }) as any).error), /"files" is taken/, name);
+    assert.match(String((await importRepo(ctx, { name, url: "https://example.com/x.git" }) as any).error), /"files" is taken/, name);
+  }
+  assert.ok(String((await createRepo(ctx, { name: "files2" }) as any).error || "").indexOf("taken") < 0, "other names are free");
+  // A public repo called "files" from before: visitors still see it, the team sees all files there
+  sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, files, public) VALUES ('files', 'c1--files', 'website', '', '2026-11-30', ?, '2026-11-30', 'old', ?, 1)", "e".repeat(40), JSON.stringify({}));
+  assert.ok((await page(env, "/repo/acme/files")).includes("<code>website/</code>"), "a visitor: the old repo");
+  assert.ok((await page(env, "/repo/acme/files", "member")).includes('href="/repo/acme/files/tree/reports"'), "the team: all files");
 });
 
 console.log(failed ? `\n${failed} failed, ${passed} passed` : `\n${passed} tests passed`);
