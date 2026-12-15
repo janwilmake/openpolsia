@@ -85,6 +85,9 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
     claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoPay: text("demoPay"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
+    // Where the site runs and how it's paid, in the same tiles
+    cloudflare: `<span>${logo({ si: "cloudflare" }, "Cloudflare")}</span>`,
+    stripe: `<span class="stripe">${logo({ si: "stripe", hex: "#ffffff" }, "Stripe")}</span>`,
     nets: NETS.map((n) => `<span${n.cls ? ` class="${n.cls}"` : ""}>${logo(n.logo, n.name)}</span>`).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
