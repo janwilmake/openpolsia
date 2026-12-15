@@ -70,7 +70,21 @@ const company = blocks.find((b) => b.text.includes("path.match(/^\\/admin\\/api\
   })();
 assert.ok(/await audit\(env, actor, request, company\.id\)/.test(company.text), "/admin/api/company/<id>: admin_audit with the company");
 assert.ok(/await companyAdminAudit\(env, actor, company, request, /.test(company.text), "/admin/api/company/<id>: the company's own activity");
-assert.ok(company.text.indexOf("companyAdminAudit(") < company.text.search(/\breturn\b(?! json\(\{ error: )/), "... before it answers");
+// ...after it ran (its routes inside one closure), nothing for a refusal
+assert.ok(/const res = await \(async \(\): Promise<Response> => \{/.test(company.text) && /\}\)\(\);\n {4}if \(ran\(res\)\) await companyAdminAudit\(env, actor, company, request, companyPart\(sub, url\), dryRun\);\n {4}return res;/.test(company.text), "... after the call ran, a dry run as a view");
+// The other calls on one company: ads, an app's users' domains, domains, the file index
+for (const [name, start] of [
+  ["ads", 'if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {'],
+  ["app users' domains", 'if (path === "/admin/api/app-user-domains" || path === "/admin/api/app-user-domains/off") {'],
+  ["domains", 'if (path.startsWith("/admin/api/domains/")) {'],
+  ["file index", 'if (path === "/admin/api/file-total/reconcile" && method === "POST") {']
+] as const) {
+  const b = blocks.find((x) => x.text.startsWith(`  ${start}`));
+  assert.ok(b, `${name}: its route`);
+  assert.ok(/await audit\(env, actor, request, (target\?\.id \?\? null|company)\)/.test(b!.text), `${name}: admin_audit with the company`);
+  assert.ok(/await companyAdminAudit\(env, actor, (target|row), request, /.test(b!.text), `${name}: the company's activity`);
+  assert.ok(b!.text.indexOf("companyAdminAudit(") > b!.text.search(/const res = /), `${name}: after the call ran`);
+}
 const pass = src.slice(src.indexOf("const passMatch = path.match("), src.indexOf("// The waiting list"));
 assert.ok(/await audit\(env, actor, request, found\.company\.id\)/.test(pass) && /companyAdminAudit\(env, actor, c, request, /.test(pass), "the context pass's material: admin_audit and the company's activity");
 console.log("  ok: one company's data also goes in that company's activity");

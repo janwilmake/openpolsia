@@ -54,6 +54,7 @@ import { pruneDailyCaps } from "./platform/caps";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
+import { runDeleteRetries } from "./platform/delete-retry";
 import { moveDocFilesCron } from "./capabilities/files/doc-files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
@@ -457,6 +458,8 @@ const worker = {
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // ... and app databases and repos of deleted companies whose delete failed (delete-retry.ts)
+      ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
       // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
       ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)

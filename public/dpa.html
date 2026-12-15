@@ -164,9 +164,12 @@
       <a href="/security">security page</a> shows them too.
     </p>
     <p>
-      Only one person has platform-admin access: the director of Wilmake B.V. We look at a company's data only to run the service, answer your support
-      request, fix a fault or stop abuse. Every admin call is logged, and a look at or a change to a company's data also
-      shows in that company's own activity, which its owner and admins can read.
+      Only one person has platform-admin access: the director of Wilmake B.V. We look at a company's data only to run
+      the service, build in your company when you ask for it (with Claude, section 5), answer your support request, fix
+      a fault or stop abuse. Every admin call is logged. An admin call on one company (its data, apps, ads, domains or
+      files) also shows in that company's own activity once it ran, which its owner and admins can read; reports across
+      all companies are in our admin log only. Direct access to our Cloudflare account (its dashboard and tools) is not
+      in these logs.
     </p>
 
     <h3>5. Sub-processors</h3>
@@ -207,9 +210,11 @@
     <p>
       Deleted data can stay up to 30 days in our databases' point-in-time history (Cloudflare D1 Time Travel and
       Durable Objects), which we use only to recover from a fault; files keep no copy. So a deleted company is gone
-      from our systems within 37 days. What passed through a sub-processor (email at Resend, calls and texts at
+      from our systems within 37 days; a delete that fails is retried until it is done. What passed through a sub-processor (email at Resend, calls and texts at
       Twilio, payments at Stripe) is kept there under its own rules. We keep only what the law requires us to keep, such as billing records (7 years), and
-      counts without personal data (<a href="/privacy">privacy policy</a> §7). On request we confirm the deletion in writing.
+      counts without personal data (<a href="/privacy">privacy policy</a> §7). A company's acceptance of this agreement
+      (its legal name, the version, who accepted and when) is kept 7 years after the company is deleted, as proof of
+      the agreement. On request we confirm the deletion in writing.
     </p>
 
     <h3>8. Audits</h3>
@@ -225,8 +230,8 @@
     <h3>9. Location and transfers</h3>
     <p>
       The platform database and files are stored in Cloudflare's Western Europe region (D1 and R2: a location, not an
-      EU-only guarantee). Each company's own database is placed where it is first used: near the founder for founders
-      in Europe, the Middle East and Africa. Copies of apps' code and static files are kept near visitors worldwide, and
+      EU-only guarantee). Each company's own database is placed by Cloudflare where it is first used; for founders in
+      Europe, the Middle East and Africa we ask Cloudflare to place it near the founder (a request, not a guarantee). Copies of apps' code and static files are kept near visitors worldwide, and
       Cloudflare may process data elsewhere to deliver and protect the service. We don't offer EU-only storage yet.
     </p>
     <p>
@@ -278,10 +283,10 @@
       <tr><td>Where</td><td>Platform database (accounts, companies, billing, logs): Cloudflare D1, Western Europe, no read copies. Files: Cloudflare R2, Western Europe. Each company's data (documents, app databases, email, activity): its own Cloudflare Durable Object (SQLite), placed where first used, no region pin. Git repos: Cloudflare Artifacts. Apps with code: each in its own Cloudflare Workers sandbox. Copies of apps' code and static files: near visitors worldwide, the code encrypted with our own key, gone within 7 days after last use</td></tr>
       <tr><td>Encryption</td><td>HTTPS (TLS) to our sites, apps and MCP endpoint and to every provider we call. Cloudflare encrypts D1, Durable Objects, R2 and KV at rest. Secrets and tokens also AES-256-GCM with our own key, bound to the company, never shown back. Card numbers only at Stripe</td></tr>
       <tr><td>Customers' access</td><td>Google or Microsoft sign-in, or an emailed link. Each connected AI app has its own grant, revocable on the dashboard. Roles per company: owner, admin, member; only the owner moves live money, buys domains, deletes the company or hands it over; a tool with no role set needs the owner</td></tr>
-      <tr><td>Our access</td><td>One admin: the director of Wilmake B.V. Web: Google sign-in plus a passkey, 12 hours. API: a device code approved with the passkey, a token for 30 days that stops at once when the person is no longer an admin. Every admin call logged (who, what, the company, when); a look at or change to a company's data also in that company's activity</td></tr>
+      <tr><td>Our access</td><td>One admin: the director of Wilmake B.V. Web: Google sign-in plus a passkey, 12 hours. API: a device code approved with the passkey, a token for 30 days that stops at once when the person is no longer an admin. Every admin call logged (who, what, the company, when); a call on one company (its data, apps, ads, domains, files) also in that company's activity once it ran; reports across all companies in the admin log only. Direct access to our Cloudflare account is not in these logs</td></tr>
       <tr><td>Logs</td><td>Company activity (each change, who, from which app): 1 year. Tool calls (secrets masked): 30 days. App logs: 7 days. Admin calls: no end date yet</td></tr>
       <tr><td>Backups and restore</td><td>Trash: 7 days. Point-in-time history of the platform database (D1 Time Travel) and of each company's database (Durable Objects): 30 days. App databases: a restore point before each live script run, the last 2, up to 7 days. Git repos: every committed version. Files: no copy beyond the trash</td></tr>
-      <tr><td>Deletion</td><td>Section 7</td></tr>
+      <tr><td>Deletion</td><td>Section 7. A delete that fails (an app's database, a repo) is kept and retried until done; the admin hears of one that keeps failing</td></tr>
       <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice</td></tr>
       <tr><td>Customer data switch</td><td>Section 5. Off by default. If it can't be read, a call is refused, never treated as off. An AI confirmation lasts 180 days</td></tr>
       <tr><td>Incidents</td><td>Breach notice within 48 hours (section 6). Live checks and incident history on /status. Vulnerabilities: support@firmkit.ai, /.well-known/security.txt</td></tr>

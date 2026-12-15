@@ -178,8 +178,9 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
 //   companies at once, no trash): deleteCompanyEverything below. The
 //   object's SQLite is emptied (documents, email, chat, cards, log, secrets,
 //   analytics) and deleteAll(); each app's database object is wiped by the
-//   object's alarm (5 tries, then given up: apps.ts); repos deleted at
-//   Artifacts (a failure is logged only: repos.ts); the D1 rows (members,
+//   object's alarm (5 tries, then kept in D1 and retried by the cron until
+//   done: delete-retry.ts); repos deleted at Artifacts (a failure: the same
+//   queue); the D1 rows (members,
 //   invites, activity, attestations, identity, tree, payer, social, meet,
 //   Stripe rows) and the row; R2's folder queued with the row's delete and
 //   finished by the 15-minute cron (files.ts).
@@ -221,12 +222,12 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   await clearIdentity(env.DB, companyId);
-  // Its files in R2 go too, only once the company row is gone: queued in
-  // the same batch as the row's delete, so a run cut off after it still
-  // leaves them to the cron (files.ts runFilesCleanup), then started
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),
     env.DB.prepare(`DELETE FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId),
+    // Its files in R2 go too, only once the company row is gone: queued in
+    // the same batch as the row's delete, so a run cut off after it still
+    // leaves them to the cron (files.ts runFilesCleanup); started below
     env.DB.prepare(`INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)`).bind(cleanupPrefix(companyId), companyId, now)
   ]);
   waitUntil(cleanupFiles(env, cleanupPrefix(companyId)));

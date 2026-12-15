@@ -259,17 +259,24 @@ async function main() {
     const full = await call("GET", "/admin/api/company/acme?full=1");
     const v = main.prepare(`SELECT action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
     ok(full.status === 200 && v.action === "admin.view" && /^the company's data in full/.test(v.detail), "company activity: the admin's look at the company's data", v);
+    const n = (main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n;
+    ok((await call("GET", "/admin/api/company/acme/no-such-part")).status === 404, "an unknown part: 404");
+    ok((main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n === n, "... and nothing in the company's activity (it did nothing)");
   }
   // A big-volume deal: the company's own rate (migration 0069), only through this route
   main.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
   const rate = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: 750 } });
   {
     const c = main.prepare(`SELECT action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
-    ok(c.action === "admin.change" && c.detail === "Stripe: its fee rate", "company activity: an admin's change, without its body", c);
+    ok(c.action === "admin.change" && c.detail === "Stripe: its fee rate", "company activity: an admin's change, after it ran, without its body", c);
   }
   ok(rate.status === 200 && rate.data.feeBps === 750 && /^7.5% of each payment/.test(rate.data.fee) && /Platform pricing/.test(rate.data.note), "fee rate: set, and says to set it in Stripe too", rate.data);
   ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");
-  for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
+  {
+    const before = (main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n;
+    for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
+    ok((main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n === before, "refused changes: nothing in the company's activity");
+  }
   const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
   ok(cleared.status === 200 && cleared.data.fee === "10% of each payment (at least €0.30), Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
 

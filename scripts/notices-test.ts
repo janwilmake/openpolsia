@@ -31,7 +31,7 @@ import { addressHash } from "../src/capabilities/email/outreach";
 import { BRANDS, brandText } from "../src/platform/brand";
 import { sha256Hex } from "../src/platform/encode";
 import { BV, BV_ALL_FROM, bvSignsUp, day, entityTexts, partyOf, W } from "../src/platform/entity";
-import { entityBlocks, fillMarkers } from "../src/platform/pages/price-pages";
+import { entityBlocks, fillMarkers, renderPricePage } from "../src/platform/pages/price-pages";
 import { EARLY_BUILDER_MONTHS, FREE_ALLOWANCE_USD } from "../src/platform/pricing";
 import { feeFlatFrom, feeFlatFromProblem } from "../src/capabilities/payments/fee";
 import { bracketMonths, monthName, switchName } from "../src/capabilities/payments/fee-tiers";
@@ -410,7 +410,9 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
     assert.match(now, /Last updated: 16 December 2026/, f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
-      assert.match(now, /W \(KvK 64843769\) Only for accounts made on or after 16 December 2026, up to and including 15 January 2027: runs the systems for Wilmake B\.V\./);
+      // (the W and BV rows are in the one sub-processor table: price-pages.ts)
+      const served = words(await renderPricePage("/security", raw(f), E, from));
+      assert.match(served, /W \(KvK 64843769\) Only for accounts made on or after 16 December 2026, up to and including 15 January 2027: runs the systems for Wilmake B\.V\./);
       continue;
     }
     assert.match(now, /Account made on or after 16 December 2026: Wilmake B\.V\./, f);

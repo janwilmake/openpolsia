@@ -122,7 +122,7 @@
     <h3 id="data">Where data lives</h3>
     <table>
       <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe, no read copies elsewhere</td></tr>
-      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; for new companies of founders in Europe, the Middle East and Africa we ask for a place near the founder; no region pin</td></tr>
+      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; for new companies of founders in Europe, the Middle East and Africa we ask for a place near the founder (a request, not a guarantee); no region pin</td></tr>
       <tr><td>Files</td><td>Cloudflare R2, Western Europe</td></tr>
       <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
       <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
@@ -146,7 +146,7 @@
       <tr><td>Platform database</td><td>Cloudflare D1 Time Travel: any minute of the last 30 days (by us)</td></tr>
       <tr><td>Company databases</td><td>Cloudflare Durable Objects: 30 days of point-in-time history. No restore tool of ours yet</td></tr>
       <tr><td>Files</td><td>No copy beyond the trash</td></tr>
-      <tr><td>Deleted data</td><td>A company stops at once, can be restored for 7 days, then is deleted. Deleted data can stay up to 30 days in the databases' history above, used only to recover from a fault; files keep no copy (<a href="/dpa">DPA</a> §7)</td></tr>
+      <tr><td>Deleted data</td><td>A company stops at once, can be restored for 7 days, then is deleted. Deleted data can stay up to 30 days in the databases' history above, used only to recover from a fault; files keep no copy. A delete that fails is retried until done (<a href="/dpa">DPA</a> §7)</td></tr>
     </table>
 
     <h3 id="access">Access</h3>
@@ -168,7 +168,7 @@
     <table>
       <tr><td>Company activity</td><td>Every change: who, from which app, what. Owner and admins see all of it. Kept a year (<code>team</code> activity)</td></tr>
       <tr><td>Tool calls</td><td>Every call your AI makes, secrets masked. Kept 30 days</td></tr>
-      <tr><td>Admin</td><td>Every admin call: who, what, the company, when. A look at or a change to your company's data also shows in its activity, as a platform admin</td></tr>
+      <tr><td>Admin</td><td>Every admin call: who, what, the company, when. A call on your company (its data, apps, ads, domains, files) also shows in its activity once it ran, as a platform admin; reports across all companies only in the admin log. Direct access to our Cloudflare account isn't in these logs</td></tr>
     </table>
 
     <h3 id="money">Money safeguards</h3>
@@ -198,9 +198,7 @@
     <h3 id="subprocessors">Sub-processors</h3>
     <table class="subs">
       <tr><th>Provider</th><th>What for, and what it receives</th><th>Where</th></tr>
-      <!--if:bv--><tr><td>W (KvK 64843769)</td><td>Only for accounts made on or after {{BV_FROM}}, up to and including {{W_UNTIL}}: runs the systems for Wilmake B.V. (<a href="/dpa">DPA</a>). Everything stored on the service</td><td>Netherlands</td></tr>
-      <tr><td>Wilmake B.V. (KvK 42216559)</td><td>Only for accounts made before {{BV_FROM}}, up to and including {{W_UNTIL}}: holds our accounts at Stripe, Twilio and the ad networks for W. What those three rows say</td><td>Netherlands</td></tr>
-      <!--/if:bv-->{{SUBPROCESSORS}}
+      {{SUBPROCESSORS}}
     </table>
     <p style="margin-top:16px">
       Sent only at your request, under the other side's own terms (not our sub-processors): posts you approve to the
