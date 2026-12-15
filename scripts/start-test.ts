@@ -336,6 +336,33 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.equal((await b.go("/start")).path, "/start");
 });
 
+await test("waiting list: the emailed link opened in another browser keeps the address and the first visit (on the server, never in the link); once", async () => {
+  const a = new Browser();
+  await a.get("/?ref=x-post");
+  await go(a, "wl-other.example/menu");
+  const link = await emailLink(a, "wl-otto@example.com", "/waitlist/thanks");
+  assert.ok(!/wl-other/.test(link) && !/wl-other/.test(mails.at(-1)!.text), "not in the link or the email");
+  const row = q(`SELECT identifier, value FROM "verification" WHERE identifier LIKE 'waitlist:%'`).at(-1);
+  assert.match(row.identifier, /^waitlist:[0-9a-f]{64}$/);
+  const b = new Browser(IPHONE);
+  const end = await openLink(b, link);
+  assert.equal(end.path, "/waitlist/thanks");
+  const id = userId("wl-otto@example.com");
+  assert.deepEqual(JSON.parse(intro(id).links), ["https://wl-other.example/menu"]);
+  assert.equal(q(`SELECT ref FROM signup_source WHERE user_id = ?`, id)[0]?.ref, "x-post", "the first visit's ?ref");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier = ?`, row.identifier)[0].n, 0, "used up");
+  // Someone already in: nothing written from a link either
+  const c = new Browser();
+  await signIn(c, "wl-busy@example.com");
+  main.prepare(`INSERT INTO "company" (id, user_id, name) VALUES (?, ?, ?)`).run("co-wl-busy", userId("wl-busy@example.com"), "Busy Co");
+  const d = new Browser();
+  await go(d, "busy.example");
+  const l2 = await emailLink(d, "wl-busy@example.com", "/waitlist/thanks");
+  const u2 = new URL(l2), e = new Browser();
+  assert.equal((await e.post("/sign-in/link", { token: u2.searchParams.get("token")!, next: u2.searchParams.get("next")! })).headers.get("location"), `${ORIGIN}/waitlist/thanks`);
+  assert.equal(intro(userId("wl-busy@example.com")), undefined);
+});
+
 await test("waiting list: Firmkit and Dutch; signed in already, straight to the thank-you page; Google too", async () => {
   const nl = new Browser(CHROME, FIRMKIT, "nl-NL,nl;q=0.9");
   await signIn(nl, "wl-nina@example.com");

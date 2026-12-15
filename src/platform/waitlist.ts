@@ -15,6 +15,14 @@
 // list. No email goes out, to them or to us. An emailed link opened in
 // another browser has no cookie: the thank-you page, no address.
 //
+// An emailed sign-in link (sign-in.ts) asked for on the way to the
+// thank-you page carries the address (and this browser's first visit) on
+// the server, so the link works in another browser or on another device:
+// a row in Better Auth's "verification" table next to the link's own,
+// "waitlist:" + SHA-256 of the link's token, gone with the link (15
+// minutes) or once used. Never in the link itself. Used, it does what the
+// cookie does (keepFromLink).
+//
 // Waiting: a founder intro with a link, no company and no connected AI.
 // A hidden field people leave empty (WAITLIST_HONEYPOT): filled, back
 // home, nothing kept. Someone already in (a company, an AI connected) goes to
@@ -22,6 +30,8 @@
 // the address goes along to the phone's own browser (start-flow.ts
 // carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX } from "./founder-intro";
+import { sha256Hex } from "./encode";
+import { firstTouchHeader, readFirstTouch, recordSignupSource, type FirstTouch } from "./signup-source";
 import { brandOfHost, brandText } from "./brand";
 import type { Auth } from "./auth";
 import { waitlistThanksHTML, type LandingForm } from "./pages/landing";
@@ -70,6 +80,44 @@ async function keepLink(db: D1Database, userId: string, link: string): Promise<v
     .bind(userId, JSON.stringify([link]), new Date().toISOString())
     .run()
     .catch((e) => console.error("waitlist link not stored", String((e as Error)?.message || e).slice(0, 120)));
+}
+
+const linkKey = async (token: string) => "waitlist:" + (await sha256Hex(token));
+
+/** An emailed sign-in link to the thank-you page was made (sign-in.ts): the
+ *  address this browser gave and its first visit go with it, on the server */
+export async function rememberForLink(db: D1Database, request: Request, url: URL, token: string, expiresAt: Date): Promise<void> {
+  const link = waitlistGiven(request, url);
+  if (!link) return;
+  const now = new Date().toISOString();
+  const value = JSON.stringify({ u: link, s: readFirstTouch(request.headers.get("cookie")) });
+  await db
+    .batch([
+      db.prepare(`DELETE FROM "verification" WHERE identifier LIKE 'waitlist:%' AND "expiresAt" < ?`).bind(now),
+      db.prepare(`INSERT INTO "verification" (id, identifier, value, "expiresAt", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, ?, ?)`).bind(crypto.randomUUID(), await linkKey(token), value, expiresAt.toISOString(), now, now)
+    ])
+    .catch((e) => console.error("waitlist link not kept", String((e as Error)?.message || e).slice(0, 120)));
+}
+
+/** That link was used and signed in userId: its address saved as the
+ *  cookie's would be (checked again; only into an empty list; never for
+ *  someone already in), its first visit for a new account without one */
+export async function keepFromLink(db: D1Database, token: string, userId: string): Promise<void> {
+  const row = await db
+    .prepare(`DELETE FROM "verification" WHERE identifier = ? AND "expiresAt" > ? RETURNING value`)
+    .bind(await linkKey(token), new Date().toISOString())
+    .first<{ value: string }>()
+    .catch(() => null);
+  if (!row) return;
+  let o: { u?: unknown; s?: FirstTouch | null } = {};
+  try {
+    o = JSON.parse(row.value);
+  } catch {
+    return;
+  }
+  const link = waitlistUrl(o.u);
+  if (o.s) await recordSignupSource(db, userId, firstTouchHeader(o.s));
+  if (link && !(await alreadyIn(db, userId))) await keepLink(db, userId, link);
 }
 
 /** They own or are in a company, or have an AI connected. A failed read: no */
