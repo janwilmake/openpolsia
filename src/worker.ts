@@ -38,6 +38,7 @@ import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress } from "./platform/hosts";
+import { renamedTo } from "./platform/slug-hold";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
@@ -206,22 +207,25 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   return !!origin && origin !== url.origin;
 }
 
-/** The bounce text for mail to a company's old address, <slug>@openpolsia.com
- *  (also under its slug from before migration 0037): where to write now.
+/** The bounce text for mail to a company's old address: <slug>@openpolsia.com
+ *  (also under its slug from before migration 0037), or a slug it had on a
+ *  company mail domain (<slug>@openpolsia.app, @firmkit.cloud) within the
+ *  year it is held for it after a rename (slug-hold.ts): where to write now.
  *  Nothing is forwarded. null when it isn't one. */
 async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   const a = String(to || "").trim().toLowerCase();
   const at = a.lastIndexOf("@");
-  if (at <= 0 || a.slice(at + 1) !== PLATFORM_DOMAIN) return null;
+  if (at <= 0) return null;
   const local = a.slice(0, at);
+  const domain = a.slice(at + 1).replace(/\.$/, "");
+  const companyMail = slugOfCompanyAddress(a) !== null;
+  if (domain !== PLATFORM_DOMAIN && !companyMail) return null;
   if (!/^[a-z0-9_-]{1,64}$/.test(local)) return null;
   try {
-    const row =
-      (await env.DB.prepare(`SELECT slug FROM "company" WHERE slug = ?`).bind(local).first<{ slug: string }>()) ||
-      (await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
-        .bind(local)
-        .first<{ slug: string }>());
-    return row?.slug ? `This address has moved. Please write to ${companyAddress(row.slug)}` : null;
+    const current =
+      (!companyMail && (await env.DB.prepare(`SELECT slug FROM "company" WHERE slug = ?`).bind(local).first<{ slug: string }>())?.slug) || (await renamedTo(env.DB, local));
+    if (!current) return null;
+    return `This address has moved. Please write to ${companyMail ? `${current}@${domain}` : companyAddress(current)}`;
   } catch {
     return null;
   }
@@ -1203,7 +1207,8 @@ const worker = {
     }
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`).bind(slug).first<Company>();
     if (!company) {
-      message.setReject("Unknown recipient");
+      // A slug a company had before (renamed within the year): its new address
+      message.setReject((await movedAddressNote(env, untagSignup(message.to))) || "Unknown recipient");
       return;
     }
     const mail = await fromCloudflare(message);

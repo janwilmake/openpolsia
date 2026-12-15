@@ -636,6 +636,30 @@ await test("any history here (this company too) asks for the TXT record first: n
   }
 });
 
+await test("another company's \"*\" on the domain that isn't live yet (ticked, proven as new or waiting for its TXT): an app user's name under it needs the TXT record first, nothing at Cloudflare (security review D1)", async () => {
+  const { db, d1 } = freshDb();
+  const c1 = await companyWith("c1", "acme", { docs: '{"domains": true}' });
+  try {
+    const env = envOf(d1, { c1 });
+    const docs = gatewayOf(env, "c1", "docs");
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('pending-star.com', 'c2', 't1', ?, 'new', ?, ?), ('waiting-star.com', 'c2', 't2', NULL, NULL, ?, ?)`).run(now, now, now, now, now);
+    const before = cf.calls.length;
+    for (const h of ["shop.pending-star.com", "shop.waiting-star.com"]) {
+      const r = await docs("POST", "", { hostname: h });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.equal(r.json.result.txt_required, true, h);
+      assert.equal(r.json.result.ownership_verification.name, "_openpolsia." + h);
+    }
+    assert.equal(cf.calls.length, before, "nothing at Cloudflare");
+    // An unproven claim past its 14 days counts for nothing
+    db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('old-star.com', 'c2', 't3', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')`).run();
+    assert.equal((await docs("POST", "", { hostname: "shop.old-star.com" })).json.result.txt_required, undefined);
+  } finally {
+    c1.cleanup();
+  }
+});
+
 await test("nobody signs in on an app user's domain: the broker refuses it as a return address, the edge refuses /auth/* and drops the session cookies there; the app's own address and the founder's domain unaffected", async () => {
   const { d1 } = freshDb();
   const c1 = await companyWith("c1", "acme", { docs: '{"domains": true, "auth": true}' });

@@ -37,6 +37,7 @@ import { accountTools, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp
 import { CompanyDO } from "../src/platform/company-do";
 import { deleteCompanyEverything } from "../src/platform/companies";
 import { COMPANY_TRASH_PREFIX, sweepCompanyTrash, trashedCompanies } from "../src/platform/company-trash";
+import { holdCurrentSlug, slugHeldByOther } from "../src/platform/slug-hold";
 import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
 import { runMoveStep } from "../src/platform/move-steps";
@@ -1597,6 +1598,45 @@ await test("its slug taken meanwhile: the other keeps it, the restored one gets 
   assert.match(body.note, /acme was taken meanwhile: it is now acme/);
   assert.equal(w.q(`SELECT id FROM "company" WHERE slug = 'acme'`)[0].id, "x1");
   assert.equal(await w.dos.c1.ctx.storage.get("companySlug"), body.restored.slug);
+}));
+
+await test("its slug is held for it a year (security review T1): nobody else gets it while it is in the trash or after; a restore keeps it and the hold goes; deleted at once (an account's delete): held too", using(undefined, async (w) => {
+  const holds = () => w.q(`SELECT slug, company_id, reason, held_until FROM slug_hold ORDER BY slug`);
+  await w.click();
+  const [h] = holds();
+  assert.deepEqual([h.slug, h.company_id, h.reason], ["acme", "c1", "deleted"]);
+  const days = (Date.parse(h.held_until) - Date.now()) / DAY;
+  assert.ok(days > 364 && days <= 365, String(days));
+  assert.equal(await slugHeldByOther(w.env.DB, "acme", "x1"), true, "another company is refused it (updateCompany, mcp-test)");
+  assert.equal(await slugHeldByOther(w.env.DB, "acme", "c1"), false, "its own");
+  const { body } = await w.restore();
+  assert.equal(body.restored.slug, "acme", "a restore keeps its slug");
+  assert.deepEqual(holds(), [], "in use again: no hold");
+  // Deleted again and wiped after its 7 days: still held
+  await w.click();
+  w.run(`UPDATE company_trash SET purge_at = '2026-01-01T00:00:00.000Z'`);
+  assert.equal(await sweepCompanyTrash(w.env, () => {}), 1);
+  assert.equal(w.there(), false);
+  assert.deepEqual(holds().map((r) => [r.slug, r.company_id]), [["acme", "c1"]]);
+  // Deleted at once (an account's delete takes its companies along)
+  await deleteCompanyEverything(w.env, () => {}, { id: "c3" }, "u1");
+  assert.deepEqual(holds().map((r) => [r.slug, r.company_id, r.reason]), [["acme", "c1", "deleted"], ["gamma", "c3", "deleted"]]);
+}));
+
+await test("at most the newest 5 old slugs held per company: an older one is free again", using(undefined, async (w) => {
+  const t0 = Date.now();
+  for (let i = 1; i <= 7; i++) {
+    await holdCurrentSlug(w.env.DB, "c1", "rename", t0 + i * 1000);
+    w.run(`UPDATE "company" SET slug = ? WHERE id = 'c1'`, `acme-${i}`);
+  }
+  const held = w.q(`SELECT slug FROM slug_hold WHERE company_id = 'c1' ORDER BY created_at`).map((r) => r.slug);
+  assert.deepEqual(held, ["acme-2", "acme-3", "acme-4", "acme-5", "acme-6"]);
+  assert.equal(await slugHeldByOther(w.env.DB, "acme", "x1"), false, "the oldest is free");
+  assert.equal(await slugHeldByOther(w.env.DB, "acme-1", "x1"), false);
+  assert.equal(await slugHeldByOther(w.env.DB, "acme-2", "x1"), true);
+  // Another company's holds are untouched
+  await holdCurrentSlug(w.env.DB, "c2", "rename", t0 + 9000);
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM slug_hold WHERE company_id = 'c1'`)[0].n, 5);
 }));
 
 await test("cut off: a delete whose object didn't answer, and a restore that stopped half-way, are finished by the cron", using(undefined, async (w) => {

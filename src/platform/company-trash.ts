@@ -7,9 +7,10 @@
 // What is outside ends as with a real delete (companies.ts): ads, wallet,
 // own domains, email domain, Stripe, social accounts, triggers, calls. The
 // phone and bought domains went before (mcp/delete-keeps.ts).
-// - Its slug and own domains are free at once. A restore takes the slug back
-//   only while nobody has it, else it gets a new one; own domains are
-//   connected again by the founder.
+// - Its own domains are free at once; its slug is held for it for a year
+//   (slug-hold.ts), so nobody else gets its mail or hosts and a restore
+//   keeps its slug (one taken anyway, from before the hold: it gets a new
+//   one). Own domains are connected again by the founder.
 // - Restored: row first, then the object, then the trash row goes. Cut off
 //   in between, the next restore or the cron (sweepCompanyTrash) finishes.
 // - After TRASH_DAYS the cron deletes it for good (deleteCompanyEverything);
@@ -21,6 +22,7 @@ import { LOST_COMPANY } from "../mcp/mcp-oauth";
 import { recordAudit } from "./audit";
 import { deleteCompanyEverything, endConnections, endMoney, releaseOutside } from "./companies";
 import { lockCompany } from "./company-lock";
+import { dropOwnHold, holdCurrentSlug, slugHeldByOther } from "./slug-hold";
 import { newCompanySlug, toSlug } from "./slugs";
 import { TRASH_DAYS } from "./trash";
 import { monthOf } from "./usage";
@@ -109,6 +111,8 @@ export async function trashCompany(env: Env, o: { companyId: string; userId: str
   if (!row) return { gone: true };
   const at = new Date(now).toISOString();
   const until = new Date(now + TRASH_DAYS * 86_400_000).toISOString();
+  // Its slug stays its own for a year (before the row goes: read from it)
+  await holdCurrentSlug(db, companyId, "deleted", now);
   const [, , left] = await db.batch([
     db
       .prepare(
@@ -160,10 +164,11 @@ async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise
   const was = JSON.parse(t.company) as Record<string, unknown> & { slug: string; name: string };
   const here = () => db.prepare(`SELECT id, name, slug FROM "company" WHERE id = ?`).bind(id).first<{ id: string; name: string; slug: string }>();
   const cols = Object.keys(was);
-  // Its slug while it is free, else a new one: the first of these nobody has
+  // Its slug while it is free, else a new one: the first of these nobody has or holds
   const slugs = [was.slug, newCompanySlug(t.name, id), `co-${toSlug(id).replace(/-/g, "").slice(0, 12)}`];
   for (const slug of slugs) {
     if (await here()) break;
+    if (await slugHeldByOther(db, slug, id)) continue;
     const row: Record<string, unknown> = { ...was, slug, last_used_at: new Date(now).toISOString() };
     await db
       .prepare(
@@ -175,6 +180,8 @@ async function putBack(env: Env, t: TrashRow, via: string, now: number): Promise
   }
   const company = await here();
   if (!company) return { error: "It couldn't be put back. Try again in a minute." };
+  // Its slug in use again: no longer held
+  await dropOwnHold(db, company.slug, id);
   // The wallet goes on with the month it closed, nothing held
   if (t.wallet_month === monthOf(now)) {
     await db.prepare(`UPDATE wallet_month SET closed = 0, held_micros = booked_micros, updated_at = ? WHERE company_id = ? AND month = ? AND closed = 1`).bind(new Date(now).toISOString(), id, t.wallet_month).run();

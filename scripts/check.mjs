@@ -55,7 +55,8 @@ const TESTS = {
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite)
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run
-  domains: ["domain-flow-test", "domain-hosts-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone)
+  domains: ["domain-flow-test", "domain-hosts-test", "wildcard-claim-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone); wildcard-claim-test (also alone)
+  "wildcard-claims": ["wildcard-claim-test"], // another company's "*" that isn't live yet or waits for its TXT (security review D1): the TXT proof for every name under it (connectDomain, an app's users' own: app-user-domains-test), "*.<zone>" in the history at the tick, a proven zone releasing others' unproven names (DNS and Cloudflare faked)
   "app-user-domains": ["app-user-domains-test"], // an app's own users bring their own domain ("domains": true, app-user-domains.ts): Cloudflare's API through the real AppGateway, isolation between apps and companies (ids, path tricks, zones, methods), refusals, the daily limit, the daily charge, the 7-day cleanup, the switch off, move, delete, the admin, the founder's list (Cloudflare and DNS faked)
   "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
   "domain-proxy": ["domain-proxy-test"], // connected hostnames behind Cloudflare's proxy: our own zones set to DNS only, no wrong emails or release, the DNS copy (Cloudflare, DNS and Resend mocked)
