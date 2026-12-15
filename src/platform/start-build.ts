@@ -13,6 +13,7 @@
 // Off while JAN_BUILDS_PER_DAY is 0 or BUILDER_EMAIL has no account. There is
 // no table of its own: who waits is in company_member and company_audit
 // (WAITING).
+import { teamShrank } from "./team-shrank";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { actingAs, companyAccess } from "../mcp/mcp-account";
 import type { McpCallAnswer, McpCaller } from "../mcp/mcp-tools";
@@ -23,7 +24,7 @@ import { reserveDailyLimit } from "./caps";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { bvSignsUp } from "./entity";
-import { BUILDER_EMAIL, deleteMember, liveRuleBlock, teamShrank } from "./members";
+import { BUILDER_EMAIL, deleteMember, liveRuleBlock } from "./members";
 import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";

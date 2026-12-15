@@ -181,7 +181,7 @@ async function setup(opts: { settings?: string; brand?: string; name?: string; c
     ...hostControlOf(c.apps),
     appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))),
     appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp),
-    appCompanyPass: async (app: string, env: any, email: string) => c.apps.companyPass(app, env, email)
+    appCompanyPass: async (app: string, env: any, email: string, link?: { lp: string; jti: string }) => c.apps.companyPass(app, env, email, link)
   };
   c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => door };
   c.write("apps/portal/index.js", opts.code ?? APP);

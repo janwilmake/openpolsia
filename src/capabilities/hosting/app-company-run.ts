@@ -17,20 +17,124 @@ import { firmMdAlias } from "../../platform/firm-md";
 import { mcpContext, mcpRunTool, noteValue, type McpCaller, type McpDeps } from "../../mcp/mcp-tools";
 import { mcpNote } from "../../mcp/mcp-note";
 import { STILL_RUNNING, oneAtATime } from "../shell/queue";
-import { atLeast, companyPeople, personByEmail, type Role } from "../../platform/members";
+import { atLeast, companyPeople, type Role } from "../../platform/members";
 import { toolRole } from "../../platform/tool-roles";
 import { recordAudit } from "../../platform/audit";
 import { readContexts } from "../../platform/company-context";
 import { storedDomainSummaries } from "../domains/domain-setup";
-import { COMPANY_PASS, brandSiteOrigin, passPurpose, sign, unsign, type AuthKeyParts, type CompanyPass } from "./app-auth";
+import { COMPANY_PASS, audienceOf, brandSiteOrigin, sign, unsign, type AuthKeyParts, type CompanyPass } from "./app-auth";
+import { timingSafeEqual } from "../../platform/encode";
 import { fromB64url } from "../../platform/encode";
 import type { AppEnv as Env2 } from "./app-serve";
-import { APP_COMPANY_OPS, appCompanyCall, type AppCompanyAnswer, type AppCompanyCreds, type AppCompanyOp, type AppCompanyProps } from "./app-company";
+import type { AppCompanyAnswer, AppCompanyCreds, AppCompanyDoor, AppCompanyOp, AppCompanyProps } from "./app-company";
+import { companySink, usageBuffer } from "../../platform/usage";
+import { isMemberRole, withMembers } from "../../platform/members";
 import { RpcTarget } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
+
+/** The calls, and whether each writes. */
+export const APP_COMPANY_OPS = {
+  me: false,
+  overview: false,
+  listFiles: false,
+  readFile: false,
+  fileLink: false,
+  apps: false,
+  domains: false,
+  members: false,
+  usage: false,
+  writeFile: true,
+  editFile: true,
+  uploadFile: true,
+  deleteFile: true
+} as const satisfies Record<AppCompanyOp, boolean>;
+
+// (app-auth.ts COMPANY_PASS: not imported, this part stays small)
+const PASS_COOKIE = "__Host-op_pass";
+const PASS_HEADER = "x-openpolsia-pass";
+
+function cookie(header: string | null, name: string): string | null {
+  for (const part of (header || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+
+/** The credentials in a request's headers (a Headers, or a plain object of them) and its method. */
+export function credsOf(headers: unknown, method: string): AppCompanyCreds {
+  const get = (n: string): string | null => {
+    if (headers && typeof (headers as Headers).get === "function") return (headers as Headers).get(n);
+    if (headers && typeof headers === "object") {
+      for (const [k, v] of Object.entries(headers as Record<string, unknown>)) if (k.toLowerCase() === n && typeof v === "string") return v;
+    }
+    return null;
+  };
+  const cap = (v: string | null, max: number) => (v && v.length <= max ? v : null);
+  return {
+    pass: cap(cookie(get("cookie"), PASS_COOKIE), 4096),
+    agentPass: cap(get(PASS_HEADER), 4096),
+    method: String(method).toUpperCase().slice(0, 16),
+    upgrade: cap(get("upgrade"), 64),
+    origin: cap(get("origin"), 300),
+    host: cap(get("host"), 300),
+    site: cap(get("sec-fetch-site"), 32),
+    mode: cap(get("sec-fetch-mode"), 32)
+  };
+}
+
+/** One call to the company DO, counted as one of the app's outgoing requests. */
+export async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCompanyCreds, op: AppCompanyOp, args: unknown[], waitUntil: (x: Promise<unknown>) => void): Promise<AppCompanyAnswer> {
+  if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) return { error: "env.COMPANY isn't available for this app.", status: 503 };
+  usageBuffer.add(companySink(env), p.companyId, p.app, "fetches", 1, waitUntil);
+  try {
+    const door = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(p.companyId)) as unknown as AppCompanyDoor;
+    return await door.appCompanyCall(p.app, p.env, creds, op, args);
+  } catch (e) {
+    console.error("app company call failed", op, String((e as Error)?.message || e).slice(0, 200));
+    return { error: "env.COMPANY: something went wrong. Try again.", status: 503 };
+  }
+}
+
+
+/** env.COMPANY.as's work (AppCompany, app-company.ts): the request's
+ *  credentials, the company DO's check, the session; null: nobody with
+ *  access (401, 403). */
+export async function appCompanyAs(env: Env, p: AppCompanyProps, headers: unknown, method: string, waitUntil: (x: Promise<unknown>) => void): Promise<AppCompanySession | null> {
+  const creds = credsOf(headers, method);
+  if (!creds.pass && !creds.agentPass) return null;
+  const out = await appCompanyCall(env, p, creds, "me", [], waitUntil);
+  if ("error" in out) {
+    if (out.status === 401 || out.status === 403) return null;
+    throw new Error(out.error);
+  }
+  return new AppCompanySession({ env, p, creds, waitUntil });
+}
+
+/** roleByEmail's rule (members.ts: the company's own rows, a verified
+ *  account) with who it is: their user id and name, or null when they
+ *  aren't in the team now. */
+export async function personByEmail(db: D1Database, companyId: string, email: string): Promise<{ userId: string; name: string | null; role: Role } | null> {
+  const e = String(email || "").trim().toLowerCase();
+  if (!companyId || !e) return null;
+  const owner = await db
+    .prepare(`SELECT u.id, u.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ? AND lower(u.email) = ? AND u.emailVerified = 1`)
+    .bind(companyId, e)
+    .first<{ id: string; name: string | null }>();
+  if (owner) return { userId: String(owner.id), name: owner.name ?? null, role: "owner" };
+  const m = await withMembers(
+    () =>
+      db
+        .prepare(`SELECT m.role, u.id, u.name FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND lower(u.email) = ? AND u.emailVerified = 1`)
+        .bind(companyId, e)
+        .first<{ role: string; id: string; name: string | null }>(),
+    () => null
+  );
+  return m && isMemberRole(m.role) ? { userId: String(m.id), name: m.name ?? null, role: m.role } : null;
+}
 
 export const APP_COMPANY_LIMITS = {
   /** uploadFile: what one RPC call carries comfortably (Cloudflare's cap is 32 MiB) */
@@ -338,7 +442,28 @@ async function uploadFile(ctx: ToolContext, path: string, data: unknown, content
   return done ?? fail(STILL_RUNNING, 503);
 }
 
-// ---------- The pass (app-auth.ts COMPANY_PASS): checked, and added to mailed links; here, with the second part ----------
+// ---------- The pass (app-auth.ts COMPANY_PASS): made, checked, and added to mailed links; here, with the second part ----------
+
+export const passPurpose = (t: { companyId: string; app: string; env: AppEnv } & AuthKeyParts) => `company-pass|${t.companyId}|${t.app}|${t.env}|${t.epoch}|${t.salt || ""}`;
+
+export async function signCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, email: string, o: { kind: "s" | "a"; method?: string; now?: number } = { kind: "s" }): Promise<string> {
+  const now = o.now ?? Date.now();
+  const pass: CompanyPass = { e: String(email).trim().toLowerCase(), k: o.kind, ...(o.kind === "a" ? { m: String(o.method || "GET").toUpperCase() } : {}), exp: now + (o.kind === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) };
+  return sign(secret, passPurpose(target), pass);
+}
+
+/** A link pass for this sign-in link (jti) and this email, else false. */
+export async function linkPassOk(secret: string, aud: string, lp: unknown, jti: string, email: string): Promise<boolean> {
+  const d = await unsign<{ j: string; e: string; exp: number }>(secret, `link-pass|${aud}`, typeof lp === "string" ? lp : null);
+  return !!d && timingSafeEqual(String(d.j), jti) && d.e === String(email).trim().toLowerCase();
+}
+
+/** The pass for a person the platform verified (the company DO's
+ *  appCompanyPass: the broker's /verify; /consume with the link pass). */
+export async function mintCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
+  if (link && !(await linkPassOk(secret, audienceOf(target.companyId, target.app, target.env), link.lp, link.jti, email))) return null;
+  return signCompanyPass(secret, target, email, { kind: "s" });
+}
 
 /** A pass of this app environment, valid now; else null. */
 export async function verifyCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, token: string | null | undefined): Promise<CompanyPass | null> {

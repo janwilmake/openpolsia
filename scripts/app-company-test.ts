@@ -18,10 +18,10 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
-import { APP_AUTH_API_HOST, COMPANY_PASS, appSessionSecret, sealForApp, signCompanyPass } from "../src/capabilities/hosting/app-auth";
-import { AppCompany, credsOf } from "../src/capabilities/hosting/app-company";
-import { APP_COMPANY_LIMITS, runAppCompany, resetAppCompanyBurst } from "../src/capabilities/hosting/app-company-run";
-import { teamShrank } from "../src/platform/members";
+import { APP_AUTH_API_HOST, COMPANY_PASS, appSessionSecret, sealForApp } from "../src/capabilities/hosting/app-auth";
+import { AppCompany } from "../src/capabilities/hosting/app-company";
+import { APP_COMPANY_LIMITS, credsOf, runAppCompany, resetAppCompanyBurst, signCompanyPass } from "../src/capabilities/hosting/app-company-run";
+import { teamShrank } from "../src/platform/team-shrank";
 import { deleteForGood } from "./app-fakes";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-files";

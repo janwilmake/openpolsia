@@ -58,6 +58,7 @@
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
+import { teamShrank } from "../platform/team-shrank";
 import { requireDpa } from "../platform/subprocessors";
 import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
@@ -96,7 +97,6 @@ import {
   companyMembersMax,
   BUILDER_EMAIL,
   deleteMember,
-  teamShrank,
   insertTransfer,
   isInviteRole,
   isMemberRole,

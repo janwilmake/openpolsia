@@ -44,7 +44,6 @@
 import { refusedBySharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { isPaidCompany, paidCeiling } from "./paid-limits";
 import { forgetCompanyIdeas } from "./ideas/forget";
-import type { Env } from "./types";
 
 export type Role = "owner" | "admin" | "member";
 /** The roles a member row can have (the owner is company.user_id) */
@@ -137,41 +136,6 @@ export async function roleByEmail(db: D1Database, companyId: string, email: stri
     () => null
   );
   return isMemberRole(m?.role) ? m.role : null;
-}
-
-/** roleByEmail's rule (the same rows, a verified account) with who it is:
- *  their user id and name (env.COMPANY acts as them: app-company-run.ts),
- *  or null when they aren't in the team now. */
-export async function personByEmail(db: D1Database, companyId: string, email: string): Promise<{ userId: string; name: string | null; role: Role } | null> {
-  const e = String(email || "").trim().toLowerCase();
-  if (!companyId || !e) return null;
-  const owner = await db
-    .prepare(`SELECT u.id, u.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ? AND lower(u.email) = ? AND u.emailVerified = 1`)
-    .bind(companyId, e)
-    .first<{ id: string; name: string | null }>();
-  if (owner) return { userId: String(owner.id), name: owner.name ?? null, role: "owner" };
-  const m = await withMembers(
-    () =>
-      db
-        .prepare(`SELECT m.role, u.id, u.name FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND lower(u.email) = ? AND u.emailVerified = 1`)
-        .bind(companyId, e)
-        .first<{ role: string; id: string; name: string | null }>(),
-    () => null
-  );
-  return m && isMemberRole(m.role) ? { userId: String(m.id), name: m.name ?? null, role: m.role } : null;
-}
-
-/** Someone left the team, was removed or got a lower role: every session,
- *  sign-in link and env.COMPANY pass of the company's apps ends (their
- *  epochs go up: apps.ts raiseAllAuthEpochs), so a key or pass they kept
- *  reaches nothing. Customers sign in again. Logged, never thrown: the
- *  change it follows already happened. */
-export async function teamShrank(env: Pick<Env, "COMPANY_DO">, companyId: string): Promise<void> {
-  try {
-    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appRaiseAuthEpochs(): Promise<number> }).appRaiseAuthEpochs();
-  } catch (e) {
-    console.error("team shrank: app epochs not raised", companyId, String((e as Error)?.message || e).slice(0, 160));
-  }
 }
 
 /** SQL: the role of user ?U in company c ("owner", the member row's, or

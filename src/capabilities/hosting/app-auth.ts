@@ -204,19 +204,6 @@ export interface CompanyPass {
   exp: number;
 }
 
-export const passPurpose = (t: { companyId: string; app: string; env: AppEnv } & AuthKeyParts) => `company-pass|${t.companyId}|${t.app}|${t.env}|${t.epoch}|${t.salt || ""}`;
-
-export async function signCompanyPass(secret: string, target: { companyId: string; app: string; env: AppEnv } & AuthKeyParts, email: string, o: { kind: "s" | "a"; method?: string; now?: number } = { kind: "s" }): Promise<string> {
-  const now = o.now ?? Date.now();
-  const pass: CompanyPass = { e: String(email).trim().toLowerCase(), k: o.kind, ...(o.kind === "a" ? { m: String(o.method || "GET").toUpperCase() } : {}), exp: now + (o.kind === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) };
-  return sign(secret, passPurpose(target), pass);
-}
-
-/** A link pass for this sign-in link (jti) and this email, else false. */
-export async function linkPassOk(secret: string, aud: string, lp: unknown, jti: string, email: string): Promise<boolean> {
-  const d = await unsign<{ j: string; e: string; exp: number }>(secret, `link-pass|${aud}`, typeof lp === "string" ? lp : null);
-  return !!d && timingSafeEqual(String(d.j), jti) && d.e === String(email).trim().toLowerCase();
-}
 
 // ---------- The agent's proof (callApp, app-call.ts) ----------
 //
@@ -395,7 +382,7 @@ export interface AppAuthDoor {
   appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<AppAuthInfo | { error: string }>;
   appAuthConsume(jti: string, exp: number): Promise<boolean>;
   /** env.COMPANY's pass for a person the platform verified (null: no "auth": true there) */
-  appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null>;
+  appCompanyPass(app: string, env: AppEnv, email: string, link?: { lp: string; jti: string }): Promise<string | null>;
 }
 export function appAuthDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppAuthDoor {
   return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as AppAuthDoor;
@@ -519,7 +506,8 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
     const used = await takeOnce(`${aud}|link:${jti}`, exp);
     if (used) return used;
     // A company pass only for a link the platform saw go to this mailbox (since r37)
-    const pass = (await linkPassOk(env.BETTER_AUTH_SECRET, aud, j.lp, jti, email)) ? await companyPassFor(env, p, email) : null;
+    // (the company DO checks the link pass: app-company-run.ts linkPassOk)
+    const pass = typeof j.lp === "string" && j.lp ? await companyPassFor(env, p, email, { lp: j.lp.slice(0, 2000), jti }) : null;
     return Response.json({ ok: true, id: await emailUserId(env.BETTER_AUTH_SECRET, p.companyId, email), ...(pass ? { pass, passMs: COMPANY_PASS.sessionMs } : {}) });
   }
 
@@ -534,9 +522,9 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
 }
 
 /** The company DO's pass for this person (no pass when it can't: the sign-in goes on without one). */
-async function companyPassFor(env: Env, p: { companyId: string; app: string; env: AppEnv }, email: string): Promise<string | null> {
+async function companyPassFor(env: Env, p: { companyId: string; app: string; env: AppEnv }, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
   try {
-    return await appAuthDoor(env, p.companyId).appCompanyPass(p.app, p.env, String(email).trim().toLowerCase());
+    return await appAuthDoor(env, p.companyId).appCompanyPass(p.app, p.env, String(email).trim().toLowerCase(), link);
   } catch (e) {
     console.log(JSON.stringify({ app_auth: "pass_failed", error: String((e as Error)?.message || e).slice(0, 120), company: p.companyId, app: p.app }));
     return null;

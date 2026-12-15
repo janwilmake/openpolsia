@@ -376,7 +376,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, signCompanyPass, type AuthKeyParts, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type AuthKeyParts, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -1442,8 +1442,7 @@ function authDeployNote(brand: string): Record<string, unknown> {
   return {
     how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env): null, or {id, email, name, picture, via, team}. Key users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
     team: 'user.team: the person\'s role in this company ("owner", "admin", "member") or null, live on each request. Admin pages: if (!user?.team) return 403. An internal tool: handleAuth(request, env, { name, allowed: (email, u) => !!u.team }). Other roles: keep them in the app\'s own database.',
-    company:
-      "env.COMPANY: this company's own data, as the signed-in team member with their role. const co = await env.COMPANY.as(request.headers, request.method) (null: not signed in through Firmkit's sign-in in the last 12 hours, or not in the team; AUTH_SECRET and sessions the app makes itself never open it); then co.me(), overview(), listFiles(folder), readFile(path), fileLink(path), apps(), domains(), members(), usage(); writes (only from the app's own pages): writeFile(path, text), editFile(path, edits), uploadFile(path, bytes, contentType), deleteFile(path) (7-day trash). Preview writes change the real files too.",
+    company: "env.COMPANY: the company's files, apps, domains, team and usage as the signed-in member: (await env.COMPANY.as(request.headers, request.method))?.listFiles(\"\") (null: no Firmkit sign-in in 12 h, or not in the team). Writes only from the app's own pages. Recipe: customer-login.md.",
     routes: [
       "/auth/login?next=/account: the ready sign-in page (Google, Microsoft, email link)",
       "/auth/google and /auth/microsoft?next=/account: straight to that provider, for a page of your own",
@@ -2889,9 +2888,10 @@ export class CompanyApps {
 
   /** env.COMPANY's pass for a person the platform verified (the broker,
    *  a mailed link: app-auth.ts), or null without "auth": true. */
-  async companyPass(name: string, env: AppEnv, email: string): Promise<string | null> {
+  async companyPass(name: string, env: AppEnv, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
     const t = await this.passTarget(name, env);
-    return t && this.o.env?.BETTER_AUTH_SECRET ? signCompanyPass(this.o.env.BETTER_AUTH_SECRET, t, email, { kind: "s" }) : null;
+    // (made with the Worker's second part: app-company-run.ts)
+    return t && this.o.env?.BETTER_AUTH_SECRET ? (await late()).mintCompanyPass(this.o.env.BETTER_AUTH_SECRET, t, email, link) : null;
   }
 
   /** Every app environment's session epoch up by one (someone left the team
@@ -9201,7 +9201,7 @@ export class CompanyApps {
       );
       // env.COMPANY's pass for this request (platform key: the app can't make one)
       const passTo = await this.passTarget(a.name, env);
-      const pass = passTo ? await signCompanyPass(this.o.env.BETTER_AUTH_SECRET, passTo, email, { kind: "a", method }) : null;
+      const pass = passTo ? await (await late()).signCompanyPass(this.o.env.BETTER_AUTH_SECRET, passTo, email, { kind: "a", method }) : null;
       // No Origin and no cookie: the proof is the sign-in and the CSRF check
       req = new Request(target, { method, headers: { [AGENT_HEADER]: proof, ...(pass ? { [COMPANY_PASS.header]: pass } : {}), ...(input.contentType ? { "Content-Type": input.contentType } : {}) }, body, redirect: "manual" });
     } catch (e) {

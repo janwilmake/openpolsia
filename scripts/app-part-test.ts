@@ -14,7 +14,10 @@ import { build, type Metafile } from "esbuild";
 
 /** Minified, as deployed. Over it? See who imports the new file (the test
  *  says it) and load that behind late() */
-const MAX_FIRST_KB = 1305;
+// 1310: env.COMPANY (15 Dec 2026, #655) needs its binding, the apps' salts and
+// epochs and the pass at sign-in on every server: 4 KB after the rest of it
+// went behind late() (the session, the pass's signing and check, the links)
+const MAX_FIRST_KB = 1310;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;

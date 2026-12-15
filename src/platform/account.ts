@@ -48,13 +48,14 @@
 // payments two days later, newest first (refundClosedWallets: one try, a
 // failure alerts the owner); the ad balance by the ads' own rule once the
 // company's ads ended (ads-balance.ts refundEnded).
+import { teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
 import { fileIndex } from "../capabilities/files/file-index";
 import { b64url, sha256Hex } from "./encode";
 import { alertOwner } from "./owner-alert";
 import { brandOf, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
-import { deleteMember, teamShrank } from "./members";
+import { deleteMember } from "./members";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
