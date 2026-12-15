@@ -22,7 +22,7 @@ import { toolRole } from "../../platform/tool-roles";
 import { recordAudit } from "../../platform/audit";
 import { readContexts } from "../../platform/company-context";
 import { storedDomainSummaries } from "../domains/domain-setup";
-import { COMPANY_PASS, brandSiteOrigin, sign, unsign, type CompanyPass, type PassTarget } from "./app-auth";
+import { COMPANY_PASS, brandSiteOrigin, sign, unsign, type CompanyPass, type PassKey, type PassTarget } from "./app-auth";
 import type { AppCompanyAnswer, AppCompanyCreds, AppCompanyDoor, AppCompanyOp, AppCompanyProps } from "./app-company";
 import { companySink, usageBuffer } from "../../platform/usage";
 import { isMemberRole, withMembers } from "../../platform/members";
@@ -174,13 +174,13 @@ export function sameOrigin(c: AppCompanyCreds): boolean {
  *  helper's own rules (sessionUser): a WebSocket only from the app's own
  *  origin, a request that changes something (not GET or HEAD) only from
  *  its own pages. sameOrigin: a write may go through. null: no one. */
-export async function callerOf(secret: string, target: Parameters<typeof verifyCompanyPass>[1], creds: AppCompanyCreds): Promise<{ email: string; sameOrigin: boolean; agent: boolean } | null> {
+export async function callerOf(secret: string, target: PassKey, creds: AppCompanyCreds): Promise<{ email: string; sameOrigin: boolean; agent: boolean; pe: number } | null> {
   const okEmail = (e: unknown): e is string => typeof e === "string" && e.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]{2,}$/.test(e);
   const method = String(creds?.method || "").toUpperCase();
   // callApp's: for this request only (the edge strips the header from visitors); its own CSRF check
   if (creds?.agentPass) {
     const a = await verifyCompanyPass(secret, target, creds.agentPass);
-    return a && a.k === "a" && a.m === method && okEmail(a.e) ? { email: a.e, sameOrigin: true, agent: true } : null;
+    return a && a.k === "a" && a.m === method && okEmail(a.e) ? { email: a.e, sameOrigin: true, agent: true, pe: a.pe } : null;
   }
   const s = await verifyCompanyPass(secret, target, creds?.pass);
   if (!s || s.k !== "s" || !okEmail(s.e)) return null;
@@ -188,7 +188,7 @@ export async function callerOf(secret: string, target: Parameters<typeof verifyC
   // A WebSocket is a GET another site's page can open with the cookie
   if ((creds.upgrade || "").toLowerCase() === "websocket" && !own) return null;
   if (method !== "GET" && method !== "HEAD" && !own) return null;
-  return { email: s.e, sameOrigin: own, agent: false };
+  return { email: s.e, sameOrigin: own, agent: false, pe: s.pe };
 }
 
 /** Calls in this minute per company and person (this company's object). */
@@ -244,13 +244,20 @@ export async function runAppCompany(
   if (!Object.prototype.hasOwnProperty.call(APP_COMPANY_OPS, call.op)) return fail(`env.COMPANY has no ${String(call.op).slice(0, 40)}.`, 404);
   const op = call.op as AppCompanyOp;
   const args = Array.isArray(call.args) ? call.args : [];
-  // The app environment signs in now: what its passes are bound to
-  const target = await deps.apps.passTarget(app, env);
+  // The cheap checks first, without I/O: the app environment signs in now
+  // (its pass key), the pass's signature and time, where the request comes
+  // from; then the limit; only then D1 (a fake cookie costs no D1 read)
+  const key = deps.apps.passKey(app, env);
   const secret = deps.env?.BETTER_AUTH_SECRET;
-  if (!target || !secret) return fail(`env.COMPANY needs sign-in: the ${env} version of ${app} has no "auth": true (or it is turned off).`, 409);
-  const who = creds && typeof creds === "object" ? await callerOf(secret, target, creds) : null;
-  if (!who) return fail("Nobody is signed in to this app with access to the company (or the sign-in is over 12 hours old): /auth/login.", 401);
+  if (!key || !secret) return fail(`env.COMPANY needs sign-in: the ${env} version of ${app} has no "auth": true (or it is turned off).`, 409);
+  const signedOut = fail("Nobody is signed in to this app with access to the company (or the sign-in is over 12 hours old): /auth/login.", 401);
+  const who = creds && typeof creds === "object" ? await callerOf(secret, { ...key, companyId: deps.companyId }, creds) : null;
+  if (!who) return signedOut;
   if (!burstOk(`${deps.companyId}|${who.email}`)) return fail(`env.COMPANY: at most ${APP_COMPANY_LIMITS.perMinute} calls a minute per person. Try again in a minute.`, 429);
+  // The company's pass epoch now (kept ~20 s in this object): someone left since this pass was made: over
+  const pe = await deps.apps.passEpochNow();
+  if (pe === null) return fail("env.COMPANY can't check sign-ins right now. Try again in a minute.", 503);
+  if (who.pe !== pe) return signedOut;
   // Their role in this company now (a removal counts at once)
   const person = await personByEmail(deps.db, deps.companyId, who.email);
   if (!person) return fail(`${who.email} isn't in this company's team.`, 403);
@@ -441,11 +448,11 @@ async function uploadFile(ctx: ToolContext, path: string, data: unknown, content
 
 // ---------- The pass (app-auth.ts COMPANY_PASS): made and checked here, with the second part ----------
 
-export const passPurpose = (t: PassTarget) => `company-pass|${t.companyId}|${t.app}|${t.env}|${t.epoch}|${t.salt || ""}|${t.pe}`;
+export const passPurpose = (t: PassKey) => `company-pass|${t.companyId}|${t.app}|${t.env}|${t.epoch}|${t.salt || ""}`;
 
 export async function signCompanyPass(secret: string, target: PassTarget, email: string, o: { kind: "s" | "a"; method?: string; now?: number } = { kind: "s" }): Promise<string> {
   const now = o.now ?? Date.now();
-  const pass: CompanyPass = { e: String(email).trim().toLowerCase(), k: o.kind, ...(o.kind === "a" ? { m: String(o.method || "GET").toUpperCase() } : {}), exp: now + (o.kind === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) };
+  const pass: CompanyPass = { e: String(email).trim().toLowerCase(), k: o.kind, ...(o.kind === "a" ? { m: String(o.method || "GET").toUpperCase() } : {}), pe: target.pe, exp: now + (o.kind === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) };
   return sign(secret, passPurpose(target), pass);
 }
 
@@ -455,10 +462,12 @@ export async function mintCompanyPass(secret: string, target: PassTarget, email:
   return signCompanyPass(secret, target, email, { kind: "s" });
 }
 
-/** A pass of this app environment, valid now; else null. */
-export async function verifyCompanyPass(secret: string, target: PassTarget, token: string | null | undefined): Promise<CompanyPass | null> {
+/** A pass of this app environment, its signature and time (no I/O: the
+ *  company's pass epoch in it is checked after, runAppCompany); else null. */
+export async function verifyCompanyPass(secret: string, target: PassKey, token: string | null | undefined): Promise<CompanyPass | null> {
+  if (typeof token !== "string" || token.length < 20) return null;
   const p = await unsign<CompanyPass>(secret, passPurpose(target), token);
-  if (!p || typeof p.e !== "string" || !p.e.includes("@") || (p.k !== "s" && p.k !== "a")) return null;
+  if (!p || typeof p.e !== "string" || !p.e.includes("@") || (p.k !== "s" && p.k !== "a") || typeof p.pe !== "number") return null;
   // (no pass lives longer than its kind's time, whatever it says)
   if (p.exp > Date.now() + (p.k === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) + 60_000) return null;
   return p;

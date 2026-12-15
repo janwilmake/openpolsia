@@ -108,6 +108,8 @@ export default {
 };
 `;
 
+/** Reads of the company's pass epoch in D1 (all companies here) */
+const epochReads = { n: 0 };
 /** A company with the admin app (and a plain one); env.COMPANY runs runAppCompany on its own DO state. */
 async function company(companyId: string, slug: string, name: string) {
   const c = fakeCompany({ paid: true, companyId });
@@ -121,7 +123,7 @@ async function company(companyId: string, slug: string, name: string) {
   const ns = { idFromName: (n: string) => n, get: () => door };
   // The company's pass epoch is D1's (migration 0155): those reads go to the test's D1
   const stubPrepare = c.workerEnv.DB.prepare;
-  c.workerEnv.DB = { ...c.workerEnv.DB, prepare: (q: string) => (/pass_epoch/.test(q) ? DB.prepare(q) : stubPrepare(q)) };
+  c.workerEnv.DB = { ...c.workerEnv.DB, prepare: (q: string) => (/pass_epoch/.test(q) ? (epochReads.n++, DB.prepare(q)) : stubPrepare(q)) };
   c.hosts.exports.AppCompany = (o: { props: any }) => Object.assign(Object.create(AppCompany.prototype), { env: { COMPANY_DO: ns }, ctx: { props: o.props, waitUntil() {} } });
   c.write("apps/admin/index.js", ADMIN_APP);
   c.write("apps/admin/openpolsia.json", `{"auth": true}`);
@@ -283,6 +285,9 @@ await test("a removal counts on the next call; someone leaving (teamShrank) rais
   const before = (await c.apps.passTarget("admin", "production"))!;
   const authBefore = await appSessionSecret(SECRET, "c1", "admin", "production", before.epoch, before.salt);
   assert.equal(await teamShrank({ DB } as any, "c1"), true);
+  // Kept in the company's object for up to 20 s: then it counts
+  assert.equal((await ask("me", [], { pass: kept })).status, 200, "within the 20 s the object keeps the epoch");
+  c.apps.forgetPassEpoch();
   const after = (await c.apps.passTarget("admin", "production"))!;
   assert.equal(after.pe, before.pe + 1);
   assert.equal(after.epoch, before.epoch, "the app's session epoch stays: customers stay signed in");
@@ -291,6 +296,52 @@ await test("a removal counts on the next call; someone leaving (teamShrank) rais
   assert.equal((await ask("me", [], {})).status, 200, "a new sign-in works");
   // Another company's passes are untouched
   assert.equal((await ask("me", [], { co: other, email: OTHER_OWNER })).status, 200);
+});
+
+await test("a fake or forged pass costs no D1 read: the signature, time and origin are checked first, then the limit, then the pass epoch (kept 20 s)", async () => {
+  resetAppCompanyBurst();
+  c.apps.forgetPassEpoch();
+  const forged = await passFor(OWNER, { key: "guessed" });
+  const real = await passFor(OWNER);
+  const creds = await credsFor(OWNER);
+  c.apps.forgetPassEpoch();
+  const before = epochReads.n;
+  for (const pass of ["x".repeat(40), "eyJlIjoiYUBiLmMifQ.c2lnbmF0dXJlLWZha2UtZmFrZS1mYWtlLWZha2UtZmFrZQ", forged]) {
+    assert.equal((await runAppCompany(c.deps, { app: "admin", env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${pass}` }), "GET"), op: "me", args: [] }) as any).status, 401);
+  }
+  // A real pass from another site's POST: refused before D1 too
+  assert.equal((await runAppCompany(c.deps, { app: "admin", env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${real}`, "sec-fetch-site": "cross-site" }), "POST"), op: "me", args: [] }) as any).status, 401);
+  assert.equal(epochReads.n, before, "no read of the pass epoch for any of them");
+  // A good one reads it once, then it is kept
+  for (let i = 0; i < 3; i++) assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "me", args: [] })) as any).ok, true);
+  assert.equal(epochReads.n, before + 1, "read once, kept");
+  // Over the minute's limit: refused before D1
+  c.apps.forgetPassEpoch();
+  resetAppCompanyBurst();
+  for (let i = 0; i < APP_COMPANY_LIMITS.perMinute; i++) await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "me", args: [] });
+  const at = epochReads.n;
+  c.apps.forgetPassEpoch();
+  assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "me", args: [] })) as any).status, 429);
+  assert.equal(epochReads.n, at, "the 429 read nothing");
+  resetAppCompanyBurst();
+});
+
+await test("a pass from before a team change (another pass epoch, signature good) is over; D1 that can't say: 503, no guess", async () => {
+  c.apps.forgetPassEpoch();
+  const t = (await c.apps.passTarget("admin", "production"))!;
+  const stale = await signCompanyPass(SECRET, { ...t, pe: t.pe - 1 }, OWNER, { kind: "s" });
+  assert.equal((await ask("me", [], { pass: stale })).status, 401);
+  const creds = await credsFor(OWNER);
+  c.apps.forgetPassEpoch();
+  const orig = DB.prepare;
+  (DB as any).prepare = (q: string) => (/pass_epoch/.test(q) ? { bind: () => ({ first: async () => { throw new Error("D1 is down"); } }) } : orig(q));
+  try {
+    const out: any = await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "me", args: [] });
+    assert.equal(out.status, 503);
+  } finally {
+    (DB as any).prepare = orig;
+    c.apps.forgetPassEpoch();
+  }
 });
 
 await test("teamShrank tries three times; when D1 still refuses it says so (the passes end within 12 hours); before the migration there is nothing to raise", async () => {
@@ -312,6 +363,7 @@ await test("a trashed app restored gets the company's pass epoch of now: a pass 
   const del: any = await c.apps.deleteApp("back", "acme");
   assert.equal(del.error, undefined, String(del.error));
   await teamShrank({ DB } as any, "c1");
+  c.apps.forgetPassEpoch();
   const restored: any = await new CompanyTrash(c.sql, { app: c.apps.trashHandler(() => "acme") }).restore(String(del.trashId));
   assert.ok(!restored?.error, JSON.stringify(restored));
   assert.equal((await ask("me", [], { pass: old, app: "back" })).status, 401, "the old pass");

@@ -167,9 +167,12 @@ export interface AuthKeyParts {
   epoch: number;
   salt: string | null;
 }
-/** What a company pass is bound to: the app environment's key parts and
- *  the company's pass epoch (company.pass_epoch, migration 0155) */
-export type PassTarget = { companyId: string; app: string; env: AppEnv; pe: number } & AuthKeyParts;
+/** What a company pass's key is bound to: the company, app, environment
+ *  and the app environment's key parts (no I/O to know them) */
+export type PassKey = { companyId: string; app: string; env: AppEnv } & AuthKeyParts;
+/** ...and, inside the pass, the company's pass epoch when it was made
+ *  (company.pass_epoch, migration 0155; checked after the signature) */
+export type PassTarget = PassKey & { pe: number };
 
 // ---------- The company pass (env.COMPANY, app-company.ts) ----------
 //
@@ -205,6 +208,8 @@ export interface CompanyPass {
   /** "s": from a sign-in; "a": callApp's, for one request (its method m) */
   k: "s" | "a";
   m?: string;
+  /** the company's pass epoch it was made in */
+  pe: number;
   exp: number;
 }
 
