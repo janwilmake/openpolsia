@@ -35,7 +35,7 @@ import { accountOverview } from "../src/platform/overview";
 import { MCP_DAYS, MIN_COST_MICROS, MIN_SIGNUPS, MIN_TREND_VISITORS, MIN_VISITORS, NOT_TOOL_CALLS, companyExtras, lastDays, mcpShown, monthOf, trafficShown } from "../src/platform/overview-numbers";
 import { sparkHtml } from "../src/platform/pages/account-pages";
 import { formatPhone } from "../src/capabilities/phone/phone-format";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 
 const ROOT = process.env.OP_ROOT || process.cwd();

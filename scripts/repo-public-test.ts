@@ -21,7 +21,7 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, type McpCaller } from "../src/mcp/mcp-tools";
 import { handleRepoHostRoute } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { isAuditedCall, TOOL_META } from "../src/mcp/mcp-tool-meta";
 
 const ROOT = process.env.OP_ROOT || process.cwd();

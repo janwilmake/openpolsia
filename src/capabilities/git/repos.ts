@@ -1957,7 +1957,7 @@ export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): P
 
 /** The Public switch on the repo page (an admin or the owner: the worker
  *  checks that) and the agent's setRepoPublic (an admin or the owner:
- *  members.ts TOOL_ROLES). Making the repo of all documents public needs
+ *  tool-roles.ts TOOL_ROLES). Making the repo of all documents public needs
  *  its name typed (confirmName; the agent never sends it). Going private
  *  revokes every read token the proxy minted, so the permanent clone address stops working at once. */
 export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolean, confirmName?: string): Promise<{ repo: HostRepo } | Err> {

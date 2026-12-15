@@ -135,7 +135,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       if (!ctx.mcp) return { error: "Secret links are for connected agents (MCP) only." };
       const level = parseLevel(rawLevel, app);
       if (typeof level !== "string") return level;
-      // The owner's own account: their link only (members.ts toolRole too)
+      // The owner's own account: their link only (tool-roles.ts toolRole too)
       let owner: string | null = null;
       if (level === "account") {
         owner = String((await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>())?.user_id || "");

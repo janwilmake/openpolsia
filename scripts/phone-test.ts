@@ -38,7 +38,7 @@ import {
 import { loadPhoneKey, phoneAppEnv } from "../src/capabilities/phone/phone-keys";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { fakeCompany } from "./app-fakes";
 
 let passed = 0;

@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
-import { TOOL_ROLES } from "../src/platform/members";
+import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, WALLET_REFUND_DELAY_MS, accountStripe, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
 

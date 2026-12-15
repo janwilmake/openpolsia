@@ -367,10 +367,10 @@ export interface Sql {
 export const COUNTERS = ["views", "visitors", "forms", "api", "ai", "search", "bots", "e4", "e5", "berr", "exc", "probes"] as const;
 export type Counter = (typeof COUNTERS)[number];
 export type Counters = Record<Counter, number>;
-const COUNTER_COLS = COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ");
-
-export const ANALYTICS_TABLES_SQL = `
-  CREATE TABLE IF NOT EXISTS an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${COUNTER_COLS}, PRIMARY KEY (app, env, day));
+// Made when used (functions, not constants): an app's door (app-edge.ts)
+// counts visits with this file but never makes the tables (app-part-test.ts)
+const analyticsTablesSql = () => `
+  CREATE TABLE IF NOT EXISTS an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ")}, PRIMARY KEY (app, env, day));
   CREATE TABLE IF NOT EXISTS an_dim (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app, env, day, kind, key));
   CREATE TABLE IF NOT EXISTS an_dims (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, m TEXT NOT NULL, PRIMARY KEY (app, env, day));
   CREATE TABLE IF NOT EXISTS an_seen (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, hashes TEXT NOT NULL, PRIMARY KEY (app, env, day));
@@ -395,7 +395,7 @@ function setMeta(sql: Sql, k: string, v: string) {
 
 /** Create the tables, and add counters that came later to an_day. */
 export function ensureAnalytics(sql: Sql) {
-  sql.exec(ANALYTICS_TABLES_SQL);
+  sql.exec(analyticsTablesSql());
   for (const c of COUNTERS) {
     try {
       // Read the result: an open cursor would block the ALTER TABLE
@@ -660,11 +660,11 @@ export function trafficDays(sql: Sql, from: string): { day: string; visitors: nu
   return [...out.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
 }
 
-const SUMS = COUNTERS.map((k) => `COALESCE(SUM(${k}), 0) AS ${k}`).join(", ");
+const sums = () => COUNTERS.map((k) => `COALESCE(SUM(${k}), 0) AS ${k}`).join(", ");
 export const pick = (r: any): Counters => Object.fromEntries(COUNTERS.map((k) => [k, Number(r?.[k]) || 0])) as Counters;
 
 export function totals(sql: Sql, app: string, env: AppEnv, from: string, to: string): Counters {
-  return pick(sql.exec(`SELECT ${SUMS} FROM an_day WHERE app = ? AND env = ? AND day >= ? AND day <= ?`, app, env, from, to).toArray()[0]);
+  return pick(sql.exec(`SELECT ${sums()} FROM an_day WHERE app = ? AND env = ? AND day >= ? AND day <= ?`, app, env, from, to).toArray()[0]);
 }
 
 /** Every kind's keys since `from`, most first. Read once for all kinds: a
