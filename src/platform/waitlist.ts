@@ -31,7 +31,8 @@
 // carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX } from "./founder-intro";
 import { sha256Hex } from "./encode";
-import { firstTouchHeader, readFirstTouch, recordSignupSource, type FirstTouch } from "./signup-source";
+import { readFirstTouch, type FirstTouch } from "./signup-source";
+import { sourceOfNewAccount } from "./start-flow";
 import { brandOfHost, brandText } from "./brand";
 import type { Auth } from "./auth";
 import { waitlistThanksHTML, type LandingForm } from "./pages/landing";
@@ -100,8 +101,9 @@ export async function rememberForLink(db: D1Database, request: Request, url: URL
 }
 
 /** That link was used and signed in userId: its address saved as the
- *  cookie's would be (checked again; only into an empty list; never for
- *  someone already in), its first visit for a new account without one */
+ *  cookie's would be (checked again; only into an empty list), its first
+ *  visit only for an account made within the hour without one; nothing for
+ *  someone already in */
 export async function keepFromLink(db: D1Database, token: string, userId: string): Promise<void> {
   const row = await db
     .prepare(`DELETE FROM "verification" WHERE identifier = ? AND "expiresAt" > ? RETURNING value`)
@@ -115,9 +117,12 @@ export async function keepFromLink(db: D1Database, token: string, userId: string
   } catch {
     return;
   }
+  // Someone already in: nothing from a link, not even where they came from
+  if (await alreadyIn(db, userId)) return;
+  // Where they came from: only for an account made just now (start-flow.ts)
+  if (o.s) await sourceOfNewAccount(db, userId, o.s);
   const link = waitlistUrl(o.u);
-  if (o.s) await recordSignupSource(db, userId, firstTouchHeader(o.s));
-  if (link && !(await alreadyIn(db, userId))) await keepLink(db, userId, link);
+  if (link) await keepLink(db, userId, link);
 }
 
 /** They own or are in a company, or have an AI connected. A failed read: no */

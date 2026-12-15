@@ -351,6 +351,16 @@ await test("waiting list: the emailed link opened in another browser keeps the a
   assert.deepEqual(JSON.parse(intro(id).links), ["https://wl-other.example/menu"]);
   assert.equal(q(`SELECT ref FROM signup_source WHERE user_id = ?`, id)[0]?.ref, "x-post", "the first visit's ?ref");
   assert.equal(q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier = ?`, row.identifier)[0].n, 0, "used up");
+  // An old account (made long ago, no source yet): the link's address, but never its ?ref
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, '', ?, 1, ?, ?)`).run("u-wl-old", "wl-old@example.com", "2025-01-01T00:00:00.000Z", "2025-01-01T00:00:00.000Z");
+  const o = new Browser();
+  await o.get("/?ref=stamp");
+  await go(o, "old.example");
+  const lo = await emailLink(o, "wl-old@example.com", "/waitlist/thanks");
+  const uo = new URL(lo);
+  await new Browser().post("/sign-in/link", { token: uo.searchParams.get("token")!, next: uo.searchParams.get("next")! });
+  assert.equal(q(`SELECT COUNT(*) AS n FROM signup_source WHERE user_id = 'u-wl-old'`)[0].n, 0, "no source stamped on an old account");
+  assert.deepEqual(JSON.parse(intro("u-wl-old").links), ["https://old.example/"]);
   // Someone already in: nothing written from a link either
   const c = new Browser();
   await signIn(c, "wl-busy@example.com");

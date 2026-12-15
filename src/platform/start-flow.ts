@@ -605,9 +605,10 @@ async function openCarried(request: Request, env: Env, ctx: Pick<ExecutionContex
 }
 
 /** Signed in already when the code was used (an emailed link opened in this
- *  browser): the first visit it carried is the account's, if the account is
- *  new and has none (recordSignupSource keeps one that is there) */
-async function sourceOfNewAccount(db: D1Database, userId: string, t: FirstTouch): Promise<void> {
+ *  browser; also a waiting list's emailed link, waitlist.ts): the first visit
+ *  it carried is the account's, if the account is new and has none
+ *  (recordSignupSource keeps one that is there) */
+export async function sourceOfNewAccount(db: D1Database, userId: string, t: FirstTouch): Promise<void> {
   const u = await db.prepare(`SELECT "createdAt" AS at FROM "user" WHERE id = ?`).bind(userId).first<{ at: string }>().catch(() => null);
   if (u && Date.now() - Date.parse(u.at) < 2 * CARRY_MINUTES * 60_000) await recordSignupSource(db, userId, firstTouchHeader(t));
 }
