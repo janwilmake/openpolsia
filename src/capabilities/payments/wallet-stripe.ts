@@ -9,7 +9,7 @@
 //   saveCard: setup_future_usage off_session, for auto-recharge.
 // - VAT (Jan, 6 Dec 2026, behind STRIPE_TAX: stripe-tax.ts checkoutTaxParams):
 //   taxed at top-up, on top of the credit (the credit is only for our own
-//   SaaS, one kind of supply; research/company-credits.md had "no VAT at
+//   SaaS, one kind of supply; Firmkit company files: research/company-credits.md had "no VAT at
 //   top-up, VAT when spent", but nothing taxed the spending). A top-up's
 //   Checkout adds it (automatic_tax; Stripe records the transaction and
 //   reverses it on refunds); a recharge first asks Stripe Tax for a

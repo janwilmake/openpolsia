@@ -8,17 +8,17 @@ import { BV } from "../../platform/entity";
 export const ADS_CAMPAIGN_ACTION = "ads_campaign";
 
 /** OUR MARGIN on ad spend, in basis points: 1000 = 10% of what the network
- *  charges, on top of it (research/ads.md "Fee": the same as the sales
+ *  charges, on top of it (Firmkit company files: research/ads.md "Fee": the same as the sales
  *  fee; Jan decides). Each campaign keeps the fee it was approved with
  *  (ad_campaign.fee_bps). Change it here only. */
 export const ADS_FEE_BPS = 1000;
 
-/** Who pays for the ads (DSA Art. 26 "payor"; research/ads.md: we buy the
+/** Who pays for the ads (DSA Art. 26 "payor"; Firmkit company files: research/ads.md: we buy the
  *  media in our own name, ask a lawyer). The advertiser ("on whose
  *  behalf") is the founder's business, from the company's identity. */
 export const ADS_PAYOR = BV.name;
 
-/** The seller of the ads (research/ads-legal.md): the BV, as on its
+/** The seller of the ads (Firmkit company files: research/ads-legal.md): the BV, as on its
  *  business register (platform/entity.ts). */
 export const ADS_SELLER = {
   name: ADS_PAYOR,
@@ -74,7 +74,7 @@ export const ADS = {
   perTick: 200
 } as const;
 
-/** Limits that rise with history (research/ads-legal.md "Fraud rules"), in
+/** Limits that rise with history (Firmkit company files: research/ads-legal.md "Fraud rules"), in
  *  euros, on top of ADS (in dollars, whichever is lower): the most a
  *  company's running campaigns may spend a day together, and the most open
  *  (reserved, not used) for a founder across their companies. Tier 0: not

@@ -1,5 +1,5 @@
 // The company's activity: who did what (multiplayer v1, step 2:
-// research/multiplayer-and-team.md §2; migration 0085). One row per change,
+// Firmkit company files: research/multiplayer-and-team.md §2; migration 0085). One row per change,
 // written where the change is made:
 // - mcp.ts: every tool call on a company that isn't a read (refused ones
 //   too, ok 0), by the person whose connection made it;

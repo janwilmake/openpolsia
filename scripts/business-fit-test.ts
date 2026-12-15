@@ -3,7 +3,7 @@
 // D1 on Node's SQLite with migration 0071.
 // - The map: 57 types in 11 categories, every gap, companion and covered id
 //   they name exists, every companion an official hosted server with https
-//   links (from research/business-types.md), every companion used.
+//   links (from Firmkit company files: research/business-types.md), every companion used.
 // - The tool: without type (or with an unknown one) the type list and
 //   nothing recorded (no guessing from words); with a type what is covered,
 //   the gaps with their companions' links and how to add one in the

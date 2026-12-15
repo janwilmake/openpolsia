@@ -1,4 +1,4 @@
-// Pricing v3 (Jan, 8 Dec 2026; research/pricing-v3.md): companies are free
+// Pricing v3 (Jan, 8 Dec 2026; Firmkit company files: research/pricing-v3.md): companies are free
 // and unlimited, usage is paid from the usage wallet at cost + 10% above a
 // small allowance per account, and a saved card with auto-recharge on
 // ("auto-charge ready") is the abuse gate instead of the subscription.
@@ -130,7 +130,7 @@ export async function usesPaidThings(db: D1Database, companyId: string, now = Da
   }
 }
 
-// ---------- The billing lifecycle (research/pricing-v3.md "Running out") ----------
+// ---------- The billing lifecycle (Firmkit company files: research/pricing-v3.md "Running out") ----------
 
 export const LIFECYCLE = {
   /** After a failed recharge: days everything keeps running */

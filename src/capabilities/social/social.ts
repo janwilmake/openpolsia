@@ -1,4 +1,4 @@
-// First-party social posting (research/tools-roi.md, wave 6): the founder
+// First-party social posting (Firmkit company files: research/tools-roi.md, wave 6): the founder
 // connects their own LinkedIn (profile or company page), X, Bluesky,
 // Mastodon, TikTok or Meta (Threads, Instagram, Facebook Page) account to a
 // company once, and a post card they approve goes out from it.

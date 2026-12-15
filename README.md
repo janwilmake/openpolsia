@@ -33,7 +33,7 @@ Decided 6 Dec 2026. We build a capability into the platform (an MCP tool or an a
 3. **Money or public.** It moves money or acts in the founder's name in public, so it needs the approval card.
 4. **Infrastructure.** An app can't run it itself: scheduled jobs, browser rendering, scheduled posting, sitemaps and IndexNow.
 
-Everything else is a **recipe**. The founder's AI builds it into their app from our primitives (database, files, email from apps, AI in apps, `?ref` analytics), guided by a skill, a template and an eval. Contact forms, chat widgets, waitlists, short links, CRM views and shops are recipes. A recipe moves into the platform only when many companies rebuild it and it often goes wrong or gets risky. Tools that need the founder's account elsewhere stay candidates, at a lower priority. Per tool: [research/tools-roi.md](research/tools-roi.md).
+Everything else is a **recipe**. The founder's AI builds it into their app from our primitives (database, files, email from apps, AI in apps, `?ref` analytics), guided by a skill, a template and an eval. Contact forms, chat widgets, waitlists, short links, CRM views and shops are recipes. A recipe moves into the platform only when many companies rebuild it and it often goes wrong or gets risky. Tools that need the founder's account elsewhere stay candidates, at a lower priority. Per tool: research/tools-roi.md (Firmkit company files).
 
 ### Skills
 
@@ -46,7 +46,7 @@ Skills are how recipes ship: instructions the founder's AI reads, next to our to
 
 A recipe adds no MCP tool. `socialMedia shareLinks` is the one small exception today (it only builds `?ref` links); it moves into the launch skill when we trim the tool list.
 
-What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about it: [POSITIONING.md](POSITIONING.md).
+What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about it: research/POSITIONING.md (Firmkit company files).
 
 ## Develop
 

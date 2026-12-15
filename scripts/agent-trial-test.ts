@@ -1,5 +1,5 @@
 // Checks for the agent-first trial (src/mcp/mcp-trial.ts,
-// research/agent-first-trial.md): node scripts/check.mjs trial. The real
+// Firmkit company files: research/agent-first-trial.md): node scripts/check.mjs trial. The real
 // worker (src/worker.ts) with D1 on Node's SQLite and a fake company DO
 // that records calls (the tools themselves are mcp-test's). Covered: the
 // switch (off: no /trial, no hint, trial tokens refused; claim links still

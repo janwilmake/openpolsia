@@ -9,7 +9,7 @@
 // Google parts wait for those platforms' approval: not in the row yet.
 //
 // Their side: the vendors' own pages, read 8 Dec 2026 (the last three
-// below on 14 Dec; also in research/capabilities-compare.md). Check them
+// below on 14 Dec; also in Firmkit company files: research/capabilities-compare.md). Check them
 // again before changing a row; prices change.
 //   Vercel: vercel.com/pricing, vercel.com/docs/plans/hobby,
 //     vercel.com/legal/terms (Hobby: personal or non-commercial use),

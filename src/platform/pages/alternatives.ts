@@ -18,7 +18,7 @@
 //     media generation). Terms 1.D: AI-made video and image ad creatives.
 //   This page replaced /vs/polsia (GUIDE_REDIRECTS in guides.ts); of its
 //   rows, only ours that are still true and missing here came along
-//   (outreach from your own mailbox: research/polsia-comparison.md; no
+//   (outreach from your own mailbox: research/polsia-comparison.md (Firmkit company files); no
 //   generated media).
 //     polsia.com/pricing doesn't exist; the pages above list no plan price.
 //   Lovable: lovable.dev/pricing (plans in EUR as shown in the Netherlands:

@@ -1,6 +1,6 @@
 # MCP for outside agents: plan
 
-Plan of 4 December 2026, from the code (`main` at `34305ee`). Roadmap: "MCP for outside agents" (Multiplayer, item 10). Identity and roles: [multiplayer-and-team.md](multiplayer-and-team.md).
+Plan of 4 December 2026, from the code (`main` at `34305ee`). Roadmap: "MCP for outside agents" (Multiplayer, item 10). Identity and roles: research/multiplayer-and-team.md (Firmkit company files).
 
 ## Goal
 

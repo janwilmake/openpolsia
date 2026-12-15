@@ -8,7 +8,7 @@ Each `<label>.openpolsia.app`, `<label>.firmkit.cloud` and `<label>.firmkit.dev`
 
 - **Cookies.** An app's own JavaScript can set `document.cookie` with `Domain=openpolsia.app`, and that cookie reaches every other company's site. On the server side we already drop `Domain=` cookies (`adjustHeaders`, `app-serve.ts`). Only the PSL closes the browser side.
 - **Same-site.** Two companies' sites count as same-site, so `SameSite=Lax` cookies flow between them.
-- **Reputation.** Safe Browsing and other blocklists scope verdicts by registrable domain. One phishing page could get every founder's site flagged. This matters most for `firmkit.dev`: unclaimed agent trials are served there and nowhere else (`research/agent-first-trial.md`).
+- **Reputation.** Safe Browsing and other blocklists scope verdicts by registrable domain. One phishing page could get every founder's site flagged. This matters most for `firmkit.dev`: unclaimed agent trials are served there and nowhere else (Firmkit company files: research/agent-first-trial.md).
 
 ## Before filing (Jan)
 

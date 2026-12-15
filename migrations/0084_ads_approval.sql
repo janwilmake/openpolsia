@@ -3,7 +3,7 @@
 -- ticked (own business, true, rights, not political under TTPA art. 7,
 -- not banned, 18+ for job, housing and credit ads, not sanctioned), the
 -- consumer's "start now" request, when, from where. Kept 7 years
--- (research/ads-legal.md). Additive only.
+-- (Firmkit company files: research/ads-legal.md). Additive only.
 CREATE TABLE IF NOT EXISTS ad_approval (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   campaign_id TEXT NOT NULL,

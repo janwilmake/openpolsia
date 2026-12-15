@@ -1,6 +1,6 @@
 # Ads: what is built
 
-The build of first-party ads, 8 December 2026. The research, the legal points and the reasons: [ads.md](ads.md). Code: `src/capabilities/ads/`; skill `run-ads`; migration `0081_ads.sql`; checks `node scripts/check.mjs ads`.
+The build of first-party ads, 8 December 2026. The research, the legal points and the reasons: research/ads.md (Firmkit company files). Code: `src/capabilities/ads/`; skill `run-ads`; migration `0081_ads.sql`; checks `node scripts/check.mjs ads`.
 
 ## In one paragraph
 
@@ -8,7 +8,7 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
 
 ## The ad balance (since PR A)
 
-Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balance.ts`, migration `0083_ads_balance.sql`, tool `adBalance`:
+Ad money is the BV's, never W's usage wallet (Firmkit company files: research/ads-legal.md). `ads-balance.ts`, migration `0083_ads_balance.sql`, tool `adBalance`:
 - **Top-up**: Checkout on the BV's own Stripe (`ADS_STRIPE_SECRET_KEY`), a deposit without VAT, credited only from its signed webhook (`/api/webhooks/ads-stripe`, `ADS_STRIPE_WEBHOOK_SECRET`). At most $5,000 held per founder account.
 - **Per company and owner**: a new owner never spends the old owner's money; the old owner's is refunded.
 - **Reserve and release**: a campaign reserves its total cap (spend + 10% + VAT at the rate Stripe Tax will charge) at launch; the unused part goes back at close.
@@ -17,7 +17,7 @@ Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balan
 
 ## The confirm page and the founder's declarations (since PR B)
 
-`ads-approval.ts`, migration `0084_ads_approval.sql`, texts from [ads-terms-draft.md](ads-terms-draft.md) §4–5:
+`ads-approval.ts`, migration `0084_ads_approval.sql`, texts from Firmkit company files: research/ads-terms-draft.md §4–5:
 - **The page:**
   - names the seller (the BV, KvK), the price (network charge + 10% + VAT where it applies, at most the cap), "for [advertiser] · paid for by [BV]" and the ad-library notice;
   - has the declarations box, always required: own business, true, rights, not political (TTPA art. 7), not banned, job/housing/credit 18+, not sanctioned, not in Russia or Belarus;
@@ -117,18 +117,18 @@ Migration `0090_ads_landing_notice.sql`.
   - platform-wide: $25,000 reserved at once, 10 new ad accounts a day;
   - before an ad goes live, the wallet must cover it without credit added in the last 3 days (cleared funds).
 
-## Legal (from ads.md)
+## Legal (from research/ads.md, Firmkit company files)
 
 - **DSA Art. 26:**
   - Meta: the ad set gets `dsa_beneficiary` = the company identity's legal name and `dsa_payor` = Wilmake B.V.
   - Snapchat: the creative's `brand_name` is the business.
   - Google: shows the advertiser's verified name; advertiser verification has no API.
-  - The payor is the BV (decided: [ads-legal.md](ads-legal.md#dsa-and-ttpa)).
+  - The payor is the BV (decided: research/ads-legal.md (Firmkit company files)).
 - **Banned categories:** a prompt rule and an attestation (`notRestricted`), not a detector.
 - **The confirm page** says:
   - the founder is the advertiser;
   - the cap is never exceeded;
-  - the right of withdrawal ends once the service starts. **Wrong**: it ends only when a campaign has fully run; the new card, button and email are in [ads-terms-draft.md](ads-terms-draft.md).
+  - the right of withdrawal ends once the service starts. **Wrong**: it ends only when a campaign has fully run; the new card, button and email are in Firmkit company files: research/ads-terms-draft.md.
 - **Google's third-party policy:** the report gives the network's account id, and the network cost apart from our fee.
 
 ## Networks
@@ -149,7 +149,7 @@ The Marketing API makes at most 5 ad accounts per business, so for now every com
 
 ## The networks' AI and variations (9 Dec)
 
-From [ads-competitors.md](ads-competitors.md): small budgets have too little data to target by hand, so up to $50 a day (`ADS.automatedMaxDailyUsd`) the default is Google Performance Max and Meta Advantage+ audience (`spec.automated`; the AI sets `automated: false` for Search or a manual audience). The card says which, and what the network decides. 2 to 3 variations per ad (prompt rules in `run-ads` creatives.md). A daily routine (setup-routines "Ads daily") pauses only on clear waste and proposes one change a day as a card. Checks at the networks, 10 Dec (after #436 was deployed):
+From Firmkit company files: research/ads-competitors.md: small budgets have too little data to target by hand, so up to $50 a day (`ADS.automatedMaxDailyUsd`) the default is Google Performance Max and Meta Advantage+ audience (`spec.automated`; the AI sets `automated: false` for Search or a manual audience). The card says which, and what the network decides. 2 to 3 variations per ad (prompt rules in `run-ads` creatives.md). A daily routine (setup-routines "Ads daily") pauses only on clear waste and proposes one change a day as a card. Checks at the networks, 10 Dec (after #436 was deployed):
 - **Google, `validate` on a Firmkit Performance Max draft** (Firmkit's logo, its home page as the landscape image, `ads/pmax-*.png`): refused, "Headline asset for a valid asset group is not enough", also with a headline of 15 characters or fewer. Google takes Performance Max's headlines and descriptions only as text assets made in a request before the Mutate (its own example: "repeated assets such as headlines and descriptions be created before the campaign"). The fix: `textAssets()` (ads-google.ts) makes them first, for `validate` too (they never serve or cost on their own). Not yet run against Google: `validate` again after the deploy; Maximize conversions without conversion tracking is still open until it passes. The drafts were purged; nothing was made at Google.
 - **Meta, the paused test with Advantage+ and 3 ads**: not run. The admin `approve` launches through the founder's checks: Firmkit's owner is Tier 0 (identity check not done) and Firmkit's ad balance is $0, so it stops before Meta. It runs once Jan has done `adBalance verify` and the balance covers a $10 cap (or with an admin test path that skips identity and balance, not built).
 
@@ -163,5 +163,5 @@ From [ads-competitors.md](ads-competitors.md): small budgets have too little dat
 ## Open
 
 - The fee (10%): Jan.
-- The lawyer's and the accountant's answers: [ads-legal.md](ads-legal.md). Its "Product changes" list is the next build (the BV's ad balance and Stripe instead of the usage wallet, card wording, KYC, sanctions, rising limits).
+- The lawyer's and the accountant's answers: research/ads-legal.md (Firmkit company files). Its "Product changes" list is the next build (the BV's ad balance and Stripe instead of the usage wallet, card wording, KYC, sanctions, rising limits).
 - Billing for Google client accounts (each needs billing before it serves), our Facebook Page, Snap's Public Profile allowlist.

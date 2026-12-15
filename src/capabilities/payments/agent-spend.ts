@@ -1,4 +1,4 @@
-// Auto-charge (pricing v3, research/pricing-v3.md): with a saved card and
+// Auto-charge (pricing v3, Firmkit company files: research/pricing-v3.md): with a saved card and
 // auto-recharge on, the founder's agent buys without a checkout link (a
 // domain on the saved card, a phone number from the wallet, which
 // recharges the card off-session). Every guardrail is here, in one place:

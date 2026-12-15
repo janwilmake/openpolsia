@@ -1,5 +1,5 @@
 // The brands: OpenPolsia and Firmkit, the same product under two names
-// (research/rename-firmkit.md, step 1: both names work). One worker, one
+// (Firmkit company files: research/rename-firmkit.md, step 1: both names work). One worker, one
 // database, the same logo; what differs is the name and the domains.
 //
 // Which brand a text uses:

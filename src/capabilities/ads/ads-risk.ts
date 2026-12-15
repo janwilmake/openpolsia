@@ -1,4 +1,4 @@
-// The fraud rules' records (research/ads-legal.md "Fraud rules"): who a
+// The fraud rules' records (Firmkit company files: research/ads-legal.md "Fraud rules"): who a
 // founder is across accounts, bans, holds, rejected ads, and the founder's
 // standing (the tier and its limits, the card limit).
 // - A person's keys (ad_person_key): their ID document (country and

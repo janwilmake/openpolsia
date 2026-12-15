@@ -1,4 +1,4 @@
--- Pricing v3 (research/pricing-v3.md, src/platform/pricing.ts). Additive
+-- Pricing v3 (Firmkit company files: research/pricing-v3.md, src/platform/pricing.ts). Additive
 -- only: nothing here starts anything; PRICING_V3_FROM does.
 
 -- The account's free allowance per month, shared by its companies: each

@@ -1,5 +1,5 @@
 // Newsletter / list (research/email-from-apps.md, phase 3; wave 7 in
-// research/tools-roi.md): "launch to your list".
+// Firmkit company files: research/tools-roi.md): "launch to your list".
 //
 // The list is on once the company has a postal address (updateCompany
 // postalAddress: every newsletter's footer needs it). Before that a ticked

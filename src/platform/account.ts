@@ -1,5 +1,5 @@
 // The founder's whole account, self-serve (GDPR art. 15, 17 and 20;
-// research/promises-check.md): a copy of their data, and deleting it.
+// Firmkit company files: research/promises-check.md): a copy of their data, and deleting it.
 //
 // Export. The signed-in founder (the account page's "Export my data") or their
 // agent (exportAccount, mcp-account.ts) asks; the worker builds one JSON

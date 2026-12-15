@@ -1,4 +1,4 @@
-// First-party paid ads (research/ads.md, research/ads-build.md): the
+// First-party paid ads (Firmkit company files: research/ads.md, research/ads-build.md): the
 // founder's AI runs ads for the company on OUR ad accounts (Wilmake B.V.
 // resells an "ad management service"); the founder never signs up at an
 // ad network. Network-agnostic; each network is an adapter (ad-network.ts).
@@ -380,7 +380,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (total < withFee(daily, ADS_FEE_BPS)) return { ok: false, error: "totalCapUsd must cover at least one day: the daily budget plus our fee." };
   // Snapchat's lifetime spend cap is at least $20 at the network (our fee on top)
   if (network === "snapchat" && total < withFee(2000, ADS_FEE_BPS)) return { ok: false, error: `totalCapUsd: at least ${money(withFee(2000, ADS_FEE_BPS) / 100)} on Snapchat ($20 at the network, the least Snapchat takes, plus our fee).` };
-  // A job, housing or credit ad reaches all adults: 18+, no other age limit (research/ads-legal.md)
+  // A job, housing or credit ad reaches all adults: 18+, no other age limit (Firmkit company files: research/ads-legal.md)
   const cat = String(pick(input.category, prev?.category) || "");
   const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
   const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));

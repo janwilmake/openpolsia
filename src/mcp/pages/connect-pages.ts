@@ -98,7 +98,7 @@ export const ACCESS_ITEMS = [
  *  company-trash.ts notBack. */
 export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wait for your approval. Apps it builds can charge your customers.", "With your card saved, it can buy within your spending limits. Most of a deleted company can be restored for 7 days."];
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
- *  research/promises-check.md). Relative links: the page is on the brand's
+ *  Firmkit company files: research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */
 export const CONSENT_AGREE_HTML =
   'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';

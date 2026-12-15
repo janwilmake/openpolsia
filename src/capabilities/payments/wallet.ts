@@ -16,7 +16,7 @@
 // - Credit only for OpenPolsia's own services, not transferable to anyone
 //   else, no cash-out, refunded when the account closes (support, admin
 //   adjustment), valid 12 months (expireCredits; credit from before 1 Feb
-//   2027 counts as added then: Jan, 8 Dec 2026): research/company-credits.md.
+//   2027 counts as added then: Jan, 8 Dec 2026): research/company-credits.md (Firmkit company files).
 //
 // How spending stays within the balance, with many companies on one wallet
 // at once: a company never spends the balance itself. Its company DO draws

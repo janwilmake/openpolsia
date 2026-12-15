@@ -1,4 +1,4 @@
--- Agent-first trial (src/mcp/mcp-trial.ts, research/agent-first-trial.md):
+-- Agent-first trial (src/mcp/mcp-trial.ts, Firmkit company files: research/agent-first-trial.md):
 -- an agent starts a trial company without a human sign-in (POST /trial);
 -- the founder keeps it with the claim link, or it is deleted after 7 days.
 -- One row per trial, kept after the trial ends for the numbers (started,

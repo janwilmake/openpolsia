@@ -7095,7 +7095,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       /Original work only/, /never copy or imitate another company's logo/, /search their country's trademark register/, /at least 4\.5 to 1/, /Fix a "too low" pair before you show the founder/, /no AI image generation/, /no claims, numbers or reviews they didn't give/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listApprovals` with decided: true first/i, /founder's own address/, /`companyOverview` first/, /`listApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /OpenPolsia sends no cold email/, /the founder's \(or the salesperson's\) own mailbox/, /Never send it through an app's email instead/, /Never invent numbers/,
-      // Recipe batch A (research/tools-roi.md): short links + QR
+      // Recipe batch A (Firmkit company files: research/tools-roi.md): short links + QR
       /Links only go to the company's own website/, /no open redirect|nobody can use the app to send people elsewhere/, /Scan it with a phone before printing/, /Never change where a printed code goes without the founder's yes/,
       // forms and surveys
       /ask only what they will use/, /Never ask for health, religion, politics, ID or bank numbers/, /Never promise a reward, a draw or a discount the founder didn't offer/, /never change or reuse one after answers came in/, /never estimate/,
@@ -7113,7 +7113,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/, /the add-meetings skill/],
     "add-meetings": [/Only what was recorded is transcribed, never what was said before/, /Copy them exactly/, /Ask before you build/, /Only the founder's facts/, /Recording stays off until a host turns it on/, /This call is being recorded/, /anyone in the call can stop it/, /never make a meeting that records from the start/, /nothing is sent until the founder approves it/, /apps\/site\/meet\/index\.html/],
     launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
-      // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
+      // Launch day, legal pages, invoices and quotes (wave 1, Firmkit company files: research/tools-roi.md)
       /`socialMedia shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
       /add_lines/, /\/finalize/, /hosted_invoice_url/, /Quotes API isn't available/, /noindex/, /Never write anything off, void or credit an invoice without the founder's yes/,
       // Digital downloads (wave 3)

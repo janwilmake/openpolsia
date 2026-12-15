@@ -3,7 +3,7 @@
 // for each gap. The founder's AI lives in an MCP client, so a gap needn't
 // stop anyone: it adds a companion server in the same client.
 //
-// Source: research/business-types.md (7 Dec 2026): 57 types in 11
+// Source: research/business-types.md (Firmkit company files) (7 Dec 2026): 57 types in 11
 // categories, gaps tagged P (platform: needs our account, money, shared
 // risk or infrastructure), R (recipe: the founder's AI builds it here from
 // our primitives) or X (elsewhere: needs the founder's own account at
@@ -60,7 +60,7 @@ const c = (id: string, name: string, vendor: string, url: string | null, docs: s
   note
 });
 
-/** The companion servers, by id (research/business-types.md, "Companion
+/** The companion servers, by id (Firmkit company files: research/business-types.md, "Companion
  *  tools", opened 7 Dec 2026). */
 export const COMPANIONS: Record<string, Companion> = Object.fromEntries(
   [
@@ -136,7 +136,7 @@ export const connectableByAnyone = (network: string): boolean => !GAPS["social-n
 
 const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: { status?: string; meanwhile?: string; networks?: Gap["networks"] } = {}): Gap => ({ id, label, kind, use, ...more });
 
-/** Every gap a type below can have (research/business-types.md). */
+/** Every gap a type below can have (Firmkit company files: research/business-types.md). */
 export const GAPS: Record<string, Gap> = Object.fromEntries(
   [
     // Selling to and serving customers
@@ -267,7 +267,7 @@ const market = t("Marketplaces and communities");
 const media = t("Media and publishing");
 const nonprofit = t("Nonprofits and associations");
 
-/** The 57 types (research/business-types.md, 7 Dec 2026), and "other". */
+/** The 57 types (Firmkit company files: research/business-types.md, 7 Dec 2026), and "other". */
 export const BUSINESS_TYPES: BusinessType[] = [
   agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email", "handover"], ["cms", "agency-pricing", "white-label"]),
   agency("agency-ai", "AI and automation agency", "yellow", ["ai", "invoices", "handover"], ["client-tools", "queues", "vector-index", "document-processing"]),

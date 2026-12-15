@@ -1,4 +1,4 @@
-// Builder share (pricing v3, research/pricing-v3.md): whoever built a
+// Builder share (pricing v3, Firmkit company files: research/pricing-v3.md): whoever built a
 // company and handed it over gets BUILDER_SHARE_BPS (50%) of OpenPolsia's
 // revenue from it for BUILDER_SHARE_MONTHS (12) from the handover, as
 // usage-wallet credit, once a month (the daily cron, from the 5th: the

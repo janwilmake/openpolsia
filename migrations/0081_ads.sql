@@ -1,4 +1,4 @@
--- First-party paid ads (src/capabilities/ads/, research/ads.md,
+-- First-party paid ads (src/capabilities/ads/, Firmkit company files: research/ads.md,
 -- research/ads-build.md): campaigns run on our own ad accounts, paid from
 -- the founder's usage wallet. Additive only.
 

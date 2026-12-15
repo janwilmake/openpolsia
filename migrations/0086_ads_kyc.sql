@@ -1,4 +1,4 @@
--- Ads (src/capabilities/ads/ads-kyc.ts, research/ads-legal.md "Sanctions
+-- Ads (src/capabilities/ads/ads-kyc.ts, Firmkit company files: research/ads-legal.md "Sanctions
 -- and KYC"): who the founder is before their first campaign, and the
 -- sanctions lists they are screened against. Additive only.
 

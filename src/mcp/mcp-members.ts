@@ -24,7 +24,7 @@
 //   inviter an admin at once. Someone in the team already: a transfer.
 // - /transfer/<token>: the owner proposed a member as the new owner; only
 //   that person, signed in, can accept (7 days).
-// What moves (also in the PR and research/multiplayer-and-team.md):
+// What moves (also in the PR and Firmkit company files: research/multiplayer-and-team.md):
 // - The company, its apps, documents, email, domains connected to it, repos,
 //   files, secrets and cards: they are the company's, nothing to move.
 // - The plan: the company leaves the old owner's plan (their slot frees)

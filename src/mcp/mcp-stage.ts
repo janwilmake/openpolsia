@@ -20,7 +20,7 @@ export interface StageFacts {
   livePayments: boolean;
   /** The website has a preview but no live version (only when true):
    *  founders' agents deployed previews and never put them live
-   *  (research/drop-off.md) */
+   *  (Firmkit company files: research/drop-off.md) */
   previewOnly?: true;
 }
 

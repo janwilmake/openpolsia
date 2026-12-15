@@ -1,4 +1,4 @@
-// The ad balance (research/ads-legal.md "Payments law", "VAT and filings"):
+// The ad balance (Firmkit company files: research/ads-legal.md "Payments law", "VAT and filings"):
 // ad money is held by the BV (ADS_SELLER), on its own Stripe account
 // (ADS_STRIPE_SECRET_KEY), per company and owner: never W's usage wallet,
 // and never one wallet for both.
@@ -222,7 +222,7 @@ async function customerOf(env: BalanceEnv, company: { id: string; name: string }
   return c.id;
 }
 
-/** How a top-up is paid (research/ads-legal.md "Fraud rules"): iDEAL | Wero
+/** How a top-up is paid (Firmkit company files: research/ads-legal.md "Fraud rules"): iDEAL | Wero
  *  and SEPA bank transfers can't be charged back, so they come first and have
  *  no limit of their own; cards (chargebacks for 120 days or more) only up to
  *  the founder's card limit, with 3D Secure, never prepaid. iDEAL and bank

@@ -1,4 +1,4 @@
-// The billing lifecycle (pricing v3, research/pricing-v3.md "Running out"):
+// The billing lifecycle (pricing v3, Firmkit company files: research/pricing-v3.md "Running out"):
 // one place that says where an account stands, and the notices.
 //
 // - The payer is the company's owner: a builder's companies all bill to
