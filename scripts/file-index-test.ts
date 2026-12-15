@@ -25,8 +25,8 @@ import { fileTrashHandler } from "../src/capabilities/files/files-api";
 import { reconcileFileUsage, copyAppFilesPage } from "../src/capabilities/files/files-cron";
 import { FileIndexObject, fileIndex, type FileIndexOp } from "../src/capabilities/files/file-index";
 import * as move from "../src/capabilities/files/file-index-move";
-import { BACKFILL_PAGE_SQL, moveFileIndexes } from "../src/capabilities/files/file-index-move";
-import { FORGET_PREFIX_SQL, prefixEnd } from "../src/capabilities/files/file-index";
+import { backfillPageSql, moveFileIndexes } from "../src/capabilities/files/file-index-move";
+import { FORGET_PREFIX_SQL, prefixEnd, lowerBound, rangeSql } from "../src/capabilities/files/file-index";
 import { forgetCounts } from "../src/platform/file-total";
 
 let failures = 0;
@@ -438,7 +438,7 @@ console.log("a turn that hangs");
   await o.door.fileIndexBackfill("c1", { pages: 1, pageSize: 2 });
   // The next page's read hangs; a delete in its range goes on meanwhile
   let release!: () => void;
-  db.fail.hang = { match: /^SELECT key, size, ver, updated_at FROM file_object WHERE key >= \?/, release: new Promise<void>((r) => (release = r)) };
+  db.fail.hang = { match: /^SELECT key, size, ver, updated_at FROM file_object WHERE key >=? \?/, release: new Promise<void>((r) => (release = r)) };
   const page = o.door.fileIndexBackfill("c1", { pages: 1, pageSize: 2 });
   await new Promise((r) => setTimeout(r, 80));
   await files.delete("k2");
@@ -460,11 +460,27 @@ console.log("the page query walks the primary key");
   for (let i = 0; i < 3000; i++) add.run(`big/files/${String(i).padStart(5, "0")}`, "big", i % 7);
   for (let i = 0; i < 300; i++) add.run(`small${i % 30}/files/${i}`, `small${i % 30}`, 1);
   // (no ANALYZE: as on D1, without statistics)
-  const planOf = (q: string) => rowsOf(db.raw, "EXPLAIN QUERY PLAN " + q, "big/", "big0", "", "big", 500).map((r: any) => String(r.detail));
-  const plan = planOf(BACKFILL_PAGE_SQL);
+  const planOf = (q: string) => rowsOf(db.raw, "EXPLAIN QUERY PLAN " + q, "big/", "big0", "big", 500).map((r: any) => String(r.detail));
+  const plan = planOf(backfillPageSql("big/", ""));
   ok(plan.some((d) => /USING (INTEGER )?PRIMARY KEY|sqlite_autoindex_file_object_1/.test(d)) && !plan.some((d) => /file_object_company|TEMP B-TREE/.test(d)), "a page walks the key (not file_object_company, no sort)", plan);
-  const plain = planOf(BACKFILL_PAGE_SQL.replace("+company_id", "company_id"));
+  const plain = planOf(backfillPageSql("big/", "").replace("+company_id", "company_id"));
   ok(plain.some((d) => /file_object_company|TEMP B-TREE/.test(d)), "(with a plain company_id = ? it would take file_object_company and sort: what + avoids)", plain);
+  // Rows SQLite looks at per page: seen() runs once for each row it reads
+  let seen = 0;
+  db.raw.function("seen", () => (seen++, 1));
+  const visited = (q: string, ...a: unknown[]) => {
+    seen = 0;
+    const n = db.raw.prepare(q.replace(" WHERE ", " WHERE seen() AND ")).all(...(a as any[])).length;
+    return { n, seen };
+  };
+  const cursor = "big/files/02500";
+  const deep = visited(backfillPageSql("big/", cursor), lowerBound("big/", cursor).key, "big0", "big", 100);
+  ok(deep.n === 100 && deep.seen <= 101, "a page deep into a company reads its page, not every row before the cursor", deep);
+  const old = visited("SELECT key FROM file_object WHERE key >= ?1 AND key < ?2 AND key > ?3 AND +company_id = ?4 ORDER BY key LIMIT ?5", "big/", "big0", cursor, "big", 100);
+  ok(old.seen > 2000, "(two lower bounds read every row from the start: what one avoids)", old);
+  const list = visited(rangeSql("big/files/", cursor), lowerBound("big/files/", cursor).key, "big/files0", 100);
+  ok(list.n === 100 && list.seen <= 101, "a listing page after a key: the same", list);
+  ok(lowerBound("a/", "").op === ">=" && lowerBound("a/", "a/x").op === ">" && lowerBound("b/", "a/x").key === "b/", "the lower bound: from, or the key after once past it");
 }
 
 // ---------- The cleanup's delete in D1 ----------

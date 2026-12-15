@@ -222,8 +222,8 @@ async function coldD1(db: D1Database, companyId: string, op: FileIndexOp): Promi
   switch (op.op) {
     case "range": {
       const r = await db
-        .prepare(`SELECT ${ROW_COLS} FROM file_object WHERE key >= ? AND key < ? AND key > ? ORDER BY key LIMIT ?`)
-        .bind(op.from, op.to, op.after ?? "", op.limit)
+        .prepare(rangeSql(op.from, op.after))
+        .bind(lowerBound(op.from, op.after).key, op.to, op.limit)
         .all<Record<string, unknown>>();
       return (r.results || []).map(asRow);
     }
@@ -388,7 +388,7 @@ export class LocalFileRows {
     return { files: Number(r?.files) || 0, bytes: Number(r?.bytes) || 0 };
   }
   range(from: string, to: string, limit: number, after = ""): FileRow[] {
-    return [...this.sql.exec(`SELECT ${ROW_COLS} FROM file_object WHERE key >= ? AND key < ? AND key > ? ORDER BY key LIMIT ?`, from, to, after, limit)].map(asRow);
+    return [...this.sql.exec(rangeSql(from, after), lowerBound(from, after).key, to, limit)].map(asRow);
   }
   /** Set these keys as D1 has them (rows: the ones D1 has). */
   mirror(keys: string[], rows: FileRow[]) {
@@ -468,6 +468,18 @@ export interface BackfillAnswer {
 /** A turn in the queue that doesn't end lets the next one go after this
  *  (a request that went away never goes on) */
 const TURN_MS = 30_000;
+
+/** One lower bound on key. With both `key >= from` and `key > after`,
+ *  SQLite seeks with the first and checks the second row by row: a page
+ *  read every row from `from` on (D1: 374,000 rows for a page of 1,000,
+ *  560,000 rows into one company, then "overloaded"). */
+export function lowerBound(from: string, after: string | null | undefined): { op: ">" | ">="; key: string } {
+  return after && after >= from ? { op: ">", key: after } : { op: ">=", key: from };
+}
+/** Rows of a range in key order: ?1 the lower bound, ?2 the end, ?3 the limit. */
+export function rangeSql(from: string, after: string | null | undefined): string {
+  return `SELECT ${ROW_COLS} FROM file_object WHERE key ${lowerBound(from, after).op} ?1 AND key < ?2 ORDER BY key LIMIT ?3`;
+}
 
 /** Every key that starts with `prefix` is >= prefix and < prefixEnd(prefix)
  *  (the last character one up): a walk of the primary key. */
