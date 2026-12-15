@@ -22,7 +22,7 @@ export const en = {
     demoSite: "Website live: {site}",
     demoPay: "Pre-orders on, paid through Stripe",
     demoPosts: "Scheduled Friday 9:00",
-    demoReplies: "Every comment gets a DM",
+    demoReplies: "Keyword HI on: every comment gets a DM",
     demoReply: "Reply to Claude",
     signIn: "Sign in",
     language: "Language",

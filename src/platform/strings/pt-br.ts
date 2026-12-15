@@ -18,7 +18,7 @@ export const ptBr: Strings = {
     demoSite: "Site no ar: {site}",
     demoPay: "Encomendas abertas, pagas pelo Stripe",
     demoPosts: "Agendado para sexta às 9:00",
-    demoReplies: "Todo comentário recebe uma DM",
+    demoReplies: "Palavra-chave HI ativa: todo comentário recebe uma DM",
     demoReply: "Responder ao Claude",
     signIn: "Entrar",
     language: "Idioma",

@@ -18,7 +18,7 @@ export const de: Strings = {
     demoSite: "Website live: {site}",
     demoPay: "Vorbestellungen an, bezahlt über Stripe",
     demoPosts: "Geplant für Freitag 9:00",
-    demoReplies: "Jeder Kommentar bekommt eine DM",
+    demoReplies: "Stichwort HI an: jeder Kommentar bekommt eine DM",
     demoReply: "Claude antworten",
     signIn: "Anmelden",
     language: "Sprache",
