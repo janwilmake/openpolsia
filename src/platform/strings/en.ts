@@ -29,6 +29,7 @@ export const en = {
     callPick: "Or pick a time",
     callGot: "Got it, I'll call you on {phone}.",
     badPhone: "That doesn't look like a phone number. Try it with the country code, like +44 7700 900123.",
+    callFailed: "Your number wasn't saved, sorry. Try again in a bit, or pick a time.",
     home: "Back to the home page",
     cap1: "Your website in minutes",
     cap2: "Your story, in everyone's inbox",

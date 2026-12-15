@@ -12,8 +12,9 @@
 // founder intro's links (founder-intro.ts: shown on /account, theirs to
 // change or delete, in their export, gone with the account) when they have
 // none yet (the first one stays), ends the cookie and says they're on the
-// list. No email goes out, to them or to us. An emailed link opened in
-// another browser has no cookie: the thank-you page, no address.
+// list (and, for a new account, Jan's welcome and the admins' note: below).
+// An emailed link opened in another browser has no cookie: the thank-you
+// page, no address.
 //
 // An emailed sign-in link (sign-in.ts) asked for on the way to the
 // thank-you page carries the address (and this browser's first visit) on
@@ -29,15 +30,18 @@
 //   waitlistPhone), only with the box ticked that the call may be recorded
 //   (kept with the number: when, and the box's text as they saw it), or
 //   offers a time on /call. /waitlist/call is the same block at a stable
-//   address (sign-in first), for Jan's welcome email. The number is shown to the
+//   address (sign-in first), for Jan's welcome email. At most
+//   PHONE_CHANGES_PER_DAY numbers a person a day. The number is shown to the
 //   admins only (GET /admin/api/waitlist, admin.ts) and in the person's own
 //   export; gone with the account.
 // - Once per account, on the first thank-you page of an account made within
 //   WELCOME_NEW_MS: a plain email from Jan (jan@<the brand's mail domain>,
 //   replies to WELCOME_REPLY_TO), within a daily cap, with an idempotency
-//   key; and a note to the admins (ADMIN_EMAILS) with the address, the link
-//   and, when they leave one, the phone number (a second note, once per
-//   number). Both claimed first, after the page (ctx.waitUntil).
+//   key; and a note to the admins (ADMIN_EMAILS) with the address and the
+//   link, and a second one with their first phone number (a later change:
+//   only in the admins' list). The admins' notes stop at ADMIN_NOTES_PER_DAY
+//   (the list still has everyone). Claimed first, after the page
+//   (ctx.waitUntil).
 //
 // Waiting: a founder intro with a link, no company and no connected AI.
 // A hidden field people leave empty (WAITLIST_HONEYPOT): filled, back
@@ -70,6 +74,15 @@ export const WAITLIST_CALL_PATH = "/waitlist/call";
 export const WELCOME_NEW_MS = 86400_000;
 /** At most this many welcomes a day */
 const WELCOME_PER_DAY = 300;
+/** At most this many waiting-list notes to the admins a day (sign-ups and first numbers) */
+export const ADMIN_NOTES_PER_DAY = 200;
+/** At most this many numbers one person leaves a day */
+export const PHONE_CHANGES_PER_DAY = 5;
+
+/** A note to the admins, within ADMIN_NOTES_PER_DAY; past it, skipped */
+async function noteAdmins(env: WaitlistEnv, subject: string, html: string): Promise<void> {
+  if (await reserveDailyLimit(env.DB, "waitlist_admin_note", ADMIN_NOTES_PER_DAY).catch(() => false)) await alertAdmins(env, subject, html);
+}
 /** The hidden field people leave empty (a name no autofill knows) */
 export const WAITLIST_HONEYPOT = "op_hp";
 const COOKIE_DAYS = 1;
@@ -164,7 +177,7 @@ export async function welcomeNewSignup(env: WaitlistEnv, user: WaitlistUser, bra
   if (!(now - new Date(user.createdAt).getTime() <= WELCOME_NEW_MS)) return;
   const at = new Date(now).toISOString();
   const link = await firstLink(env.DB, user.id);
-  if (await claim(env.DB, user.id, "notified_at", at)) await alertAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, link, null));
+  if (await claim(env.DB, user.id, "notified_at", at)) await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, link, null));
   if (!env.RESEND_API_KEY || !(await claim(env.DB, user.id, "welcome_at", at))) return;
   const free = await reserveDailyLimit(env.DB, "waitlist_welcome_email", WELCOME_PER_DAY).catch(() => false);
   const out = free
@@ -309,8 +322,11 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     if (!phone) return thanksPage(url, lang, { error: "phone", value }, [], 400);
     // No number without the OK that the call may be recorded
     if (form.get("record") !== "1") return thanksPage(url, lang, { error: "consent", value }, [], 400);
-    // Kept with the OK (when, and the box as they saw it); the admins hear of each new number once
+    // Kept with the OK (when, and the box as they saw it), a few times a day
+    // at most (past that, the page shows the number kept); the admins hear
+    // of the first number only
     const before = await phoneOf(env.DB, session.user.id);
+    if (before !== phone && !(await reserveDailyLimit(env.DB, `waitlist_phone:${session.user.id}`, PHONE_CHANGES_PER_DAY).catch(() => false))) return see(WAITLIST_THANKS_PATH);
     const at = new Date().toISOString();
     const stored = await env.DB.prepare(
       `INSERT INTO waitlist_contact (user_id, phone, phone_at, consented_at, consent_text) VALUES (?1, ?2, ?3, ?3, ?4)
@@ -320,9 +336,11 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
       .run()
       .then(() => true)
       .catch((e) => (console.error("waitlist phone not stored", String((e as Error)?.message || e).slice(0, 120)), false));
-    if (stored && before !== phone) {
+    // Not kept (no table yet, the database down): said, never dropped quietly
+    if (!stored) return thanksPage(url, lang, { error: "failed", value }, [], 503);
+    if (before === null) {
       const brand = brandOfHost(url.hostname);
-      await later(firstLink(env.DB, session.user.id).then((link) => alertAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, link, phone))));
+      await later(firstLink(env.DB, session.user.id).then((link) => noteAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, link, phone))));
     }
     return see(WAITLIST_THANKS_PATH);
   }

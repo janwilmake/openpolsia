@@ -425,7 +425,7 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   assert.ok(mailsTo("wl-gina@example.com").find((m) => m.subject === "hey from jan")!.text.startsWith("Hey Gina,\n\n"), "the first name from Google");
 });
 
-await test("waiting list: a phone number for Jan, checked loosely, kept, the admins told once per number, shown to the admins only; old accounts get no welcome", async () => {
+await test("waiting list: a phone number for Jan, checked loosely, kept, the admins told of the first number only, within a daily cap; 5 numbers a day; shown to the admins only; old accounts get no welcome", async () => {
   assert.equal(waitlistPhone(" +31 (0)6-12 34.56 78 "), "+310612345678");
   assert.equal(waitlistPhone("0031 6 1234 5678"), "+31612345678");
   assert.equal(waitlistPhone("06 12345678"), "0612345678");
@@ -490,6 +490,30 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   await welcomeNewSignup(env, { id: "u-wl-old", email: "wl-old@example.com", name: "Old", createdAt: "2025-01-01T00:00:00.000Z" }, BRANDS.openpolsia);
   assert.equal(mails.length, n);
   assert.equal(contact("u-wl-old"), undefined);
+  // A changed number: kept, no second note; at most 5 numbers a person a day, then the kept one stays
+  const notes = mailsTo("admin@example.com").length;
+  for (const n of ["0611111112", "0611111113", "0611111114", "0611111115"]) assert.equal((await b.post("/waitlist/phone", { lang: "en", phone: n, record: "1" })).status, 303);
+  assert.equal(contact(id).phone, "0611111115");
+  await b.post("/waitlist/phone", { lang: "en", phone: "0611111116", record: "1" });
+  assert.equal(contact(id).phone, "0611111115", "the sixth number of the day isn't taken");
+  assert.equal(mailsTo("admin@example.com").length, notes, "no note for a changed number");
+  // No table yet (the code before its migration): said on the page, not dropped
+  main.prepare(`DELETE FROM daily_cap WHERE kind = ?`).run(`waitlist_phone:${id}`);
+  main.exec(`ALTER TABLE waitlist_contact RENAME TO waitlist_contact_away`);
+  const lost = await b.post("/waitlist/phone", { lang: "en", phone: "0622222222", record: "1" });
+  main.exec(`ALTER TABLE waitlist_contact_away RENAME TO waitlist_contact`);
+  assert.equal(lost.status, 503);
+  assert.ok((await lost.text()).includes(en.landing.callFailed));
+  // The admins' notes stop at 200 a day; the welcome still goes, the list still has them
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'waitlist_admin_note', 200) ON CONFLICT(day, kind) DO UPDATE SET n = 200`).run(day);
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-wl-many', 'Max', 'wl-many@example.com', 1, ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+  const m0 = mails.length;
+  await welcomeNewSignup(env, { id: "u-wl-many", email: "wl-many@example.com", name: "Max", createdAt: new Date() }, BRANDS.openpolsia);
+  assert.deepEqual(mails.slice(m0).map((m) => m.to), ["wl-many@example.com"], "the welcome, no note");
+  assert.ok(contact("u-wl-many").notified_at, "claimed: not noted later either");
+  assert.ok((await waitlistForAdmin(DB)).some((r) => r.email === "wl-many@example.com"));
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'waitlist_admin_note'`).run();
   assert.ok(janWelcome(BRANDS.openpolsia, "<b>Eve</b>", null).text.startsWith("Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up, cool!"), "only a plain first name; no link: no 'with'");
 });
 

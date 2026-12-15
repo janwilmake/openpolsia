@@ -24,6 +24,7 @@ export const fr: Strings = {
     callPick: "Ou choisissez un créneau",
     callGot: "C'est noté, je vous appelle au {phone}.",
     badPhone: "Ce numéro ne semble pas valide. Essayez avec l'indicatif du pays, par exemple +33 6 12 34 56 78.",
+    callFailed: "Votre numéro n'a pas été enregistré, désolé. Réessayez dans un instant, ou choisissez un créneau.",
     home: "Retour à l'accueil",
     cap1: "Votre site en quelques minutes",
     cap2: "Votre histoire, dans chaque boîte mail",

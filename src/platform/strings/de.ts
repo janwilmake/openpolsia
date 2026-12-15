@@ -24,6 +24,7 @@ export const de: Strings = {
     callPick: "Oder such dir einen Termin aus",
     callGot: "Super, ich ruf dich unter {phone} an.",
     badPhone: "Das sieht nicht nach einer Telefonnummer aus. Versuch es mit Ländervorwahl, z. B. +49 151 12345678.",
+    callFailed: "Deine Nummer wurde leider nicht gespeichert. Versuch es gleich noch mal oder such dir einen Termin aus.",
     home: "Zurück zur Startseite",
     cap1: "Deine Website in Minuten",
     cap2: "Deine Geschichte in jedem Postfach",

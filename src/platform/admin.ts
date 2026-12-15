@@ -536,13 +536,13 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });
     return json(out.body, out.status);
   }
-  // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   // The waiting list (waitlist.ts): who is waiting, their link and the
   // phone number they left for Jan; ?limit=1..2000 (default 500)
   if (path === "/admin/api/waitlist" && method === "GET") {
     await audit(env, actor, request);
     return json({ waiting: await waitlistForAdmin(env.DB, Number(url.searchParams.get("limit")) || 500).catch(() => null) });
   }
+  // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);

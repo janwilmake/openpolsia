@@ -152,7 +152,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
 
 /** After the waiting list's form (waitlist.ts): one line, and home. In the
  *  landing page's look; written naming OpenPolsia (brandText). */
-export function waitlistThanksHTML(lang: Lang, call: { phone?: string | null; error?: "phone" | "consent"; value?: string } = {}): string {
+export function waitlistThanksHTML(lang: Lang, call: { phone?: string | null; error?: "phone" | "consent" | "failed"; value?: string } = {}): string {
   const s = stringsOf(lang).landing;
   // Jan's call block (waitlist.ts): a number to call, or a time on /call
   const pick = `<a href="/call">${esc(s.callPick)}</a>`;
@@ -164,7 +164,7 @@ export function waitlistThanksHTML(lang: Lang, call: { phone?: string | null; er
 <label for="w-phone">${esc(s.callAsk)}</label>
 <div class="row"><input id="w-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" required placeholder="${esc(s.callPh)}" value="${esc(call.value ?? "")}"><button type="submit">${esc(s.callButton)}</button></div>
 <label class="ok"><input type="checkbox" name="record" value="1" required> ${esc(s.callRecord)}</label>
-${call.error ? `<p class="err" role="alert">${esc(call.error === "consent" ? s.callNeedOk : s.badPhone)}</p>` : ""}<small>${esc(s.callOnly)}</small>
+${call.error ? `<p class="err" role="alert">${esc(call.error === "consent" ? s.callNeedOk : call.error === "failed" ? s.callFailed : s.badPhone)}</p>` : ""}<small>${esc(s.callOnly)}</small>
 </form>
 <p>${pick}</p>`;
   return `<!DOCTYPE html>

@@ -24,6 +24,7 @@ export const ptBr: Strings = {
     callPick: "Ou escolha um horário",
     callGot: "Beleza, eu te ligo no {phone}.",
     badPhone: "Isso não parece um número de telefone. Tente com o código do país, como +55 11 91234-5678.",
+    callFailed: "Seu número não foi salvo, desculpe. Tente de novo daqui a pouco, ou escolha um horário.",
     home: "Voltar à página inicial",
     cap1: "Seu site em minutos",
     cap2: "Sua história, no e-mail de todos",

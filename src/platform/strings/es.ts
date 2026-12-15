@@ -24,6 +24,7 @@ export const es: Strings = {
     callPick: "O elige un momento",
     callGot: "Perfecto, te llamo al {phone}.",
     badPhone: "Eso no parece un número de teléfono. Prueba con el prefijo del país, como +34 612 34 56 78.",
+    callFailed: "No se ha guardado tu número, lo siento. Inténtalo de nuevo en un rato, o elige un momento.",
     home: "Volver a la página de inicio",
     cap1: "Tu web en minutos",
     cap2: "Tu historia, en la bandeja de todos",

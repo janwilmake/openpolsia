@@ -24,6 +24,7 @@ export const nl: Strings = {
     callPick: "Of kies een moment",
     callGot: "Top, ik bel je op {phone}.",
     badPhone: "Dat lijkt geen telefoonnummer. Probeer het met landcode, zoals +31 6 12345678.",
+    callFailed: "Je nummer is niet opgeslagen, sorry. Probeer het zo nog eens, of kies een moment.",
     home: "Terug naar de homepage",
     cap1: "Je website in een paar minuten",
     cap2: "Jouw verhaal, in ieders inbox",
