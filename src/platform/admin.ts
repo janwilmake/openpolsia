@@ -59,6 +59,7 @@ import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
+import { waitlistForAdmin } from "./waitlist";
 import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/email/app-mail";
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
@@ -534,6 +535,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if ("error" in body) return json(body, 400);
     const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });
     return json(out.body, out.status);
+  }
+  // The waiting list (waitlist.ts): who is waiting, their link and the
+  // phone number they left for Jan; ?limit=1..2000 (default 500)
+  if (path === "/admin/api/waitlist" && method === "GET") {
+    await audit(env, actor, request);
+    return json({ waiting: await waitlistForAdmin(env.DB, Number(url.searchParams.get("limit")) || 500).catch(() => null) });
   }
   // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
   if (path === "/admin/api/signup-sources" && method === "GET") {
