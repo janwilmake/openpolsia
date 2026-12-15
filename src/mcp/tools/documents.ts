@@ -9,7 +9,8 @@ import { isScriptContent } from "../../capabilities/hosting/app-scripts";
 import { z } from "zod/v4";
 import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE, MEET_DOC_SOURCE } from "../../platform/doc-store";
 import { wrapDocument } from "../../platform/cards";
-import { imageBytes, imageSummary, isBase64Title, isImageTitle } from "../../capabilities/files/images";
+import { imageBytes, imageSummary, isBase64Title, isImageTitle, publicUrl } from "../../capabilities/files/images";
+import { docFilePathError, filesPrefix } from "../../capabilities/files/doc-files";
 import { editVersion, type KeptVersion } from "../mcp-upload";
 import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
@@ -76,7 +77,7 @@ export function documentTools(ctx: ToolContext) {
    *  made on, and whether the document was named by its path */
   const save = async ({ id, title, content }: { id?: string; title: string; content: string }, edit?: { read: string; byPath: boolean }) => {
     if (isBase64Title(title)) {
-      return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} can't be written as text. Upload one with uploadFiles or uploadLink.` };
+      return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} are files, not text. Upload one with uploadFiles or uploadLink.` };
     }
     // A title is one line (it is listed in every run's prompt); an
     // outside agent's is also a valid path, as for uploads
@@ -196,11 +197,15 @@ export function documentTools(ctx: ToolContext) {
         // An id, else a path (the newest document there, the one a deploy uses)
         const doc = ([...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] ??
           atPath(id)) as any;
-        if (!doc) {
-          // A company file (R2) at the path: its text
-          const file = await readCompanyFile(ctx, id, offset);
-          if (file) return file;
-          return { error: `No document or file with id or path "${oneLine(id, 120)}". listFiles lists them.` };
+        // An image, font, PDF or audio file is a company file at its path
+        // (doc-files.ts; one there wins over a document from before): read
+        // as a file (an image described, a PDF's text), with the address an
+        // app serves it at
+        const path = doc ? String(doc.title) : String(id);
+        if (!doc || (isBase64Title(path) && ctx.env?.FILES && !docFilePathError(path) && (await ctx.env.FILES.head(filesPrefix(ctx.companyId) + path)))) {
+          const file = await readCompanyFile(ctx, path, offset);
+          if (file) return isBase64Title(path) ? { ...file, url: publicUrl(ctx.companySlug, path, own(), sitesDomainOf(ctx)) } : file;
+          if (!doc) return { error: `No document or file with id or path "${oneLine(id, 120)}". listFiles lists them.` };
         }
         // A PDF kept as a document: its text, with where to find it
         if (isBase64Title(doc.title) && !isImageTitle(doc.title)) {

@@ -1,9 +1,10 @@
-// Images in the company's documents (uploaded with uploadFiles or
-// uploadLink; the MCP makes none since generateImage left it). An image is
-// a document titled apps/site/images/<name>.jpg
-// whose content is the base64 JPEG (no data: prefix); once the website (the
-// main app "site", see apps.ts) is deployed, the company subdomain serves it
-// as bytes at /images/<name>.jpg.
+// Images of the company's documents. Since Dec 2026 a new one is a company
+// file in R2 at its path (doc-files.ts); one from before is a document
+// titled apps/site/images/<name>.jpg whose content is the base64 JPEG (no
+// data: prefix), read as before until the move takes it. Either way, a
+// deploy keeps it in the version as base64, and once the website (the main
+// app "site", see apps.ts) is deployed, the company subdomain serves it as
+// bytes at /images/<name>.jpg.
 
 import { appAddress, type OwnDomains } from "../hosting/app-address";
 import { IMAGE_EXTS, IMAGE_EXT_RE, base64TypeOf, isBase64Path } from "./image-types";

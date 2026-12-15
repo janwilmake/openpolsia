@@ -614,6 +614,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       userId: c.state.grant.user_id,
       client: c.state.grant.client_name ?? null,
       targetIncarnation: new Date().toISOString(),
+      fromFolder: plan.folder,
       off: plan.off,
       secrets: plan.secrets,
       moves,
@@ -668,7 +669,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
     let cur: string | null = null;
     for (let i = 0; ; i++) {
       if (i >= 5000) throw new Error(`${name} has more files than a move copies (500,000). Write to support to move it.`);
-      const p = await dst("filesPage", { from: c.from.id, fromApp: name, name: there, cursor: cur, onlyChanged });
+      const p = await dst("filesPage", { from: c.from.id, fromApp: name, fromFolder: plan.folder, name: there, cursor: cur, onlyChanged });
       if (isErr(p)) throw new Error(p.error);
       n += p.copied;
       cur = p.cursor;

@@ -15,10 +15,11 @@
 // files).
 import type { ToolContext } from "../../mcp/tools/context";
 import { appFolderLimit, planEntry } from "../../mcp/mcp-upload";
-import { newTitleError, sqlDocStore, type NotSaved } from "../../platform/doc-store";
+import { MAX_IMAGE_BYTES, newTitleError, sqlDocStore, type NotSaved } from "../../platform/doc-store";
 import { filePathError, type FileScope } from "../files/files";
 import { binaryFitsPath } from "../files/image-types";
 import { isBase64Title } from "../files/images";
+import { docFilePathError } from "../files/doc-files";
 import { emptyPlan, fileKey, type DocContent, type FilePlace, type Plan } from "./save";
 import type { ShellChange, ShellOutcome } from "./shell-types";
 import { fileShown, OTHER, type DocAt, type ReadLog, type Tree, type TreeEntry } from "./tree";
@@ -109,9 +110,11 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
     if (path.startsWith("apps/")) {
       if (!app) return { reason: "a stored file can't be directly in apps/: put it in an app's folder" };
       const rest = /^preview\/(.+)$/.exec(app[2])?.[1];
-      if (!rest) return { reason: `an app's folder holds text and small images; other files go in apps/${app[1]}/preview/, the files its preview reads with env.FILES (copyFile puts one in the live app)` };
-      if (!ctx.apps?.hasApp(app[1])) return { reason: `there is no app ${app[1]} yet: deployApp makes it, then it has files` };
-      place = { scope: { kind: "app", app: app[1], env: "preview" } as FileScope, path: rest };
+      // An app folder's image, font, PDF or audio: a company file at its path (doc-files.ts)
+      if (!rest && isBase64Title(path) && !docFilePathError(path)) place = { scope: { kind: "company" }, path };
+      else if (!rest) return { reason: `an app's folder holds text, images, fonts, PDFs and audio; other files go in apps/${app[1]}/preview/, the files its preview reads with env.FILES (copyFile puts one in the live app)` };
+      else if (!ctx.apps?.hasApp(app[1])) return { reason: `there is no app ${app[1]} yet: deployApp makes it, then it has files` };
+      else place = { scope: { kind: "app", app: app[1], env: "preview" } as FileScope, path: rest };
     } else place = { scope: { kind: "company" }, path };
     const bad = filePathError(place.path);
     return bad ? { reason: bad } : place;
@@ -122,8 +125,8 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
     let data: Uint8Array;
     if ("ref" in c) {
       const src = entries[c.ref];
-      const base64 = isBase64Title(title);
-      if (src.at.kind === "document" && isBase64Title(src.at.title) === base64 && (!base64 || ext(src.at.title) === ext(title))) {
+      // (a text document's copy is a document; binary content is a file: doc-files.ts)
+      if (src.at.kind === "document" && !isBase64Title(title) && !isBase64Title(src.at.title)) {
         look(c.ref);
         const r = [...ctx.sql.exec("SELECT octet_length(content) AS n FROM document WHERE id = ?", src.at.id)][0] as { n: number } | undefined;
         return { doc: { doc: src.at.id }, size: Number(r?.n) || 0 };
@@ -163,6 +166,8 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
     const d = await fileData(c);
     if ("reason" in d) return no(path, d.reason), false;
     const size = "data" in d ? d.data.byteLength : d.size;
+    // An app folder's image, font, PDF or audio: a deploy keeps it in the app
+    if (to.scope.kind === "company" && to.path.startsWith("apps/") && size > MAX_IMAGE_BYTES) return no(path, `${Math.round(size / 1024)} KB: a file in an app's folder can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB`), false;
     bytes += size;
     fileBytes += size;
     plan.files.put.push({ to, ..."data" in d ? { data: d.data } : { copy: d.copy } });
@@ -209,7 +214,16 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
           continue;
         }
         if ("file" in held) {
-          no(path, `${held.why}, so it can't be this document's content: write it to another path`);
+          // An image, font, PDF or audio document from before: its file now
+          const place = isBase64Title(e.at.title) ? filePlace(path) : null;
+          if (!place || "reason" in place) {
+            no(path, `${held.why}, so it can't be this document's content: write it to another path`);
+            continue;
+          }
+          remove(was);
+          if (!(await put(place, path, c.content))) continue;
+          versions++;
+          report.changed.push(path);
           continue;
         }
         plan.docs.write.push({ id: e.at.id, content: held.doc });
@@ -281,6 +295,10 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
         continue;
       }
       if (moving?.at.kind === "file" && "ref" in c.content && c.content.ref === was) {
+        if (place.scope.kind === "company" && place.path.startsWith("apps/") && moving.size > MAX_IMAGE_BYTES) {
+          no(path, `${Math.round(moving.size / 1024)} KB: a file in an app's folder can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB`);
+          continue;
+        }
         look(was!);
         plan.files.move.push({ from: { scope: moving.at.scope, path: moving.at.path }, to: place });
         fileBytes += moving.size;

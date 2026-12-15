@@ -62,7 +62,7 @@ const TESTS = {
   "host-lookup": ["host-lookup-test", "host-near-test"], // which app an address is, in one trip to D1 (host-lookup.ts): every kind of address the same as one table after the other, removed, moved, trials, D1 failing or slow; host-near-test: known near the visitor (host-near.ts) before D1 answers, and never longer than without it
   catchall: ["catchall-test"], // the catch-all (every subdomain to one app): the edge forward's signature, ownership, the route and * record (Cloudflare mocked), routing through the real worker, removal, the tools and the page
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
-  files: ["files-test"],
+  files: ["files-test", "doc-files-test"], // doc-files-test: the documents' images, fonts, PDFs and audio as company files in R2 (doc-files.ts): paths, deployApp, the move of the base64 documents from before and its cron switch, the trash, a move
   "file-index": ["file-index-test"], // the files' index moving from the shared D1 into each company's object (file-index.ts): dual write, the backfill with writes between and during its pages, redo, the object deciding, D1's copy in order, the cron, a deleted company
   funnel: ["paywall-test"], // free -> trial -> paid: the paywall helper and each tool's marker, the funnel queries and backfill, sign-ups on static sites
   "mail-domain": ["mail-domain-test", "platform-mail-test"], // platform-mail-test: our own mail through Cloudflare, Resend as the fallback

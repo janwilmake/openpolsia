@@ -2,7 +2,8 @@
 // - path rules and URL parsing (files.ts)
 // - prefix isolation: an app's env.FILES (AppFiles) reaches only its own
 //   app and environment of its own company; company files can't be under
-//   apps/; another company sees nothing
+//   apps/ (but an app folder's images, fonts, PDFs and audio: doc-files.ts);
+//   another company sees nothing
 // - quota (D1 file_object rows: concurrent deletes and puts, rollback,
 //   reconcile against R2) and daily caps (D1 daily_cap), streams with a size
 // - env.FILES in the Worker Loader env of a worker app (apps.ts, fake loader)
@@ -210,9 +211,12 @@ const t2 = parseFilesTarget("/reports/");
 ok(!("error" in t2) && t2.scope.kind === "company" && t2.path === "reports/" && t2.folder, "URL: company folder", t2);
 const t3 = parseFilesTarget("/");
 ok(!("error" in t3) && t3.folder && t3.path === "", "URL: the top folder", t3);
-for (const raw of ["/a%2Fb", "/a/%2e%2e/b", "/apps/shop/staging/x", "/apps/shop/", "/apps/Shop/preview/x", "/apps/a--b/preview/x", "/%E0%A4%A", "/a/./b"]) {
+for (const raw of ["/a%2Fb", "/a/%2e%2e/b", "/apps/shop/staging/x", "/apps/shop/notes.txt", "/apps/Shop/preview/x", "/apps/a--b/preview/x", "/%E0%A4%A", "/a/./b"]) {
   ok("error" in parseFilesTarget(raw), `URL refused: ${raw}`);
 }
+// An app folder's images, fonts, PDFs and audio are company files (doc-files.ts)
+const t4 = parseFilesTarget("/apps/shop/");
+ok(!("error" in t4) && t4.scope.kind === "company" && t4.folder, "URL: apps/<app>/ is a company folder (the app folder's binary files)", t4);
 
 // ---------- Prefix isolation ----------
 console.log("prefix isolation");
@@ -1016,7 +1020,7 @@ console.log("files API");
   }, { highWaterMark: 0 });
   r = await call("PUT", "/apps/shop/preview/late.txt", late as any, { "content-length": "4" }, { ...caller("c1", "paid"), hasApp: () => there });
   ok(r.status === 409 && !r2.objects.has("c1/apps/shop/preview/late.txt"), "an upload for an app that was deleted meanwhile isn't stored", r.text);
-  for (const bad of ["apps/shop/staging/a.txt", "a/%2e%2e/b", "a%2Fb", "apps/shop/"]) {
+  for (const bad of ["apps/shop/staging/a.txt", "a/%2e%2e/b", "a%2Fb", "apps/shop/notes.txt"]) {
     r = await call("GET", "/" + bad);
     ok(/"error"/.test(r.text), `refused: ${bad}`, r.text);
   }

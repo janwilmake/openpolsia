@@ -4,9 +4,10 @@
 // the agent's shell opens), copyFile and deleteFile. Uploads are
 // uploadLink's (mcp-upload.ts). readFile reads a file as text (file-read.ts).
 //
-// Documents by path, next to the files: an upload keeps text and small
-// images as documents (the company DO), larger or binary ones as files, so
-// the AI sees one folder of both. listFiles lists a folder's documents
+// Documents by path, next to the files: an upload keeps text as documents
+// (the company DO), images, fonts, PDFs, audio and other binary or larger
+// ones as files (R2; an app folder's binary files are company files at
+// apps/<app>/<path>: doc-files.ts), so the AI sees one folder of both. listFiles lists a folder's documents
 // (path, id, kind, size) with its files; deleteFile deletes a document at
 // the path when no file is there (into the trash, as deleteDocuments);
 // copyFile copies a document to another document path (its earlier version
@@ -174,9 +175,9 @@ export function mcpFileTools(ctx: ToolContext) {
         const dir = f && !f.endsWith("/") ? f + "/" : f;
         // The documents (on the first page only; the cursor pages the files)
         const docs = cursor ? { documents: [] as FolderDocument[], folders: [] as string[], truncated: false } : folderDocuments(ctx.sql, dir);
-        // apps/ and apps/<app>/ hold documents; an app's files are under apps/<app>/<env>/
+        // apps/<app>/ holds documents and its images, fonts, PDFs and audio
+        // (company files, doc-files.ts); an app's own files are under apps/<app>/<env>/
         const app = /^apps\/([^/]+)\/$/.exec(dir)?.[1];
-        const docsOnly = dir === "apps/" || !!app;
         const withDocs = (o: Record<string, unknown>) => ({
           folder: dir,
           documents: docs.documents,
@@ -185,10 +186,8 @@ export function mcpFileTools(ctx: ToolContext) {
           ...(docs.truncated ? { documentsNote: `Only the first ${MAX_LISTED_DOCUMENTS} documents: list a subfolder.` } : {})
         });
         if (!ctx.env?.FILES) return withDocs({ files: [], note: "Files aren't available here: documents only." });
-        if (docsOnly) {
-          const named = !!app && (ctx.apps?.hasApp(app) || (await appFilesSize(ctx.env, ctx.companyId, app).catch(() => null))?.files);
-          return withDocs({ files: [], ...(named ? { note: `The app's files: apps/${app}/preview/ and apps/${app}/production/.` } : {}) });
-        }
+        const named = !!app && (ctx.apps?.hasApp(app) || (await appFilesSize(ctx.env, ctx.companyId, app).catch(() => null))?.files);
+        const appNote = named ? { note: `The app's own files (env.FILES): apps/${app}/preview/ and apps/${app}/production/.` } : {};
         const res = await filesApi(ctx, "GET", apiPath(dir) + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
         const out = (await res.json()) as Record<string, unknown>;
         if (!res.ok) {
@@ -200,6 +199,7 @@ export function mcpFileTools(ctx: ToolContext) {
         const quota = fileQuotaBytes(tier);
         return withDocs({
           ...rest,
+          ...appNote,
           usedBytes: await usedBytes(ctx.db, ctx.companyId, ctx.env?.COMPANY_DO),
           // Free: a fixed limit. Paid: none, billed per MB-day (usage.ts)
           ...(quota !== null ? { quotaBytes: quota } : { storage: "No fixed limit: files are billed per MB per day they are held, from the usage (appUsage)." })
@@ -320,11 +320,14 @@ export function mcpFileTools(ctx: ToolContext) {
     if (!to) return { error: "to: give the new path, e.g. posts/launch.png." };
     if (from === to) return { error: "from and to are the same document." };
     const bytes = documentBytes(doc);
-    // Into an app's files
+    // Into an app's files; an image, font, PDF or audio document from
+    // before: into company files (binary files are files: doc-files.ts)
     const dst = parseFilesTarget(apiPath(to));
-    if (!("error" in dst) && !dst.folder && dst.scope.kind === "app") {
+    const binary = isBase64Title(doc.title);
+    if (!("error" in dst) && !dst.folder && (dst.scope.kind === "app" || binary)) {
       if (!ctx.env?.FILES) return noFiles;
-      if (!ctx.apps?.hasApp(dst.scope.app)) return { error: `No app named "${dst.scope.app}".` };
+      if (dst.scope.kind === "app" && !ctx.apps?.hasApp(dst.scope.app)) return { error: `No app named "${dst.scope.app}".` };
+      if (dst.scope.kind === "company" && extType(from) !== extType(to)) return { error: `to: ${from} is ${isImageTitle(from) ? "an image" : "binary"} (${imageContentType(from)}): keep its kind of extension.` };
       let trashed: { id: string; line: string }[] | undefined;
       const old = await filesApi(ctx, "HEAD", apiPath(to));
       if (old.ok) {
@@ -337,11 +340,10 @@ export function mcpFileTools(ctx: ToolContext) {
       const res = await filesApi(ctx, "PUT", apiPath(to), { "content-type": type }, bytes);
       const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };
       if (!res.ok || !out.saved) return { error: String(out.error || "Not copied.") };
-      const live = dst.scope.env === "production";
       return {
         copied: { from, to, bytes: out.saved.size, contentType: out.saved.contentType, kind: "file" },
         ...(trashed ? { trashed } : {}),
-        note: `The ${live ? "live" : "preview"} app reads it with env.FILES.get("${dst.path}").`
+        note: dst.scope.kind === "app" ? `The ${dst.scope.env === "production" ? "live" : "preview"} app reads it with env.FILES.get("${dst.path}").` : `A company file at ${to}${/^apps\//.test(to) ? ": online with the app's next deployApp" : ""}. ${from} stays (deleteFile removes it).`
       };
     }
     // To another document

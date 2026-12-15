@@ -20,6 +20,7 @@ import { FILES_EXTENSION, OPEN_BYTES, PUT_MS, STATE_TTL, URL_TTL, canonicalJson,
 import { receiveUpload } from "../src/mcp/mcp-upload";
 import { MCP_UPLOAD_BYTES_PER_DAY } from "../src/platform/caps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
+import { isBase64Path } from "../src/capabilities/files/image-types";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -301,7 +302,18 @@ function tarball(files: Record<string, Uint8Array>): ReadableStream<Uint8Array> 
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const docOf = (id: string, title: string) => ([...companyOf(id).sql.exec("SELECT content FROM document WHERE title = ?", title)][0] as any)?.content;
+/** What is at a path: a document's text; an image, font, PDF or audio
+ *  file's bytes as base64, from company files (never a base64 document:
+ *  doc-files.ts) */
+const docOf = (id: string, title: string) => {
+  const doc = ([...companyOf(id).sql.exec("SELECT content FROM document WHERE title = ?", title)][0] as any)?.content;
+  if (!isBase64Path(title)) return doc;
+  assert.equal(doc, undefined, `${title}: a file, not a base64 document`);
+  const b = r2.objects.get(`${id}/files/${title}`);
+  return b ? Buffer.from(b).toString("base64") : undefined;
+};
+/** ... a base64 document from before (made by the test) as it is */
+const fromBefore = (id: string, title: string) => ([...companyOf(id).sql.exec("SELECT content FROM document WHERE title = ?", title)][0] as any)?.content;
 const refusedState = (r: Rpc) => {
   assert.equal(r.error?.code, -32602, JSON.stringify(r));
   assert.equal(r.status, 200);
@@ -863,7 +875,7 @@ await test("replace: true: a file that is refused leaves the one that is there; 
   r2.put = real;
   assert.deepEqual(out.saved.map((x: any) => x.path), ["index.html"], JSON.stringify(out));
   assert.deepEqual(out.notSaved.map((x: any) => x.path).sort(), ["big.txt", "hero.png", "page.jpg"]);
-  for (const name of ["hero.png", "page.jpg", "big.txt"] as const) assert.equal(docOf("c1", `${folder}/${name}`), old[name], name + " stays");
+  for (const name of ["hero.png", "page.jpg", "big.txt"] as const) assert.equal(fromBefore("c1", `${folder}/${name}`), old[name], name + " stays");
   assert.equal(docOf("c1", `${folder}/gone.txt`), undefined);
   assert.equal(docOf("c1", `${folder}/index.html`), "new");
   const titles = () => ([...co.sql.exec("SELECT title FROM trash_document WHERE title LIKE 'apps/swap/%' ORDER BY title")] as any[]).map((r) => r.title);
@@ -873,7 +885,7 @@ await test("replace: true: a file that is refused leaves the one that is there; 
   assert.deepEqual(again.saved.map((x: any) => x.path), ["big.txt"], JSON.stringify(again));
   assert.equal(docOf("c1", `${folder}/big.txt`), undefined);
   assert.deepEqual(titles(), [`${folder}/big.txt`, `${folder}/gone.txt`, `${folder}/index.html`]);
-  assert.equal(docOf("c1", `${folder}/hero.png`), old["hero.png"]);
+  assert.equal(fromBefore("c1", `${folder}/hero.png`), old["hero.png"]);
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
 });
 

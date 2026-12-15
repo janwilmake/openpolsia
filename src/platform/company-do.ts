@@ -165,6 +165,13 @@ export class CompanyDO extends DurableObject<Env> {
     return this.fileIndexObject.fileIndexReset(companyId);
   }
 
+  /** The next base64 documents from before into company files (doc-files.ts moveDocFilesCron). */
+  async docFilesMove(companyId: string, o: { max?: number } = {}): Promise<unknown> {
+    if (!this.hasApps() || (await this.ctx.storage.get("companyId")) !== companyId) return { error: "not this company" };
+    await this.ensureInit();
+    return (await late()).moveDocFilesHere({ sql: this.ctx.storage.sql, env: this.env, companyId, onSize: (d) => this.apps.noteFilesDelta(d) }, { max: Number(o?.max) || undefined });
+  }
+
   /** An app's preview address now (it holds the preview's token: never in
    *  D1), for /dashboard's link to an app with only a preview, after the
    *  worker checked the session is in the company (worker.ts). null: no

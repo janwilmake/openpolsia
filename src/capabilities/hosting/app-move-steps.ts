@@ -9,7 +9,8 @@ import { MAIN_CLASS, MAIN_OBJECT, type AppEnv } from "./app-serve";
 import { hostOp } from "./app-host";
 import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, oldRuntimeFtsHint } from "./runtime-api";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
-import { TRASH_DAYS, addTrash, inTrash, trashDocuments } from "../../platform/trash";
+import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
+import { listDocFiles, trashFolder } from "../files/doc-files";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
@@ -59,7 +60,7 @@ export class MoveOutSteps {
   }
 
   /** What would move, or why it can't. */
-  plan(name: string): MoveOutPlan | Err {
+  async plan(name: string): Promise<MoveOutPlan | Err> {
     const a = this.p.app(name);
     if (!a) {
       const t = inTrash(this.p.sql, "app", name);
@@ -122,14 +123,15 @@ export class MoveOutSteps {
       auth,
       off: !!a.disabled_at,
       repos,
-      fingerprint: this.fingerprint(a)
+      fingerprint: await this.fingerprint(a)
     };
   }
 
-  /** Versions, live and preview, objects and the folder's documents as they
-   *  are now: a deploy, a rollback, a new object or a document edited
-   *  during the copy changes it. */
-  fingerprint(a: MoveAppRow): string {
+  /** Versions, live and preview, objects, the folder's documents and its
+   *  images, fonts, PDFs and audio (company files: doc-files.ts) as they
+   *  are now: a deploy, a rollback, a new object, a document edited or a
+   *  file uploaded during the copy changes it. */
+  async fingerprint(a: MoveAppRow): Promise<string> {
     const prefix = a.folder + "/";
     const parts = [
       [a.created_at, a.preview_version, a.production_version, a.disabled_at],
@@ -137,7 +139,8 @@ export class MoveOutSteps {
       [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ? ORDER BY env, cls, name", a.name, a.created_at)].map((r: any) => `${r.env}/${r.cls}/${r.name}`),
       [...this.p.sql.exec("SELECT id, created_at, length(content) AS n, substr(content, 1, 64) AS head, substr(content, -64) AS tail FROM document WHERE substr(title, 1, ?) = ? ORDER BY id", prefix.length, prefix)].map(
         (r: any) => `${r.id}/${r.created_at}/${r.n}/${hashText(String(r.head) + String(r.tail))}`
-      )
+      ),
+      (await listDocFiles(this.p.env?.FILES, await this.p.companyId(), a.folder)).files.map((f) => `${f.path}/${f.size}/${f.etag}`)
     ];
     return hashText(JSON.stringify(parts));
   }
@@ -145,12 +148,12 @@ export class MoveOutSteps {
   /** The copy starts: no deploys, rollbacks, scripts or new objects until
    *  the switch (or the abort's unfreeze). Refused when it changed since
    *  the plan. */
-  hold(name: string, incarnation: string, fingerprint: string): { ok: true } | Err {
+  async hold(name: string, incarnation: string, fingerprint: string): Promise<{ ok: true } | Err> {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
     if (this.o.copying(name)) return err(`${name} is being moved already. If that stopped half-way, try again after ${new Date(this.o.moving.get(name)!).toISOString().slice(11, 16)} UTC.`);
     if (this.o.jobHolds(name)) return err(`${name} is being moved in the background.`);
-    if (this.fingerprint(a) !== fingerprint) return err(`${name} changed since the plan (a deploy, a document or a new object): try again.`);
+    if ((await this.fingerprint(a)) !== fingerprint) return err(`${name} changed since the plan (a deploy, a document or a new object): try again.`);
     if (this.p.scriptBusy(name)) return err(`A script runs on ${name} right now: move it after the script is done.`);
     this.o.keep(name, MOVE_LIMITS.holdMs);
     return { ok: true };
@@ -254,7 +257,7 @@ export class MoveOutSteps {
       return err(`Couldn't freeze ${name}'s data for the copy: ${bad.error.slice(0, 200)} Nothing moved; try again in a minute.`);
     }
     // What was copied so far is still what it is (and no object came meanwhile)
-    if (this.fingerprint(a) !== fingerprint) {
+    if ((await this.fingerprint(a)) !== fingerprint) {
       await this.o.unfreeze(name);
       return err(`${name} changed during the copy (a deploy, a document or a new object). Nothing moved; try again.`);
     }
@@ -309,8 +312,8 @@ export class MoveOutSteps {
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
     // The freeze ended (too long): writes since then aren't in the copy
     if (!this.o.copying(name)) return err(`the copy took longer than the freeze (${MOVE_LIMITS.freezeMs / 60_000} minutes).`);
-    if (this.fingerprint(a) !== fingerprint) return err(`${name} changed during the copy (a document was edited).`);
-    const plan = this.plan(name);
+    if ((await this.fingerprint(a)) !== fingerprint) return err(`${name} changed during the copy (a document or a file was changed).`);
+    const plan = await this.plan(name);
     this.p.takeOut(a);
     // Its own secrets are the new company's now (kept masked here a while)
     forgetAppSecrets(this.p.sql, name);
@@ -331,9 +334,10 @@ export class MoveOutSteps {
     this.o.release(name);
     if (!frozenAlready) await this.refreeze(a);
     let documentsTrashId: string | undefined;
-    if (!("error" in plan) && plan.documents && !plan.folderShared) {
-      const d = trashDocuments(this.p.sql, { folder: a.folder }, "move", { name: `${a.folder}/ (moved to ${to.name})` });
-      if (!("error" in d)) documentsTrashId = d.trashed[0]?.id;
+    if (!("error" in plan) && !plan.folderShared) {
+      // (with its images, fonts, PDFs and audio: company files, doc-files.ts)
+      const d = await trashFolder({ sql: this.p.sql, env: this.p.env, companyId: await this.p.companyId() }, a.folder, { by: "move", name: `${a.folder}/ (moved to ${to.name})` }).catch(() => null);
+      if (d && !("error" in d)) documentsTrashId = d.id;
     }
     return { trashId: item.id, ...(documentsTrashId ? { documentsTrashId } : {}), lateRows: JSON.stringify({ rows: late.length ? [{ table: "static_signup", rows: late }] : [] }) };
   }
@@ -395,6 +399,9 @@ export class MoveInSteps {
     const prefix = plan.folder + "/";
     const docs = there ? 0 : Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
     if (docs) return { ...err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`), taken: true };
+    // ... nor its images, fonts, PDFs and audio (company files at their paths: doc-files.ts)
+    const bins = there ? 0 : (await listDocFiles(this.p.env?.FILES, await this.p.companyId(), plan.folder, 1)).files.length;
+    if (bins) return { ...err(`The target company already has images, fonts, PDFs or audio files in ${plan.folder}/. Moves never mix folders: move or delete those there first.`), taken: true };
     // A move that fails clears the name's files again
     const files = there ? 0 : await this.p.filesOf(name);
     if (files) return { ...err(`The target company already stores ${files} file${files === 1 ? "" : "s"} for an app named "${name}". Moves never mix files: delete those there first.`), taken: true };

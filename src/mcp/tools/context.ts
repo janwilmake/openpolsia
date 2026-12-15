@@ -4,6 +4,7 @@
 import type { Env } from "../../platform/types";
 import type { Role } from "../../platform/members";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
+import { withDocFiles } from "../../capabilities/files/doc-files";
 import { fileTrashHandler } from "../../capabilities/files/files-api";
 import { commandTrashHandler } from "../../capabilities/shell/save";
 import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
@@ -78,7 +79,8 @@ export interface ToolContext {
 export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?: CompanyApps; repo: RepoCtx; slug: () => string; transact?: ToolContext["transact"] }): CompanyTrash {
   const sql = o.sql;
   return new CompanyTrash(sql, {
-    document: DOCUMENT_TRASH(sql),
+    // (with the images, fonts, PDFs and audio an entry holds: doc-files.ts)
+    document: withDocFiles(DOCUMENT_TRASH(sql), sql, o.env, o.companyId, (d) => o.apps?.noteFilesDelta(d)),
     ...(o.apps ? { app: o.apps.trashHandler(o.slug) } : {}),
     ...(o.env ? { file: fileTrashHandler(o.env, o.companyId, (name) => !!o.apps?.hasApp(name) || (!!inTrash(sql, "app", name) && "trashed")) } : {}),
     repo: repoTrashHandler(o.repo),

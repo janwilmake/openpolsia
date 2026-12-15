@@ -91,8 +91,8 @@ export const saveFileTool = (): McpToolDef => ({
   description:
     "Save files the founder added to this chat (a photo, a PDF, any document), or that you made here, to the company. Pass the files themselves: the app sends their bytes straight to us. Never write a file's contents out. " +
     `folder: where they go, e.g. "apps/site/images/" for the company's website, "brand/", "research/", "" for the top. Up to ${MAX_FILES} files and ${MAX_UPLOAD_BYTES / MB} MB in one call (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
-    `They land as with uploadLink: text and image (${IMAGE_EXTS_LABEL}) files become documents, and an app's fonts, PDFs and audio too; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make a large one smaller, take out where it was taken, and save a .heic or .jfif as .jpg (use the path in the answer on the page). ` +
-    "A document it replaces keeps its earlier version in the trash (restoreFromTrash). The answer lists saved and notSaved; documents in an app folder are online after the next deployApp. " +
+    `They land as with uploadLink: text files become documents; images (${IMAGE_EXTS_LABEL}), fonts, PDFs and audio company files at the same path, also in an app folder; other files company files, or under apps/<app>/ that app's preview files. A photo (.jpg, .png, .webp, .heic) for an app folder can be up to ${MAX_IMAGE_INPUT_BYTES / MB} MB: we make a large one smaller, take out where it was taken, and save a .heic or .jfif as .jpg (use the path in the answer on the page). ` +
+    "What it replaces keeps its earlier version in the trash (restoreFromTrash). The answer lists saved and notSaved; an app folder's files are online after the next deployApp. " +
     "If the app can't send files here, use uploadFiles (a drop zone in the chat) or, with a shell, uploadLink.",
   inputSchema: {
     // No other keyword at this level: it can stop the transfer

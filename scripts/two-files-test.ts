@@ -274,7 +274,8 @@ try {
     const there = await save(one.requestState, args);
     assert.match(there.content[0].text, /made ready for the web \(1732 x 2309 pixels\); location and other camera details removed/);
     const doc = JSON.parse(there.content[0].text).saved[0];
-    assert.ok(doc.bytes < photo.length && doc.kind === "image", JSON.stringify(doc));
+    // A company file at its path in R2, never a base64 document (doc-files.ts)
+    assert.ok(doc.bytes < photo.length && doc.kind === "file" && doc.title === "apps/photos/img/IMG 1.jpg", JSON.stringify(doc));
   });
   await companyWorks("two parts");
   const release = () => /release ([0-9a-f-]{36})/.exec(log)![1];

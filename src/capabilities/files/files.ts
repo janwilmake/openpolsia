@@ -49,6 +49,7 @@ import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { d1FileIndex, fileIndex, type FileIndex, type Reservation } from "./file-index";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
+import { isBase64Path } from "./image-types";
 
 export const MB = 1024 * 1024;
 
@@ -190,10 +191,14 @@ export function folderError(prefix: unknown): string | null {
   return filePathError(prefix.slice(0, -1));
 }
 
-/** Company files can't be under apps/ (that is where app files are in the
- *  files API and the dashboard links). */
+/** Company files under apps/: only the binary files of an app's folder
+ *  (images, fonts, PDFs, audio: doc-files.ts), at apps/<app>/<path>. An
+ *  app's own files are apps/<app>/preview/ and production/ (the files API's
+ *  names), and nothing is directly in apps/. */
+const APPS_PATHS = "App files are at apps/<app>/<env>/<path> (preview or production); under apps/<app>/ only images, fonts, PDFs and audio are company files.";
 function companyPathError(path: string): string | null {
-  return path === "apps" || path.startsWith("apps/") ? "apps/ is for app files (apps/<app>/<env>/<path>): use another folder." : null;
+  const s = path.split("/");
+  return s[0] === "apps" && (s.length < 3 || s[2] === "preview" || s[2] === "production" || !isBase64Path(path)) ? APPS_PATHS : null;
 }
 
 export function scopePrefix(companyId: string, scope: FileScope): string {
@@ -401,6 +406,9 @@ export interface ScopedFilesOptions {
    *  starts and before a stream's last bytes). A file stored after the
    *  app went would outlive it, and the next app of the name would get it */
   appGone?: () => boolean;
+  /** The documents' binary files (doc-files.ts): not counted in the daily
+   *  operations (uploads have their own daily bytes) */
+  docs?: boolean;
 }
 
 /** The files of one company in one scope (its company files, or one app
@@ -431,7 +439,7 @@ export class ScopedFiles {
    *  APP_LIMITS.subRequests per run, and the metering of each operation
    *  (app-files.ts), which ends at its monthly budget and wallet cap. */
   async op(kind: "read" | "write") {
-    if (await isPaidCompany(this.o.db, this.o.companyId)) return;
+    if (this.o.docs || (await isPaidCompany(this.o.db, this.o.companyId))) return;
     const limit = FILE_DAILY_OPS[this.o.tier][kind];
     if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, limit))) {
       throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.${payLifts()}`);
@@ -769,7 +777,9 @@ export function parseFilesTarget(rest: string): FilesTarget | { error: string } 
   if (segs.some((s) => s.includes("/"))) return { error: 'Write folders with a plain "/", not %2F.' };
   const folder = !segs.length || segs[segs.length - 1] === "";
   let scope: FileScope = { kind: "company" };
-  if (segs[0] === "apps") {
+  // apps/<app>/preview|production/: an app's files; apps/<app>/<other>: the
+  // app folder's binary files, company files (doc-files.ts)
+  if (segs[0] === "apps" && (segs.length === 2 ? segs[1] !== "" : segs[2] === "preview" || segs[2] === "production")) {
     const [, app, env] = segs;
     if (!app || !env || segs.length < 4 || !validAppSegment(app) || (env !== "preview" && env !== "production")) {
       return { error: "App files are at apps/<app>/<env>/<path>, with env preview or production (e.g. apps/shop/production/videos/intro.mp4)." };
@@ -778,7 +788,7 @@ export function parseFilesTarget(rest: string): FilesTarget | { error: string } 
     segs = segs.slice(3);
   }
   const path = segs.join("/");
-  const bad = folder ? folderError(path) : filePathError(path);
+  const bad = folder ? folderError(path) : filePathError(path) || (scope.kind === "company" && segs[0] === "apps" && !isBase64Path(path) ? APPS_PATHS : null);
   if (bad) return { error: bad };
   return { scope, path, folder };
 }

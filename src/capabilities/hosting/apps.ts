@@ -3559,6 +3559,14 @@ export class CompanyApps {
       }
       if (!byPath.has(path)) byPath.set(path, d.content);
     }
+    // Its images, fonts, PDFs and audio: company files at their paths
+    // (doc-files.ts), kept by the version as base64 as before; a file wins
+    // over a document from before
+    if (this.o.env?.FILES) {
+      const bin = await (await late()).folderDocFilesBase64(this.o.env, await this.o.companyId(), folder);
+      if (bin.error) return { error: bin.error };
+      for (const [path, b64] of bin.files) if (!path.startsWith("__openpolsia")) byPath.set(path, b64);
+    }
     // App scripts (scripts/*.sql, scripts/*.js with a default function) are
     // run with runAppScript, never deployed: not served, not run on deploy
     const scripts: string[] = [];

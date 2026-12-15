@@ -593,7 +593,8 @@ await test("a script's sandbox gets only the secrets, no bindings", () => {
 await test("env.FILES (R2) reaches the app but never a script", async () => {
   const c = fakeCompany();
   try {
-    c.workerEnv.FILES = {};
+    // (a bucket: the deploy lists the folder's images in it, doc-files.ts)
+    c.workerEnv.FILES = { list: async () => ({ objects: [], truncated: false }) };
     c.state.exports.AppFiles = () => ({ put() {} });
     c.write("apps/booking/index.js", APP.replace("const url = new URL(request.url);", "const url = new URL(request.url); if (url.pathname === '/files') return new Response(typeof this.env.FILES);"));
     await c.apps.deploy({ name: "booking" }, "acme");
