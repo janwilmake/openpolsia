@@ -11,9 +11,9 @@
 // owns and writes with textContent / value (never innerHTML), and asks for
 // confirmation inline (no confirm() / prompt()). The pages are served with a
 // CSP that allows only the script carrying this response's nonce.
-import { REPO_PATH, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
+import { FILES_REPO, REPO_PATH, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
-import { MD_RENDER_MAX, decodeText, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
+import { MD_RENDER_MAX, decodeText, encodePath, inlineFile, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
 import { escapeHtml } from "../../../platform/types";
 
 const esc = escapeHtml;
@@ -248,6 +248,11 @@ const CSS = `
   .code-view td.lc { padding: 0 16px 0 10px; white-space: pre; vertical-align: top; }
   .img-view { padding: 24px; text-align: center; background: repeating-conic-gradient(#f6f8fa 0% 25%, #fff 0% 50%) 50% / 16px 16px; border-radius: 0 0 6px 6px; }
   .img-view img { max-width: 100%; }
+  .pdf-view iframe { display: block; width: 100%; height: 80vh; border: 0; }
+  .media-view { padding: 24px; text-align: center; }
+  .media-view video { max-width: 100%; max-height: 80vh; }
+  .media-view audio { width: 100%; max-width: 560px; }
+  .file-links { padding: 8px 16px 12px; text-align: center; color: var(--muted); }
   .page-h { font-size: 20px; font-weight: 400; margin-bottom: 16px; }
   .day { margin-bottom: 16px; }
   .day-h { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 400; color: var(--muted); margin-bottom: 8px; }
@@ -466,9 +471,17 @@ const mirrorsText = (f: string, company: string) => (f ? `the folder <code>${esc
 
 // ---------- The repo list ----------
 
-export function reposListPageHTML(ctx: ReposPageCtx, repos: HostRepo[]): string {
-  const list = repos.length
-    ? `<ul class="repo-list">${repos
+/** `files`: the team's way to the files repo (files-repo.ts), first, with
+ *  the company's count of documents and stored files when known */
+export function reposListPageHTML(ctx: ReposPageCtx, repos: HostRepo[], files?: { count: number | null }): string {
+  const team = ctx.member && files;
+  // (an old real repo of that name: its address shows the team all files)
+  if (team) repos = repos.filter((r) => r.name !== FILES_REPO);
+  const filesRow = team
+    ? `<li><div class="repo-title"><a href="${esc(repoHref(ctx, FILES_REPO))}">Files</a>${pill(false)}</div><p class="repo-desc">All of the company&#39;s files${files.count === null ? "" : ` &middot; ${plural(files.count, "file")}`}</p></li>`
+    : "";
+  const list = repos.length || filesRow
+    ? `<ul class="repo-list">${filesRow}${repos
         .map(
           (r) =>
             `<li><div class="repo-title"><a href="${esc(repoHref(ctx, r.name))}">${esc(r.name)}</a>${pill(!!r.public)}</div><p class="repo-desc">Mirrors ${r.folder ? `<code>${esc(r.folder)}/</code>` : "all documents"} &middot; ${plural(r.files, "file")}</p><div class="repo-meta">${
@@ -650,7 +663,9 @@ function fromBase64(b64: string): Uint8Array {
 
 /** One file: text with line numbers, Markdown rendered (or its code with
  *  `plain`), an image inline, or "binary file". */
-export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { plain?: boolean } = {}): string {
+/** `embed`: where a PDF frame or a player loads the file from, when not the
+ *  Raw link (the files repo: the raw host with this file's token) */
+export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { plain?: boolean; embed?: string } = {}): string {
   const r = page.repo;
   const name = page.path.split("/").pop() || page.path;
   const dir = page.path.includes("/") ? page.path.slice(0, page.path.lastIndexOf("/")) : "";
@@ -661,6 +676,17 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
   let seg = "";
   if (page.unavailable) view = `<div class="empty"><p>This file can&#39;t be read right now. Please try again in a moment.</p></div>`;
   else if (isRasterImage(name)) view = `<div class="img-view"><img src="${esc(raw)}" alt="${esc(name)}"></div>`;
+  else if (inlineFile(name)) {
+    // A PDF in a frame, audio and video in the browser's player; the link
+    // below for phones that show no PDF in a page
+    const kind = inlineFile(name)!.kind;
+    const src = esc(opts.embed || raw);
+    view =
+      kind === "pdf"
+        ? `<div class="pdf-view"><iframe src="${src}" title="${esc(name)}" referrerpolicy="no-referrer"></iframe></div>`
+        : `<div class="media-view"><${kind} src="${src}" controls${kind === "video" ? " playsinline" : ""} preload="metadata"></${kind}></div>`;
+    view += `<p class="file-links"><a href="${esc(raw)}"${kind === "pdf" ? ' target="_blank" rel="noopener">Open PDF' : ">Download"}</a> &middot; ${esc(kb(page.size))}</p>`;
+  }
   else if (page.content === null && page.download) view = `<div class="empty"><p><a href="${esc(raw)}">Download</a> &middot; ${esc(kb(page.size))}</p></div>`;
   else if (page.content === null) view = `<div class="empty"><p>This file is too large to show (${esc(kb(page.size))}). <a href="${esc(raw)}">View raw</a></p></div>`;
   else {

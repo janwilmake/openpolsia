@@ -12,14 +12,18 @@
 // more files"), not listed; a folder's README shows as in a repo; a folder that a real repo
 // mirrors links to it. Text and images are shown on the page (images, and
 // every Raw link, come from the raw host with the raw token, as a private
-// repo's, but a token per file: repos-host.ts); a stored file larger than TEXT_VIEW_MAX is only a download.
+// repo's, but a token per file: repos-host.ts); PDFs, audio and video too
+// (a frame or a player, straight from the raw host with the file's token,
+// which reads a range from R2 at a time); a stored file larger than
+// TEXT_VIEW_MAX is only a download. The team's list of repos has a "Files"
+// row first.
 // Whether an image is a document or a stored file makes no difference.
 import type { ToolContext } from "../../mcp/tools/context";
 import { companyTree, documentBytes, type Tree, type TreeEntry } from "../shell/tree";
 import { ScopedFiles, scopePrefix, type FileScope } from "../files/files";
 import { fileIndex } from "../files/file-index";
 import { decodeText, isRasterImage, looksText } from "./pages/repo-markdown";
-import { FILES_REPO, MAX_TREE_ENTRIES, TEXT_VIEW_MAX, folderEntries, listRepos, pickReadme, type HostBlobPage, type HostReadme, type HostRepo, type HostRepoPage, type RepoCtx } from "./repos";
+import { FILES_REPO, MAX_TREE_ENTRIES, TEXT_VIEW_MAX, byteRange, folderEntries, listRepos, pickReadme, rawPart, type HostBlobPage, type HostReadme, type HostRepo, type HostRepoPage, type RepoCtx } from "./repos";
 
 /** The tree of a company (by its object's SQL) for a few seconds: a page
  *  and its images ask for it at once */
@@ -81,7 +85,7 @@ const base64 = (b: Uint8Array) => {
 };
 
 /** The repos.ts /repos-host/(repo|blob|raw|commits) routes for the files repo. */
-export async function filesRepoRoute(ctx: RepoCtx, route: string, path: string, withContent: boolean): Promise<Response> {
+export async function filesRepoRoute(ctx: RepoCtx, route: string, path: string, withContent: boolean, range: string | null = null): Promise<Response> {
   const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
   let tree: Tree;
   try {
@@ -122,15 +126,21 @@ export async function filesRepoRoute(ctx: RepoCtx, route: string, path: string, 
     else if (!b && e.at.kind === "file") page.download = true;
     return Response.json(page);
   }
-  // raw: what the raw host serves (repos-host.ts rawFileResponse: never active content)
-  const raw = (body: BodyInit, text: boolean) => new Response(body, { headers: { "Content-Type": "application/octet-stream", "x-repo": FILES_REPO, "x-raw-text": text ? "1" : "0" } });
+  // raw: what the raw host serves (repos-host.ts rawFileResponse: never active
+  // content), one range of it when asked (audio, video and PDFs seek)
+  const head = (text: boolean) => ({ "x-repo": FILES_REPO, "x-raw-text": text ? "1" : "0" });
   if (e.at.kind === "document") {
     const b = await bytesOf(ctx, e, Infinity);
-    return b ? raw(b as Uint8Array<ArrayBuffer>, !isRasterImage(path) && looksText(b.subarray(0, 8192))) : notFound();
+    return b ? rawPart(b, b.byteLength, range, head(!isRasterImage(path) && looksText(b.subarray(0, 8192)))) : notFound();
   }
   try {
-    const f = await stored(ctx, e.at.scope).get(e.at.path);
-    return f ? raw(f.body, /^(text\/|application\/(json|xml))/.test(f.contentType)) : notFound();
+    // A stored file's range is read from R2 itself, not the whole file
+    const r = byteRange(range, e.size);
+    if (r === "unsatisfiable") return new Response(null, { status: 416, headers: { "x-raw-size": String(e.size) } });
+    const f = await stored(ctx, e.at.scope).get(e.at.path, r ? { range: { offset: r.start, length: r.end - r.start + 1 } } : {});
+    if (!f) return notFound();
+    const size = r ? e.size : f.size;
+    return new Response(f.body, { headers: { ...head(/^(text\/|application\/(json|xml))/.test(f.contentType)), "Content-Type": "application/octet-stream", "x-raw-size": String(size), ...(r ? { "x-raw-range": `${r.start}-${r.end}` } : {}) } });
   } catch {
     return Response.json({ error: "Unavailable" }, { status: 503 });
   }
