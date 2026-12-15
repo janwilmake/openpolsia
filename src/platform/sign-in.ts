@@ -52,6 +52,7 @@ import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
+import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink } from "./waitlist";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
@@ -90,10 +91,10 @@ export function safeNext(raw: string | null | undefined, origin: string): string
 
 /** Where an emailed link may go after signing in: the dashboard (a
  *  company's page), the account, an invite, a transfer or a step of the
- *  start flow (start-flow.ts), or paying for a company (payer.ts, from an
- *  email), without a query;
+ *  start flow (start-flow.ts), paying for a company (payer.ts, from an
+ *  email) or the waiting list's thank-you page (waitlist.ts), without a query;
  *  anything else (an OAuth consent, an approval) is the dashboard. */
-const LINK_NEXT = [/^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/, /^\/pay\/[\w-]{1,100}$/];
+const LINK_NEXT = [/^\/waitlist\/thanks$/, /^\/dashboard(?:\/[A-Za-z0-9_-]{1,80}){0,2}$/, /^\/account$/, /^\/invite\/opiv_[A-Za-z0-9_-]{43}$/, /^\/transfer\/opxf_[A-Za-z0-9_-]{43}$/, /^\/pay\/[\w-]{1,100}$/];
 export function linkNext(raw: string | null | undefined, origin: string): string {
   const next = safeNext(raw, origin);
   return LINK_NEXT.some((re) => re.test(next)) || isStartPath(next) ? next : HOME;
@@ -240,14 +241,14 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
     );
     return say(at, "pausedTitle", "paused", 503, {}, { label: stringsOf(lang).signIn.title, action: SIGN_IN_PATH, fields: { next } });
   }
-  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
+  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang, request).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
   const s = stringsOf(lang).signIn;
   return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? s.sameBrowser : isOpenPath(next) ? s.inAppSent : "");
 }
 
 /** After the answer: the address's own daily limit (over it: nothing
  *  sent), the 80% alert, then the email. */
-async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string, lang: Lang): Promise<void> {
+async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string, lang: Lang, request: Request): Promise<void> {
   if (!(await reserveDailyLimit(env.DB, `signin_link_to:${toKey}`, SIGN_IN_EMAILS_PER_ADDRESS_DAY))) return;
   const cap = DAILY_CAPS.signin_email;
   const used = Number(
@@ -273,6 +274,9 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
       .api.signInMagicLink({ body: { email }, headers: new Headers() })
       .catch((e: unknown) => console.log("sign-in link not made", String((e as Error)?.message || e).slice(0, 120)));
     if (!minted) return;
+    // On the way to the waiting list's thank-you page: its address goes with
+    // the link on the server, for another browser (waitlist.ts)
+    if (next === WAITLIST_THANKS_PATH) await rememberForLink(env.DB, request, url, minted, new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000));
     text = [t("as"), `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}`, "", t("works")];
   }
   const sent = await sendMail(env.RESEND_API_KEY, {
@@ -331,6 +335,8 @@ async function emailLinkPage(
   // The session this browser had ends: only the new one, a fresh token
   if (now) await auth.api.signOut({ headers: request.headers }).catch(() => null);
   ctx.waitUntil(recordCountry(env.DB, u.id, request));
+  // A waiting list's address that came with the link (waitlist.ts)
+  if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);
   const out = see(url.origin + next);
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);
   // Another account was signed in here: what it left isn't this one's

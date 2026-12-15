@@ -139,6 +139,7 @@ import { refreshSitePages, sitePageDays } from "./platform/site-pages";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
+import { WAITLIST_PATH, handleWaitlist } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
@@ -178,14 +179,15 @@ export type { Env } from "./platform/types";
  * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
  * and the sign-in page's buttons and email form and its emailed link's
  * button (/sign-in, /sign-in/link, sign-in.ts); and the start flow's
- * forms (/start, start-flow.ts);
+ * forms (/start, start-flow.ts); and the home page's waiting list
+ * (/waitlist, waitlist.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -667,6 +669,11 @@ const worker = {
     const signInRes = await handleSignIn(request, env, ctx, url, auth);
     if (signInRes) return signInRes;
 
+    // --- The home page's waiting list: the form's POST and its thanks page
+    // (waitlist.ts; the POST same-origin only, above) ---
+    const waitlistRes = await handleWaitlist(request, env, url, auth, landingPage);
+    if (waitlistRes) return waitlistRes;
+
     // --- "Get started": what to do, sign in, which AI, connected
     // (start-flow.ts; its POSTs same-origin only, above) ---
     const startRes = await handleStart(request, env, ctx, url, auth);
@@ -1111,7 +1118,7 @@ const worker = {
       "/docs/google-workspace-mail": googleMailDocHTML,
       "/docs/microsoft-365-mail": microsoftMailDocHTML,
       // One page per AI client (/claude, /chatgpt, ..., /agents) and the
-      // comparisons (/alternatives/*, /vs/diy): pages/guides.ts
+      // comparisons (/alternatives/*): pages/guides.ts
       ...GUIDE_PAGES
     };
     const staticPage = staticPages[url.pathname];

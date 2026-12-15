@@ -468,7 +468,7 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   r = await get(env, "https://firmkit.ai/");
   assert.equal(r.status, 200);
   const home = await r.text();
-  assert.match(home, /<a class="cta" href="\/start">Get started<\/a>/);
+  assert.match(home, /<form class="join" method="post" action="\/waitlist">/);
   // openpolsia.com only in its addresses for search engines (site-seo.ts)
   assert.doesNotMatch(withoutSeoTags(home), /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
   assert.ok(home.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
@@ -566,7 +566,7 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
   assert.equal(op.status, 200);
 });
 
-await test("the guides (/agents, /claude, ..., /alternatives/polsia, /vs/diy) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.ai with its own connector URL", async () => {
+await test("the guides (/agents, /claude, ..., /alternatives/polsia) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.ai with its own connector URL", async () => {
   const env = envWith(fakeDb([]));
   assert.ok(Object.keys(GUIDE_PAGES).length >= 10);
   for (const path of Object.keys(GUIDE_PAGES)) {
@@ -624,7 +624,7 @@ await test("search engines: one address per page (/pricing/, /pricing.html, /ind
     ["/claude/?x=1", "/claude?x=1"],
     ["/pricing.html", "/pricing"],
     ["/index.html", "/"],
-    ["/vs/diy/", "/vs/diy"]
+    ["/alternatives/polsia/", "/alternatives/polsia"]
   ]) {
     const r = await get(env, `https://firmkit.ai${from}`, html);
     assert.equal(r.status, 301, from);

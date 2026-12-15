@@ -162,7 +162,7 @@ try {
       external: ["stripe", "miniflare", "esbuild", "sharp", "typescript"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
-      loader: { ".html": "text", ".md": "text", ".png": "binary" },
+      loader: { ".html": "text", ".md": "text", ".png": "binary", ".webp": "binary" },
       // This Node (the PNG bytes: no Uint8Array.fromBase64 in every Node)
       target: `node${process.versions.node.split(".")[0]}`,
       // Some bundled CommonJS packages (the AI SDK's) require Node built-ins
