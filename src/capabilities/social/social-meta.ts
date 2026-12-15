@@ -1003,9 +1003,14 @@ export async function metaStats(env: Env, row: AccountRow, ref: string): Promise
 
 // ---------- Meta's deauthorize and data deletion callbacks ----------
 
+/** How old a signed_request's issued_at may be (a replayed old one is refused) */
+export const SIGNED_REQUEST_MAX_AGE_S = 86400;
+
 /** A signed_request (base64url signature "." base64url JSON payload)
- *  checked with an app secret: its user id, or null. */
-export async function verifySignedRequest(secret: string, signed: string): Promise<{ userId: string; issuedAt?: number } | null> {
+ *  checked with an app secret: its user id, or null. One whose issued_at
+ *  (seconds) is more than a day old, or a day ahead, is refused; Meta
+ *  doesn't always send it, so one without it passes on the signature. */
+export async function verifySignedRequest(secret: string, signed: string, nowMs = Date.now()): Promise<{ userId: string; issuedAt?: number } | null> {
   const dot = signed.indexOf(".");
   if (dot < 1 || signed.length > 8192) return null;
   const sig = signed.slice(0, dot).replace(/=+$/, "");
@@ -1017,6 +1022,10 @@ export async function verifySignedRequest(secret: string, signed: string): Promi
     if (String(d?.algorithm || "").toUpperCase() !== "HMAC-SHA256") return null;
     const userId = idOf(d.user_id);
     if (!ID.test(userId)) return null;
+    if (d.issued_at !== undefined && d.issued_at !== null) {
+      const at = Number(d.issued_at);
+      if (!Number.isFinite(at) || Math.abs(nowMs / 1000 - at) > SIGNED_REQUEST_MAX_AGE_S) return null;
+    }
     return { userId, issuedAt: typeof d.issued_at === "number" ? d.issued_at : undefined };
   } catch {
     return null;

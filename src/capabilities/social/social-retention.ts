@@ -245,16 +245,111 @@ export async function sweepSocialForgets(env: ForgetEnv, now = Date.now()): Prom
   const late = ((await env.DB.prepare(`SELECT * FROM social_forget WHERE queued_at < ? AND alerted_at IS NULL ORDER BY queued_at LIMIT 20`).bind(now - ALERT_AFTER_MS).all<ForgetRow>().catch(() => null))?.results || []) as ForgetRow[];
   if (late.length && env.ADMIN_EMAILS && env.RESEND_API_KEY) {
     const items = late.map((r) => `<li>company ${escapeHtml(r.company_id)}, ${escapeHtml(r.network || "?")} ${escapeHtml(r.account_key || "(all)")}: ${r.tries} tries since ${new Date(Number(r.queued_at)).toISOString()}</li>`).join("");
-    await alertOwner(
+    const sent = await alertOwner(
       env as Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY">,
       "social_forget",
       `${late.length} disconnected social account${late.length === 1 ? "" : "s"}: data not deleted yet`,
       `<p>The networks' terms give us 24 hours after a disconnect (social-retention.ts). The company's object didn't answer; the cron keeps asking every 15 minutes to 2 hours.</p><ul>${items}</ul>`
     ).catch(() => false);
-    for (const r of late) {
-      await env.DB.prepare(`UPDATE social_forget SET alerted_at = ? WHERE company_id = ? AND network = ? AND account_key = ?`).bind(now, r.company_id, r.network, r.account_key).run().catch(() => {});
+    // Only those the email named are marked: one held back by the alert's
+    // pace (another went out less than 6 hours ago) comes in the next one
+    if (sent) {
+      for (const r of late) {
+        await env.DB.prepare(`UPDATE social_forget SET alerted_at = ? WHERE company_id = ? AND network = ? AND account_key = ?`).bind(now, r.company_id, r.network, r.account_key).run().catch(() => {});
+      }
+      out.alerted = late.length;
     }
-    out.alerted = late.length;
+  }
+  return out;
+}
+
+// ---------- The backfill: every live company once (after the deploy) ----------
+
+/** What a company has connected now, as its object's data names it: the
+ *  inbox's account keys, and the channels posts' numbers are kept under */
+export interface LiveSocial {
+  keys: string[];
+  channels: string[];
+}
+
+/** In the company's object: what belongs to no connected account any more
+ *  goes (messages of other keys, and the quotes of them in answer cards;
+ *  numbers of other channels; with nothing connected: all of it), then the
+ *  29-day prune. For data left from before this rule (a disconnect whose
+ *  messages stayed, numbers and quotes that were never pruned). */
+export function keepOnlySocialData(sql: any, live: LiveSocial, now = Date.now()): SocialDataGone {
+  const keys = (Array.isArray(live?.keys) ? live.keys : []).map(String);
+  const channels = (Array.isArray(live?.channels) ? live.channels : []).map(String);
+  const out: SocialDataGone = { messages: 0, stats: 0, cards: 0 };
+  const notIn = (col: string, list: string[]) => (list.length ? `${col} NOT IN (${list.map(() => "?").join(", ")})` : "1 = 1");
+  const messages = hasTable(sql, "social_message");
+  if (messages && hasTable(sql, "card")) {
+    out.cards = count(sql.exec(`UPDATE card SET ${UNQUOTE} WHERE ${QUOTED} AND json_extract(payload, '$.messageId') IN (SELECT id FROM social_message WHERE ${notIn("account_key", keys)}) RETURNING id`, ...keys));
+  }
+  if (messages) out.messages = count(sql.exec(`DELETE FROM social_message WHERE ${notIn("account_key", keys)} RETURNING id`, ...keys));
+  if (hasTable(sql, "social_post_stats")) out.stats = count(sql.exec(`DELETE FROM social_post_stats WHERE ${notIn("network", channels)} RETURNING card_id`, ...channels));
+  const pruned = pruneSocialData(sql, now);
+  return { messages: out.messages + pruned.messages, stats: out.stats + pruned.stats, cards: out.cards + pruned.cards };
+}
+
+const noTable = (e: unknown, t: string) => new RegExp(`no such table: (main\\.)?${t}`, "i").test(String((e as Error)?.message ?? e));
+
+/** A company's connected accounts (social_account; Unipile's not
+ *  disconnected; its WhatsApp sender while on). Throws when D1 doesn't
+ *  answer: then nothing is deleted for it. */
+export async function liveSocial(db: D1Database, companyId: string): Promise<LiveSocial> {
+  const keys = new Set<string>();
+  const channels = new Set<string>();
+  const { results } = await db.prepare(`SELECT network, account_key FROM social_account WHERE company_id = ?`).bind(companyId).all<{ network: string; account_key: string }>();
+  for (const r of results || []) {
+    keys.add(r.account_key);
+    channels.add(r.network);
+    channels.add(`${r.network}:${r.account_key}`);
+  }
+  try {
+    const u = await db
+      .prepare(`SELECT network, account_key FROM unipile_account WHERE company_id = ? AND status NOT IN ('disconnected', 'failed')`)
+      .bind(companyId)
+      .all<{ network: string; account_key: string }>();
+    for (const r of u.results || []) {
+      keys.add(r.account_key);
+      channels.add(`${r.network}:${r.account_key}`);
+    }
+  } catch (e) {
+    if (!noTable(e, "unipile_account")) throw e;
+  }
+  try {
+    const w = await db.prepare(`SELECT number FROM whatsapp_sender WHERE company_id = ? AND status NOT IN ('signup', 'closed')`).bind(companyId).first<{ number: string }>();
+    // whatsapp.ts waKey (not imported: whatsapp.ts imports this module)
+    if (w?.number) keys.add("wa" + String(w.number).replace(/^\+/, ""));
+  } catch (e) {
+    if (!noTable(e, "whatsapp_sender")) throw e;
+  }
+  return { keys: [...keys], channels: [...channels] };
+}
+
+interface BackfillStub {
+  socialDataBackfill(live: LiveSocial): Promise<SocialDataGone | null>;
+}
+
+/** The backfill over these companies (admin.ts /admin/api/social-retention/backfill,
+ *  a page of live companies by id): each object keeps only what its
+ *  connected accounts own, within 29 days. Idempotent. */
+export async function backfillSocialData(env: ForgetEnv, ids: string[]): Promise<SocialDataGone & { failed: string[] }> {
+  const out = { messages: 0, stats: 0, cards: 0, failed: [] as string[] };
+  for (const id of ids) {
+    try {
+      const live = await liveSocial(env.DB, id);
+      const gone = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as BackfillStub).socialDataBackfill(live);
+      if (gone) {
+        out.messages += gone.messages;
+        out.stats += gone.stats;
+        out.cards += gone.cards;
+      }
+    } catch (e) {
+      out.failed.push(id);
+      console.error("social data backfill failed", id, String((e as Error)?.message ?? e).slice(0, 160));
+    }
   }
   return out;
 }

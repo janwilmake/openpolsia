@@ -16,6 +16,9 @@
 //   after 6 hours; a company deleted meanwhile needs nothing more. Also
 //   Unipile's disconnect, WhatsApp turned off, another account replacing
 //   one, and the trash (everything at once).
+// - The backfill after the deploy: in every live company only what a
+//   connected account owns stays (Unipile disconnected or not, WhatsApp),
+//   nothing deleted when D1 doesn't answer.
 // - Meta's data deletion callback: a forged signed_request (another
 //   secret, another algorithm) deletes nothing; Meta's deletes the user's
 //   accounts, writes the forget down before answering, answers {url,
@@ -31,10 +34,12 @@ import { accountByKey, disconnectAccount, saveAccount } from "../src/capabilitie
 import { ensureInboxTable, forgetInboxAccount, pruneInboxMessages, pruneSocialInboxes, storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
 import { STATS_TABLE_SQL } from "../src/capabilities/social/social-posts";
 import {
+  keepOnlySocialData,
   ALERT_AFTER_MS,
   PRUNE_AFTER_DAYS,
   SOCIAL_FORGET_WITHIN_MS,
   SOCIAL_KEEP_DAYS,
+  backfillSocialData,
   forgetAllSocialData,
   forgetBackoffMs,
   pruneExpiredChoices,
@@ -102,7 +107,7 @@ const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const nowIso = new Date().toISOString();
 main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'u1', 'founder@example.com', 1, ?, ?)`).run(nowIso, nowIso);
-for (const [id, slug] of [["c1", "acme"], ["c2", "beta"]]) main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u1', ?, ?, 'describe', ?)`).run(id, slug, slug, nowIso);
+for (const [id, slug] of [["c1", "acme"], ["c2", "beta"], ["c3", "gamma"]]) main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u1', ?, ?, 'describe', ?)`).run(id, slug, slug, nowIso);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(nowIso);
 
 // ---------- The networks and Resend, at fetch ----------
@@ -117,7 +122,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
 
 // ---------- The companies' objects ----------
 
-const cos: Record<string, ReturnType<typeof fakeCompany>> = { c1: fakeCompany({ companyId: "c1" }), c2: fakeCompany({ companyId: "c2" }) };
+const cos: Record<string, ReturnType<typeof fakeCompany>> = { c1: fakeCompany({ companyId: "c1" }), c2: fakeCompany({ companyId: "c2" }), c3: fakeCompany({ companyId: "c3" }) };
 /** The object doesn't answer (Durable Object reset, overloaded) */
 let down = false;
 const asked: string[] = [];
@@ -140,6 +145,7 @@ const env: any = {
         return forgetInboxAccount(cos[id].sql, key, network);
       },
       socialInboxPrune: async () => pruneInboxMessages(cos[id].sql),
+      socialDataBackfill: async (live: { keys: string[]; channels: string[] }) => keepOnlySocialData(cos[id].sql, live),
       mcpAccountNote: async () => {}
     })
   }
@@ -328,6 +334,14 @@ await test(`a forget still there after ${ALERT_AFTER_MS / 3600_000} hours: the a
   await disconnectAccount(env, DB, "c1", (await accountByKey(DB, "c1", k))!);
   const T = forgets()[0].queued_at;
   Object.assign(env, { ADMIN_EMAILS: "admin@example.com", RESEND_API_KEY: "re_test" });
+  // Another alert of this kind went out a moment ago: this one is held back by the pace, and the row isn't marked
+  main.prepare("INSERT OR REPLACE INTO alert_log (kind, last_sent) VALUES ('social_forget', ?)").run(new Date().toISOString());
+  seen.length = 0;
+  const held = await sweepSocialForgets(env, T + ALERT_AFTER_MS + 30_000);
+  assert.equal(held.alerted, 0);
+  assert.equal(seen.filter((s) => s.url === "https://api.resend.com/emails").length, 0);
+  assert.equal(forgets()[0].alerted_at, null, "not marked: the next email names it");
+  main.exec("DELETE FROM alert_log");
   seen.length = 0;
   await sweepSocialForgets(env, T + ALERT_AFTER_MS + 60_000);
   const mails = seen.filter((s) => s.url === "https://api.resend.com/emails");
@@ -407,6 +421,56 @@ await test("WhatsApp turned off: its messages leave the inbox (the whole network
   cos.c1.sql.exec("DELETE FROM social_message");
 });
 
+// ---------- The backfill after the deploy ----------
+
+await test("the backfill: in every live company only what a connected account owns stays (messages, quotes, numbers), within 29 days; a company with nothing connected keeps nothing", async () => {
+  // c2: its X account (connected above) and its WhatsApp sender are live; an old disconnect left messages, numbers and a quote
+  const live = q("SELECT account_key FROM social_account WHERE company_id = 'c2' AND network = 'x'")[0].account_key;
+  main.prepare(`INSERT INTO whatsapp_sender (company_id, number, status, created_at, updated_at) VALUES ('c2', '+31687654321', 'ONLINE', ?, ?)`).run(nowIso, nowIso);
+  main.prepare(
+    `INSERT INTO unipile_account (account_key, company_id, network, status, grant_id, ack_user_id, ack_at, ack_version, created_at, updated_at) VALUES ('0011223344', 'c2', 'linkedin', 'disconnected', 'g1', 'u1', ?, 'v1', ?, ?)`
+  ).run(nowIso, nowIso, nowIso);
+  storeInboxMessages(cos.c2.sql, [
+    msg({ network: "x", accountKey: live, externalId: "live-1" }),
+    msg({ network: "x", accountKey: live, externalId: "live-old", receivedAt: ago(28) }),
+    msg({ network: "whatsapp", accountKey: "wa31687654321", kind: "dm", externalId: "wa-1" }),
+    msg({ network: "x", accountKey: "deadbeef00", externalId: "dead-1" }),
+    msg({ network: "unipile_linkedin", accountKey: "0011223344", externalId: "uni-dead" })
+  ]);
+  cos.c2.sql.exec("UPDATE social_message SET received_at = ? WHERE external_id = 'live-old'", ago(29.5));
+  answerCard("c2", "card-dead", msgs("c2", "external_id = 'dead-1'")[0].id);
+  answerCard("c2", "card-live", msgs("c2", "external_id = 'live-1'")[0].id);
+  stat("c2", "p-live", `x:${live}`, Date.now());
+  stat("c2", "p-bare", "x", Date.now());
+  stat("c2", "p-dead", "x:deadbeef00", Date.now());
+  stat("c2", "p-li", "linkedin", Date.now());
+  // c3: nothing connected any more, data from before the rule
+  storeInboxMessages(cos.c3.sql, [msg({ network: "bluesky", accountKey: "gone000000", externalId: "c3-1" })]);
+  answerCard("c3", "card-c3", msgs("c3")[0].id);
+  stat("c3", "p-c3", "bluesky", Date.now());
+  const r = await backfillSocialData(env, ["c1", "c2", "c3"]);
+  assert.deepEqual(r.failed, []);
+  assert.deepEqual(msgs("c2").map((m) => m.external_id).sort(), ["live-1", "wa-1"]);
+  assert.equal(payload("c2", "card-dead").original, undefined);
+  assert.equal(payload("c2", "card-live").original, "What they wrote");
+  assert.deepEqual(stats("c2"), ["p-bare@x", `p-live@x:${live}`]);
+  assert.equal(msgs("c3").length, 0);
+  assert.equal(payload("c3", "card-c3").original, undefined);
+  assert.deepEqual(stats("c3"), []);
+  // Again: nothing more
+  const again = await backfillSocialData(env, ["c2", "c3"]);
+  assert.deepEqual({ messages: again.messages, stats: again.stats, cards: again.cards }, { messages: 0, stats: 0, cards: 0 });
+});
+
+await test("the backfill: when D1 doesn't say what is connected, nothing of that company is deleted", async () => {
+  storeInboxMessages(cos.c3.sql, [msg({ network: "x", accountKey: "maybe00000", externalId: "c3-keep" })]);
+  const broken = { ...env, DB: { prepare: () => ({ bind: () => ({ all: async () => { throw new Error("D1_ERROR: overloaded"); }, first: async () => { throw new Error("D1_ERROR: overloaded"); } }) }) } };
+  const r = await backfillSocialData(broken, ["c3"]);
+  assert.deepEqual(r.failed, ["c3"]);
+  assert.equal(msgs("c3").length, 1);
+  cos.c3.sql.exec("DELETE FROM social_message");
+});
+
 // ---------- Meta's data deletion callback ----------
 
 const pending: Promise<unknown>[] = [];
@@ -426,14 +490,15 @@ const deletion = (sr: string) =>
   call(`${ORIGIN}/connect/meta/data-deletion`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://www.facebook.com" }, body: `signed_request=${encodeURIComponent(sr)}` });
 const FB_USER = "10229876543210";
 
-await test("Meta's data deletion: a forged signed_request (another secret, another algorithm, a changed payload) deletes nothing", async () => {
+await test("Meta's data deletion: a forged signed_request (another secret, another algorithm, a changed payload) or a replayed old one (issued_at over a day ago) deletes nothing", async () => {
   const r = await saveAccount(env, "c1", "facebook", { profile: { id: "100000000000001", name: "Acme Page", ownerId: FB_USER }, tokens: { access: "page-token" }, grantId: "g1" });
   const key = (r as { key: string }).key;
   storeInboxMessages(cos.c1.sql, [msg({ network: "facebook", accountKey: key, externalId: "fb1" })]);
-  const good = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: 1 });
+  const good = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: Math.floor(Date.now() / 1000) });
   const [sig, body] = good.split(".");
   const tampered = sig + "." + Buffer.from(JSON.stringify({ algorithm: "HMAC-SHA256", user_id: "10229876543211" })).toString("base64url");
-  for (const sr of [signed("not-our-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER }), signed("fb-secret", { algorithm: "none", user_id: FB_USER }), tampered, body, ""]) {
+  const stale = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: Math.floor(Date.now() / 1000) - 2 * 86400 });
+  for (const sr of [signed("not-our-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER }), signed("fb-secret", { algorithm: "none", user_id: FB_USER }), tampered, body, "", stale]) {
     const res = await deletion(sr);
     assert.equal(res.status, 400, sr.slice(0, 20));
   }
@@ -444,7 +509,7 @@ await test("Meta's data deletion: a forged signed_request (another secret, anoth
 
 await test("Meta's data deletion: Meta's own request deletes the user's accounts and messages, answers {url, confirmation_code}; the status page knows the code", async () => {
   const key = q("SELECT account_key FROM social_account WHERE network = 'facebook'")[0].account_key;
-  const res = await deletion(signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: 1 }));
+  const res = await deletion(signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: Math.floor(Date.now() / 1000) }));
   assert.equal(res.status, 200);
   const body = (await res.json()) as { url: string; confirmation_code: string };
   assert.deepEqual(Object.keys(body).sort(), ["confirmation_code", "url"]);

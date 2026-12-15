@@ -59,6 +59,7 @@ import { buildPreview, builderScript, markReady, putLive, startBuilds } from "./
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
+import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { waitlistForAdmin } from "./waitlist";
@@ -693,6 +694,21 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       }
     }
     return json({ companies: ids.length, repos, apps, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
+  }
+  // POST {after?, limit?}: data read from social networks, once after the
+  // deploy of the one rule (social-retention.ts): in each live company's
+  // object only what its connected accounts own stays (messages, numbers,
+  // quotes in answer cards), within 29 days. The daily cron reaches only
+  // companies with an account or inbox row; this reaches the rest.
+  // Idempotent. By id; "next" for the next page.
+  if (path === "/admin/api/social-retention/backfill" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const after = typeof b?.after === "string" ? b.after : "";
+    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
+    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
+    const ids = (results || []).map((r) => r.id);
+    return json({ companies: ids.length, ...(await backfillSocialData(env, ids)), next: ids.length === limit ? ids[ids.length - 1] : null });
   }
   // POST {after?, limit?}: each company's document "Business Profile"
   // becomes FIRM.md (firm-md.ts), as its object does once on its own; for
