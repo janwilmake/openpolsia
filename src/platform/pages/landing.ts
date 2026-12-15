@@ -12,7 +12,7 @@ import { brandOfHost } from "../brand";
 import { sitePage } from "../site-seo";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { LOGOS_CSS, NETWORK_LOGOS, SITE, esc, logo, type LogoSpec } from "./site-kit";
+import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
 /** The clients in the "Also works in" row, in the start flow's order: the
  *  ones that work on a phone, then ChatGPT; no developer tools. The rest are
@@ -61,17 +61,32 @@ export interface LandingForm {
 /** An app as on a phone's home screen (its icon, a rounded square), inside
  *  the line under the headline: it works from the phone */
 const app = (si: string, name: string, bg: string) => `<span class="app"><span class="ic" style="background:${bg}">${logo({ si, hex: "#ffffff" }, "")}</span>${name}</span>`;
-/** The networks in the demo's "Scheduled" step, each a tile */
-const NETS: { name: string; logo: LogoSpec; cls?: string }[] = [
-  NETWORK_LOGOS.instagram,
-  NETWORK_LOGOS.tiktok,
+/** The demo's icon tiles (Cloudflare, Stripe, the networks): one size, and
+ *  each logo drawn in its own tight box (BOXES) so its longest side is the
+ *  same for all (a wide cloud by its width, a square mark by its height) */
+interface TileIcon { si: string; name: string; hex?: string; cls?: string }
+/** Each mark's box inside Simple Icons' 24x24 (measured with getBBox) */
+const BOXES: Record<string, string> = {
+  cloudflare: "0 6.573 24 10.854",
+  stripe: "3.434 0 17.133 24",
+  instagram: "0 0 24 24",
+  tiktok: "1.574 0 20.851 24",
+  snapchat: "0 0.792 24 22.416",
+  linkedin: "0 0 24 24",
+  x: "0.258 0 23.484 24",
+  threads: "1.168 0 21.665 24"
+};
+const tileIcon = (t: TileIcon) => `<span class="ti${t.cls ? " " + t.cls : ""}">${logo({ si: t.si, ...(t.hex ? { hex: t.hex } : {}) }, t.name).replace('viewBox="0 0 24 24"', `viewBox="${BOXES[t.si]}"`)}</span>`;
+/** The networks in the demo's "Scheduled" step */
+const NETS: TileIcon[] = [
+  { si: "instagram", name: "Instagram" },
+  { si: "tiktok", name: "TikTok" },
   // The yellow ghost with its outline, as in Snapchat's own logo
-  { name: "Snapchat", logo: { si: "snapchat" }, cls: "snap" },
-  // Its real logo (brand-icons.ts), not the site's "in" monogram; drawn a
-  // little larger, or its square looks smaller than the others
-  { name: "LinkedIn", logo: { si: "linkedin" }, cls: "li" },
-  NETWORK_LOGOS.x,
-  NETWORK_LOGOS.threads
+  { si: "snapchat", name: "Snapchat", cls: "snap" },
+  // Its real logo (brand-icons.ts), not the site's "in" monogram
+  { si: "linkedin", name: "LinkedIn" },
+  { si: "x", name: "X" },
+  { si: "threads", name: "Threads" }
 ];
 /** The demo's example website, on the apps domain (brandText names the brand's) */
 const DEMO_SITE = "rosebakery.openpolsia.app";
@@ -86,9 +101,9 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoPay: text("demoPay"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
     // Where the site runs and how it's paid, in the same tiles
-    cloudflare: `<span>${logo({ si: "cloudflare" }, "Cloudflare")}</span>`,
-    stripe: `<span class="stripe">${logo({ si: "stripe", hex: "#ffffff" }, "Stripe")}</span>`,
-    nets: NETS.map((n) => `<span${n.cls ? ` class="${n.cls}"` : ""}>${logo(n.logo, n.name)}</span>`).join(""),
+    cloudflare: tileIcon({ si: "cloudflare", name: "Cloudflare" }),
+    stripe: tileIcon({ si: "stripe", name: "Stripe", hex: "#ffffff", cls: "stripe" }),
+    nets: NETS.map(tileIcon).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
