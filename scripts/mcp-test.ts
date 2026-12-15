@@ -306,7 +306,7 @@ for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0156_confirmations.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0161_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
