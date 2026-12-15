@@ -18,7 +18,7 @@ export const es: Strings = {
     demoSite: "Web publicada: {site}",
     demoPay: "Encargos abiertos, pagados con Stripe",
     demoPosts: "Programado el viernes a las 9:00",
-    demoReplies: "Respondiendo comentarios y DMs",
+    demoReplies: "Cada comentario recibe un DM",
     demoReply: "Responder a Claude",
     signIn: "Iniciar sesión",
     language: "Idioma",

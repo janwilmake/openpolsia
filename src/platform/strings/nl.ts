@@ -18,7 +18,7 @@ export const nl: Strings = {
     demoSite: "Website live: {site}",
     demoPay: "Bestellingen aan, betaald via Stripe",
     demoPosts: "Ingepland vrijdag 9:00",
-    demoReplies: "Beantwoordt reacties en DM's",
+    demoReplies: "Elke reactie krijgt een DM",
     demoReply: "Antwoord Claude",
     signIn: "Inloggen",
     language: "Taal",
