@@ -784,7 +784,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -952,15 +952,17 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/for/agencies"')
   );
   // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
-  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/social-media", "For social media"], ["/for/seo", "For SEO/AEO"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
+  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/teams", "For teams"], ["/for/social-media", "For social media"], ["/for/seo", "For SEO/AEO"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
   check(
-    "footer: Who it's for (every For page, once), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
+    "footer: Who it's for (every For page, once, in this order), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
     Object.values(m.GUIDE_PAGES).every((h) => {
       const foot = h.split('<footer class="foot">')[1] || "";
       const heads = [...foot.matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]);
       const ais = foot.match(/<h4>Your AI<\/h4><ul>([\s\S]*?)<\/ul>/)?.[1] || "";
+      const who = foot.match(/<h4>Who it's for<\/h4><ul>([\s\S]*?)<\/ul>/)?.[1] || "";
       return (
         heads.join("|") === "Who it&#39;s for|Your AI|What it does|OpenPolsia".replace("&#39;", "'") &&
+        [...who.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).join(" ") === forLinks.map(([p]) => p).join(" ") &&
         forLinks.every(([p, n]) => foot.split(`<a href="${p}">${n}</a>`).length === 2 && foot.split(`href="${p}"`).length === 2) &&
         [...ais.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).join(" ") === "/claude /grok-bot /agents" &&
         ais.includes("All AIs →")
@@ -1023,8 +1025,37 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("/for/smb: no starter, no prices", !/class="pr-starter"|€1,000/.test(m.GUIDE_PAGES["/for/smb"].split("<main>")[1].split("</main>")[0]));
   check("home page: no prices", !/€400|€800|€1,000|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
 
+  // The company-brain line (for-doors.ts KEEP_LINE): once on every page doorPage builds, right after How we work
+  for (const p of ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"]) {
+    const html = m.GUIDE_PAGES[p];
+    const line = '<p class="dr-note dr-keep">Everything we learn about your business stays yours: in your own files, ready for any AI you use.</p>';
+    check(`${p}: the line that what we learn stays theirs, once, in How we work`, html.split(line).length === 2 && html.indexOf(line) > html.indexOf("<h2>How we work</h2>") && html.indexOf(line) < html.indexOf("<h2>Questions</h2>"));
+  }
+
+  // /for/teams (for-teams.ts): one memory for every AI; the waiting-list form and /call; the honest line about bigger rollouts; no prices; in the sitemap
+  {
+    const tm = m.GUIDE_PAGES["/for/teams"];
+    const tmMain = (tm || "").split("<main>")[1]?.split("</main>")[0] || "";
+    check(
+      "/for/teams: one memory for every AI; Claude, Grok, Gemini, ChatGPT; the waiting-list form and Talk to us to /call; SSO, audit logs and per-folder rights only as \"talk to us\"; no prices, no Add to Claude; in the sitemap and on both brands",
+      !!tm &&
+        tmMain.includes("<h1>One memory for every AI.</h1>") &&
+        ["Claude", "Grok", "Gemini", "ChatGPT", "any AI with MCP", "Switch AI and keep everything."].every((t) => tmMain.includes(t)) &&
+        tmMain.includes('<form class="join" method="post" action="/waitlist">') &&
+        tmMain.includes('name="op_hp"') &&
+        (tmMain.match(/href="\/call">Talk to us/g) || []).length >= 2 &&
+        tmMain.includes("For larger rollouts, with single sign-on, audit logs or rights per folder: talk to us.") &&
+        !/we (offer|support|have) (single sign-on|SSO|audit logs)|enterprise/i.test(tmMain) &&
+        !/[€$]\d|class="pricing"|connectorUrl|href="\/pricing"/.test(tmMain) &&
+        m.SITE_PATHS.includes("/for/teams") &&
+        m.sitemapXml().includes("/for/teams</loc>") &&
+        m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("<h1>One memory for every AI.</h1>") &&
+        !m.brandText(tm, m.brandOfHost("firmkit.ai")).includes("OpenPolsia")
+    );
+  }
+
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
-  const cof = m.GUIDE_PAGES["/cofounder"];
+  const cof =m.GUIDE_PAGES["/cofounder"];
   const cofMain = (cof || "").split("<main>")[1]?.split("</main>")[0] || "";
   check(
     "/cofounder: distribution, sales and marketing; the first 100 paying customers; shares by agreement; /call and X; the repo and the blog post; no email address, no hours",
