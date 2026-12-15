@@ -147,7 +147,7 @@
     }
     .screen { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 38px; background: var(--cl-bg); color: var(--cl-ink); }
     .status { display: flex; justify-content: space-between; align-items: center; padding: 14px 26px 0; font-size: 13px; font-weight: 600; }
-    .status::after { content: ""; width: 26px; height: 11px; border-radius: 3px; border: 1.5px solid currentColor; opacity: 0.8; }
+    .status::after { content: ""; width: 24px; height: 11px; border-radius: 3.5px; background: currentColor; box-shadow: 0 0 0 1.5px var(--cl-bg), 0 0 0 2.5px currentColor; }
     .island { position: absolute; top: 10px; left: 50%; width: 84px; height: 24px; margin-left: -42px; border-radius: 14px; background: #0d0d0c; }
     .top { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 14px 16px 10px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--cl-line); }
     .top .logo { width: 17px; height: 17px; }
@@ -160,11 +160,11 @@
     .using { color: var(--cl-ink); font-weight: 600; }
     .using b { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 22%; background: #2f5d46; color: #fff; }
     .using b svg { width: 12px; height: 12px; }
-    .chat ul { list-style: none; margin: 12px 0 0 34px; display: grid; gap: 11px; font-size: 13.5px; line-height: 1.35; }
-    .chat li { display: grid; grid-template-columns: 18px 1fr; column-gap: 9px; align-items: center; transition: opacity 0.3s ease; }
+    .chat ul { list-style: none; margin: 12px 0 0 4px; display: grid; gap: 11px; font-size: 13.5px; line-height: 1.35; }
+    .chat li { display: grid; grid-template-columns: 18px 1fr; column-gap: 12px; align-items: center; transition: opacity 0.3s ease; }
     .chat i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #3aa37a; color: #fff; font-style: normal; font-size: 10px; font-weight: 700; }
     .chat i svg { width: 11px; height: 11px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .nets { grid-column: 2; display: flex; gap: 5px; margin-top: 7px; }
+    .nets { grid-column: 2; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
     .nets span { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--cl-line); background: var(--cl-bg); }
     .nets .logo { width: 13px; height: 13px; }
     .play li:not(.on) { opacity: 0.32; }
@@ -173,8 +173,12 @@
     .play li.now { opacity: 1; }
     .play li.now i { border: 2px solid var(--cl-line); border-top-color: var(--cl-muted); animation: spin 0.8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .reply { margin: 10px 10px 22px; padding: 11px 14px; border-radius: 22px; border: 1px solid var(--cl-line); font-size: 13.5px; color: var(--cl-muted); display: flex; justify-content: space-between; align-items: center; }
-    .reply::after { content: "\2191"; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #D97757; color: #fff; font-weight: 700; }
+    .reply { margin: 10px 10px 22px; padding: 8px 8px 8px 14px; border-radius: 22px; border: 1px solid var(--cl-line); font-size: 13.5px; color: var(--cl-muted); display: flex; align-items: center; gap: 6px; }
+    .reply span { flex: 1; }
+    .reply b { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
+    .reply svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .reply .call { color: var(--cl-ink); border: 1px solid var(--cl-line); }
+    .reply .send { background: #D97757; color: #fff; }
     @media (max-width: 420px) { .phone { width: 280px; height: 540px; } }
 
     footer {
@@ -241,7 +245,7 @@
             <li><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoReplies}}</span></li>
           </ul>
         </div>
-        <div class="reply">{{demoReply}}</div>
+        <div class="reply"><span>{{demoReply}}</span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
       </div>
     </div>
   </main>

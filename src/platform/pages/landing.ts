@@ -12,7 +12,7 @@ import { brandOfHost } from "../brand";
 import { sitePage } from "../site-seo";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { LOGOS_CSS, NETWORK_LOGOS, SITE, esc, logo } from "./site-kit";
+import { LOGOS_CSS, NETWORK_LOGOS, SITE, esc, logo, type LogoSpec } from "./site-kit";
 
 /** The clients in the "Also works in" row, in the start flow's order: the
  *  ones that work on a phone, then ChatGPT; no developer tools. The rest are
@@ -61,6 +61,16 @@ export interface LandingForm {
 /** An app as on a phone's home screen (its icon, a rounded square), inside
  *  the line under the headline: it works from the phone */
 const app = (si: string, name: string, bg: string) => `<span class="app"><span class="ic" style="background:${bg}">${logo({ si, hex: "#ffffff" }, "")}</span>${name}</span>`;
+/** The networks in the demo's "Scheduled" step, each a tile */
+const NETS: { name: string; logo: LogoSpec; bg?: string }[] = [
+  NETWORK_LOGOS.instagram,
+  NETWORK_LOGOS.tiktok,
+  { name: "Snapchat", logo: { si: "snapchat", hex: "#111111" }, bg: "#FFFC00" },
+  // Its real logo (brand-icons.ts), not the site's "in" monogram
+  { name: "LinkedIn", logo: { si: "linkedin" } },
+  NETWORK_LOGOS.x,
+  NETWORK_LOGOS.threads
+];
 /** The demo's example website, on the apps domain (brandText names the brand's) */
 const DEMO_SITE = "rosebakery.openpolsia.app";
 
@@ -72,8 +82,8 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     url: text("url"), cta: text("cta"), signIn: text("signIn"),
     urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
     claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoPay: text("demoPay"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
-    // Networks a post goes to today (capabilities.ts NETWORK_STATUS: live)
-    nets: [NETWORK_LOGOS.linkedin, NETWORK_LOGOS.x, NETWORK_LOGOS.bluesky, NETWORK_LOGOS.threads, NETWORK_LOGOS.mastodon].map((n) => `<span>${logo(n.logo, n.name)}</span>`).join(""),
+    // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
+    nets: NETS.map((n) => `<span${n.bg ? ` style="background:${n.bg}"` : ""}>${logo(n.logo, n.name)}</span>`).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
