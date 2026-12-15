@@ -81,6 +81,7 @@ import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, highlightAsset, HIGHLIGHT_PATH, type ReposPageCtx } from "./pages/repos-host";
 import { encodePath, inlineFile, isRasterImage } from "./pages/repo-markdown";
 import { FILES_REPO, REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
+import { renamedTo } from "../../platform/slug-hold";
 
 // ---------- Host names and paths ----------
 
@@ -505,19 +506,11 @@ async function companyBySlug(env: Env, slug: string): Promise<HostCompany | null
   return isValidSlug(slug) ? env.DB.prepare(`SELECT id, slug, name, user_id, brand FROM "company" WHERE slug = ?`).bind(slug).first<HostCompany>() : null;
 }
 
-/** The company's slug now, for a slug it had before (updateCompany, or
- *  migration 0037's "_" to "-"), else null. */
+/** The company's slug now, for a slug it had before (updateCompany, within
+ *  the year it is held for it, slug-hold.ts; or migration 0037's "_" to
+ *  "-"), else null. */
 async function renamedSlug(env: Env, slug: string): Promise<string | null> {
-  if (!/^[a-z0-9_-]{1,63}$/.test(slug)) return null;
-  try {
-    const moved = await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
-      .bind(slug)
-      .first<{ slug: string }>();
-    return moved?.slug && moved.slug !== slug ? moved.slug : null;
-  } catch {
-    // no slug_rename table (before migration 0037)
-    return null;
-  }
+  return renamedTo(env.DB, slug).catch(() => null);
 }
 
 /** The company DO's /repos-host/* routes (repos.ts handleRepoHostRoute).
