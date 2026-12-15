@@ -447,6 +447,13 @@
     </footer>
   </div>
   <script>
+    // The URL field has focus from the start on a computer (a phone would
+    // pop its keyboard over the page); not when someone already clicked or
+    // tabbed somewhere, or the address has a #hash
+    (function () {
+      var input = document.getElementById("w-url");
+      if (input && !location.hash && window.matchMedia("(pointer: fine)").matches && (!document.activeElement || document.activeElement === document.body)) input.focus({ preventScroll: true });
+    })();
     // The demo: three scenes, each its own chat played in order: a prompt is
     // typed in the compose bar and sent, then the steps, one at a time (the
     // current one spins; what comes later isn't there yet). A scene lasts as
