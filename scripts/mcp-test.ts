@@ -318,6 +318,8 @@ for (const m of ["0030_company_usage", "0055_wallet", "0094_pricing_v3", "0095_m
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 main.exec(readFileSync(join(ROOT, "migrations/0132_company_trash.sql"), "utf8"));
+// Slugs a company stopped using, held for it a year (slug-hold.ts)
+main.exec(readFileSync(join(ROOT, "migrations/0159_slug_hold.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -3179,6 +3181,69 @@ await test("updateCompany and assignDomain act directly, with a note; no card", 
   const dom = await callTool(build.access_token, "assignDomain", { app: "nothere", hostname: "shop.example.com" });
   assert.match(dom.result.content[0].text, /There is no app called nothere/);
   assert.equal(cards(), n, "no card for any of it");
+});
+
+await test("updateCompany slug: a taken one names no other company's slug (suggestions from the requested one); an old slug held a year for its company (refused to others, mail bounced to the new address, taken back); the reserved words (security review T1, T3, D6)", async () => {
+  freshMinute();
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c9', 'u2', 'Other Shop', 'other-shop', 'describe', ?)`).run(now);
+  try {
+    const taken = await callTool(build.access_token, "updateCompany", { slug: "other" });
+    const body = JSON.parse(taken.result.content[0].text);
+    assert.equal(body.error, "Slug is already taken");
+    assert.equal(body.existing_similar_slugs, undefined);
+    assert.doesNotMatch(taken.result.content[0].text, /other-shop/, "no other company's slug in the answer");
+    assert.ok(body.suggestions.length >= 3 && body.suggestions.every((x: string) => /^other(-|$)|-other$/.test(x) && x.length <= 15), JSON.stringify(body.suggestions));
+    for (const slug of ["firmkit", "openpolsia", "login", "signin", "auth", "oauth", "mcp", "account", "accounts", "admin", "mailer-daemon", "postmaster", "abuse", "dmarc", "noreply", "security", "support", "billing", "www", "api", "mail"]) {
+      const r = await callTool(build.access_token, "updateCompany", { slug });
+      assert.match(r.result.content[0].text, /reserved/, slug);
+    }
+    // Its own slug again: nothing changes, nothing held
+    assert.equal((await callTool(build.access_token, "updateCompany", { slug: "acme" })).result.isError, false);
+    assert.deepEqual(q(`SELECT * FROM slug_hold`), []);
+    // A rename: the old slug is held for c1 for a year
+    const up = await callTool(build.access_token, "updateCompany", { slug: "acme-two" });
+    assert.equal(up.result.isError, false, up.result.content[0].text);
+    const [hold] = q(`SELECT * FROM slug_hold WHERE slug = 'acme'`);
+    assert.equal(hold.company_id, "c1");
+    assert.equal(hold.reason, "rename");
+    const days = (Date.parse(hold.held_until) - Date.now()) / 86_400_000;
+    assert.ok(days > 364 && days <= 365, String(days));
+    // Another company can't take it (nor see whose it is)
+    const u2 = await rawConnect(await sessionCookie("u2"));
+    const grab = await callTool(u2.access_token, "updateCompany", { company: "c2", slug: "acme" });
+    assert.equal(JSON.parse(grab.result.content[0].text).error, "Slug is already taken");
+    assert.doesNotMatch(grab.result.content[0].text, /acme-two/);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c2'`)[0].slug, "other");
+    // Mail to the old address bounces with the new one, on either mail domain; a slug nobody had: unknown
+    const mail = async (to: string) => {
+      const m: any = { to, from: "x@example.org", rejected: "", setReject: (r: string) => (m.rejected = r) };
+      await worker.email(m, env, ctx);
+      return m.rejected as string;
+    };
+    assert.equal(await mail("acme@openpolsia.app"), "This address has moved. Please write to acme-two@openpolsia.app");
+    assert.equal(await mail("ACME@firmkit.cloud"), "This address has moved. Please write to acme-two@firmkit.cloud");
+    assert.equal(await mail("nobody-here@openpolsia.app"), "Unknown recipient");
+    // Past the year: free again, no bounce
+    main.exec(`UPDATE slug_hold SET held_until = '2000-01-01T00:00:00.000Z' WHERE slug = 'acme'`);
+    assert.equal(await mail("acme@openpolsia.app"), "Unknown recipient");
+    main.exec(`UPDATE slug_hold SET held_until = '2999-01-01T00:00:00.000Z' WHERE slug = 'acme'`);
+    // c1 takes it back: the hold on acme goes, acme-two is held now
+    const back = await callTool(build.access_token, "updateCompany", { slug: "acme" });
+    assert.equal(back.result.isError, false, back.result.content[0].text);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    assert.deepEqual(q(`SELECT slug, company_id FROM slug_hold`), [{ slug: "acme-two", company_id: "c1" }]);
+    // A few renames a day: past the day's limit, nothing changes and nothing is held
+    main.exec(`UPDATE daily_cap SET n = 999 WHERE kind = 'slug_rename:c1'`);
+    const many = await callTool(build.access_token, "updateCompany", { slug: "acme-three" });
+    assert.match(many.result.content[0].text, /times today/);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    assert.deepEqual(q(`SELECT slug FROM slug_hold`), [{ slug: "acme-two" }]);
+  } finally {
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
+    main.exec(`DELETE FROM "company" WHERE id = 'c9'`);
+    main.exec(`DELETE FROM slug_hold`);
+    main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
+  }
 });
 
 /** c1's payments: test and live accounts, the AI's keys, Stripe faked. */

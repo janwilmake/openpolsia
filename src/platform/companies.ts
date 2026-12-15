@@ -9,6 +9,7 @@ import { forgetMembers } from "./members";
 import { forgetAudit } from "./audit";
 import { reserveDailyLimit } from "./caps";
 import { dailyLimit, isPaidAccount } from "./paid-limits";
+import { holdCurrentSlug, slugHeldFor } from "./slug-hold";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -80,7 +81,9 @@ export async function createCompanyRecord(
   // The slug: host name label and email address, words joined by single
   // hyphens, with a short id suffix for uniqueness (never a reserved slug,
   // see slugs.ts)
-  const slug = opts.plainSlug ? plainCompanySlug(id) : newCompanySlug(name, id);
+  // (one held for a company that stopped using it, slug-hold.ts: co-<id>)
+  const made = opts.plainSlug ? plainCompanySlug(id) : newCompanySlug(name, id);
+  const slug = made !== plainCompanySlug(id) && (await slugHeldFor(env.DB, made)) ? plainCompanySlug(id) : made;
 
   // Near the founder (company-place.ts). Read before the row is there: after
   // it, nothing waits between the row and the object's first get()
@@ -198,6 +201,9 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its activity (audit.ts)
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
+  // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
+  // account's delete), not from the trash, where it was held already
+  await holdCurrentSlug(env.DB, companyId, "deleted");
   await clearIdentity(env.DB, companyId);
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),

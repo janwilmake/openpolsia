@@ -858,10 +858,14 @@ await test("migration 0037 rewrites old slugs to hyphens, keeps them unique, and
   assert.equal(new Set(Object.values(repaired)).size, Object.keys(repaired).length);
 });
 
-await test("the migration's reserved slugs are RESERVED_SLUGS, and every new slug fits a preview host", () => {
+await test("the migration's reserved slugs are all in RESERVED_SLUGS (more came later), and every new slug fits a preview host", () => {
   const sql = readFileSync("migrations/0037_hyphen_slugs.sql", "utf8");
   const list = sql.match(/base IN \(([\s\S]*?)\)/)![1].match(/'([^']+)'/g)!.map((s) => s.slice(1, -1));
-  assert.deepEqual([...list].sort(), [...RESERVED_SLUGS].sort());
+  assert.deepEqual(list.filter((s) => !RESERVED_SLUGS.has(s)), []);
+  // 15 Dec 2026 (security review D6): both brands, sign-in words, trusted mail addresses
+  for (const s of ["firmkit", "openpolsia", "login", "signin", "auth", "oauth", "mcp", "accounts", "account", "admin", "mailer-daemon", "postmaster", "abuse", "dmarc", "noreply", "no-reply", "security", "support", "billing", "help", "www", "api", "mail"]) {
+    assert.ok(RESERVED_SLUGS.has(s) && isValidSlug(s), s);
+  }
   assert.equal(MAX_SLUG_LENGTH, 19);
   assert.equal(previewLabelLength("x".repeat(MAX_NEW_APP_NAME_LENGTH), "y".repeat(MAX_SLUG_LENGTH)), HOST_LABEL_MAX);
   assert.ok(!isValidSlug("y".repeat(MAX_SLUG_LENGTH + 1)));
