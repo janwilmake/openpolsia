@@ -445,9 +445,9 @@ function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOp
   const tabs = !ctx
     ? ""
     : r
-      ? `<nav class="tabs container" aria-label="Repository"><a class="tab${o.tab === "code" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}"${o.tab === "code" ? ' aria-current="page"' : ""}>${ICON.code}Code</a><a class="tab${o.tab === "commits" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}/commits"${o.tab === "commits" ? ' aria-current="page"' : ""}>${ICON.history}Commits${o.commitCount ? ` <span class="count">${esc(o.commitCount)}</span>` : ""}</a></nav>`
+      ? `<nav class="tabs container" aria-label="Repository"><a class="tab${o.tab === "code" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}"${o.tab === "code" ? ' aria-current="page"' : ""}>${ICON.code}Code</a>${r.virtual ? "" : `<a class="tab${o.tab === "commits" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}/commits"${o.tab === "commits" ? ' aria-current="page"' : ""}>${ICON.history}Commits${o.commitCount ? ` <span class="count">${esc(o.commitCount)}</span>` : ""}</a>`}</nav>`
       : `<nav class="tabs container" aria-label="Company"><a class="tab active" href="${esc(ctx.base)}" aria-current="page">${ICON.repo}Repositories</a></nav>`;
-  const scripts = ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r ? TEAM_SCRIPT : ""}</script>` : "";
+  const scripts = ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r && !r.virtual ? TEAM_SCRIPT : ""}</script>` : "";
   const hosted = ctx ? `Hosted on <a href="https://${esc(ctx.site.host)}">${esc(ctx.site.name)}</a>. ` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
 <body${o.attrs || ""}>
@@ -526,6 +526,9 @@ function pathCrumbs(c: Links, repo: string, path: string): string {
   return `<nav class="path" aria-label="Path">${out.join('<span class="sep">/</span>')}</nav>`;
 }
 
+/** The files repo: the real repo that mirrors a folder */
+const repoLink = (c: Links, repo: string) => `<a class="pill" href="${esc(repoHref(c, repo))}">repo →</a>`;
+
 function fileTable(c: Links, r: HostRepo, path: string, entries: HostEntry[], total: number): string {
   const rows: string[] = [];
   if (path) {
@@ -538,9 +541,9 @@ function fileTable(c: Links, r: HostRepo, path: string, entries: HostEntry[], to
     // address for it (repoUrlPath refuses them): listed without a link
     const linked = !/[\0-\x1f\x7f]/.test(e.name);
     const label = linked ? `<a href="${esc(e.dir ? treeHref(c, r.name, p) : blobHref(c, r.name, p))}">${esc(e.name)}</a>` : `<span title="This name can&#39;t be opened here; clone the repository">${esc(e.name)}</span>`;
-    rows.push(`<tr><td class="icon">${e.dir ? ICON.folder : ICON.file}</td><td class="name">${label}</td></tr>`);
+    rows.push(`<tr><td class="icon">${e.dir ? ICON.folder : ICON.file}</td><td class="name">${label}${e.repo ? " " + repoLink(c, e.repo) : ""}</td></tr>`);
   }
-  if (total > entries.length) rows.push(`<tr><td></td><td class="name"><span class="note">and ${total - entries.length} more; clone the repository to see everything</span></td></tr>`);
+  if (total > entries.length) rows.push(`<tr><td></td><td class="name"><span class="note">and ${total - entries.length} more${r.virtual ? "" : "; clone the repository to see everything"}</span></td></tr>`);
   return `<table class="files"><tbody>${rows.join("")}</tbody></table>`;
 }
 
@@ -602,18 +605,22 @@ ${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(ctx, r.name))}/com
 }
 
 const repoAttrs = (ctx: ReposPageCtx, r: HostRepo) =>
-  ` data-repo="${esc(r.name)}"${ctx.member && ctx.api ? ` data-api="${esc(ctx.api)}"` : ""} data-list="${esc(ctx.base)}"${r.folder ? "" : ' data-all-docs="1"'}`;
+  ` data-repo="${esc(r.name)}"${ctx.member && ctx.api && !r.virtual ? ` data-api="${esc(ctx.api)}"` : ""} data-list="${esc(ctx.base)}"${r.folder ? "" : ' data-all-docs="1"'}`;
 
 /** A folder of a repo; the top folder (path "") is the repo page, with the About sidebar. */
 export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
   const r = page.repo;
   const top = !page.path;
-  const toolbar = `<div class="toolbar">${top ? `<span class="branch">${ICON.commit}main</span>` : pathCrumbs(ctx, r.name, page.path)}${codeMenu(ctx, r)}</div>`;
-  const box = !r.last_commit
+  // The files repo (files-repo.ts): no Git, so no branch, Code menu, commits or settings
+  const v = !!r.virtual;
+  const start = v ? `<span class="branch">${ICON.files}${esc(plural(r.files, "file"))}</span>` : `<span class="branch">${ICON.commit}main</span>`;
+  const toolbar = `<div class="toolbar">${top ? start : pathCrumbs(ctx, r.name, page.path)}${v ? (page.folderRepo ? repoLink(ctx, page.folderRepo) : "") : codeMenu(ctx, r)}</div>`;
+  const box = !r.last_commit && !v
     ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>Nothing is committed yet.</p></div></div>`
-    : `<div class="box">${commitRow(ctx, r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(ctx, r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
-  const main = `<div class="main-col">${toolbar}${box}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
-  const body = top ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;
+    : `<div class="box">${v ? "" : commitRow(ctx, r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(ctx, r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
+  const cut = v && page.filesMore !== undefined ? `<p class="note">and ${page.filesMore === null ? "" : esc(page.filesMore.toLocaleString("en")) + " "}more files, not listed here</p>` : "";
+  const main = `<div class="main-col">${toolbar}${box}${cut}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
+  const body = top && !v ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;
   const title = top ? `${r.name} · ${ctx.companyName}` : `${r.name}/${page.path} · ${ctx.companyName}`;
   return shell(ctx, title, body, { repo: r, tab: "code", commitCount: commitCount(page.commits, page.commitsMore), attrs: repoAttrs(ctx, r) });
 }
@@ -654,6 +661,7 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
   let seg = "";
   if (page.unavailable) view = `<div class="empty"><p>This file can&#39;t be read right now. Please try again in a moment.</p></div>`;
   else if (isRasterImage(name)) view = `<div class="img-view"><img src="${esc(raw)}" alt="${esc(name)}"></div>`;
+  else if (page.content === null && page.download) view = `<div class="empty"><p><a href="${esc(raw)}">Download</a> &middot; ${esc(kb(page.size))}</p></div>`;
   else if (page.content === null) view = `<div class="empty"><p>This file is too large to show (${esc(kb(page.size))}). <a href="${esc(raw)}">View raw</a></p></div>`;
   else {
     const text = decodeText(fromBase64(page.content));

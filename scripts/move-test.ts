@@ -110,7 +110,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -318,6 +318,21 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   assert.equal((html.match(/<p[ >]/g) || []).length, 0, "no paragraphs without a notice");
   for (const l of ["/pricing", "/docs", "/security", "/status", "/privacy", "/terms"]) assert.ok(html.includes(`<a href="${l}">`), l);
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
+});
+
+await test("/dashboard: each company's files (documents and stored files, counts kept in D1) as an icon to /repo/<slug>/files; none: nothing; no company DO call", async () => {
+  main.prepare(`INSERT INTO company_documents (company_id, n) VALUES ('c1', 40), ('c2', 7)`).run();
+  main.prepare(`INSERT INTO file_total (company_id, files, bytes, counted_at) VALUES ('c1', 2, 10, ?)`).run(now);
+  try {
+    const before = doFetches.length;
+    const { html } = await page("/dashboard");
+    assert.equal(doFetches.length, before, "no company DO call");
+    assert.ok(html.includes(`<a href="https://openpolsia.com/repo/acme/files" target="_blank" rel="noopener" title="42 files"><svg`) && html.includes("</svg>42</a>"), "documents and stored files");
+    assert.equal((html.match(/\/files" target/g) || []).length, 1, "a company without files: no icon; another founder's: not listed");
+  } finally {
+    main.prepare(`DELETE FROM company_documents`).run();
+    main.prepare(`DELETE FROM file_total`).run();
+  }
 });
 
 await test("/dashboard: two sites on x and www.x of one app each, a redirect app (company_app.live 2) on www.y, repos named after an app and the company: three entries, the redirect app's too", async () => {
@@ -1223,6 +1238,20 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     // The admin's backfill writes it anyway
     assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 3 });
     assert.equal(batches, 7);
+    // Its number of documents, for /dashboard's files icon: kept by triggers, written when it changes
+    const docs = () => q(`SELECT n FROM company_documents WHERE company_id = 'r1'`).map((r) => r.n);
+    const n = Number(sqlRows(st, "SELECT COUNT(*) AS n FROM document")[0].n);
+    assert.deepEqual(docs(), [n]);
+    st.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('dx', 'notes/a.md', 'a', ?)", now);
+    st.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('dy', 'notes/b.md', 'b', ?)", now);
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.deepEqual(docs(), [n + 2]);
+    assert.equal(batches, 8);
+    st.sql.exec("DELETE FROM document WHERE id = 'dx'");
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.deepEqual(docs(), [n + 1]);
   } finally {
     (DB as any).batch = batch;
   }

@@ -553,6 +553,8 @@ function monthItems(t: OverviewTraffic, money?: OverviewMoney): string[] {
   return items;
 }
 
+/** A company's files (a folder) */
+const FILES_ICON = stroke(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`);
 /** Done this week (a check), and done by routines (a loop) */
 const DONE_ICON = stroke(`<path d="M5 12.5l4.5 4.5L19 7.5"/>`);
 const ENGINE_ICON = stroke(`<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/>`);
@@ -569,13 +571,15 @@ export function contextItems(x: OverviewCompany["context"]): string[] {
   return items;
 }
 
-/** One line under the company: its stage, one line and momentum (contextItems), its MCP calls this week (sparkHtml), this month's revenue and cost (the
+/** One line under the company: its stage, one line and momentum (contextItems), its files (to their page; none or not read: not shown), its MCP calls this week (sparkHtml), this month's revenue and cost (the
  *  owner's), its phone numbers, its social accounts (the network's logo
  *  and the handle, else the account's name, each to its profile in a new
  *  tab; one to connect again dim). Only what is there: zero revenue, zero
  *  cost, no number, no account: not shown; nothing at all: no line. */
 function extrasHtml(c: OverviewCompany): string {
   const items: string[] = contextItems(c.context);
+  const f = c.files;
+  if (f?.n) items.push(`<a href="${escapeHtml(f.url)}" target="_blank" rel="noopener" title="${f.n.toLocaleString("en-US")} file${f.n === 1 ? "" : "s"}">${FILES_ICON}${f.n.toLocaleString("en-US")}</a>`);
   const spark = sparkHtml(c.mcpCalls);
   if (spark) items.push(spark);
   items.push(...monthItems(c.traffic || {}, c.money));
