@@ -151,7 +151,7 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
 // The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
 // approval would (TikTok and a colleague's own account aside: their confirm link, founderApproves)
-main.exec(readFileSync(join(ROOT, "migrations/0159_post_rule.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);

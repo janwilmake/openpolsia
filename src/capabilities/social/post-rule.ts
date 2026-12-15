@@ -43,7 +43,7 @@ const names = (list: string[]) => list.map(label).join(", ").replace(/, ([^,]*)$
 const usedKey = (companyId: string) => `post_rule:${companyId}`;
 
 /** The company's rule, if its owner set it (and still owns the company). No
- *  table yet (migration 0159): none. */
+ *  table yet (migration 0160): none. */
 export async function postRuleOf(db: D1Database, companyId: string): Promise<PostRule | null> {
   try {
     const r = await db
