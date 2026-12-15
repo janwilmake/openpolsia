@@ -1,5 +1,5 @@
 // The three doors: one page per job a local business comes to us for
-// (/for/social-media, /for/google, /for/website), written like an agency's
+// (/for/social-media, /for/seo, /for/website), written like an agency's
 // page: what the owner gets, not how it works. Each sells one job, then
 // "Also included" links the other two, then the plans (pricingBlock, only
 // here: the home page shows no prices). /for/hiring (hiringPage) is built
@@ -52,7 +52,7 @@ interface Plans {
 const MARKETING_PLANS: Plans = {
   sub: "We handle your marketing. You run your business.",
   tiers: [
-    ["Start", "One area handled for you: your socials, Google or your website.", "A call every month."],
+    ["Start", "One area handled for you: your socials, Google and AI answers, or your website.", "A call every month."],
     ["Growth", "More of your marketing handled, plus ads that bring in customers.", "A call every two weeks."],
     ["Pro", "For bigger businesses: more locations, bigger ad budgets, more of everything.", "Price on request."]
   ],
@@ -100,6 +100,10 @@ interface Door {
   placeholder: string;
   /** What we handle */
   gets: string[];
+  /** A section before it: how it starts */
+  start?: { h2: string; items: string[] };
+  /** One line under What we handle */
+  note?: string;
   faq: [string, string][];
   /** Who it's for, in the chip (default: local businesses) */
   chip?: string;
@@ -145,25 +149,38 @@ function doors(inbox: string[]): Door[] {
       ]
     },
     {
-      path: "/for/google",
-      name: "Found on Google",
-      short: "People nearby find you",
+      path: "/for/seo",
+      name: "Found on Google and in AI answers",
+      short: "Customers find you when they search or ask",
       ic: "chart",
       colors: ["#a8c7fa", "#1a56b8", "#08183a"],
-      title: "Get found on Google: local search for your business, done for you | OpenPolsia",
-      description: "We make it easy for people nearby to find you on Google: a website Google understands, and soon a Google listing that stays fresh and every review answered.",
-      h1: "Found on Google.",
-      lead: "We make it easy for people nearby to find you, so you can get on with your business.",
-      bullets: ["A website Google understands, fast on a phone", soon("A Google listing that stays fresh"), soon("Every customer who leaves a review hears back")],
+      title: "SEO and AEO for local businesses: found on Google and in AI answers, done for you | OpenPolsia",
+      description: "Rank on Google and be the clearest answer when people ask ChatGPT, Claude, Gemini or Perplexity who to call. It starts with an audit and a 90-day plan.",
+      h1: "Found on Google and in AI answers.",
+      lead: "People search Google, and more and more ask ChatGPT, Claude, Gemini or Perplexity who to call. We make you the clearest answer in both.",
+      bullets: ["Higher on Google for what you sell", "The clearest answer when people ask AI tools", "Every month you see where you stand"],
       placeholder: "yourbusiness.com",
+      start: {
+        h2: "It starts with an audit",
+        items: [
+          "We ask ChatGPT, Claude, Gemini and Perplexity the questions your customers ask, like “best bakery in Haarlem”, and see who gets named.",
+          "We find what holds your website back on Google.",
+          "You get a plan for the next 90 days."
+        ]
+      },
       gets: [
-        "Your website set up the way Google likes it: fast, clear, every page found.",
-        soon("Something new on your Google listing every week."),
-        soon("Every review answered in your voice, after your OK.")
+        "The pages and fixes from the plan, live on your website: clear answers, FAQ and comparison pages, the details Google reads behind the scenes, and speed.",
+        "Your name, address and hours right on the listings and directories that matter.",
+        soon("Your Google Business Profile kept fresh, and every review answered."),
+        "Wrong facts about you in AI answers traced to their source and fixed.",
+        "Your customers' questions asked again every month, so you see where you stand."
       ],
+      note: "No one can promise an AI will name you. We make you the clearest answer. No paid backlinks.",
       faq: [
-        ["Do I need a Google Business Profile?", "For your listing and reviews, yes: a verified one. You make it at business.google.com or in Google's app."],
-        ["What does “Soon” mean?", "It's ready on our side and waits for Google's go-ahead. We'll tell you when it's on."],
+        ["What is AEO?", "Answer engine optimization: being the answer when people ask an AI tool like ChatGPT, Claude, Gemini or Perplexity instead of searching Google."],
+        ["Can you promise an AI will name us?", "No one can. We make you the clearest answer, and show you every month where you stand."],
+        ["Do you buy backlinks?", "No. No paid links, ever."],
+        ["What does “Soon” mean?", "The Google Business Profile part is ready on our side and waits for Google's go-ahead. We'll tell you when it's on."],
         AFTER
       ]
     },
@@ -207,7 +224,8 @@ ${hero({
   hint: d.hint ?? "Paste your website or social page to join the waiting list.",
   visual: ""
 })}
-${section({ h2: "What we handle", body: `<ul class="dr-list">${d.gets.map((x) => `<li>${icon("check")}<span>${x}</span></li>`).join("")}</ul>` })}
+${d.start ? section({ h2: d.start.h2, body: `<ol class="dr-how">${d.start.items.map((x) => `<li>${x}</li>`).join("")}</ol>` }) : ""}
+${section({ h2: "What we handle", body: `<ul class="dr-list">${d.gets.map((x) => `<li>${icon("check")}<span>${x}</span></li>`).join("")}</ul>${d.note ? `<p class="dr-note">${d.note}</p>` : ""}` })}
 ${section({ h2: "How we work", body: `<ol class="dr-how">${(d.how ?? HOW).map((h) => `<li>${h}</li>`).join("")}</ol>` })}
 ${
   others.length
@@ -275,14 +293,14 @@ export const hiringPage = (footer: FooterLinks): string => doorPage(HIRING, [], 
 /** /for/smb's cards: what each page gets the owner */
 const SMB_CARDS: [path: string, ic: string, name: string, what: string][] = [
   ["/for/social-media", "social", "Social media", "Your business shows up every week, without you thinking about it."],
-  ["/for/google", "chart", "Google", "People nearby find you when they search for what you do."],
+  ["/for/seo", "chart", "Found on Google and in AI answers", "Customers find you when they search Google or ask an AI tool who to call."],
   ["/for/website", "site", "A website", "Customers book and pay online, even after closing time."],
   ["/for/hiring", "user", "Hiring", "The right people for your open role, found and approached for you. No fee per hire."]
 ];
 
 /** /for/smb: for local businesses, what they'd rather not do themselves */
 export function smbPage(footer: FooterLinks): string {
-  const description = "For local businesses: your socials every week, found on Google, a website that sells, and hiring without the agency fee. We handle it; you run your business.";
+  const description = "For local businesses: your socials every week, found on Google and in AI answers, a website that sells, and hiring without the agency fee. We handle it; you run your business.";
   const body = `
 ${hero({
   colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
@@ -351,6 +369,7 @@ const CSS = `
 .dr-list{list-style:none;margin-top:20px;display:grid;gap:12px;max-width:40em}
 .dr-list li{display:flex;gap:12px;align-items:flex-start;font-size:17px;line-height:1.45}
 .dr-list .ico{width:22px;height:22px;padding:3px;border-radius:50%;background:var(--leaf);color:var(--forest);stroke-width:3;margin-top:1px}
+.dr-note{margin-top:18px;color:var(--muted);font-size:15px;max-width:40em}
 .dr-how{margin:20px 0 0 1.3em;display:grid;gap:10px;font-size:17px;line-height:1.45;max-width:40em}
 .dr-also{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:20px;max-width:760px}
 .dr-also a{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--rule);border-radius:14px;background:var(--card);text-decoration:none;color:var(--ink)}

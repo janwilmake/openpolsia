@@ -774,7 +774,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/social-media", "/for/google", "/for/website", "/for/hiring", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -921,7 +921,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     "/for/smb: the four cards (social media, Google, website, hiring) to their pages, the waiting-list form at the bottom; no prices, no Add to Claude",
     !!smb &&
       smb.includes("<h1>What do you want off your plate?</h1>") &&
-      ["/for/social-media", "/for/google", "/for/website", "/for/hiring"].every((p) => smb.includes(`<a class="sm-card" href="${p}">`)) &&
+      ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"].every((p) => smb.includes(`<a class="sm-card" href="${p}">`)) &&
       smb.indexOf('<form class="join" method="post" action="/waitlist">') > smb.indexOf('class="sm-card"') &&
       !/[€$]\d|connectorUrl|class="pricing"/.test(smb.split("<main>")[1].split("</main>")[0])
   );
@@ -942,7 +942,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/for/agencies"')
   );
   // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
-  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/social-media", "For social media"], ["/for/google", "For Google"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
+  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/social-media", "For social media"], ["/for/seo", "For SEO/AEO"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
   check(
     "footer: Who it's for (every For page, once), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
     Object.values(m.GUIDE_PAGES).every((h) => {
@@ -966,9 +966,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
 
   // The door pages (for-doors.ts): the waiting-list form, the other two doors, the plans at the bottom; no tool names; the home page shows no prices
-  for (const p of ["/for/social-media", "/for/google", "/for/website"]) {
+  for (const p of ["/for/social-media", "/for/seo", "/for/website"]) {
     const html = m.GUIDE_PAGES[p];
-    check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('name="op_hp"') && ["/for/social-media", "/for/google", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
+    check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('name="op_hp"') && ["/for/social-media", "/for/seo", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
   }
   // /for/hiring (for-doors.ts hiringPage): the form, the plans by open roles, no fee per hire; not a door (no "Also included", no door links it there)
   {
@@ -982,9 +982,26 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
         !html.includes('class="dr-also"') &&
         !html.includes('href="/start"') &&
         !/<code>|class="mock |popular|discount|guarantee/i.test(html) &&
-        ["/for/social-media", "/for/google", "/for/website"].every((p) => !(m.GUIDE_PAGES[p].match(/<div class="dr-also">[\s\S]*?<\/div><\/div>/)?.[0] || "").includes("/for/hiring")) &&
+        ["/for/social-media", "/for/seo", "/for/website"].every((p) => !(m.GUIDE_PAGES[p].match(/<div class="dr-also">[\s\S]*?<\/div><\/div>/)?.[0] || "").includes("/for/hiring")) &&
         m.SITE_PATHS.includes("/for/hiring") &&
         Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/for/hiring">For hiring</a>'))
+    );
+  }
+  // /for/seo (for-doors.ts): the audit first, the monthly work, the honest line; /for/google is a 301 to it
+  {
+    const seo = m.GUIDE_PAGES["/for/seo"];
+    check(
+      "/for/seo: Google and AI answers; the audit, then the monthly work; no promise an AI names you, no paid backlinks; Soon only on the Google Business Profile; /for/google a 301 to it, linked nowhere",
+      !!seo &&
+        seo.includes("<h1>Found on Google and in AI answers.</h1>") &&
+        seo.indexOf("It starts with an audit") < seo.indexOf("What we handle") &&
+        seo.includes("No one can promise an AI will name you.") &&
+        seo.includes("No paid backlinks.") &&
+        (seo.split("<main>")[1].split("</main>")[0].match(/class="soon"/g) || []).length === 1 &&
+        seo.includes('Google Business Profile kept fresh, and every review answered. <span class="soon">Soon</span>') &&
+        m.GUIDE_REDIRECTS["/for/google"] === "/for/seo" &&
+        !m.SITE_PATHS.includes("/for/google") &&
+        Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/for/google"'))
     );
   }
   check("home page: no prices", !/€400|€800|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));

@@ -429,7 +429,9 @@ export const GUIDE_REDIRECTS: Record<string, string> = {
   // The Dutch page for MKB teams; /for/smb says it in English, for everyone
   "/mkb": "/for/smb",
   // For AI agencies now (15 Dec 2026): the page moved with its audience
-  "/for/agencies": "/for/ai-agencies"
+  "/for/agencies": "/for/ai-agencies",
+  // Search and AI answers now (15 Dec 2026): the Google page grew into SEO/AEO
+  "/for/google": "/for/seo"
 };
 
 /** Every page of the brand sites for search engines: the static pages in

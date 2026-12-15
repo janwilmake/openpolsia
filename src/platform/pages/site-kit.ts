@@ -611,7 +611,7 @@ export const FOR_LINKS: { path: string; name: string }[] = [
   { path: "/for/smb", name: "For small businesses" },
   { path: "/for/ai-agencies", name: "For AI agencies" },
   { path: "/for/social-media", name: "For social media" },
-  { path: "/for/google", name: "For Google" },
+  { path: "/for/seo", name: "For SEO/AEO" },
   { path: "/for/website", name: "For websites" },
   { path: "/for/hiring", name: "For hiring" }
 ];
