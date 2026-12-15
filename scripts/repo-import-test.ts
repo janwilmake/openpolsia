@@ -494,6 +494,9 @@ await test("restoreFromRepo: a small PDF from git becomes a company file at its 
   const big = await restoreFromRepo(ctx, { repo: "media", commit: rowOf(sql, "media").last_commit });
   assert.ok(isErr(big) && /too large/.test(big.error) && /song\.mp3/.test(big.error), JSON.stringify(big));
   assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/media/%'")].length, 0, "nothing was written");
+  // A larger file at a path the commit writes (it was never in a repo): kept in the restore's entry, not overwritten
+  const larger = Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(1_600_000, 0x41)]);
+  bucket.objects.set(`${companyId}/files/apps/media/guide.pdf`, new Uint8Array(larger));
   const ok = await restoreFromRepo(ctx, { repo: "media", commit: small });
   assert.ok(!isErr(ok), JSON.stringify(ok));
   assert.equal([...sql.exec("SELECT content FROM document WHERE title = 'apps/media/guide.pdf'")].length, 0, "no base64 document");
@@ -507,10 +510,11 @@ await test("restoreFromRepo: a small PDF from git becomes a company file at its 
   // The restore's undo takes the file away again
   const t = (ok as any).trashed?.[0]?.id;
   assert.ok(t, JSON.stringify(ok));
+  assert.deepEqual(Buffer.from(bucket.objects.get(`${companyId}/trash/${t}/apps/media/guide.pdf`) ?? []), larger, "the larger file it replaced, in the restore's entry");
   const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, { FILES: bucket as any, DB: ctx.db! }, companyId) });
   const undone = await trash.restore(t);
   assert.ok(!("error" in undone), JSON.stringify(undone));
-  assert.ok(!bucket.objects.has(`${companyId}/files/apps/media/guide.pdf`), "the undo takes the restored file away (into a trash entry of its own)");
+  assert.deepEqual(Buffer.from(bucket.objects.get(`${companyId}/files/apps/media/guide.pdf`) ?? []), larger, "the undo puts the larger file back (the restored one into a trash entry of its own)");
   assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/media/%'")].length, 0, "and the restored documents");
 });
 

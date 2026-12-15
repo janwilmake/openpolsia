@@ -1676,9 +1676,11 @@ async function writeFolder(
   }
   for (const w of writes) sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.title, w.content, now);
   if (env && trashed) {
-    // The binary files it replaces or removes, then its own
+    // The binary files it replaces or removes, then its own: whatever is
+    // at a path it writes goes into the entry first, whatever its size (a
+    // larger file is in no commit, so folderTitlesAll doesn't name it)
     const entryId = trashed[0].id;
-    const aside = await trashDocFilesInto(env, ctx.companyId, entryId, [...replaced].filter((t) => isBase64Title(t)));
+    const aside = await trashDocFilesInto(env, ctx.companyId, entryId, [...new Set([...[...replaced].filter((t) => isBase64Title(t)), ...fileWrites.map((f) => f.title)])]);
     const files = docFiles(env, ctx.companyId, { tier: ctx.paidSubscriber ? "paid" : "free" });
     const put: string[] = [];
     for (const f of fileWrites) {

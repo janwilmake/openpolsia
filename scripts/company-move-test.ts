@@ -722,10 +722,10 @@ await test("the freeze: while its data is copied the app reads but can't write; 
     await notesApp(w);
     const c1 = w.companies.c1;
     const a = [...c1.sql.exec("SELECT created_at FROM app WHERE name = 'notes'")][0] as any;
-    const plan = new MoveOutSteps(c1.apps.moveOut).plan("notes") as any;
-    assert.match(String(new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, "other").error), /changed since the plan/);
+    const plan = (await new MoveOutSteps(c1.apps.moveOut).plan("notes")) as any;
+    assert.match(String(((await new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, "other")) as any).error), /changed since the plan/);
     assert.match(String((await new MoveOutSteps(c1.apps.moveOut).freeze("notes", a.created_at, plan.fingerprint) as any).error), /isn't held/);
-    assert.ok(!("error" in new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, plan.fingerprint)));
+    assert.ok(!("error" in (await new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, plan.fingerprint))));
     // Held: no deploys (from the start of the copy)
     assert.match(String((await c1.apps.deploy({ name: "notes", goLive: true }, "acme")).error), /moving/i);
     const fz = await new MoveOutSteps(c1.apps.moveOut).freeze("notes", a.created_at, plan.fingerprint);
@@ -739,7 +739,7 @@ await test("the freeze: while its data is copied the app reads but can't write; 
     assert.deepEqual((await w.req("c1", "notes", "/add?t=zz")).json, { ok: true });
     assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 3);
     // A document edited during the copy: the freeze (and the switch) see it
-    assert.ok(!("error" in new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, plan.fingerprint)));
+    assert.ok(!("error" in (await new MoveOutSteps(c1.apps.moveOut).hold("notes", a.created_at, plan.fingerprint))));
     c1.write("apps/notes/README.md", "edited during the copy");
     assert.match(String((await new MoveOutSteps(c1.apps.moveOut).freeze("notes", a.created_at, plan.fingerprint) as any).error), /changed during the copy/);
     assert.deepEqual((await w.req("c1", "notes", "/add?t=yy")).json, { ok: true }, "unfrozen again");
@@ -1061,7 +1061,7 @@ await test("a name taken in the target during the move: refused, and what has it
       w.stubs.delete("outHold");
       await staticSite(w, "c2", "beta");
       await put();
-      return new MoveOutSteps(w.companies.c1.apps.moveOut).hold(a.name, a.incarnation, a.fingerprint);
+      return await new MoveOutSteps(w.companies.c1.apps.moveOut).hold(a.name, a.incarnation, a.fingerprint);
     });
     const out = await w.move({ name: "notes", as: "site" });
     assert.match(out.body.error, /^Not moved: The target company has an app named "site" now\./);
@@ -1088,7 +1088,7 @@ await test("during a deploy: an old worker's calls (no new name) move the app un
   try {
     const { c1, c2 } = w.companies;
     await notesApp(w);
-    const plan = new MoveOutSteps(c1.apps.moveOut).plan("notes") as any;
+    const plan = (await new MoveOutSteps(c1.apps.moveOut).plan("notes")) as any;
     const step = (id: string, s: string, a: any) => w.env.COMPANY_DO.get(id).moveStep(id, s, a);
     const page = JSON.parse(await step("c1", "outRows", { name: "notes", incarnation: plan.incarnation, cursor: null }));
     assert.deepEqual([page.app.name, page.app.folder], ["notes", "apps/notes"]);
@@ -1973,6 +1973,30 @@ async function smallJobTest(name: string, fn: (w: ReturnType<typeof world>) => P
     }
   });
 }
+await test("a background move of an app with its own folder (website/): its images, fonts, PDFs and audio come from that folder (doc-files.ts), and the old company's go to its trash", async () => {
+  const w = world();
+  const restore = fastJobs();
+  const objects = MOVE_LIMITS.objects;
+  try {
+    const c1 = w.companies.c1;
+    for (const c of Object.values(w.companies)) (c.apps as any).busyObjectsMax = 10_000;
+    c1.write("website/index.js", BIG_JS);
+    assert.equal((await c1.apps.deploy({ name: "big", folder: "website", goLive: true }, "acme")).error, undefined);
+    for (let k = 0; k < 4; k++) assert.deepEqual((await w.req("c1", "big", `/item?k=${k}&t=v${k}`)).json, { ok: true });
+    MOVE_LIMITS.objects = 2;
+    await w.r2.put("c1/files/website/img/logo.png", "png bytes");
+    assert.equal((await w.move({ name: "big" })).body.started, true);
+    const { job } = await runJob(w);
+    assert.equal(job.status, "done", job.last_error);
+    assert.ok(w.r2.objects.has("c2/files/website/img/logo.png"), [...w.r2.objects.keys()].filter((k) => k.includes("logo")).join(", "));
+    assert.ok(!w.r2.objects.has("c1/files/website/img/logo.png") && [...w.r2.objects.keys()].some((k) => k.startsWith("c1/trash/") && k.endsWith("/website/img/logo.png")), "the old company's copy: in its trash");
+  } finally {
+    MOVE_LIMITS.objects = objects;
+    restore();
+    w.cleanup();
+  }
+});
+
 const jobRow = (w: ReturnType<typeof world>) => [...w.companies.c1.sql.exec("SELECT * FROM app_move_job ORDER BY started_at DESC LIMIT 1")][0] as any;
 
 await smallJobTest("a background move: a write its AppHost never sees (a WebSocket handler's, the object woken by the socket) is in the copy; a ping that writes nothing copies nothing again", async (w) => {

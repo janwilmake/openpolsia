@@ -614,6 +614,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also): Promise<{
       userId: c.state.grant.user_id,
       client: c.state.grant.client_name ?? null,
       targetIncarnation: new Date().toISOString(),
+      fromFolder: plan.folder,
       off: plan.off,
       secrets: plan.secrets,
       moves,

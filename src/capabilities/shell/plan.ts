@@ -15,7 +15,7 @@
 // files).
 import type { ToolContext } from "../../mcp/tools/context";
 import { appFolderLimit, planEntry } from "../../mcp/mcp-upload";
-import { newTitleError, sqlDocStore, type NotSaved } from "../../platform/doc-store";
+import { MAX_IMAGE_BYTES, newTitleError, sqlDocStore, type NotSaved } from "../../platform/doc-store";
 import { filePathError, type FileScope } from "../files/files";
 import { binaryFitsPath } from "../files/image-types";
 import { isBase64Title } from "../files/images";
@@ -166,6 +166,8 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
     const d = await fileData(c);
     if ("reason" in d) return no(path, d.reason), false;
     const size = "data" in d ? d.data.byteLength : d.size;
+    // An app folder's image, font, PDF or audio: a deploy keeps it in the app
+    if (to.scope.kind === "company" && to.path.startsWith("apps/") && size > MAX_IMAGE_BYTES) return no(path, `${Math.round(size / 1024)} KB: a file in an app's folder can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB`), false;
     bytes += size;
     fileBytes += size;
     plan.files.put.push({ to, ..."data" in d ? { data: d.data } : { copy: d.copy } });
@@ -293,6 +295,10 @@ export async function planChanges(ctx: ToolContext, tree: Tree, out: ShellOutcom
         continue;
       }
       if (moving?.at.kind === "file" && "ref" in c.content && c.content.ref === was) {
+        if (place.scope.kind === "company" && place.path.startsWith("apps/") && moving.size > MAX_IMAGE_BYTES) {
+          no(path, `${Math.round(moving.size / 1024)} KB: a file in an app's folder can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB`);
+          continue;
+        }
         look(was!);
         plan.files.move.push({ from: { scope: moving.at.scope, path: moving.at.path }, to: place });
         fileBytes += moving.size;

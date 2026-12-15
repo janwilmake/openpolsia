@@ -6,7 +6,7 @@ import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
-import { copyDocFilesPage, deleteDocFilesUnder } from "../capabilities/files/doc-files";
+import { copyDocFilesPage, trashFolder } from "../capabilities/files/doc-files";
 import { MoveInSteps, MoveOutSteps } from "../capabilities/hosting/app-move-steps";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
@@ -40,13 +40,13 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
   switch (step) {
     // An app leaves (app-move.ts MoveOut)
     case "outPlan":
-      return read(out.plan(s(a.name)));
+      return read(await out.plan(s(a.name)));
     case "outRows":
       return read(out.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null, as));
     case "outSecrets":
       return read(await out.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to), s(a.name), as.name));
     case "outHold":
-      return read(out.hold(s(a.name), s(a.incarnation), s(a.fingerprint)));
+      return read(await out.hold(s(a.name), s(a.incarnation), s(a.fingerprint)));
     case "outFreeze":
       return read(await out.freeze(s(a.name), s(a.incarnation), s(a.fingerprint)));
     case "outUnfreeze":
@@ -70,7 +70,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     }
     // Whether a background move may start (also asked for its dry run)
     case "jobCheck": {
-      const plan = out.plan(s(a.name));
+      const plan = await out.plan(s(a.name));
       return read("error" in plan ? plan : { error: (await jobRefusal(apps, plan.name, plan.objects.length)) ?? undefined });
     }
     // A background move (app-move-job.ts): its freeze in batches, and the job itself
@@ -80,7 +80,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       return read(await thawSome(apps.moveOut, s(a.name), objectsOf(a.objects), a.last === true));
     // A background move (app-move-job.ts) starts, goes on or stops: then the alarm runs its steps
     case "jobStart": {
-      const plan = out.plan(s(a.name));
+      const plan = await out.plan(s(a.name));
       if ("error" in plan) return read(plan);
       if (plan.incarnation !== s(a.incarnation)) return read({ error: `${s(a.name)} changed meanwhile: try again.` });
       const why = await jobRefusal(apps, plan.name, plan.objects.length);
@@ -148,8 +148,10 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       });
       // The files copied so far go too (queued: the cron finishes it)
       if (a.files && out.removed) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
-      // ... and its folder's images, fonts, PDFs and audio (the folder had none: inCheck)
-      if (a.files && out.removed && folder) await deleteDocFilesUnder(d.env, d.companyId, folder).catch((e) => console.error("move abort: doc files not deleted", String(e).slice(0, 200)));
+      // ... and its folder's images, fonts, PDFs and audio (the folder had
+      // none: inCheck), into the trash: one uploaded there meanwhile isn't lost
+      if (a.files && out.removed && folder)
+        await trashFolder({ sql: apps.moveIn.p.sql, env: d.env, companyId: d.companyId }, folder, { by: "move", name: `${folder}/ (files of a move that stopped)`, ids: [] }).catch((e) => console.error("move abort: doc files not trashed", String(e).slice(0, 200)));
       return wrote(out);
     }
     // The app's files (R2): its size, one page copied here from the old company (there it is fromApp)

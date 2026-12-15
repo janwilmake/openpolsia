@@ -3564,7 +3564,7 @@ export class CompanyApps {
     // over a document from before
     if (this.o.env?.FILES) {
       const bin = await (await late()).folderDocFilesBase64(this.o.env, await this.o.companyId(), folder);
-      if (bin.tooLarge.length) return { error: `Too large for an app's folder (at most ${Math.floor(bin.maxBytes / 1024)} KB each): ${bin.tooLarge.slice(0, 5).map((f) => `${prefix}${f.path} (${Math.round(f.size / 1024)} KB)`).join(", ")}. Make them smaller, or move them out of ${prefix}.` };
+      if (bin.error) return { error: bin.error };
       for (const [path, b64] of bin.files) if (!path.startsWith("__openpolsia")) byPath.set(path, b64);
     }
     // App scripts (scripts/*.sql, scripts/*.js with a default function) are

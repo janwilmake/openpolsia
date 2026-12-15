@@ -3,6 +3,7 @@
 // come with the Worker's second part, not with what serves apps (files.ts).
 
 import { readCapped } from "../../platform/net-guard";
+import { MAX_IMAGE_BYTES } from "../../platform/doc-store";
 import type { TrashHandler } from "../../platform/trash";
 import {
   FILES_API_PATH,
@@ -31,6 +32,8 @@ import {
   type TrashedFile
 } from "./files";
 import { fileIndex } from "./file-index";
+
+const tooLargeForApp = (size: number) => `${Math.round(size / 1024)} KB: a file in an app's folder can be at most ${Math.round(MAX_IMAGE_BYTES / 1024)} KB (a deploy keeps it in the app); put a larger one in apps/<app>/preview/ (env.FILES).`;
 
 /** Who calls the files API from bash: one company, decided by the run. */
 export interface FilesCaller {
@@ -126,6 +129,9 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
     if (method === "PUT" || method === "POST") {
       if (t.folder) return json(400, { error: "Give a file name to upload to (the path ends with a folder)." });
       const copy = request.headers.get("x-copy-from");
+      // An app folder's image, font, PDF or audio (doc-files.ts): a deploy
+      // keeps it as base64, so no larger than an upload may make it
+      const appBinary = t.scope.kind === "company" && t.path.startsWith("apps/");
       let saved: FileInfo;
       if (copy) {
         request.body?.cancel().catch(() => {});
@@ -133,9 +139,15 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
         if ("error" in src) return json(400, { error: `X-Copy-From: ${src.error}` });
         if (src.folder) return json(400, { error: "X-Copy-From must be a file, not a folder." });
         if (appMissing(src.scope)) return json(404, { error: `No app named "${(src.scope as { app: string }).app}".` });
-        saved = await files.copyFrom(scoped(env, caller, src.scope), src.path, t.path);
+        const from = scoped(env, caller, src.scope);
+        if (appBinary) {
+          const size = (await from.head(src.path))?.size ?? 0;
+          if (size > MAX_IMAGE_BYTES) return json(413, { error: tooLargeForApp(size) });
+        }
+        saved = await files.copyFrom(from, src.path, t.path);
       } else {
         const { bytes, contentType } = await uploadBody(request, t.path);
+        if (appBinary && bytes.byteLength > MAX_IMAGE_BYTES) return json(413, { error: tooLargeForApp(bytes.byteLength) });
         saved = await files.put(t.path, bytes, { contentType });
       }
       if (t.scope.kind === "company") caller.onChange?.();

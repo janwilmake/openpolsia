@@ -28,12 +28,13 @@
 // Only the cron, the tools and a move use this file: it loads behind
 // late(), never with what serves apps.
 
-import { FilesError, ScopedFiles, filePathError, forgetObjects, moveObject, type FilesBindings, type FilesTier } from "./files";
+import { FilesError, ScopedFiles, filePathError, forgetObjects, moveObject, newVer, storageBlocked, type FilesBindings, type FilesTier } from "./files";
 import { fileIndex } from "./file-index";
 import { BINARY_TYPES, IMAGE_EXTS, base64TypeOf, isBase64Path } from "./image-types";
 import { imageBytes } from "./images";
-import { MAX_SAVED_DOC_BYTES, toBase64 } from "../../platform/doc-store";
-import { addTrash, trashDocuments, trashData, type TrashHandler, type TrashRow } from "../../platform/trash";
+import { MAX_IMAGE_BYTES, toBase64 } from "../../platform/doc-store";
+import { MAX_APP_BYTES_PAID, MAX_APP_FILES } from "../hosting/apps";
+import { MAX_TRASH_DOCUMENTS, addTrash, trashDocuments, trashData, type TrashHandler, type TrashRow } from "../../platform/trash";
 
 /** A path whose file is binary: kept in R2, not as a document */
 export const isDocFilePath = (title: string) => isBase64Path(title);
@@ -112,33 +113,36 @@ export async function docFileBytes(env: { FILES?: R2Bucket }, sql: any, companyI
 }
 
 /** deployApp (apps.ts): each binary file of the folder as the version
- *  keeps it (base64, as a document held it), by its path in the folder;
- *  tooLarge: those over what a version's file holds (MAX_SAVED_DOC_BYTES
- *  as base64). R2 is read directly: a deploy is no file operation of the
- *  day's limit. */
-export async function folderDocFilesBase64(env: { FILES?: R2Bucket }, companyId: string, folder: string): Promise<{ files: Map<string, string>; tooLarge: { path: string; size: number }[]; maxBytes: number }> {
+ *  keeps it (base64, as a document held it), by its path in the folder.
+ *  error: one is over what a version's file holds (MAX_SAVED_DOC_BYTES as
+ *  base64), or they are more or larger than any app may be: decided from
+ *  the listing, before a body is read (the company DO's memory). R2 is
+ *  read directly: a deploy is no file operation of the day's limit. */
+export async function folderDocFilesBase64(env: { FILES?: R2Bucket }, companyId: string, folder: string): Promise<{ files: Map<string, string>; error?: string }> {
   const out = new Map<string, string>();
-  const tooLarge: { path: string; size: number }[] = [];
-  const maxBytes = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
-  if (!env.FILES) return { files: out, tooLarge, maxBytes };
+  if (!env.FILES) return { files: out };
   const dir = folder.replace(/\/+$/, "") + "/";
-  const { files } = await listDocFiles(env.FILES, companyId, folder, 2000);
-  const todo = files.filter((f) => {
-    if (f.size <= maxBytes) return true;
-    tooLarge.push({ path: f.path.slice(dir.length), size: f.size });
-    return false;
-  });
+  const { files, truncated } = await listDocFiles(env.FILES, companyId, folder, MAX_APP_FILES + 1);
+  const tooLarge = files.filter((f) => f.size > MAX_IMAGE_BYTES);
+  if (tooLarge.length) {
+    const list = tooLarge.slice(0, 5).map((f) => `${f.path} (${Math.round(f.size / 1024)} KB)`).join(", ");
+    return { files: out, error: `Too large for an app's folder (at most ${Math.floor(MAX_IMAGE_BYTES / 1024)} KB each): ${list}. Make them smaller, or move them out of ${dir}.` };
+  }
+  const bytes = files.reduce((n, f) => n + Math.ceil(f.size / 3) * 4, 0);
+  if (truncated || files.length > MAX_APP_FILES || bytes > MAX_APP_BYTES_PAID) {
+    return { files: out, error: `${dir} has ${truncated ? "more than " : ""}${files.length} images, fonts, PDFs and audio files (${Math.round(bytes / 1024)} KB as an app keeps them); an app can have at most ${MAX_APP_FILES} files and ${MAX_APP_BYTES_PAID / 1024 / 1024} MB.` };
+  }
   let next = 0;
   await Promise.all(
-    Array.from({ length: Math.min(8, todo.length) }, async () => {
-      while (next < todo.length) {
-        const f = todo[next++];
+    Array.from({ length: Math.min(8, files.length) }, async () => {
+      while (next < files.length) {
+        const f = files[next++];
         const o = await env.FILES!.get(filesPrefix(companyId) + f.path);
         if (o) out.set(f.path.slice(dir.length), toBase64(await bytesOf(o)));
       }
     })
   );
-  return { files: out, tooLarge, maxBytes };
+  return { files: out };
 }
 
 /** Stored bytes per path of a folder's binary files as a deploy counts
@@ -174,6 +178,34 @@ const revOf = (sql: any, id: string): number | null => {
   const r = [...sql.exec("SELECT COALESCE(r.rev, 0) AS rev FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.id = ?", id)][0] as { rev: number } | undefined;
   return r ? Number(r.rev) || 0 : null;
 };
+
+/** Store bytes at a path only if nothing is there (a conditional put:
+ *  never over a file an upload wrote meanwhile), counted in the company's
+ *  index and billing as files.ts put does. Its etag, or null when the
+ *  path was taken. While the budget stops the files from growing:
+ *  refused (the next run tries again). */
+async function putIfAbsent(d: DocToFileDeps, title: string, bytes: Uint8Array): Promise<string | null> {
+  const env = d.env;
+  if (await storageBlocked(env.DB, d.companyId)) throw new FilesError(507, "the company's storage can't grow now (its budget)");
+  const key = filesPrefix(d.companyId) + title;
+  const index = fileIndex(env, d.companyId);
+  const r = await index.reserve(key, bytes.byteLength, null, newVer());
+  if (!r) throw new FilesError(503, "the files couldn't be counted");
+  let stored: R2Object | null;
+  try {
+    stored = await env.FILES!.put(key, bytes, { httpMetadata: { contentType: base64TypeOf(title) }, onlyIf: new Headers({ "If-None-Match": "*" }) });
+  } catch (e) {
+    await index.rollback(r).catch(() => {});
+    throw e;
+  }
+  if (!stored) {
+    await index.rollback(r).catch(() => {});
+    return null;
+  }
+  const delta = bytes.byteLength - (r.old?.size ?? 0);
+  if (delta) d.onSize?.(delta);
+  return stored.httpEtag || stored.etag || "";
+}
 
 /** A base64 document from before to its company file at the same path:
  *  copied, read back, and deleted only when the copy has its bytes and
@@ -215,7 +247,11 @@ export async function docToFile(d: DocToFileDeps, id: string): Promise<DocToFile
     }
   } else {
     try {
-      mine = (await files.put(title, bytes, { contentType: base64TypeOf(title) })).etag ?? "";
+      const put = await putIfAbsent(d, title, bytes);
+      // A file written at the path meanwhile (an upload): it stays; the
+      // next run finds it there
+      if (put === null) return { done: "failed", reason: "a file was written at the path meanwhile" };
+      mine = put;
     } catch (e) {
       return notNow(e instanceof FilesError ? e.message : String((e as Error)?.message || e).slice(0, 200));
     }
@@ -388,6 +424,7 @@ export async function trashFolder(
   const paths = o.files ?? (d.env?.FILES ? (await listDocFiles(d.env.FILES, d.companyId, folder)).files.map((f) => f.path) : []);
   const ids = o.ids ?? ([...d.sql.exec("SELECT id FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")] as { id: string }[]).map((r) => String(r.id));
   if (!ids.length && !paths.length) return null;
+  if (paths.length > MAX_TRASH_DOCUMENTS) return { error: `${folder}/ has ${paths.length} images, fonts, PDFs and audio files; at most ${MAX_TRASH_DOCUMENTS} go to the trash at once. Nothing was moved.` };
   let entry: { id: string; line: string; purgeAt: string };
   if (ids.length) {
     const t = trashDocuments(d.sql, { ids }, o.by, { name: o.name, all: true, ...(o.replace ? { replace: true, added: o.added } : {}) });
@@ -416,6 +453,7 @@ export async function trashDocumentsAndFiles(
     for (const p of paths) if (isDocFilePath(p) && !docFilePathError(p) && !files.includes(p) && (await d.env.FILES.head(filesPrefix(d.companyId) + p))) files.push(p);
   }
   if (!files.length) return trashDocuments(d.sql, input, by);
+  if (files.length > MAX_TRASH_DOCUMENTS) return { error: `That is ${files.length} images, fonts, PDFs and audio files; at most ${MAX_TRASH_DOCUMENTS} in one call. Nothing was deleted.` };
   // The paths that are files only aren't missing documents
   const docPaths = paths.filter((p) => !files.includes(p) || [...d.sql.exec("SELECT 1 FROM document WHERE title = ? LIMIT 1", p)].length);
   const hasDocs = (input.ids || []).length || docPaths.length || (folder && [...d.sql.exec("SELECT 1 FROM document WHERE title >= ? AND title < ? LIMIT 1", folder + "/", folder + "0")].length);
@@ -467,19 +505,25 @@ export function moveDocsIntoEntry(sql: any, entryId: string, ids: string[]): num
  *  at any path the entry touches (its documents' and files' paths, and
  *  what its change wrote) goes to a trash entry of its own: nothing is
  *  lost, and what comes back is the state from before. */
-async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, row: TrashRow, docTitles: string[]): Promise<{ back: string[]; replacedTrashId?: string }> {
-  if (!env.FILES) return { back: [] };
-  const prefix = bundlePrefix(companyId, row.id);
-  const index = fileIndex(env, companyId);
+/** The paths an entry keeps under its own prefix (R2's listing decides,
+ *  not the entry's counts) */
+async function bundleFiles(env: DocFilesEnv, companyId: string, entryId: string): Promise<string[]> {
+  const prefix = bundlePrefix(companyId, entryId);
   const kept: string[] = [];
   let cursor: string | undefined;
   for (;;) {
-    const r = await env.FILES.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    const r = await env.FILES!.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
     for (const o of r.objects) kept.push(o.key.slice(prefix.length));
-    if (!r.truncated) break;
+    if (!r.truncated) return kept;
     cursor = (r as { cursor?: string }).cursor;
-    if (!cursor) break;
+    if (!cursor) return kept;
   }
+}
+
+async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, row: TrashRow, docTitles: string[], kept: string[]): Promise<{ back: string[]; replacedTrashId?: string }> {
+  if (!env.FILES) return { back: [] };
+  const prefix = bundlePrefix(companyId, row.id);
+  const index = fileIndex(env, companyId);
   const data = trashData(row);
   const added = data.replace && Array.isArray(data.addedFiles) ? (data.addedFiles as unknown[]).map(String) : [];
   const touched = [...new Set([...kept, ...docTitles, ...added])].filter((p) => !docFilePathError(p));
@@ -504,7 +548,7 @@ async function restoreDocFilesOf(sql: any, env: DocFilesEnv, companyId: string, 
 }
 
 /** A document entry's binary files deleted for good (its purge). */
-export async function purgeDocFilesOf(env: DocFilesEnv, companyId: string, entryId: string): Promise<number> {
+export async function purgeDocFilesOf(env: DocFilesEnv, companyId: string, entryId: string, onSize?: (delta: number) => void): Promise<number> {
   if (!env.FILES) return 0;
   const prefix = bundlePrefix(companyId, entryId);
   const index = fileIndex(env, companyId);
@@ -516,6 +560,9 @@ export async function purgeDocFilesOf(env: DocFilesEnv, companyId: string, entry
       await env.FILES.delete(keys);
       await forgetObjects(index, keys);
       n += keys.length;
+      // The storage they were billed for goes now (as a file's delete)
+      const bytes = r.objects.reduce((t, o) => t + o.size, 0);
+      if (bytes) onSize?.(-bytes);
     }
     if (!r.truncated || !keys.length) return n;
   }
@@ -530,16 +577,20 @@ export function withDocFiles(h: TrashHandler, sql: any, env: DocFilesEnv | undef
     async restore(row) {
       const binary = ([...sql.exec("SELECT id, title FROM trash_document WHERE trash_id = ?", row.id)] as { id: string; title: string }[]).filter((r) => isDocFilePath(String(r.title)));
       const data = trashData(row);
-      const withFiles = binary.length || Number(data.files) > 0 || (Array.isArray(data.addedFiles) && data.addedFiles.length);
+      const kept = await bundleFiles(env, companyId, row.id);
+      const withFiles = binary.length || kept.length || (data.replace && Array.isArray(data.addedFiles) && data.addedFiles.length);
       if (!withFiles) return h.restore(row);
       // The files first: where a document from before comes back, the file
       // there now steps aside (else it would still win)
-      const files = await restoreDocFilesOf(sql, env, companyId, row, binary.map((r) => String(r.title)));
+      const files = await restoreDocFilesOf(sql, env, companyId, row, binary.map((r) => String(r.title)), kept);
       const out = await h.restore(row);
       if ("error" in out) return out;
       // Documents from before the files: their files now (best effort: one
       // that can't move stays a document, the cron's move tries again)
-      for (const r of binary) await docToFile({ sql, env, companyId, onSize }, String(r.id)).catch(() => null);
+      for (const r of binary) {
+        const x = await docToFile({ sql, env, companyId, onSize }, String(r.id)).catch((e) => ({ done: "failed" as const, reason: String((e as Error)?.message || e).slice(0, 200) }));
+        if (x.done === "failed") console.error(JSON.stringify({ doc_file_not_moved: companyId, why: x.reason }));
+      }
       const docs = Number(data.count) || 0;
       return {
         ...out,
@@ -550,7 +601,7 @@ export function withDocFiles(h: TrashHandler, sql: any, env: DocFilesEnv | undef
     },
     async purge(row) {
       await h.purge(row);
-      await purgeDocFilesOf(env, companyId, row.id);
+      await purgeDocFilesOf(env, companyId, row.id, onSize);
     }
   };
 }
@@ -586,24 +637,4 @@ export async function copyDocFilesPage(
     bytes += obj.size;
   }
   return { copied, bytes, cursor: list.truncated ? ((list as { cursor?: string }).cursor ?? null) : null };
-}
-
-/** A move that stopped: the binary files it copied into the folder go
- *  (the folder had none before: the move's check). */
-export async function deleteDocFilesUnder(env: DocFilesEnv, companyId: string, folder: string): Promise<number> {
-  if (!env.FILES || !folder) return 0;
-  const prefix = filesPrefix(companyId) + folder.replace(/\/+$/, "") + "/";
-  const index = fileIndex(env, companyId);
-  let n = 0;
-  for (let i = 0; i < 50; i++) {
-    const r = await env.FILES.list({ prefix, limit: 1000 });
-    const keys = r.objects.map((o) => o.key).filter((k) => isDocFilePath(k));
-    if (keys.length) {
-      await env.FILES.delete(keys);
-      await forgetObjects(index, keys);
-      n += keys.length;
-    }
-    if (!r.truncated || !keys.length) break;
-  }
-  return n;
 }

@@ -145,6 +145,9 @@ export interface MoveJobParams {
   client: string | null;
   /** The target app's incarnation (its own: never a copy another try left) */
   targetIncarnation: string;
+  /** The app's folder here: its images, fonts, PDFs and audio are copied
+   *  from it (doc-files.ts; a job from before: apps/<name>) */
+  fromFolder?: string;
   off: boolean;
   secrets: string[];
   /** The move tool's words for it (its final answer) */
@@ -930,7 +933,7 @@ class Run {
 
   private async filesPass(onlyChanged: boolean): Promise<boolean> {
     const s = this.state;
-    const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, limit: MOVE_JOB_LIMITS.filesPage });
+    const page = await this.must("dst", "filesPage", { from: this.d.companyId, fromApp: this.params.name, fromFolder: this.params.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged, limit: MOVE_JOB_LIMITS.filesPage });
     this.files += Number(page.copied) || 0;
     if (!onlyChanged) this.d.sql.exec("UPDATE app_move_job SET files_done = files_done + ? WHERE id = ?", Number(page.copied) || 0, this.r.id);
     s.filesCursor = page.cursor || null;
@@ -1464,7 +1467,7 @@ class Run {
     }
     if (s.afterStep === 2) {
       // What the old copy wrote to its files until it stopped
-      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, limit: MOVE_JOB_LIMITS.filesPage });
+      const page = await this.call("dst", "filesPage", { from: this.d.companyId, fromApp: p.name, fromFolder: p.fromFolder, name: this.there, cursor: s.filesCursor ?? null, onlyChanged: true, limit: MOVE_JOB_LIMITS.filesPage });
       if (isErr(page)) {
         warnings.push(`Files the old copy wrote in its last seconds may not be there: they are with the old copy in its trash for ${TRASH_DAYS} days.`);
         s.filesCursor = null;

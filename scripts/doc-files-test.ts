@@ -16,14 +16,14 @@
 //   (what has a path since steps aside into an entry of its own), purged
 //   for good; deleteDocuments with a file's path; a base64 document that
 //   comes back from the trash becomes its file
-// - a move: a folder's files copied to another company, and taken away again
+// - a move: a folder's files copied to another company, and into the trash again when it stops
+// - the move of a document never overwrites a file an upload wrote meanwhile
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { ScopedFiles, parseFilesTarget, usedBytes, type FilesError } from "../src/capabilities/files/files";
 import {
   DOC_FILES_SWITCH,
   copyDocFilesPage,
-  deleteDocFilesUnder,
   docFilePathError,
   docFileBytes,
   docFiles,
@@ -83,11 +83,11 @@ class FakeR2 {
   private clock = Date.parse("2026-12-15T10:00:00Z");
   async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string }; onlyIf?: Headers }) {
     if (this.failPut) throw new Error("R2 is down");
-    if (opts?.onlyIf?.get("If-None-Match") === "*" && this.objects.has(key)) return null;
     let bytes: Uint8Array;
     if (value instanceof Uint8Array) bytes = value.slice();
     else bytes = new Uint8Array(await new Response(value).arrayBuffer());
     this.duringPut?.();
+    if (opts?.onlyIf?.get("If-None-Match") === "*" && this.objects.has(key)) return null;
     const o = { bytes, contentType: opts?.httpMetadata?.contentType, uploaded: new Date((this.clock += 1000)) };
     this.objects.set(key, o);
     return this.meta(key, o);
@@ -187,7 +187,7 @@ console.log("listing and deploy");
   doc(sql, "legacy", "apps/site/img/only-doc.png", b64(JPG));
   ok(same(await docFileBytes(env, sql, "c1", "apps/site/img/only-doc.png"), JPG), "a document from before is still read");
   const bin = await folderDocFilesBase64(env, "c1", "apps/site");
-  ok(bin.files.get("img/hero.png") === b64(PNG) && bin.files.has("fonts/a.woff2") && !bin.tooLarge.length, "a deploy's view: path in the folder -> base64", [...bin.files.keys()]);
+  ok(bin.files.get("img/hero.png") === b64(PNG) && bin.files.has("fonts/a.woff2") && !bin.error, "a deploy's view: path in the folder -> base64", [...bin.files.keys()]);
   // A real deploy of a static site whose image is a company file
   sql.exec(CARD_TABLE_SQL);
   ensureAppTables(sql);
@@ -254,6 +254,16 @@ console.log("the move");
   ok(changed.done === "failed" && /changed/.test((changed as any).reason) && titles(sql).includes("apps/shop/img/c.png") && !r2.objects.has("c2/files/apps/shop/img/c.png"), "changed during the copy: the document stays, the copy goes", changed);
   const retry = await docToFile(d, "f1");
   ok(retry.done === "moved" && same(r2.objects.get("c2/files/apps/shop/img/c.png")?.bytes, PNG2), "the next try moves the newer content", retry);
+  // An upload writes the path while the move copies: the move never overwrites it
+  doc(sql, "race", "apps/shop/img/race.png", b64(PNG));
+  r2.duringPut = () => {
+    r2.duringPut = null;
+    r2.objects.set("c2/files/apps/shop/img/race.png", { bytes: PNG2, uploaded: new Date() });
+  };
+  const raced = await docToFile(d, "race");
+  ok(raced.done === "failed" && /meanwhile/.test((raced as any).reason) && same(r2.objects.get("c2/files/apps/shop/img/race.png")?.bytes, PNG2) && titles(sql).includes("apps/shop/img/race.png"), "an upload during the copy: its file stays (a conditional put), the document too", raced);
+  const after = await docToFile(d, "race");
+  ok(after.done === "older" && same(r2.objects.get("c2/files/apps/shop/img/race.png")?.bytes, PNG2) && !titles(sql).includes("apps/shop/img/race.png"), "the next run: the uploaded file is newer, the document goes to the trash", after);
 }
 
 // ---------- The cron ----------
@@ -292,7 +302,8 @@ console.log("the cron");
 console.log("the trash");
 {
   const sql = doSql();
-  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, env, "c1") });
+  const billed: number[] = [];
+  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, env, "c1", (n) => billed.push(n)) });
   await docFiles(env, "c1").put("apps/old/img/a.png", PNG);
   await docFiles(env, "c1").put("apps/old/img/b.png", JPG);
   doc(sql, "h", "apps/old/index.html", "<h1>old</h1>");
@@ -311,7 +322,7 @@ console.log("the trash");
   // Purge: gone for good, uncounted
   const used1 = await usedBytes(db, "c1");
   await trash.purge(asideId!);
-  ok(!r2.keys(`c1/trash/${asideId}/`).length && (await usedBytes(db, "c1")) === used1 - PNG2.byteLength, "purged: the files are deleted and no longer counted");
+  ok(!r2.keys(`c1/trash/${asideId}/`).length && (await usedBytes(db, "c1")) === used1 - PNG2.byteLength && billed.includes(-PNG2.byteLength), "purged: the files are deleted, no longer counted, and the billing told", billed);
   // deleteDocuments with a file's path: an entry with the file only
   const del = await trashDocumentsAndFiles({ sql, env, companyId: "c1" }, { paths: ["apps/old/img/b.png"] }, "ai");
   ok(!("error" in del) && del.files?.join() === "apps/old/img/b.png" && !r2.objects.has("c1/files/apps/old/img/b.png"), "deleteDocuments takes a file's path too", del);
@@ -347,8 +358,9 @@ console.log("a move");
   ok(copied === 2 && same(r2.objects.get("c2/files/apps/moved/img/a.png")?.bytes, PNG) && r2.objects.has("c1/files/apps/mv/img/a.png"), "a folder's files are copied page by page to the new folder (the old company keeps its copy until its trash)");
   const again = await copyDocFilesPage(env, { from: "c1", fromFolder: "apps/mv", to: "c2", folder: "apps/moved", onlyChanged: true });
   ok(again.copied === 0, "a later pass copies only what changed", again);
-  const gone = await deleteDocFilesUnder(env, "c2", "apps/moved");
-  ok(gone === 2 && !r2.keys("c2/files/apps/moved/").length, "a move that stops takes them away again");
+  const sqlT = doSql();
+  const gone = await trashFolder({ sql: sqlT, env, companyId: "c2" }, "apps/moved", { by: "move", name: "apps/moved/ (files of a move that stopped)", ids: [] });
+  ok(gone && !("error" in gone) && gone.files.length === 2 && !r2.keys("c2/files/apps/moved/").length && r2.keys(`c2/trash/${(gone as any).id}/`).length === 2, "a move that stops takes them away again, into the trash (one uploaded meanwhile isn't lost)", gone);
 }
 
 console.log(failures ? `\n${failures} failed` : "\nall passed");

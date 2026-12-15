@@ -693,8 +693,9 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   const leaving = toTrash.filter((r) => !asFile.has(r.title));
   let versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
   let toTrashCount = toTrash.length + versions.length;
-  if (toTrashCount > MAX_TRASH_DOCUMENTS) {
-    return { status: 400, takenAt, body: { error: `This upload would put ${toTrashCount} documents in the trash at once; at most ${MAX_TRASH_DOCUMENTS}. Nothing was saved. Upload in parts.`, notSaved } };
+  if (toTrashCount > MAX_TRASH_DOCUMENTS || filesLeaving.length > MAX_TRASH_DOCUMENTS) {
+    const n = Math.max(toTrashCount, filesLeaving.length);
+    return { status: 400, takenAt, body: { error: `This upload would put ${n} ${toTrashCount >= filesLeaving.length ? "documents" : "files"} in the trash at once; at most ${MAX_TRASH_DOCUMENTS}. Nothing was saved. Upload in parts.`, notSaved } };
   }
 
   // 5. Today's bytes for the company (unpacked), and the earlier versions
