@@ -47,6 +47,7 @@ import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readConte
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
@@ -338,6 +339,10 @@ export function companyInfoTools(ctx: ToolContext) {
           .boolean()
           .optional()
           .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}": only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
+        dpa: z
+          .object({ legalName: z.string(), regNo: z.string(), address: z.string(), contactEmail: z.string().optional(), accept: z.boolean() })
+          .optional()
+          .describe("Owner or admin, alone, only after the founder's yes: accept our DPA (/dpa) for the business: its legal name, registration number (e.g. KvK), registered address; contactEmail for privacy notices (default the owner's). The answer has the filled-in copy's link"),
         parent: z
           .string()
           .nullable()
@@ -351,7 +356,18 @@ export function companyInfoTools(ctx: ToolContext) {
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, parent, oneLiner, stage, kpis, source }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, dpa, parent, oneLiner, stage, kpis, source }) => {
+        // The DPA accepted for the business (company-dpa.ts): alone
+        if (dpa !== undefined) {
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give dpa alone." };
+          const role = ctx.mcp?.role ?? "owner";
+          if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins accept the DPA." };
+          const input = dpaInput(dpa);
+          if ("error" in input) return input;
+          const out = await acceptDpa(ctx.db, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          if ("error" in out) return out;
+          return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath(ctx.companyId) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
+        }
         // The switch "This company holds customer data" (customer-data.ts): alone
         if (customerData !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give customerData alone." };

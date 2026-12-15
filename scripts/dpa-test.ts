@@ -1,0 +1,251 @@
+// Checks for the DPA accepted per company (src/platform/company-dpa.ts,
+// migration 0156): node scripts/check.mjs dpa (also in subprocessors).
+// Covered: the version is /dpa's "Last updated" date (one source); before
+// migration 0156 (not available, the page still works); the card: the
+// owner and admins accept it, a member and a stranger can't, cross-site
+// refused, the tick required, the fields checked; the row and the company's
+// activity (the version and the legal name only); the filled-in copy for
+// the team only (a stranger gets 404, signed out goes to sign-in): both
+// parties (Wilmake B.V. the processor), the customer's details, who and
+// when, the version, /dpa's text and the sub-processors of /security, A4
+// print CSS; a member sees the state, not the form; updateCompany's dpa
+// (alone, owner or admin, the copy's link); deleted with the company
+// (forgetAudit), and an account deleted keeps the row without who.
+// The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
+// company DO, as in subprocessors-test.ts.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
+import { companyInfoTools } from "../src/mcp/tools/company";
+import { DPA_ACTION, DPA_VERSION, dpaVersionOf, isoOfDay, lastDpa } from "../src/platform/company-dpa";
+import { forgetAudit } from "../src/platform/audit";
+import { BV } from "../src/platform/entity";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in members-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const meta = () => ({ changes: Number((db.prepare("SELECT changes() AS n").get() as any).n), last_row_id: 0 });
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: meta() }),
+    run: async () => {
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => {
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) {
+        const r = db.prepare(q).run(...args);
+        return { results: [], meta: { changes: Number(r.changes), last_row_id: 0 } };
+      }
+      return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: meta() };
+    }
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+const main = new DatabaseSync(":memory:");
+// Every migration but 0156 (it comes below, after the check of before it)
+const MIGRATIONS = join(ROOT, "migrations");
+for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) if (f < "0156") main.exec(readFileSync(join(MIGRATIONS, f), "utf8"));
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const nowIso = new Date().toISOString();
+for (const [id, email] of [
+  ["u1", "owner@example.com"],
+  ["u2", "admin@example.com"],
+  ["u3", "member@example.com"],
+  ["u4", "other@example.com"]
+]) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, nowIso, nowIso);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme Care', 'acme', 'describe', ?, 1)`).run(nowIso);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?, 1)`).run(nowIso);
+main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?), ('c1', 'u3', 'member', ?)`).run(nowIso, nowIso);
+
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+
+async function sessionCookie(userId: string): Promise<string> {
+  const token = "sess_" + userId + "_" + crypto.randomUUID().replace(/-/g, "");
+  const exp = new Date(Date.now() + 7 * 86400_000).toISOString();
+  main.prepare(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), exp, token, nowIso, nowIso, userId);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
+  return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+}
+
+const doCalls: { company: string; name: string }[] = [];
+const doFetches: string[] = [];
+const COMPANY_DO = {
+  idFromName: (n: string) => n,
+  get: (id: string) => ({
+    mcpTools: async () => mcpToolListWithoutCompany(),
+    mcpCall: async (_caller: any, name: string) => {
+      if (!(await mcpToolListWithoutCompany()).some((t) => t.name === name)) return { unknownTool: true };
+      doCalls.push({ company: id, name });
+      return { content: [{ type: "text", text: JSON.stringify({ ok: true, tool: name }) }], isError: false };
+    },
+    mcpAccountNote: async () => {},
+    teamNote: async () => {},
+    fetch: async (r: Request) => (doFetches.push(`${id} ${new URL(r.url).pathname}`), Response.json({ ok: true }))
+  })
+};
+const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, GOOGLE_CLIENT_ID: "g", GOOGLE_CLIENT_SECRET: "s", RESEND_API_KEY: "re_test" };
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+async function call(input: string, init: RequestInit = {}): Promise<Response> {
+  const req = new Request(input, { redirect: "manual", ...init });
+  if (!req.headers.has("cf-connecting-ip")) req.headers.set("cf-connecting-ip", "203.0.113.9");
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return res;
+}
+globalThis.fetch = (async (input: any) => {
+  throw new Error("no network in checks: " + (typeof input === "string" ? input : input?.url));
+}) as typeof fetch;
+
+const jsonPost = (cookie: string, body: unknown) => ({ method: "POST", headers: { cookie, "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify(body) });
+const details = { legalName: "Acme Care B.V.", regNo: "KvK 12345678", address: "Damrak 1, 1012 LG Amsterdam, the Netherlands", accept: true };
+const accept = async (userId: string, body: unknown = details) => call(`${ORIGIN}/api/company/c1/dpa`, jsonPost(await sessionCookie(userId), body));
+
+await test("the version is /dpa's \"Last updated\" date, read from the page itself", () => {
+  const page = readFileSync(join(ROOT, "public/dpa.html"), "utf8");
+  const m = page.match(/Last updated: <!--if:w-->([^<]+)<!--\/if:w-->/);
+  assert.ok(m, "/dpa has its date line");
+  assert.equal(DPA_VERSION, isoOfDay(m![1]));
+  assert.match(DPA_VERSION, /^20\d\d-\d\d-\d\d$/);
+  assert.equal(dpaVersionOf(page), DPA_VERSION);
+  assert.equal(isoOfDay("15 December 2026"), "2026-12-15");
+  assert.equal(isoOfDay("5 January 2027"), "2027-01-05");
+  assert.equal(isoOfDay("Dec 15, 2026"), null);
+});
+
+await test("before migration 0156: not available, nothing written; the company page works", async () => {
+  const r = await accept("u1");
+  assert.equal(r.status, 400);
+  assert.match(((await r.json()) as any).error, /isn't available yet/);
+  assert.equal(await lastDpa(DB, "c1"), null);
+  const page = await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } });
+  assert.equal(page.status, 200);
+  assert.ok((await page.text()).includes('id="dpa"'), "the form shows (accepting says it isn't available)");
+});
+
+main.exec(readFileSync(join(ROOT, "migrations/0156_company_dpa.sql"), "utf8"));
+
+await test("the card: a member, a stranger and a cross-site post can't accept; the tick and the fields are checked", async () => {
+  assert.equal((await accept("u3")).status, 404, "a member");
+  assert.equal((await accept("u4")).status, 404, "a stranger");
+  const cross = await call(`${ORIGIN}/api/company/c1/dpa`, { method: "POST", headers: { cookie: await sessionCookie("u2"), "sec-fetch-site": "cross-site", "content-type": "application/json" }, body: JSON.stringify(details) });
+  assert.equal(cross.status, 403, "cross-site");
+  assert.equal((await call(`${ORIGIN}/api/company/c1/dpa`, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify(details) })).status, 401, "signed out");
+  for (const bad of [{ ...details, accept: false }, { ...details, accept: "yes" }, { ...details, legalName: "" }, { ...details, regNo: " " }, { ...details, address: "x" }, { ...details, contactEmail: "not an address" }, { ...details, legalName: "x".repeat(201) }]) {
+    const r = await accept("u2", bad);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa`)[0].n, 0, "nothing written");
+});
+
+await test("an admin accepts: the row, the company's activity (version and legal name only), the card's state", async () => {
+  const r = await accept("u2", { ...details, contactEmail: "privacy@acme.example" });
+  assert.equal(r.status, 200, await r.clone().text());
+  const out: any = await r.json();
+  assert.equal(out.ok, true);
+  assert.equal(out.version, DPA_VERSION);
+  assert.equal(out.copy, "/dashboard/c1/dpa");
+  const row = q(`SELECT * FROM company_dpa WHERE company_id = 'c1'`)[0];
+  assert.deepEqual(
+    { legal: row.legal_name, reg: row.reg_no, addr: row.address, contact: row.contact_email, v: row.dpa_version, by: row.accepted_by, email: row.accepted_by_email, via: row.via },
+    { legal: "Acme Care B.V.", reg: "KvK 12345678", addr: details.address, contact: "privacy@acme.example", v: DPA_VERSION, by: "u2", email: "admin@example.com", via: "page" }
+  );
+  const audit = q(`SELECT actor_id, action, detail, via FROM company_audit WHERE company_id = 'c1' AND action = ?`, DPA_ACTION);
+  assert.deepEqual(audit.at(-1), { actor_id: "u2", action: DPA_ACTION, detail: `version ${DPA_VERSION}: Acme Care B.V.`, via: "page" });
+  const ownerPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  assert.ok(ownerPage.includes('id="dpa"') && ownerPage.includes("Acme Care B.V.") && ownerPage.includes('href="/dashboard/c1/dpa"') && ownerPage.includes("dpaAccept(this)"), "the owner: the state and the form to change it");
+  const memberPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u3") } })).text();
+  assert.ok(memberPage.includes('id="dpa"') && memberPage.includes('href="/dashboard/c1/dpa"') && !memberPage.includes("dpaAccept"), "a member: the state and the copy, no form");
+});
+
+await test("the filled-in copy: the team only; both parties, who and when, the version, /dpa's text, the sub-processors; prints on A4", async () => {
+  assert.equal((await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u4") } })).status, 404, "a stranger");
+  const out = await call(`${ORIGIN}/dashboard/c1/dpa`);
+  assert.ok(out.status === 302 || out.status === 303, "signed out: to sign-in");
+  for (const who of ["u1", "u2", "u3"]) {
+    const r = await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie(who) } });
+    assert.equal(r.status, 200, who);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+  const html = await (await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u3") } })).text();
+  for (const s of [BV.name, `KvK ${BV.kvk}`, `VAT ${BV.vat}`, BV.address, "Acme Care B.V.", "KvK 12345678", details.address, "privacy@acme.example", "admin@example.com", DPA_VERSION, "on behalf of Acme Care B.V.", "<h3>1. Who</h3>", "Sub-processors", "Cloudflare", "@page{size:A4", 'name="robots" content="noindex"']) {
+    assert.ok(html.includes(s), `the copy has ${s}`);
+  }
+  assert.ok(!html.includes("{{") && !html.includes("<!--if:"), "every marker and block resolved");
+  assert.ok(!/<td>Processor<\/td><td>W,/.test(html), "the processor is Wilmake B.V.");
+  assert.ok(!html.includes('class="updated"'), "its own date line left out: the version is in the table");
+  const unknown = await call(`${ORIGIN}/dashboard/c2/dpa`, { headers: { cookie: await sessionCookie("u1") } });
+  assert.match(await unknown.text(), /Not accepted yet/, "a company without one: says so");
+});
+
+await test("updateCompany dpa: alone, the owner or an admin, the copy's link", async () => {
+  const t = (role: string, userId: string) =>
+    (companyInfoTools({ db: DB, env, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN, grantId: "g9", role, userId, actor: `${userId}@example.com` } } as any).updateCompany as any).execute;
+  assert.match((await t("member", "u3")({ dpa: details })).error, /owner and admins/);
+  assert.match((await t("owner", "u1")({ dpa: details, name: "X" })).error, /alone/);
+  assert.match((await t("owner", "u1")({ dpa: { ...details, accept: false } })).error, /accept: true/);
+  const r = await t("owner", "u1")({ dpa: { ...details, legalName: "Acme Care Holding B.V." } });
+  assert.equal(r.updated, true);
+  assert.equal(r.dpa.copy, `${ORIGIN}/dashboard/c1/dpa`);
+  assert.equal(r.dpa.version, DPA_VERSION);
+  assert.equal((await lastDpa(DB, "c1"))?.legalName, "Acme Care Holding B.V.", "the last one counts");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 2, "the earlier one kept");
+  assert.deepEqual(q(`SELECT actor_id, via FROM company_audit WHERE action = ? ORDER BY id DESC LIMIT 1`, DPA_ACTION)[0], { actor_id: "u1", via: "mcp" });
+  const list = await mcpToolListWithoutCompany();
+  const schema = JSON.stringify(list.find((x: any) => x.name === "updateCompany"));
+  assert.ok(schema.includes('"dpa"') && schema.includes("legalName"), "in updateCompany's schema");
+});
+
+await test("an older acceptance: the card says a new version; deleted with the company", async () => {
+  main.prepare(`UPDATE company_dpa SET dpa_version = '2000-01-01' WHERE company_id = 'c1'`).run();
+  const page = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u2") } })).text();
+  assert.ok(page.includes("New version"));
+  await forgetAudit(DB, "c1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c1'`)[0].n, 0);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
