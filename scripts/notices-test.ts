@@ -330,8 +330,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   const live2 = readFileSync(join(ROOT, "public/terms.html"), "utf8");
   const e2 = { ...env, FEE_TIERS_FROM: prod.FEE_TIERS_FROM, FEE_FLAT_FROM: prod.FEE_FLAT_FROM, BV_FROM: "" };
   const [pre, post] = await Promise.all([flatFrom * 1000 - 1, flatFrom * 1000].map((t) => renderLegalPage("terms", live2, e2, t)));
-  assert.match(pre, /Last updated: 13 December 2026<[\s\S]*20% of the first €100/);
-  assert.match(post, /Last updated: 13 December 2026<[\s\S]*is 10% of each payment a company takes/);
+  assert.match(pre, /Last updated: 15 December 2026<[\s\S]*20% of the first €100/);
+  assert.match(post, /Last updated: 15 December 2026<[\s\S]*is 10% of each payment a company takes/);
   const b = bracketMonths(prod, flatFrom);
   assert.equal(b?.until, "2027-01");
   assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));
@@ -376,8 +376,8 @@ await test("Jan builds it for me (#486): the terms, privacy page and sub-process
     assert.equal(page("terms").includes("If you ask for it, Jan, who makes the service, joins your company as a member and builds a first version with AI. Jan can see and change what is in the company."), bv);
     assert.equal(page("privacy").includes("Jan builds your first version. Only if you ask for it. Jan joins your company as a member, can see and change what is in it, and does the work with Claude, made by Anthropic."), bv);
     assert.equal(page("privacy").includes("only to run the service, build in your company when you ask for it, answer your support request"), bv);
-    assert.equal(page("security").includes("If you ask Jan to build in your company, Jan does it with Claude"), bv);
-    assert.ok(!/Anthropic also when Jan/.test(page("security")), "not a sub-processor: not in the table");
+    assert.equal(page("security").includes("If you ask Jan to build in your company, Jan does it with Claude, made by Anthropic: our sub-processor for that"), bv);
+    // Anthropic is our sub-processor for it (Jan, 15 Dec 2026): its row is in the list (subprocessors-test)
   }
   assert.ok(words(raw("terms-2027-02-01")).includes("If you ask for it, Jan, who makes the service, joins your company as a member"));
   assert.ok(words(raw("privacy-2027-02-01")).includes("Jan builds your first version. Only if you ask for it."));

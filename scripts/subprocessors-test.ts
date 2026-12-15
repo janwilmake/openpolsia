@@ -220,7 +220,8 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   }
   // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026
   const rows = [...table.matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(rows, ["Cloudflare", "Cloudflare Registrar and the registry", "Stripe", "Resend", "Google", "Twilio", "Anthropic, OpenAI, Google", "Google Ads, Meta, Snap, Microsoft Advertising"]);
+  // ...and Anthropic for our own building and support work (Jan, 15 Dec 2026)
+  assert.deepEqual(rows, ["Cloudflare", "Cloudflare Registrar and the registry", "Stripe", "Resend", "Google", "Twilio", "Anthropic, OpenAI, Google", "Google Ads, Meta, Snap, Microsoft Advertising", "Anthropic (Claude)"]);
   // A processor's day comes: its row appears then, and not before
   const later = subprocessorRows(Date.parse("2099-01-01"));
   assert.equal(later, subprocessorRows(), "nothing has a listedFrom in the future now");
