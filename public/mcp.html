@@ -66,7 +66,7 @@
 
     main.wrap { flex: 1; display: grid; align-content: center; gap: 48px; padding-top: clamp(40px, 8vh, 110px); padding-bottom: 40px; }
     @media (min-width: 960px) {
-      main.wrap { grid-template-columns: minmax(0, 1fr) 300px; align-items: center; gap: 56px; padding-top: 20px; padding-bottom: 20px; }
+      main.wrap { grid-template-columns: minmax(0, 1fr) 340px; align-items: center; gap: 56px; padding-top: 4px; padding-bottom: 8px; }
       h1 { font-size: clamp(40px, 4.7vw, 62px); }
     }
     h1 {
@@ -130,14 +130,20 @@
     @media (prefers-color-scheme: dark) { .err { color: #f2b8b5; } }
     @media (max-width: 420px) { .join input { padding: 14px 18px; font-size: 16px; } .cta { padding: 0 18px; } }
 
+    /* The demo: what the scene shows, then the Claude app on a phone */
+    .demo-col { justify-self: center; display: flex; flex-direction: column; align-items: center; gap: 10px; width: 340px; max-width: 100%; }
+    .cap { display: grid; text-align: center; font-size: 19px; line-height: 1.25; letter-spacing: -0.2px; }
+    .cap span { grid-area: 1 / 1; opacity: 0; transition: opacity 0.5s ease; }
+    .cap span.on { opacity: 1; }
     /* The Claude app on a phone */
     .device {
       --cl-bg: #faf9f5; --cl-ink: #141413; --cl-muted: #73726c; --cl-you: #f0eee6; --cl-line: rgba(20, 19, 15, 0.1);
       justify-self: center;
-      width: 300px;
-      height: 560px;
-      padding: 10px;
-      border-radius: 48px;
+      /* A current flagship's body: about 72 x 150 mm (2.09), an even bezel */
+      width: 282px;
+      height: 590px;
+      padding: 9px;
+      border-radius: 46px;
       background: #0d0d0c;
       box-shadow: 0 0 0 1.5px #3a3a37, 0 30px 60px rgba(20, 19, 15, 0.22);
       font-family: var(--sans);
@@ -145,10 +151,10 @@
     @media (prefers-color-scheme: dark) {
       .device { --cl-bg: #262624; --cl-ink: #f5f4ef; --cl-muted: #a3a29b; --cl-you: #141413; --cl-line: rgba(245, 244, 239, 0.1); box-shadow: 0 0 0 1.5px #4a4a46, 0 30px 60px rgba(0, 0, 0, 0.5); }
     }
-    .screen { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 38px; background: var(--cl-bg); color: var(--cl-ink); }
-    .status { display: flex; justify-content: space-between; align-items: center; padding: 14px 26px 0; font-size: 13px; font-weight: 600; }
+    .screen { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 37px; background: var(--cl-bg); color: var(--cl-ink); }
+    .status { display: flex; justify-content: space-between; align-items: center; padding: 12px 26px 0; font-size: 12.5px; font-weight: 600; }
     .status::after { content: ""; width: 24px; height: 11px; border-radius: 3.5px; background: currentColor; box-shadow: 0 0 0 1.5px var(--cl-bg), 0 0 0 2.5px currentColor; }
-    .island { position: absolute; top: 10px; left: 50%; width: 84px; height: 24px; margin-left: -42px; border-radius: 14px; background: #0d0d0c; }
+    .island { position: absolute; top: 9px; left: 50%; width: 78px; height: 23px; margin-left: -39px; border-radius: 12px; background: #0d0d0c; }
     .top { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 14px 16px 10px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--cl-line); }
     .top .logo { width: 17px; height: 17px; }
     .scenes { flex: 1; padding: 16px 14px 8px; overflow: hidden; touch-action: pan-y; }
@@ -211,9 +217,7 @@
     .seg i { display: block; height: 3px; border-radius: 2px; background: var(--cl-line); overflow: hidden; }
     .seg i::before { content: ""; display: block; height: 100%; width: 0; background: var(--cl-muted); }
     .seg.done i::before, .seg[aria-current="true"] i::before { width: 100%; }
-    .play .seg.now i::before { width: 0; animation: fill var(--d, 9s) linear forwards; }
-    .held .seg.now i::before, .wait .seg.now i::before, .mopen-on .seg.now i::before { animation-play-state: paused; }
-    @keyframes fill { to { width: 100%; } }
+    .play .seg.now i::before { width: calc(var(--p, 0) * 100%); }
     .seg:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; border-radius: 3px; }
     .you { margin-left: auto; max-width: 88%; width: fit-content; padding: 10px 13px; border-radius: 18px; background: var(--cl-you); font-size: 13.5px; line-height: 1.45; }
     .bot { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
@@ -254,16 +258,16 @@
     .reply svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .reply .call { color: var(--cl-ink); border: 1px solid var(--cl-line); }
     .reply .send { background: #D97757; color: #fff; }
-    @media (max-width: 420px) { .device { width: 280px; height: 540px; } }
+    @media (max-width: 420px) { .device { width: 262px; height: 548px; } }
 
     footer {
       font-family: var(--sans);
       font-size: 13px;
       color: var(--muted);
       display: flex;
-      gap: 22px;
+      gap: 10px 22px;
       flex-wrap: wrap;
-      padding: 28px 0 32px;
+      padding: 18px 0 22px;
     }
     footer a { color: var(--muted); text-underline-offset: 2px; }
 
@@ -363,6 +367,8 @@
     </form>{{error}}
     </div>
 
+    <div class="demo-col">
+    <p class="cap" aria-hidden="true"><span class="on">{{cap1}}</span><span>{{cap2}}</span><span>{{cap3}}</span></p>
     <div class="device">
       <div class="screen">
         <span class="island" aria-hidden="true"></span>
@@ -391,11 +397,12 @@
           </section>
         </div>
         <div class="nav">
-          <button type="button" class="seg" aria-label="{{show1}}" aria-current="true" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show2}}" aria-controls="demo" style="--d:13s"><i></i></button><button type="button" class="seg" aria-label="{{show3}}" aria-controls="demo"><i></i></button>
+          <button type="button" class="seg" aria-label="{{show1}}" aria-current="true" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show2}}" aria-controls="demo" data-ms="13000"><i></i></button><button type="button" class="seg" aria-label="{{show3}}" aria-controls="demo"><i></i></button>
         </div>
         <span class="endcall" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></span>
         <div class="reply" aria-hidden="true"><span class="compose"><span class="hint">{{demoReply}}</span></span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
       </div>
+    </div>
     </div>
   </main>
   <div class="modal" id="lpm" role="dialog" aria-modal="true" aria-labelledby="lpm-t" hidden>
@@ -443,11 +450,14 @@
     // The demo: three scenes, each its own chat played in order: a prompt is
     // typed in the compose bar and sent, then the steps, one at a time (the
     // current one spins; what comes later isn't there yet). A scene lasts as
-    // long as its bar fills (9 s, scene 2 13 s: the CSS), then the next; pointing at it,
-    // touching or focusing it pauses the bar, and so does the modal. Scene 2
-    // waits for the visitor to press Send on the draft (8 s, then on without
-    // sending). A bar, a swipe or the arrow keys switch and start that scene
-    // again. Reduced motion, or no script: each scene as it ends.
+    // long as its bar fills (9 s, scene 2 13 s), then the next. The bar's
+    // clock stops while the pointer is over the phone, it's touched or
+    // focused, or the modal is open, and goes on from there after; the scene
+    // itself plays on to its end and stays (only the modal stops it). Scene
+    // 2 waits for Send on the draft (its bar holds; 8 s of the bar's clock,
+    // then on without sending); after Send or Schedule its result stays 4 s
+    // while the bar finishes. A bar, a swipe or the arrow keys switch and start that
+    // scene again. Reduced motion, or no script: each scene as it ends.
     // The modal shows the demo bakery's site (its link) or the newsletter
     // (the draft card): nothing in it goes anywhere.
     (function () {
@@ -458,8 +468,37 @@
       var card = root.querySelector(".mailc"), b1 = card.querySelector(".b1"), b2 = card.querySelector(".b2");
       var modal = document.getElementById("lpm"), mbox = modal.querySelector(".mbox"), mtitle = document.getElementById("lpm-t");
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      var cur = 0, timers = [], waiting = null, waitT = 0, opener = null;
-      function later(ms, f) { timers.push(setTimeout(f, ms)); }
+      var caps = document.querySelectorAll(".cap span");
+      var cur = 0, waiting = null, opener = null;
+      // ---- Two clocks: the scene's (stops only for the modal) and the
+      // bar's (also stops while someone holds the phone) ----
+      var now = 0, bnow = 0, queue = [], bar = { p0: 0, t0: 0, ms: 9000 }, frozen = null, waitUntil = null;
+      function paused() { return device.classList.contains("held") || !modal.hidden; }
+      function later(ms, f) { queue.push({ at: now + ms, f: f }); }
+      function progress() { return frozen !== null ? frozen : Math.min(1, bar.p0 + (1 - bar.p0) * (bnow - bar.t0) / bar.ms); }
+      // The bar from where it is to full in ms (after Send: the result stays)
+      function finishIn(ms) { bar = { p0: progress(), t0: bnow, ms: ms }; frozen = null; }
+      var last = 0;
+      function frame(t) {
+        var dt = Math.min(100, t - (last || t)); last = t;
+        if (!paused()) {
+          bnow += dt;
+          if (waitUntil !== null && bnow >= waitUntil && waiting) { show(cur + 1); }
+          else if (progress() >= 1) show(cur + 1);
+        }
+        if (modal.hidden) {
+          now += dt;
+          for (;;) {
+            var due = null;
+            queue.forEach(function (q) { if (q.at <= now && (!due || q.at < due.at)) due = q; });
+            if (!due) break;
+            queue.splice(queue.indexOf(due), 1);
+            due.f();
+          }
+        }
+        segs[cur].style.setProperty("--p", progress().toFixed(4));
+        requestAnimationFrame(frame);
+      }
       function bottom() { root.scrollTop = root.scrollHeight; }
       function clear() { compose.querySelectorAll(".typed, .thumb").forEach(function (e) { e.remove(); }); hint.hidden = false; }
       // The prompt: typed, sent, then in the chat
@@ -481,12 +520,7 @@
           });
         });
       }
-      // Scene 2: the draft's Send glows until pressed; 8 s, then the next scene
-      function armWait() {
-        clearTimeout(waitT);
-        waitT = setTimeout(function () { if (waiting && modal.hidden) { stopWaiting(); show(cur + 1); } }, 8000);
-      }
-      function stopWaiting() { waiting = null; clearTimeout(waitT); device.classList.remove("wait"); b1.classList.remove("glow"); }
+      function stopWaiting() { waiting = null; waitUntil = null; device.classList.remove("wait"); b1.classList.remove("glow"); }
       function play(scene) {
         var items = scene.querySelectorAll(".seq"), k = 0;
         function next() {
@@ -508,14 +542,18 @@
             });
             return;
           }
+          // The draft's Send glows and the scene waits for it (8 s at most)
           if (el.hasAttribute("data-wait") && !el.sent) {
             k--;
+            frozen = progress();
             waiting = function () {
               stopWaiting(); el.sent = true;
+              finishIn(4400);
               b1.classList.add("tap");
               later(450, function () { b1.classList.remove("tap"); next(); });
             };
-            device.classList.add("wait"); b1.classList.add("glow"); armWait();
+            device.classList.add("wait"); b1.classList.add("glow");
+            waitUntil = bnow + 8000;
             return;
           }
           el.classList.add(el.tagName === "LI" ? "now" : "on");
@@ -526,18 +564,21 @@
       }
       function show(i) {
         cur = (i + scenes.length) % scenes.length;
-        timers.forEach(clearTimeout); timers = []; clear(); stopWaiting(); device.classList.remove("incall");
+        queue = []; clear(); stopWaiting(); device.classList.remove("incall");
+        bar = { p0: 0, t0: bnow, ms: Number(segs[cur].getAttribute("data-ms")) || 9000 }; frozen = null;
         card.classList.remove("scheduled");
         scenes.forEach(function (e, k) { e.hidden = k !== cur; });
-        segs.forEach(function (d, k) { d.classList.remove("now"); d.classList.toggle("done", k < cur); d.setAttribute("aria-current", k === cur ? "true" : "false"); });
-        if (!still) { void segs[cur].offsetWidth; segs[cur].classList.add("now"); }
+        caps.forEach(function (c, k) { c.classList.toggle("on", k === cur); });
+        segs.forEach(function (d, k) { d.classList.remove("now"); d.classList.toggle("done", k < cur); d.setAttribute("aria-current", k === cur ? "true" : "false"); d.style.removeProperty("--p"); });
         if (still) { root.scrollTop = root.scrollHeight; return; }
+        segs[cur].classList.add("now");
         scenes[cur].querySelectorAll(".seq").forEach(function (e) { e.classList.remove("on", "now"); e.sent = false; });
         root.scrollTop = 0;
         play(scenes[cur]);
       }
       function sendNow() { if (waiting) waiting(); }
-      function schedule() { card.classList.add("scheduled"); stopWaiting(); }
+      // Scheduled instead: the note shows, then the scene ends
+      function schedule() { var w = waiting; card.classList.add("scheduled"); stopWaiting(); if (w) finishIn(3000); }
       b1.addEventListener("click", function (e) { e.stopPropagation(); sendNow(); });
       b2.addEventListener("click", function (e) { e.stopPropagation(); schedule(); });
       // ---- The modal ----
@@ -550,17 +591,14 @@
         mtitle.textContent = tpl.getAttribute("data-title");
         modal.querySelector(".url svg").style.display = kind === "site" ? "" : "none";
         modal.hidden = false;
-        device.classList.add("mopen-on");
         document.documentElement.style.overflow = "hidden";
         modal.querySelector(".mx").focus();
       }
       function closeModal() {
         if (modal.hidden) return;
         modal.hidden = true;
-        device.classList.remove("mopen-on");
         document.documentElement.style.overflow = "";
         if (opener && opener.focus) opener.focus();
-        if (waiting) armWait();
       }
       modal.addEventListener("click", function (e) {
         var t = e.target;
@@ -592,20 +630,18 @@
       });
       if (!still) device.classList.add("play");
       show(0);
-      segs.forEach(function (d, k) {
-        d.addEventListener("click", function () { show(k); });
-        d.addEventListener("animationend", function () { if (k === cur) show(cur + 1); });
-      });
+      segs.forEach(function (d, k) { d.addEventListener("click", function () { show(k); }); });
       device.addEventListener("keydown", function (e) { if (e.target.closest(".mailc")) return; if (e.key === "ArrowLeft") show(cur - 1); else if (e.key === "ArrowRight") show(cur + 1); });
       var x = null;
       function hold(on) { device.classList.toggle("held", on); }
       root.addEventListener("pointerdown", function (e) { x = e.clientX; hold(true); });
-      root.addEventListener("pointerup", function (e) { if (x !== null && Math.abs(e.clientX - x) > 40) { swiped = Date.now(); show(cur + (e.clientX < x ? 1 : -1)); } x = null; hold(false); });
+      root.addEventListener("pointerup", function (e) { if (x !== null && Math.abs(e.clientX - x) > 40) { swiped = Date.now(); show(cur + (e.clientX < x ? 1 : -1)); } x = null; if (e.pointerType !== "mouse") hold(false); });
       root.addEventListener("pointercancel", function () { x = null; hold(false); });
       device.addEventListener("mouseenter", function () { hold(true); });
       device.addEventListener("mouseleave", function () { hold(false); });
       device.addEventListener("focusin", function () { hold(true); });
       device.addEventListener("focusout", function () { hold(false); });
+      if (!still) requestAnimationFrame(frame);
     })();
   </script>
 </body>

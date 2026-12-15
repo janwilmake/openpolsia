@@ -274,6 +274,8 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 3">') && (html.match(/aria-label="Example [23] of 3"[^>]*hidden>/g) || []).length === 2);
   assert.ok(html.includes('aria-live="polite"') && (html.match(/<button type="button" class="seg" aria-label="Example [123] of 3"/g) || []).length === 3 && !html.includes('class="prev"'));
   assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
+  // A caption per scene, the first shown without script
+  assert.ok(html.includes('<p class="cap" aria-hidden="true"><span class="on">Your website in minutes</span><span>Your story, in everyone&#39;s inbox</span>') || html.includes("<span>Your story, in everyone's inbox</span>"));
   // The newsletter's draft, and the demo site's link that goes nowhere yet
   assert.ok(html.includes('<div class="mailc seq">') && html.includes("To: 5,233 subscribers") && html.includes('data-wait=".b1"') && html.includes('Live on <a class="site" href="#">rosebakery.com</a>'));
   // The modal: the demo site and the newsletter, their photos only inside templates (fetched when it opens)
