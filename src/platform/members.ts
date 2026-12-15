@@ -44,6 +44,7 @@
 import { refusedBySharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { isPaidCompany, paidCeiling } from "./paid-limits";
 import { forgetCompanyIdeas } from "./ideas/forget";
+import type { Env } from "./types";
 
 export type Role = "owner" | "admin" | "member";
 /** The roles a member row can have (the owner is company.user_id) */
@@ -158,6 +159,19 @@ export async function personByEmail(db: D1Database, companyId: string, email: st
     () => null
   );
   return m && isMemberRole(m.role) ? { userId: String(m.id), name: m.name ?? null, role: m.role } : null;
+}
+
+/** Someone left the team, was removed or got a lower role: every session,
+ *  sign-in link and env.COMPANY pass of the company's apps ends (their
+ *  epochs go up: apps.ts raiseAllAuthEpochs), so a key or pass they kept
+ *  reaches nothing. Customers sign in again. Logged, never thrown: the
+ *  change it follows already happened. */
+export async function teamShrank(env: Pick<Env, "COMPANY_DO">, companyId: string): Promise<void> {
+  try {
+    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { appRaiseAuthEpochs(): Promise<number> }).appRaiseAuthEpochs();
+  } catch (e) {
+    console.error("team shrank: app epochs not raised", companyId, String((e as Error)?.message || e).slice(0, 160));
+  }
 }
 
 /** SQL: the role of user ?U in company c ("owner", the member row's, or

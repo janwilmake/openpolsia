@@ -135,6 +135,8 @@ async function setup() {
 }
 const c = await setup();
 const SECRET = c.workerEnv.BETTER_AUTH_SECRET as string;
+/** An app's own salt (part of its keys since env.COMPANY: app-auth.ts) */
+const saltOf = (app = "portal") => (c.sql.exec("SELECT auth_salt FROM app WHERE name = ?", app).toArray()[0] as any)?.auth_salt ?? null;
 
 /** A request straight to the app (as the company DO serves it), with a proof */
 async function serve(proof: string | null, url = ME, init: RequestInit = {}, app = "portal", env: "preview" | "production" = "production") {
@@ -144,7 +146,7 @@ async function serve(proof: string | null, url = ME, init: RequestInit = {}, app
   return out.response as Response;
 }
 const proof = (o: { companyId?: string; app?: string; env?: "preview" | "production"; epoch?: number; method?: string; url?: string; body?: string; now?: number; email?: string; secret?: string } = {}) =>
-  signAgentProof(o.secret ?? SECRET, { companyId: o.companyId ?? "c1", app: o.app ?? "portal", env: o.env ?? "production", epoch: o.epoch ?? 0 }, { id: "e_test", email: o.email ?? FOUNDER, name: "Fay" }, { method: o.method ?? "GET", url: o.url ?? ME, body: o.body }, o.now);
+  signAgentProof(o.secret ?? SECRET, { companyId: o.companyId ?? "c1", app: o.app ?? "portal", env: o.env ?? "production", epoch: o.epoch ?? 0, salt: saltOf(o.app === "other" ? "portal" : o.app ?? "portal") }, { id: "e_test", email: o.email ?? FOUNDER, name: "Fay" }, { method: o.method ?? "GET", url: o.url ?? ME, body: o.body }, o.now);
 const call = (method: string, path: string, o: { email?: string; body?: string; env?: "preview" | "production"; app?: string } = {}) =>
   c.apps.callAs({ name: o.app ?? "portal", env: o.env ?? "production", method, path, body: o.body, contentType: o.body !== undefined ? "application/json" : undefined }, { email: o.email ?? FOUNDER, name: "Fay" }, "acme") as Promise<any>;
 
@@ -185,7 +187,7 @@ await test("forged, tampered, another request's or another purpose's proof: 401 
   await refused(await serve(await proof({ method: "POST" }), ME, { ...post, body: "x" }));
   await refused(await serve(await proof({ method: "POST", body: "x" }), ME, { method: "POST" }));
   // A proof without the body's hash (sealed by hand): refused
-  const appKey = await appSessionSecret(SECRET, "c1", "portal", "production");
+  const appKey = await appSessionSecret(SECRET, "c1", "portal", "production", 0, saltOf());
   await refused(await serve(await sealForApp(appKey, "agent", { id: "e_x", email: FOUNDER, name: null, m: "GET", p: "/me", exp: Date.now() + 60_000 })));
   // The proof's data changed (another email), the signature kept
   const good = await proof();
@@ -193,7 +195,7 @@ await test("forged, tampered, another request's or another purpose's proof: 401 
   const data = JSON.parse(Buffer.from(body, "base64url").toString());
   await refused(await serve(Buffer.from(JSON.stringify({ ...data, email: "boss@acme.example" })).toString("base64url") + "." + sig));
   // The same key, another purpose (a session cookie's value): not a proof
-  const appSecret = await appSessionSecret(SECRET, "c1", "portal", "production");
+  const appSecret = await appSessionSecret(SECRET, "c1", "portal", "production", 0, saltOf());
   await refused(await serve(await sealForApp(appSecret, "session", { user: { id: "x", email: FOUNDER }, exp: Date.now() + 60_000 })));
   // And the agent's proof isn't a session cookie
   assert.deepEqual((await (await serve(null, ME, { headers: { cookie: `__Host-op_session=${good}` } })).json()).user, null);
@@ -348,7 +350,7 @@ await test("the tool: the app's Location and content type, and a body stream tha
 
 await test("the platform's keys for an app environment (AUTH_SECRET, MEET_WEBHOOK_SECRET) are masked in the answer: an app that echoes its env hands Claude none", async () => {
   db.exec("DELETE FROM daily_cap");
-  const auth = await appSessionSecret(SECRET, "c1", "portal", "production", 1);
+  const auth = await appSessionSecret(SECRET, "c1", "portal", "production", 1, saltOf());
   const meet = await meetWebhookSecret(SECRET, "c1", "portal", "production");
   const out = await run("u1", { app: "portal", path: "/env" });
   assert.equal(out.status, 200, JSON.stringify(out));
@@ -358,7 +360,7 @@ await test("the platform's keys for an app environment (AUTH_SECRET, MEET_WEBHOO
   // A raised epoch's new key is masked too
   c.apps.signOutUsers("portal", "production");
   const next = await run("u1", { app: "portal", path: "/env" });
-  assert.ok(!next.body.includes(await appSessionSecret(SECRET, "c1", "portal", "production", 2)), next.body);
+  assert.ok(!next.body.includes(await appSessionSecret(SECRET, "c1", "portal", "production", 2, saltOf())), next.body);
   assert.match(next.body, /\[secret AUTH_SECRET of portal production\]/);
 });
 

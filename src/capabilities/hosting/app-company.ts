@@ -3,7 +3,7 @@
 // company. An admin dashboard (admin.example.com) shows the company's files,
 // apps, domains, team and usage, and edits its files, without an agent.
 //
-//   const co = await env.COMPANY.as(request.headers);   // null: not signed in, or not in the team
+//   const co = await env.COMPANY.as(request.headers, request.method);  // null: not signed in, or not in the team
 //   if (!co) return Response.redirect(new URL("/auth/login?next=/", request.url), 303);
 //   const { documents, files } = await co.listFiles("plans/");
 //   const firm = await co.readFile("FIRM.md");              // { id, path, content }
@@ -17,27 +17,30 @@
 // is no preview copy of the company's files), as a preview's email reaches
 // real people.
 //
-// Who acts: the binding (an RPC stub of AppCompany below, made with props
-// { companyId, app, env, tier } that the app can't see or change) takes the
-// request's headers, not a name. The company DO (app-company-run.ts) checks
-// them with that app environment's AUTH_SECRET: the helper's session
-// cookie (only one from handleAuth's verified flows, as user.team) or the
-// agent's proof (callApp, app-auth.ts); then the person's role now
-// (members.ts), on every call, against the role the MCP's tool needs
-// (tool-roles.ts). A write also needs the request to come from the app's
-// own pages (Sec-Fetch-Site same-origin) or the agent's proof: apps on the
-// apps domain are same-site to each other, so another company's page can't
-// make a signed-in person's browser write here. Each write is in the
-// company's activity and log: "<email> via the app `admin` changed ...".
-//
-// The app holds AUTH_SECRET, so its own code could seal any session: env.COMPANY
-// trusts the app's code as the company's own (deployed by its team), as
-// user.team does. What it adds: the role is the platform's, live, and a
-// visitor's email typed into a form never becomes an identity.
+// Who acts: only a pass the app can't make (app-auth.ts COMPANY_PASS):
+// signed with a platform key for this company, app, environment, salt and
+// session epoch, given only where the platform verified the person itself
+// (the broker's Google or Microsoft sign-in, a sign-in link it saw go to
+// that mailbox, callApp), kept by the helper in its own cookie (runtime
+// r37) or sent by callApp in a header the edge strips from visitors. So
+// env.AUTH_SECRET, which the app's code holds, is not enough: a session the
+// app seals itself, or a key someone logged, reaches no company file. The
+// binding (an RPC stub of AppCompany below, with props { companyId, app,
+// env, tier } that the app can't see or change) takes the request's headers
+// and method; the company DO (app-company-run.ts) checks the pass, the
+// person's role now (members.ts) on every call against the role the MCP's
+// tool needs (tool-roles.ts), and the helper's own rules for a request from
+// elsewhere (apps on the apps domain are same-site to each other): a
+// WebSocket or a request that isn't GET or HEAD only from the app's own
+// origin, and a write only from it (or callApp). Someone leaving the team or
+// getting a lower role raises every app's epoch (members.ts teamShrank):
+// every pass ends. Each write is in the company's activity and log:
+// "<email> via the app `admin` changed ...".
 //
 // This part is small (the Worker's first part); the work is in the company
 // DO (appCompanyCall), loaded with the second part.
-import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { WorkerEntrypoint, type RpcTarget } from "cloudflare:workers";
+import { late } from "../../late";
 import type { Env } from "../../platform/types";
 import { companySink, usageBuffer } from "../../platform/usage";
 import type { AppEnv, Tier } from "./app-serve";
@@ -49,14 +52,20 @@ export interface AppCompanyProps {
   tier: Tier;
 }
 
-/** What of a request's headers says who it is (app-company-run.ts checks it). */
+/** What of a request says who it is and where it comes from (app-company-run.ts checks it). */
 export interface AppCompanyCreds {
-  /** The helper's session cookie (__Host-op_session) */
-  session: string | null;
-  /** The agent's proof (x-openpolsia-agent: callApp) */
-  agent: string | null;
-  /** Sec-Fetch-Site: "same-origin" lets a write through */
+  /** env.COMPANY's pass from a sign-in (the helper's cookie, COMPANY_PASS.cookie) */
+  pass: string | null;
+  /** callApp's pass for this request (COMPANY_PASS.header) */
+  agentPass: string | null;
+  /** The request's method, as the app got it */
+  method: string;
+  /** The request's Upgrade, Origin, Host, Sec-Fetch-Site and Sec-Fetch-Mode */
+  upgrade: string | null;
+  origin: string | null;
+  host: string | null;
   site: string | null;
+  mode: string | null;
 }
 
 /** The calls, and whether each writes. */
@@ -86,8 +95,9 @@ export interface AppCompanyDoor {
   appCompanyCall(app: string, env: AppEnv, creds: AppCompanyCreds, op: string, args: unknown[]): Promise<AppCompanyAnswer>;
 }
 
-const SESSION_COOKIE = "__Host-op_session";
-const AGENT_HEADER = "x-openpolsia-agent";
+// (app-auth.ts COMPANY_PASS: not imported, this part stays small)
+const PASS_COOKIE = "__Host-op_pass";
+const PASS_HEADER = "x-openpolsia-pass";
 
 function cookie(header: string | null, name: string): string | null {
   for (const part of (header || "").split(";")) {
@@ -97,8 +107,8 @@ function cookie(header: string | null, name: string): string | null {
   return null;
 }
 
-/** The credentials in a request's headers (a Headers, or a plain object of them). */
-export function credsOf(headers: unknown): AppCompanyCreds {
+/** The credentials in a request's headers (a Headers, or a plain object of them) and its method. */
+export function credsOf(headers: unknown, method: string): AppCompanyCreds {
   const get = (n: string): string | null => {
     if (headers && typeof (headers as Headers).get === "function") return (headers as Headers).get(n);
     if (headers && typeof headers === "object") {
@@ -107,89 +117,20 @@ export function credsOf(headers: unknown): AppCompanyCreds {
     return null;
   };
   const cap = (v: string | null, max: number) => (v && v.length <= max ? v : null);
-  return { session: cap(cookie(get("cookie"), SESSION_COOKIE), 4096), agent: cap(get(AGENT_HEADER), 4096), site: cap(get("sec-fetch-site"), 32) };
-}
-
-/** What a session holds, out of the app's reach (RPC shows an RpcTarget's
- *  prototype methods only, never its own fields; this isn't even one). */
-interface Held {
-  env: Env;
-  p: AppCompanyProps;
-  creds: AppCompanyCreds;
-  waitUntil: (p: Promise<unknown>) => void;
-}
-const held = new WeakMap<object, Held>();
-async function sessionCall(s: object, op: AppCompanyOp, args: unknown[]): Promise<any> {
-  const h = held.get(s);
-  if (!h) throw new Error("env.COMPANY: this session isn't valid.");
-  const out = await appCompanyCall(h.env, h.p, h.creds, op, args, h.waitUntil);
-  if ("error" in out) throw new Error(out.error);
-  return out.data;
-}
-
-/** The company, for one signed-in person (env.COMPANY.as's answer). Each
- *  call is checked again in the company DO: a removal counts at once. */
-export class AppCompanySession extends RpcTarget {
-  constructor(h: Held) {
-    super();
-    held.set(this, h);
-  }
-  /** { email, name, role } */
-  me() {
-    return sessionCall(this, "me", []);
-  }
-  /** { name, slug, description, oneLiner, counts: { apps, documents, members, domains } } */
-  overview() {
-    return sessionCall(this, "overview", []);
-  }
-  /** A folder's documents, files and subfolders ("" the top; "plans/") */
-  listFiles(folder?: string, cursor?: string) {
-    return sessionCall(this, "listFiles", [folder ?? "", cursor]);
-  }
-  /** A document's text by path or id: { id, path, content, createdAt }; a file: its size and type (fileLink downloads it) */
-  readFile(path: string) {
-    return sessionCall(this, "readFile", [path]);
-  }
-  /** A download link for a file (15 minutes, 3 downloads, only while this person is in the team) */
-  fileLink(path: string) {
-    return sessionCall(this, "fileLink", [path]);
-  }
-  /** The company's apps: name, state, live address, last deploys */
-  apps() {
-    return sessionCall(this, "apps", []);
-  }
-  /** The company's own domains: hostname, app, live, status */
-  domains() {
-    return sessionCall(this, "domains", []);
-  }
-  /** The team: name, email, role, since */
-  members() {
-    return sessionCall(this, "members", []);
-  }
-  /** This month's usage cost, per app, against the budget */
-  usage() {
-    return sessionCall(this, "usage", []);
-  }
-  /** Write a whole document (its earlier version goes to the trash) */
-  writeFile(path: string, content: string) {
-    return sessionCall(this, "writeFile", [path, content]);
-  }
-  /** Change parts of a document: edits [{ oldText, newText, replaceAll? }], all or none */
-  editFile(path: string, edits: unknown) {
-    return sessionCall(this, "editFile", [path, edits]);
-  }
-  /** Store a file (bytes or text); one already there goes to the trash */
-  uploadFile(path: string, data: unknown, contentType?: string) {
-    return sessionCall(this, "uploadFile", [path, data, contentType]);
-  }
-  /** Delete a document or file into the trash (7 days) */
-  deleteFile(path: string) {
-    return sessionCall(this, "deleteFile", [path]);
-  }
+  return {
+    pass: cap(cookie(get("cookie"), PASS_COOKIE), 4096),
+    agentPass: cap(get(PASS_HEADER), 4096),
+    method: String(method).toUpperCase().slice(0, 16),
+    upgrade: cap(get("upgrade"), 64),
+    origin: cap(get("origin"), 300),
+    host: cap(get("host"), 300),
+    site: cap(get("sec-fetch-site"), 32),
+    mode: cap(get("sec-fetch-mode"), 32)
+  };
 }
 
 /** One call to the company DO, counted as one of the app's outgoing requests. */
-async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCompanyCreds, op: AppCompanyOp, args: unknown[], waitUntil: (x: Promise<unknown>) => void): Promise<AppCompanyAnswer> {
+export async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCompanyCreds, op: AppCompanyOp, args: unknown[], waitUntil: (x: Promise<unknown>) => void): Promise<AppCompanyAnswer> {
   if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) return { error: "env.COMPANY isn't available for this app.", status: 503 };
   usageBuffer.add(companySink(env), p.companyId, p.app, "fetches", 1, waitUntil);
   try {
@@ -202,20 +143,25 @@ async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCompanyCre
 }
 
 export class AppCompany extends WorkerEntrypoint<Env, AppCompanyProps> {
-  /** The company as the person this request's headers sign in (pass
-   *  request.headers: a Request's body would be used up), or null when
-   *  nobody is signed in or they aren't in the company's team. */
-  async as(headers: unknown): Promise<AppCompanySession | null> {
-    if (typeof Request !== "undefined" && headers instanceof Request) throw new Error("env.COMPANY.as takes request.headers, not the request (its body would be used up).");
+  /** The company as the person this request signs in: as(request.headers,
+   *  request.method) (not the request: its body would be used up). null
+   *  when nobody is signed in with a pass, they aren't in the company's
+   *  team, or the request comes from another site in a way the helper
+   *  refuses too. */
+  async as(headers: unknown, method: unknown): Promise<RpcTarget | null> {
+    if (typeof Request !== "undefined" && headers instanceof Request) throw new Error("env.COMPANY.as takes (request.headers, request.method), not the request (its body would be used up).");
+    if (typeof method !== "string" || !method) throw new Error("env.COMPANY.as takes the request's method too: as(request.headers, request.method).");
     const p = (this.ctx.props || {}) as AppCompanyProps;
-    const creds = credsOf(headers);
-    if (!creds.session && !creds.agent) return null;
+    const creds = credsOf(headers, method);
+    if (!creds.pass && !creds.agentPass) return null;
     const waitUntil = (x: Promise<unknown>) => this.ctx.waitUntil?.(x);
     const out = await appCompanyCall(this.env, p, creds, "me", [], waitUntil);
     if ("error" in out) {
       if (out.status === 401 || out.status === 403) return null;
       throw new Error(out.error);
     }
+    // The session's class comes with the Worker's second part (app-company-run.ts): this part stays small
+    const { AppCompanySession } = await late();
     return new AppCompanySession({ env: this.env, p, creds, waitUntil });
   }
 }

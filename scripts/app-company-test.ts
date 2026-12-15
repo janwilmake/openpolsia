@@ -1,25 +1,28 @@
 // Tests for env.COMPANY (src/capabilities/hosting/app-company.ts, the
 // binding; app-company-run.ts, its work in the company DO): an app with
-// "auth": true gets it, others don't, a var or secret COMPANY is refused at
-// deploy; who acts is the person the request's session (or the agent's
-// proof) signs in, never a name the app passes: an owner, an admin and a
-// member get in, a signed-in stranger, an app-made session, a forged or
-// another app's or environment's cookie don't; a removal counts on the next
-// call; only the app's own company (another company's cookie, or its
-// member, refused); writes only from the app's own pages (Sec-Fetch-Site
-// same-origin) or the agent's proof; the reads (files, a document's plain
-// text, apps, domains, members, usage, overview); the writes with the MCP's
-// rules: the earlier version to the trash, the outside-text mark, the log
-// note "<email> via the app `admin`", the activity row (also for a refused
-// write); file links bound to the person; the request itself refused as
-// the argument. Worker apps really run (scripts/app-fakes.ts).
+// "auth": true gets it, others (and an older {"google": ...} version) don't,
+// a var or secret COMPANY is refused at deploy; who acts is only the
+// platform's pass (app-auth.ts COMPANY_PASS), never anything the app's
+// AUTH_SECRET seals: an owner, an admin and a member get in, a signed-in
+// stranger, an AUTH_SECRET-sealed session, a forged pass, another app's,
+// environment's or company's, an expired one don't; the helper's rules for
+// another site (a WebSocket, a form POST); a removal counts on the next
+// call, and raising the epochs (someone left) ends every pass; an app made
+// again under a deleted one's name has new keys; writes only from the app's
+// own pages or callApp's pass (for its method); the reads; the writes with
+// the MCP's rules (trash, outside-text mark, log note "<email> via the app
+// `admin`", the activity row, also for a refused write); file links bound
+// to the person; the burst limit; the request itself refused as the
+// argument. Worker apps really run (scripts/app-fakes.ts).
 // Run: node scripts/check.mjs app-company
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
-import { appSessionSecret, sealForApp, signAgentProof } from "../src/capabilities/hosting/app-auth";
+import { APP_AUTH_API_HOST, COMPANY_PASS, appSessionSecret, sealForApp, signCompanyPass } from "../src/capabilities/hosting/app-auth";
 import { AppCompany, credsOf } from "../src/capabilities/hosting/app-company";
-import { runAppCompany, callerOf } from "../src/capabilities/hosting/app-company-run";
+import { APP_COMPANY_LIMITS, runAppCompany, resetAppCompanyBurst } from "../src/capabilities/hosting/app-company-run";
+import { teamShrank } from "../src/platform/members";
+import { deleteForGood } from "./app-fakes";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-files";
 import type { McpDeps } from "../src/mcp/mcp-tools";
@@ -75,7 +78,14 @@ function d1(db: DatabaseSync) {
 }
 const DB = d1(main);
 
-// The app: env.COMPANY as the request signs in; ?op= one call with the body's args
+// The app's only way out here: the platform's sign-in API (handleAuth's team check for callApp)
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const req = new Request(input as any, init);
+  if (new URL(req.url).hostname === APP_AUTH_API_HOST) return Response.json({ team: null });
+  throw new Error("no internet in tests: " + req.url);
+}) as typeof fetch;
+
+// The app: env.COMPANY as the request signs in; ?op= one call with the args (body, or ?args= for a GET)
 const ADMIN_APP = `import { handleAuth } from "./__openpolsia.js";
 export default {
   async fetch(request, env) {
@@ -84,7 +94,8 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/has") return Response.json({ company: typeof env.COMPANY });
     if (url.pathname === "/whole") { try { await env.COMPANY.as(request); return Response.json({}); } catch (e) { return Response.json({ thrown: String(e.message) }); } }
-    const co = await env.COMPANY.as(request.headers);
+    if (url.pathname === "/nomethod") { try { await env.COMPANY.as(request.headers); return Response.json({}); } catch (e) { return Response.json({ thrown: String(e.message) }); } }
+    const co = await env.COMPANY.as(request.headers, request.method);
     if (!co) return Response.json({ co: null }, { status: 401 });
     const args = request.method === "POST" ? (await request.json()).args || [] : JSON.parse(url.searchParams.get("args") || "[]");
     try {
@@ -102,9 +113,13 @@ async function company(companyId: string, slug: string, name: string) {
   c.sql.exec(DOC_REV_SQL);
   c.sql.exec("CREATE TABLE IF NOT EXISTS chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, source TEXT, created_at TEXT NOT NULL)");
   const deps: McpDeps & { apps: typeof c.apps } = { sql: c.sql, db: DB, env: { ...c.workerEnv, DB }, apps: c.apps, companyId, companySlug: slug, companyName: name, paid: true, onDataChange: () => {}, transact: (fn: any) => fn() };
-  const reports: unknown[] = [];
-  const door = { appCompanyCall: (app: string, env: any, creds: any, op: string, args: unknown[]) => runAppCompany(deps, { app, env, creds, op, args }), appEdgeReport: async (r: unknown) => (reports.push(r), {}) };
-  c.hosts.exports.AppCompany = (o: { props: any }) => Object.assign(Object.create(AppCompany.prototype), { env: { COMPANY_DO: { idFromName: (n: string) => n, get: () => door } }, ctx: { props: o.props, waitUntil() {} } });
+  const door = {
+    appCompanyCall: (app: string, env: any, creds: any, op: string, args: unknown[]) => runAppCompany(deps, { app, env, creds: structuredClone(creds), op, args }),
+    appRaiseAuthEpochs: async () => c.apps.raiseAllAuthEpochs(),
+    appEdgeReport: async () => ({})
+  };
+  const ns = { idFromName: (n: string) => n, get: () => door };
+  c.hosts.exports.AppCompany = (o: { props: any }) => Object.assign(Object.create(AppCompany.prototype), { env: { COMPANY_DO: ns }, ctx: { props: o.props, waitUntil() {} } });
   c.write("apps/admin/index.js", ADMIN_APP);
   c.write("apps/admin/openpolsia.json", `{"auth": true}`);
   c.write("apps/plain/index.js", `export default { fetch: (r, env) => Response.json({ company: typeof env.COMPANY }) };`);
@@ -114,47 +129,77 @@ async function company(companyId: string, slug: string, name: string) {
     const out: any = await c.apps.deploy({ name: app, goLive: true }, slug);
     assert.equal(out.error, undefined, String(out.error));
   }
-  return { ...c, deps, reports };
+  return { ...c, deps, ns };
 }
 const c = await company("c1", "acme", "Acme");
 const other = await company("c2", "other", "Other");
 const SECRET = c.workerEnv.BETTER_AUTH_SECRET as string;
 
-const keyOf = (o: { companyId?: string; app?: string; env?: "preview" | "production"; epoch?: number } = {}) => appSessionSecret(SECRET, o.companyId ?? "c1", o.app ?? "admin", o.env ?? "production", o.epoch ?? 0);
-/** The helper's session cookie, as handleAuth's verified flows make it (src "platform") */
-const session = async (email: string, o: { companyId?: string; app?: string; env?: "preview" | "production"; src?: string; key?: string } = {}) =>
-  `__Host-op_session=${await sealForApp(o.key ?? (await keyOf(o)), "session", { user: { id: "g_x", email, name: null, picture: null, via: "google" }, exp: Date.now() + 3600_000, src: o.src ?? "platform" })}`;
+type Co = typeof c;
+/** The platform's pass for this person (what /verify or a mailed link's /consume gives) */
+async function passFor(email: string, o: { co?: Co; app?: string; env?: "preview" | "production"; key?: string; kind?: "s" | "a"; method?: string; now?: number } = {}) {
+  const t = (await (o.co ?? c).apps.passTarget(o.app ?? "admin", o.env ?? "production"))!;
+  assert.ok(t, "a pass target");
+  return signCompanyPass(o.key ?? SECRET, t, email, { kind: o.kind ?? "s", method: o.method, now: o.now });
+}
 const URL0 = "https://admin--acme.openpolsia.app";
-async function ask(op: string, args: unknown[], o: { cookie?: string | null; email?: string; site?: string | null; agent?: string; app?: string; env?: "preview" | "production"; co?: typeof c } = {}) {
+/** A request to the admin app as a browser sends it: same-origin by default, the pass in its cookie */
+async function ask(
+  op: string,
+  args: unknown[],
+  o: { pass?: string | null; email?: string; method?: string; site?: string | null; origin?: string; host?: string; upgrade?: string; agentPass?: string; co?: Co; app?: string; env?: "preview" | "production"; extraCookie?: string } = {}
+) {
   const co = o.co ?? c;
+  const method = o.method ?? "POST";
   const headers = new Headers({ "content-type": "application/json" });
-  const cookie = o.cookie !== undefined ? o.cookie : await session(o.email ?? OWNER, { companyId: co === other ? "c2" : "c1", env: o.env });
-  if (cookie) headers.set("cookie", cookie);
+  const pass = o.pass !== undefined ? o.pass : await passFor(o.email ?? OWNER, { co, env: o.env });
+  const cookies = [pass ? `${COMPANY_PASS.cookie}=${pass}` : "", o.extraCookie || ""].filter(Boolean);
+  if (cookies.length) headers.set("cookie", cookies.join("; "));
   if (o.site !== null) headers.set("sec-fetch-site", o.site ?? "same-origin");
-  if (o.agent) headers.set("x-openpolsia-agent", o.agent);
-  const body = JSON.stringify({ args });
-  const res = (await co.apps.serve(o.app ?? "admin", o.env ?? "production", new Request(`${URL0}/x?op=${op}`, { method: "POST", headers, body }))).response as Response;
+  if (o.origin) headers.set("origin", o.origin);
+  if (o.host) headers.set("host", o.host);
+  if (o.upgrade) headers.set("upgrade", o.upgrade);
+  if (o.agentPass) headers.set(COMPANY_PASS.header, o.agentPass);
+  const get = method === "GET" || method === "HEAD";
+  const url = `${URL0}/x?op=${op}${get ? `&args=${encodeURIComponent(JSON.stringify(args))}` : ""}`;
+  const res = (await co.apps.serve(o.app ?? "admin", o.env ?? "production", new Request(url, { method, headers, ...(get ? {} : { body: JSON.stringify({ args }) }) }))).response as Response;
   return { status: res.status, ...((await res.json()) as any) };
 }
 const audit = () => (main.prepare("SELECT actor_kind, actor_id, actor_label, via, action, detail, ok FROM company_audit ORDER BY id").all() as any[]).map((r) => ({ ...r }));
 const notes = () => (c.sql.exec("SELECT content FROM chat_message ORDER BY created_at").toArray() as any[]).map((r) => String(r.content));
+const credsFor = async (email: string, o: { method?: string; site?: string } = {}) => credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email)}`, "sec-fetch-site": o.site ?? "same-origin" }), o.method ?? "GET");
 
 // ---------- The binding ----------
 
-await test('"auth": true gives env.COMPANY; an app without it has none; a var or secret named COMPANY is refused with "auth"', async () => {
+await test('"auth": true gives env.COMPANY; an app without it, or an older {"google": ...} version, has none; a var or secret named COMPANY is refused with "auth"', async () => {
   assert.deepEqual(await ((await c.apps.serve("admin", "production", new Request(URL0 + "/has"))).response as Response).json(), { company: "object" });
   assert.deepEqual(await ((await c.apps.serve("plain", "production", new Request(URL0 + "/"))).response as Response).json(), { company: "undefined" });
   c.write("apps/bad/index.js", `export default { fetch: () => new Response("x") };`);
   c.write("apps/bad/openpolsia.json", `{"auth": true, "secrets": ["COMPANY"]}`);
-  assert.match(String(((await c.apps.deploy({ name: "bad" }, "acme")) as any).error), /sets AUTH_SECRET, AUTH_URL, COMPANY/);
+  assert.match(String(((await c.apps.deploy({ name: "bad" }, "acme")) as any).error), /sets AUTH_SECRET, AUTH_URL, RESEND_KEY, COMPANY itself/);
   c.write("apps/bad/openpolsia.json", `{"auth": true, "vars": {"COMPANY": "x"}}`);
   assert.match(String(((await c.apps.deploy({ name: "bad" }, "acme")) as any).error), /env\.COMPANY .* is a name OpenPolsia sets itself/);
+  // Without "auth" COMPANY is the app's own name
+  c.write("apps/bad/openpolsia.json", `{"secrets": [], "vars": {"COMPANY": "Acme"}}`);
+  assert.equal(((await c.apps.deploy({ name: "bad" }, "acme")) as any).error, undefined);
+  // An older version's {"google": true}: sign-in as deployed, no env.COMPANY and no pass
+  c.write("apps/old/index.js", `export default { fetch: (r, env) => Response.json({ company: typeof env.COMPANY }) };`);
+  c.write("apps/old/openpolsia.json", `{"auth": true}`);
+  assert.equal(((await c.apps.deploy({ name: "old", goLive: true }, "acme")) as any).error, undefined);
+  c.sql.exec(`UPDATE app_file SET content = '{"auth": {"google": true}}' WHERE path = 'openpolsia.json' AND version_id IN (SELECT preview_version FROM app WHERE name = 'old' UNION SELECT production_version FROM app WHERE name = 'old')`);
+  c.apps.recordsChanged();
+  assert.equal(await c.apps.passTarget("old", "production"), null);
+  await deleteForGood(c, "old");
+  await deleteForGood(c, "bad");
 });
 
-await test("as() takes the headers: a whole Request is refused (its body would be used up)", async () => {
-  const res = (await c.apps.serve("admin", "production", new Request(URL0 + "/whole", { headers: { cookie: await session(OWNER) } }))).response as Response;
-  assert.match((await res.json()).thrown, /takes request\.headers, not the request/);
-  assert.deepEqual(credsOf({ Cookie: "a=1; __Host-op_session=v.s", "Sec-Fetch-Site": "same-origin" }), { session: "v.s", agent: null, site: "same-origin" });
+await test("as() takes the headers and the method: a whole Request, or no method, is refused", async () => {
+  const res = (await c.apps.serve("admin", "production", new Request(URL0 + "/whole"))).response as Response;
+  assert.match((await res.json()).thrown, /takes \(request\.headers, request\.method\), not the request/);
+  const res2 = (await c.apps.serve("admin", "production", new Request(URL0 + "/nomethod"))).response as Response;
+  assert.match((await res2.json()).thrown, /the request's method too/);
+  const cr = credsOf({ Cookie: `a=1; ${COMPANY_PASS.cookie}=v.s`, "Sec-Fetch-Site": "same-origin", Origin: "https://x", Host: "x", Upgrade: "websocket", "Sec-Fetch-Mode": "websocket" }, "get");
+  assert.deepEqual(cr, { pass: "v.s", agentPass: null, method: "GET", upgrade: "websocket", origin: "https://x", host: "x", site: "same-origin", mode: "websocket" });
 });
 
 await test("the skill's example (customer-login.md) runs as written: me, the files, FIRM.md, the apps; signed out: to the login", async () => {
@@ -164,7 +209,7 @@ await test("the skill's example (customer-login.md) runs as written: me, the fil
   c.write("apps/doc/openpolsia.json", `{"auth": true}`);
   const out: any = await c.apps.deploy({ name: "doc", goLive: true }, "acme");
   assert.equal(out.error, undefined, String(out.error));
-  const res = (await c.apps.serve("doc", "production", new Request(URL0 + "/", { headers: { cookie: await session(MEMBER, { app: "doc" }) } }))).response as Response;
+  const res = (await c.apps.serve("doc", "production", new Request(URL0 + "/", { headers: { cookie: `${COMPANY_PASS.cookie}=${await passFor(MEMBER, { app: "doc" })}` } }))).response as Response;
   const j = (await res.json()) as any;
   assert.deepEqual(j.me, { email: MEMBER, name: "Mia", role: "member" });
   assert.ok(j.files.includes("FIRM.md"));
@@ -172,7 +217,7 @@ await test("the skill's example (customer-login.md) runs as written: me, the fil
   assert.ok(j.apps.some((a: any) => a.name === "admin" && a.state === "live"));
   const away = (await c.apps.serve("doc", "production", new Request(URL0 + "/"))).response as Response;
   assert.equal(away.status, 302);
-  await c.apps.deleteApp("doc", "acme");
+  await deleteForGood(c, "doc");
 });
 
 // ---------- Who acts ----------
@@ -184,41 +229,83 @@ await test("role scoping: the owner, an admin and a member get in with their own
     assert.deepEqual(out.data, { email, name: email === OWNER ? "Fay" : email === ADMIN ? "Ada" : "Mia", role });
   }
   assert.deepEqual(await ask("me", [], { email: STRANGER }), { status: 401, co: null });
-  assert.deepEqual(await ask("me", [], { cookie: null }), { status: 401, co: null });
-  // The members tool's reads are for every member: the same answers for a member and the owner
+  assert.deepEqual(await ask("me", [], { pass: null }), { status: 401, co: null });
   assert.deepEqual((await ask("members", [], { email: MEMBER })).data, (await ask("members", [], { email: OWNER })).data);
 });
 
-await test("only a session from the platform's verified flows: an app-made one, a forged one, another app's or environment's, an expired one: null", async () => {
-  assert.equal((await ask("me", [], { cookie: await session(OWNER, { src: "app" }) })).status, 401, "signIn's own session (no team)");
-  assert.equal((await ask("me", [], { cookie: await session(OWNER, { key: "guessed-key" }) })).status, 401, "forged");
-  assert.equal((await ask("me", [], { cookie: await session(OWNER, { app: "plain" }) })).status, 401, "another app's");
-  assert.equal((await ask("me", [], { cookie: await session(OWNER, { env: "preview" }) })).status, 401, "the preview's on production");
-  assert.equal((await ask("me", [], { cookie: await session(OWNER, { env: "preview" }), env: "preview" })).status, 200, "the preview's on the preview");
-  const old = `__Host-op_session=${await sealForApp(await keyOf(), "session", { user: { email: OWNER }, exp: Date.now() - 1, src: "platform" })}`;
-  assert.equal((await ask("me", [], { cookie: old })).status, 401, "expired");
-  // The agent's proof (callApp) with a cookie for someone else: the proof counts, as in getUser
-  const agent = await signAgentProof(SECRET, { companyId: "c1", app: "admin", env: "production", epoch: 0 }, { id: "e", email: MEMBER, name: "Mia" }, { method: "POST", url: URL0 + "/x?op=me", body: JSON.stringify({ args: [] }) });
-  assert.equal((await ask("me", [], { agent, email: OWNER })).data.email, MEMBER);
-  // A raised epoch (signOutUsers): the old cookie stops working
-  c.apps.signOutUsers("admin", "preview");
-  assert.equal((await ask("me", [], { cookie: await session(OWNER, { env: "preview" }), env: "preview" })).status, 401);
+await test("AUTH_SECRET is not enough: a session the app seals (even src platform), a pass under the app's key, a forged or expired one, another app's, environment's or company's: null", async () => {
+  const appKey = await appSessionSecret(SECRET, "c1", "admin", "production", 0, (await c.apps.passTarget("admin", "production"))!.salt);
+  const sealed = await sealForApp(appKey, "session", { user: { id: "g_x", email: OWNER, name: null }, exp: Date.now() + 3600_000, src: "platform" });
+  assert.equal((await ask("me", [], { pass: null, extraCookie: `__Host-op_session=${sealed}` })).status, 401, "the helper's session cookie opens nothing");
+  assert.equal((await ask("me", [], { pass: await sealForApp(appKey, "company-pass", { e: OWNER, k: "s", exp: Date.now() + 60_000 }) })).status, 401, "sealed with AUTH_SECRET");
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { key: appKey }) })).status, 401, "signed with AUTH_SECRET as the platform key");
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { key: "guessed" }) })).status, 401, "forged");
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { app: "plain" }).catch(() => "x.y") })).status, 401, "another app's");
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { env: "preview" }) })).status, 401, "the preview's on production");
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { env: "preview" }), env: "preview" })).status, 200, "the preview's on the preview");
+  assert.equal((await ask("me", [], { pass: await passFor(OTHER_OWNER, { co: other }) })).status, 401, "another company's");
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { now: Date.now() - COMPANY_PASS.sessionMs - 1000 }) })).status, 401, "expired");
+  // A pass that claims to live long (as if made with a longer time): refused
+  const t = (await c.apps.passTarget("admin", "production"))!;
+  const long = await signCompanyPass(SECRET, t, OWNER, { kind: "s", now: Date.now() + 7 * 86400_000 });
+  assert.equal((await ask("me", [], { pass: long })).status, 401, "longer than its kind's time");
+  // callApp's pass as a cookie: not a sign-in's
+  assert.equal((await ask("me", [], { pass: await passFor(OWNER, { kind: "a", method: "POST" }) })).status, 401);
 });
 
-await test("a removal counts on the next call: a session from as() refuses once the person left", async () => {
+await test("another site: a WebSocket from another origin, a cross-site or same-site form POST: null; the app's own origin (Sec-Fetch-Site, or Origin and Host) gets in", async () => {
+  const ws = { method: "GET", upgrade: "websocket" };
+  assert.equal((await ask("me", [], { ...ws, site: "same-site", origin: "https://evil--other.openpolsia.app" })).status, 401, "another app's page opens a WebSocket");
+  assert.equal((await ask("me", [], { ...ws, site: null, origin: "https://evil--other.openpolsia.app", host: "admin--acme.openpolsia.app" })).status, 401);
+  assert.equal((await ask("listFiles", [""], { ...ws, site: "same-origin" })).status, 200, "its own page's WebSocket");
+  for (const site of ["cross-site", "same-site", "none"]) assert.deepEqual(await ask("listFiles", [""], { site }), { status: 401, co: null }, `a ${site} POST`);
+  assert.equal((await ask("me", [], { site: null })).status, 401, "a POST that says nothing of where it is from");
+  assert.equal((await ask("me", [], { site: null, origin: URL0, host: "admin--acme.openpolsia.app" })).status, 200, "Origin is its own");
+  // Reads by a GET from a link elsewhere: as getUser
+  assert.equal((await ask("readFile", ["FIRM.md"], { method: "GET", site: "cross-site" })).status, 200);
+  // ...but no write by a GET from elsewhere
+  const w = await ask("writeFile", ["plans/x.md", "x"], { method: "GET", site: "same-site" });
+  assert.match(w.error, /only from this app's own pages/);
+});
+
+await test("a removal counts on the next call; someone leaving (teamShrank) raises every app's epoch: every pass ends", async () => {
   main.exec(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u4', 'member')`);
-  const key = await keyOf();
-  const creds = credsOf(new Headers({ cookie: await session(STRANGER), "sec-fetch-site": "same-origin" }));
+  const creds = await credsFor(STRANGER);
   assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "listFiles", args: [""] })) as any).ok, true);
   main.exec(`DELETE FROM company_member WHERE user_id = 'u4'`);
   assert.deepEqual(await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "listFiles", args: [""] }), { error: `${STRANGER} isn't in this company's team.`, status: 403 });
-  assert.equal(await callerOf(key, { session: null, agent: null, site: null }), null);
+  // The owner's pass, kept by someone: ends when the team shrinks
+  const kept = await passFor(OWNER);
+  assert.equal((await ask("me", [], { pass: kept })).status, 200);
+  const before = (await c.apps.passTarget("admin", "production"))!.epoch;
+  await teamShrank({ COMPANY_DO: c.ns } as any, "c1");
+  assert.equal((await c.apps.passTarget("admin", "production"))!.epoch, before + 1);
+  assert.equal((await ask("me", [], { pass: kept })).status, 401, "the kept pass is over");
+  assert.equal((await ask("me", [], {})).status, 200, "a new sign-in works");
 });
 
-await test("own company only: another company's cookie, and its owner's own session here, are refused; each company sees its own files", async () => {
-  // c1's cookie on c2's admin app: another key
-  assert.equal((await ask("me", [], { co: other, cookie: await session(OWNER, { companyId: "c1" }) })).status, 401);
-  // c2's owner, signed in to c1's app: not in c1's team
+await test("an app deleted and made again under its name has new keys: an old pass and AUTH_SECRET reach nothing", async () => {
+  c.write("apps/tmp/index.js", ADMIN_APP);
+  c.write("apps/tmp/openpolsia.json", `{"auth": true}`);
+  assert.equal(((await c.apps.deploy({ name: "tmp", goLive: true }, "acme")) as any).error, undefined);
+  const first = (await c.apps.passTarget("tmp", "production"))!;
+  assert.ok(first.salt, "a new app has its own salt");
+  const old = await passFor(OWNER, { app: "tmp" });
+  assert.equal((await ask("me", [], { pass: old, app: "tmp" })).status, 200);
+  await deleteForGood(c, "tmp");
+  c.write("apps/tmp/index.js", ADMIN_APP);
+  c.write("apps/tmp/openpolsia.json", `{"auth": true}`);
+  assert.equal(((await c.apps.deploy({ name: "tmp", goLive: true }, "acme")) as any).error, undefined);
+  const again = (await c.apps.passTarget("tmp", "production"))!;
+  assert.equal(again.epoch, 0);
+  assert.notEqual(again.salt, first.salt);
+  assert.equal((await ask("me", [], { pass: old, app: "tmp" })).status, 401, "the old app's pass");
+  assert.notEqual(await appSessionSecret(SECRET, "c1", "tmp", "production", 0, first.salt), await appSessionSecret(SECRET, "c1", "tmp", "production", 0, again.salt));
+  await deleteForGood(c, "tmp");
+});
+
+await test("own company only: another company's pass, and its owner's own sign-in here, are refused; each company sees its own files", async () => {
+  assert.equal((await ask("me", [], { co: other, pass: await passFor(OWNER) })).status, 401);
   assert.equal((await ask("me", [], { email: OTHER_OWNER })).status, 401);
   other.write("secret-plan.md", "Other's plan");
   const mine = await ask("listFiles", [""], { email: OWNER });
@@ -226,12 +313,21 @@ await test("own company only: another company's cookie, and its owner's own sess
   assert.ok((await ask("listFiles", [""], { co: other, email: OTHER_OWNER })).data.documents.some((d: any) => d.path === "secret-plan.md"));
 });
 
-await test("an app environment without sign-in: env.COMPANY's DO side refuses (409), as() throws", async () => {
-  const creds = credsOf(new Headers({ cookie: await session(OWNER, { app: "plain" }) }));
+await test("an app environment without sign-in: refused (409); an unknown call: 404", async () => {
+  const creds = await credsFor(OWNER);
   const out: any = await runAppCompany(c.deps, { app: "plain", env: "production", creds, op: "me", args: [] });
   assert.equal(out.status, 409);
   assert.match(out.error, /has no "auth": true/);
   assert.deepEqual(await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "deployApp", args: [] }), { error: "env.COMPANY has no deployApp.", status: 404 });
+});
+
+await test(`a burst limit per person: ${APP_COMPANY_LIMITS.perMinute} calls a minute, then a clear 429`, async () => {
+  resetAppCompanyBurst();
+  const creds = await credsFor(ADMIN);
+  for (let i = 0; i < APP_COMPANY_LIMITS.perMinute; i++) assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "me", args: [] })) as any).ok, true, String(i));
+  assert.deepEqual(await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "me", args: [] }), { error: `env.COMPANY: at most ${APP_COMPANY_LIMITS.perMinute} calls a minute per person. Try again in a minute.`, status: 429 });
+  assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds: await credsFor(MEMBER), op: "me", args: [] })) as any).ok, true, "another person: their own minute");
+  resetAppCompanyBurst();
 });
 
 // ---------- Reads ----------
@@ -290,20 +386,26 @@ await test("writes as the MCP's: the earlier version to the trash, the outside-t
   ]);
 });
 
-await test("writes only from the app's own pages: another site's request (same-site apps too) or none: refused and recorded; the agent's proof writes", async () => {
+await test("writes only from the app's own pages: a GET from another site is refused and recorded, a POST from one gets no company at all; callApp writes (its pass, for its method only)", async () => {
   main.exec("DELETE FROM company_audit");
-  for (const site of ["same-site", "cross-site", "none", null]) {
-    const out = await ask("writeFile", ["plans/q1.md", "Hacked"], { email: OWNER, site });
-    assert.equal(out.status, 400, String(site));
+  for (const site of ["same-site", "cross-site", "none"]) {
+    const out = await ask("writeFile", ["plans/q1.md", "Hacked"], { email: OWNER, method: "GET", site });
+    assert.equal(out.status, 400, site);
     assert.match(out.error, /only from this app's own pages/);
+    assert.equal((await ask("writeFile", ["plans/q1.md", "Hacked"], { email: OWNER, site })).status, 401, `a ${site} POST`);
   }
   assert.notEqual(c.sql.exec("SELECT content FROM document WHERE title = 'plans/q1.md'").toArray()[0].content, "Hacked");
-  assert.equal((await ask("readFile", ["plans/q1.md"], { site: "cross-site" })).status, 200, "reads don't need it");
-  assert.deepEqual(audit().map((r) => [r.action, r.ok]), [["writeFile", 0], ["writeFile", 0], ["writeFile", 0], ["writeFile", 0]]);
-  const agent = await signAgentProof(SECRET, { companyId: "c1", app: "admin", env: "production", epoch: 0 }, { id: "e", email: ADMIN, name: "Ada" }, { method: "POST", url: URL0 + "/x?op=writeFile", body: JSON.stringify({ args: ["plans/agent.md", "By the agent"] }) });
-  const out = await ask("writeFile", ["plans/agent.md", "By the agent"], { agent, cookie: null, site: null });
+  assert.deepEqual(audit().map((r) => [r.action, r.ok]), [["writeFile", 0], ["writeFile", 0], ["writeFile", 0]]);
+  // callApp (the founder's or a member's own connection): the proof for handleAuth, the pass for env.COMPANY
+  const out: any = await c.apps.callAs({ name: "admin", env: "production", method: "POST", path: "/x?op=writeFile", body: JSON.stringify({ args: ["plans/agent.md", "By the agent"] }), contentType: "application/json" }, { email: ADMIN, name: "Ada" }, "acme");
   assert.equal(out.status, 200, JSON.stringify(out));
+  assert.equal(c.sql.exec("SELECT content FROM document WHERE title = 'plans/agent.md'").toArray()[0].content, "By the agent");
   assert.equal(audit().at(-1).actor_label, ADMIN);
+  // callApp's pass for a POST doesn't do for a GET (or the other way round)
+  const t = (await c.apps.passTarget("admin", "production"))!;
+  const agentPass = await signCompanyPass(SECRET, t, ADMIN, { kind: "a", method: "POST" });
+  assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds: credsOf(new Headers({ [COMPANY_PASS.header]: agentPass }), "GET"), op: "me", args: [] })) as any).status, 401);
+  assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds: credsOf(new Headers({ [COMPANY_PASS.header]: agentPass }), "POST"), op: "me", args: [] })) as any).ok, true);
 });
 
 await test("not exposed: deploys, secrets, the team's changes, money; arguments of the wrong kind are refused", async () => {
@@ -383,7 +485,7 @@ await test("company files: uploadFile (what is there to the trash first), listFi
     assert.deepEqual(audit().map((r) => [r.actor_label, r.action, r.ok]), [[MEMBER, "uploadFile", 1], [MEMBER, "uploadFile", 1], [ADMIN, "deleteFile", 1]]);
     // A cross-site upload: refused like every write
     const before = r2.objects.size;
-    assert.equal((await ask("uploadFile", ["reports/x.pdf", "x"], { site: "cross-site" })).status, 400);
+    assert.equal((await ask("uploadFile", ["reports/x.pdf", "x"], { site: "cross-site" })).status, 401);
     assert.equal(r2.objects.size, before, "nothing stored");
   } finally {
     c.deps.env = { ...c.workerEnv, DB } as any;

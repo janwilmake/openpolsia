@@ -96,6 +96,7 @@ import {
   companyMembersMax,
   BUILDER_EMAIL,
   deleteMember,
+  teamShrank,
   insertTransfer,
   isInviteRole,
   isMemberRole,
@@ -158,7 +159,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
     `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step.\n` +
     `[revoke] Withdraws an open invite or handover.\n` +
-    `[remove] Takes someone out (your own email: leave); their social accounts are disconnected.\n` +
+    `[remove] Takes someone out (your own email: leave); their social accounts are disconnected. Removing someone or giving a lower role signs everyone out of the company's apps that sign people in.\n` +
     `[role] Member or admin (the owner only).\n` +
     `[transfer] Hand the company to someone in the team; they accept on a link (${TRANSFER_TTL_MS / 86400_000} days), the old owner stays admin.\n` +
     `[cancelTransfer] Withdraws the open handover.\n` +
@@ -615,6 +616,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!self && !atLeast(role, "admin")) return fail(`Only an admin or the owner can remove people: you are ${article(role)}. You can leave (remove with your own email).`);
       if (!self && person.role === "admin" && role !== "owner") return fail("Only the owner removes an admin.");
       if (!(await deleteMember(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
+      // Their apps' sessions and env.COMPANY passes end (members.ts teamShrank)
+      await teamShrank(env, c.id);
       // If they paid for it, that ended (payer.ts)
       await payerGone(env, c.id);
       // Jan, who built its first version (start-build.ts)
@@ -659,6 +662,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (person.role === "owner") return fail("That's the owner: to hand the company over, use transfer.");
       if (person.role === wantRole) return answer({ email, role: wantRole, note: "Unchanged." });
       await db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(wantRole, c.id, person.user_id).run();
+      // A lower role: what they could reach before ends (members.ts teamShrank)
+      if (!atLeast(wantRole, person.role)) await teamShrank(env, c.id);
       waitUntil(teamNote(env, c.id, `${by} made ${email} ${article(wantRole)}.`));
       return answer({ email, role: wantRole });
     }
@@ -1072,6 +1077,9 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
     await endBuilderAccess(env, companyId);
     await step("disconnecting Jan's social accounts", () => disconnectTheirAccounts(env, companyId, jan!));
   }
+  // The old owner is an admin now (and Jan may be gone): the apps' sessions
+  // and env.COMPANY passes end (members.ts teamShrank)
+  await step("ending the apps' sessions", () => teamShrank(env, companyId));
   // Someone in the team paid for the old owner: no longer (the month is closed first)
   await step("ending who paid for it", () => payerGone(env, companyId));
   const from = await userOf(db, fromUser).catch(() => null);

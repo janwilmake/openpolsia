@@ -44,7 +44,8 @@ import {
   signAppAuthToken,
   verifyAppAuthToken,
   type AppAuthClaims,
-  type ResolveAppHost, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
+  type ResolveAppHost, resetAppAuthOnCache, COMPANY_PASS, audienceOf } from "../src/capabilities/hosting/app-auth";
+import { verifyCompanyPass, linkPassesIn } from "../src/capabilities/hosting/app-company-run";
 import { handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "../src/capabilities/hosting/app-auth-broker";
 import type { AppTarget } from "../src/capabilities/hosting/app-serve";
 import { b64url, sha256 } from "../src/platform/encode";
@@ -179,7 +180,8 @@ async function setup(opts: { settings?: string; brand?: string; name?: string; c
   const door = {
     ...hostControlOf(c.apps),
     appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))),
-    appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp)
+    appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp),
+    appCompanyPass: async (app: string, env: any, email: string) => c.apps.companyPass(app, env, email)
   };
   c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => door };
   c.write("apps/portal/index.js", opts.code ?? APP);
@@ -552,7 +554,11 @@ await test("gateway: the user once, for this app environment only; expired and f
     assert.equal((await api(t.gateway("portal", "preview", "c2"), "/verify", { token })).status, 400, "not another company's");
     const ok = await api(t.gateway("portal", "preview"), "/verify", { token });
     assert.equal(ok.status, 200);
-    assert.deepEqual(await ok.json(), { user: { id: "g_x", email: "ada@example.com", emailVerified: true, name: "Ada", picture: null }, provider: "google", state: "s".repeat(43) });
+    // (and env.COMPANY's pass: the provider verified the address)
+    const { pass, passMs, ...rest } = (await ok.json()) as any;
+    assert.deepEqual(rest, { user: { id: "g_x", email: "ada@example.com", emailVerified: true, name: "Ada", picture: null }, provider: "google", state: "s".repeat(43) });
+    assert.equal(typeof pass, "string");
+    assert.equal(passMs, COMPANY_PASS.sessionMs);
     assert.deepEqual(await (await api(t.gateway("portal", "preview"), "/verify", { token })).json(), { error: "used" }, "single use");
     assert.equal((await api(t.gateway("portal", "preview"), "/verify", { token: await signAppAuthToken(secret, claims({ exp: Date.now() - 1 })) })).status, 400, "expired");
     assert.equal((await api(t.gateway("portal", "preview"), "/verify", { token: await signAppAuthToken("another-secret", claims()) })).status, 400, "signed by someone else");
@@ -1364,6 +1370,66 @@ await test("a company that holds customer data (customer-data.ts): its apps sign
     assert.equal(await url(), "https://openpolsia.com/app-auth/google", "back");
   } finally {
     forgetSwitch();
+    t.c.cleanup();
+  }
+});
+
+// ---------- env.COMPANY's pass (runtime r37) ----------
+
+await test("company pass: a Google sign-in keeps the platform's pass in its own cookie (12 hours, HttpOnly); logout and a sign-in without one remove it", async () => {
+  const t = await setup();
+  try {
+    const origin = `https://${t.previewHost}`;
+    const { back } = await googleSignIn(t, origin);
+    const line = back.headers.getSetCookie().find((l) => l.startsWith(COMPANY_PASS.cookie + "="))!;
+    assert.match(line, /HttpOnly; Secure; SameSite=Lax; Max-Age=43200$/);
+    const pass = cookiesOf(back)[COMPANY_PASS.cookie];
+    const target = (await t.c.apps.passTarget("portal", "preview"))!;
+    assert.deepEqual({ ...(await verifyCompanyPass(t.env.BETTER_AUTH_SECRET, target, pass))!, exp: 0 }, { e: "ada@example.com", k: "s", exp: 0 });
+    // Not a key the app has: AUTH_SECRET doesn't make or check it
+    assert.equal(await verifyCompanyPass("another-secret", target, pass), null);
+    const out = await serve(t, "preview", `${origin}/auth/logout`, { method: "POST" });
+    assert.ok(out.headers.getSetCookie().some((l) => l.startsWith(COMPANY_PASS.cookie + "=;") && /Max-Age=0/.test(l)), "logout removes it");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("company pass: an email link gets one only with the link pass the platform added when it mailed it (to that recipient); without it, none", async () => {
+  const t = await setup();
+  try {
+    const origin = `https://${t.previewHost}`;
+    resend.length = 0;
+    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "member@acme.example" }, { "cf-connecting-ip": "198.51.100.5" }));
+    const mail = resend[0].body;
+    const aud = audienceOf("c1", "portal", "preview");
+    // As AppGateway's mail sends it: the link pass added for this recipient only
+    const sent = await linkPassesIn(t.env.BETTER_AUTH_SECRET, aud, "member@acme.example", { html: mail.html, text: mail.text });
+    assert.match(sent.html!, /\/auth\/email\?t=[^"&]+&amp;lp=/);
+    const other = await linkPassesIn(t.env.BETTER_AUTH_SECRET, aud, "someone@else.example", { text: mail.text });
+    assert.ok(!/lp=/.test(other.text!), "another recipient: no link pass");
+    const withLp = new URL(sent.text!.match(/https:\S+/)![0]);
+    const page = await (await serve(t, "preview", withLp.toString())).text();
+    assert.match(page, /name="lp"/, "the button carries it");
+    const signed = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: withLp.searchParams.get("t")!, lp: withLp.searchParams.get("lp")! }));
+    const pass = cookiesOf(signed)[COMPANY_PASS.cookie];
+    assert.ok(pass, "a pass");
+    assert.equal((await verifyCompanyPass(t.env.BETTER_AUTH_SECRET, (await t.c.apps.passTarget("portal", "preview"))!, pass))!.e, "member@acme.example");
+    // The link as the app made it (no lp): a session, no pass (and an older one removed)
+    resend.length = 0;
+    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "member@acme.example" }, { "cf-connecting-ip": "198.51.100.6" }));
+    const plain = new URL(resend[0].body.text.match(/https:\S+/)[0]);
+    const noPass = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: plain.searchParams.get("t")! }));
+    assert.equal(noPass.status, 303);
+    assert.ok(cookiesOf(noPass)["__Host-op_session"]);
+    assert.equal(cookiesOf(noPass)[COMPANY_PASS.cookie], "", "no pass: the cookie is cleared");
+    // A link pass for another link (another jti) doesn't count
+    resend.length = 0;
+    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "member@acme.example" }, { "cf-connecting-ip": "198.51.100.7" }));
+    const third = new URL(resend[0].body.text.match(/https:\S+/)[0]);
+    const swapped = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: third.searchParams.get("t")!, lp: withLp.searchParams.get("lp")! }));
+    assert.equal(cookiesOf(swapped)[COMPANY_PASS.cookie], "");
+  } finally {
     t.c.cleanup();
   }
 });

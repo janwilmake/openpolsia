@@ -1,8 +1,9 @@
 // env.COMPANY's work in the company DO (app-company.ts is the binding; the
-// rules are at its top). One call: who the app's request signs in (the
-// helper's session cookie or the agent's proof, sealed with that app
-// environment's AUTH_SECRET), their role now, the role the MCP's tool for
-// it needs (tool-roles.ts), the same-origin rule for writes; then the MCP's
+// rules are at its top). One call: who the app's request signs in (only the
+// platform's pass, app-auth.ts COMPANY_PASS: never anything sealed with the
+// app's AUTH_SECRET), the helper's rules for a request from another site,
+// a burst limit per person, their role now, the role the MCP's tool for it
+// needs (tool-roles.ts), the same-origin rule for writes; then the MCP's
 // own tools (mcp-tools.ts mcpRunTool: the same paths, limits, trash and
 // notes) with a caller that names the app, so the log says "<email> via the
 // app `admin` ...", and each write in the company's activity (audit.ts).
@@ -21,8 +22,12 @@ import { toolRole } from "../../platform/tool-roles";
 import { recordAudit } from "../../platform/audit";
 import { readContexts } from "../../platform/company-context";
 import { storedDomainSummaries } from "../domains/domain-setup";
-import { brandSiteOrigin, unsealForApp } from "./app-auth";
-import { APP_COMPANY_OPS, type AppCompanyAnswer, type AppCompanyCreds, type AppCompanyOp } from "./app-company";
+import { COMPANY_PASS, brandSiteOrigin, passPurpose, sign, unsign, type AuthKeyParts, type CompanyPass } from "./app-auth";
+import { fromB64url } from "../../platform/encode";
+import type { AppEnv as Env2 } from "./app-serve";
+import { APP_COMPANY_OPS, appCompanyCall, type AppCompanyAnswer, type AppCompanyCreds, type AppCompanyOp, type AppCompanyProps } from "./app-company";
+import { RpcTarget } from "cloudflare:workers";
+import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
@@ -33,7 +38,9 @@ export const APP_COMPANY_LIMITS = {
   /** writeFile: a path or a document's text */
   pathChars: 300,
   /** editFile: edits in one call (the MCP's editFile: 50) */
-  edits: 50
+  edits: 50,
+  /** Calls per person (and company) a minute, in this company's object */
+  perMinute: 120
 } as const;
 
 /** The MCP tool whose role each call needs (tool-roles.ts) and whose code
@@ -54,21 +61,48 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   deleteFile: "deleteFile"
 };
 
-/** Who the app's request is: the helper's session (only one from its
- *  verified flows: src "platform", as user.team) or the agent's proof
- *  (callApp; its request, body and CSRF check are the helper's handleAuth's).
- *  sameOrigin: a write may go through. */
-export async function callerOf(key: string, creds: AppCompanyCreds): Promise<{ email: string; name: string | null; sameOrigin: boolean; agent: boolean } | null> {
-  const okEmail = (e: unknown): e is string => typeof e === "string" && e.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]{2,}$/.test(e);
-  // As getUser: with the agent's header only the proof counts, never a cookie
-  if (creds?.agent) {
-    const a = await unsealForApp<{ email?: unknown; name?: unknown; exp: number }>(key, "agent", creds.agent);
-    return a && okEmail(a.email) ? { email: a.email.toLowerCase(), name: typeof a.name === "string" ? a.name : null, sameOrigin: true, agent: true } : null;
-  }
-  const s = await unsealForApp<{ user?: { email?: unknown; name?: unknown }; src?: unknown; exp: number }>(key, "session", creds?.session);
-  if (!s || s.src !== "platform" || !okEmail(s.user?.email)) return null;
-  return { email: s.user!.email.toLowerCase(), name: typeof s.user!.name === "string" ? s.user!.name : null, sameOrigin: creds.site === "same-origin", agent: false };
+/** The request comes from the app's own origin: Sec-Fetch-Site, else its
+ *  Origin against its Host (the helper's fromThisSite). */
+export function sameOrigin(c: AppCompanyCreds): boolean {
+  if (c.site) return c.site === "same-origin";
+  return !!c.origin && !!c.host && (c.origin === `https://${c.host}` || c.origin === `http://${c.host}`);
 }
+
+/** Who the app's request is: a pass the platform made for this app
+ *  environment (a sign-in's, or callApp's for this method), under the
+ *  helper's own rules (sessionUser): a WebSocket only from the app's own
+ *  origin, a request that changes something (not GET or HEAD) only from
+ *  its own pages. sameOrigin: a write may go through. null: no one. */
+export async function callerOf(secret: string, target: Parameters<typeof verifyCompanyPass>[1], creds: AppCompanyCreds): Promise<{ email: string; sameOrigin: boolean; agent: boolean } | null> {
+  const okEmail = (e: unknown): e is string => typeof e === "string" && e.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]{2,}$/.test(e);
+  const method = String(creds?.method || "").toUpperCase();
+  // callApp's: for this request only (the edge strips the header from visitors); its own CSRF check
+  if (creds?.agentPass) {
+    const a = await verifyCompanyPass(secret, target, creds.agentPass);
+    return a && a.k === "a" && a.m === method && okEmail(a.e) ? { email: a.e, sameOrigin: true, agent: true } : null;
+  }
+  const s = await verifyCompanyPass(secret, target, creds?.pass);
+  if (!s || s.k !== "s" || !okEmail(s.e)) return null;
+  const own = sameOrigin(creds);
+  // A WebSocket is a GET another site's page can open with the cookie
+  if ((creds.upgrade || "").toLowerCase() === "websocket" && !own) return null;
+  if (method !== "GET" && method !== "HEAD" && !own) return null;
+  return { email: s.e, sameOrigin: own, agent: false };
+}
+
+/** Calls in this minute per company and person (this company's object). */
+const burst = new Map<string, { at: number; n: number }>();
+function burstOk(key: string, now = Date.now()): boolean {
+  const b = burst.get(key);
+  if (!b || now - b.at >= 60_000) {
+    if (burst.size > 5000) burst.clear();
+    burst.set(key, { at: now, n: 1 });
+    return true;
+  }
+  return ++b.n <= APP_COMPANY_LIMITS.perMinute;
+}
+/** Tests: forget the minute's counts. */
+export const resetAppCompanyBurst = () => burst.clear();
 
 const fail = (error: string, status: number): AppCompanyAnswer => ({ error, status });
 const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.length <= max ? v : null);
@@ -109,11 +143,13 @@ export async function runAppCompany(
   if (!Object.prototype.hasOwnProperty.call(APP_COMPANY_OPS, call.op)) return fail(`env.COMPANY has no ${String(call.op).slice(0, 40)}.`, 404);
   const op = call.op as AppCompanyOp;
   const args = Array.isArray(call.args) ? call.args : [];
-  // The app environment signs in now: its key (and only its own)
-  const key = await deps.apps.authSessionKey(app, env);
-  if (!key) return fail(`env.COMPANY needs sign-in: the ${env} version of ${app} has no "auth": true (or it is turned off).`, 409);
-  const who = await callerOf(key, creds);
-  if (!who) return fail("Nobody is signed in to this app (or the session expired): /auth/login.", 401);
+  // The app environment signs in now: what its passes are bound to
+  const target = await deps.apps.passTarget(app, env);
+  const secret = deps.env?.BETTER_AUTH_SECRET;
+  if (!target || !secret) return fail(`env.COMPANY needs sign-in: the ${env} version of ${app} has no "auth": true (or it is turned off).`, 409);
+  const who = creds && typeof creds === "object" ? await callerOf(secret, target, creds) : null;
+  if (!who) return fail("Nobody is signed in to this app with access to the company (or the sign-in is over 12 hours old): /auth/login.", 401);
+  if (!burstOk(`${deps.companyId}|${who.email}`)) return fail(`env.COMPANY: at most ${APP_COMPANY_LIMITS.perMinute} calls a minute per person. Try again in a minute.`, 429);
   // Their role in this company now (a removal counts at once)
   const person = await personByEmail(deps.db, deps.companyId, who.email);
   if (!person) return fail(`${who.email} isn't in this company's team.`, 403);
@@ -135,14 +171,14 @@ export async function runAppCompany(
     await audit(false);
     return fail("Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
   }
-  if (op === "me") return { ok: true, data: { email: who.email, name: who.name ?? person.name, role: person.role } };
+  if (op === "me") return { ok: true, data: { email: who.email, name: person.name, role: person.role } };
 
   const caller: McpCaller = {
     userId: person.userId,
     grantId: `app:${app}:${env}:${person.userId}`,
     client: `app ${app}`,
-    // fileLink's links and the apps' addresses: on the company's brand's site
-    origin: await brandSiteOrigin({ DB: deps.db, BETTER_AUTH_URL: deps.env?.BETTER_AUTH_URL ?? "" }, deps.companyId).catch(() => "https://openpolsia.com"),
+    // fileLink's links and the apps' addresses: on the company's brand's site (a D1 read: only for those)
+    origin: op === "fileLink" || op === "apps" ? await brandSiteOrigin({ DB: deps.db, BETTER_AUTH_URL: deps.env?.BETTER_AUTH_URL ?? "" }, deps.companyId).catch(() => "https://openpolsia.com") : "https://openpolsia.com",
     role: person.role,
     actor: who.email,
     who: who.email,
@@ -301,3 +337,124 @@ async function uploadFile(ctx: ToolContext, path: string, data: unknown, content
   });
   return done ?? fail(STILL_RUNNING, 503);
 }
+
+// ---------- The pass (app-auth.ts COMPANY_PASS): checked, and added to mailed links; here, with the second part ----------
+
+/** A pass of this app environment, valid now; else null. */
+export async function verifyCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, token: string | null | undefined): Promise<CompanyPass | null> {
+  const p = await unsign<CompanyPass>(secret, passPurpose(target), token);
+  if (!p || typeof p.e !== "string" || !p.e.includes("@") || (p.k !== "s" && p.k !== "a")) return null;
+  // (no pass lives longer than its kind's time, whatever it says)
+  if (p.exp > Date.now() + (p.k === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) + 60_000) return null;
+  return p;
+}
+
+/** The sign-in links in an email the platform sends for an app (app-mail.ts),
+ *  each with its link pass added (lp: the link's id and this recipient,
+ *  signed with a platform key). Only a link for this very recipient, mailed
+ *  by the helper (m: 1), gets one; the app never sees the email as sent, so
+ *  only that mailbox has it, and /consume makes a company pass only with it. */
+export async function linkPassesIn(secret: string, aud: string, to: string, parts: { html?: string; text?: string }, now = Date.now()): Promise<{ html?: string; text?: string }> {
+  const rcpt = String(to).trim().toLowerCase();
+  const re = /\/auth\/email\?t=([A-Za-z0-9_-]{8,3000}\.[A-Za-z0-9_-]{20,100})(?![A-Za-z0-9_.&-])/g;
+  const passes = new Map<string, string | null>();
+  const passFor = async (t: string): Promise<string | null> => {
+    if (passes.has(t)) return passes.get(t)!;
+    let lp: string | null = null;
+    try {
+      const d = JSON.parse(new TextDecoder().decode(fromB64url(t.split(".")[0])));
+      if (d && d.m === 1 && typeof d.jti === "string" && typeof d.email === "string" && d.email.toLowerCase() === rcpt && typeof d.exp === "number" && d.exp > now && d.exp <= now + COMPANY_PASS.linkMs)
+        lp = await sign(secret, `link-pass|${aud}`, { j: d.jti, e: rcpt, exp: d.exp });
+    } catch {}
+    passes.set(t, lp);
+    return lp;
+  };
+  const add = async (body: string | undefined, amp: string) => {
+    if (!body) return body;
+    const found = [...new Set([...body.matchAll(re)].map((m) => m[1]))];
+    for (const t of found) await passFor(t);
+    return body.replace(re, (all, t: string) => (passes.get(t) ? `${all}${amp}lp=${passes.get(t)}` : all));
+  };
+  return { html: await add(parts.html, "&amp;"), text: await add(parts.text, "&") };
+}
+
+// ---------- The session the app gets (env.COMPANY.as's answer) ----------
+
+/** What a session holds, out of the app's reach (RPC shows an RpcTarget's
+ *  prototype methods only, never its own fields; this isn't even one). */
+export interface Held {
+  env: Env;
+  p: AppCompanyProps;
+  creds: AppCompanyCreds;
+  waitUntil: (p: Promise<unknown>) => void;
+}
+const held = new WeakMap<object, Held>();
+async function sessionCall(s: object, op: AppCompanyOp, args: unknown[]): Promise<any> {
+  const h = held.get(s);
+  if (!h) throw new Error("env.COMPANY: this session isn't valid.");
+  const out = await appCompanyCall(h.env, h.p, h.creds, op, args, h.waitUntil);
+  if ("error" in out) throw new Error(out.error);
+  return out.data;
+}
+
+/** The company, for one signed-in person (env.COMPANY.as's answer). Each
+ *  call is checked again in the company DO: a removal counts at once. */
+export class AppCompanySession extends RpcTarget {
+  constructor(h: Held) {
+    super();
+    held.set(this, h);
+  }
+  /** { email, name, role } */
+  me() {
+    return sessionCall(this, "me", []);
+  }
+  /** { name, slug, description, oneLiner, counts: { apps, documents, members, domains } } */
+  overview() {
+    return sessionCall(this, "overview", []);
+  }
+  /** A folder's documents, files and subfolders ("" the top; "plans/") */
+  listFiles(folder?: string, cursor?: string) {
+    return sessionCall(this, "listFiles", [folder ?? "", cursor]);
+  }
+  /** A document's text by path or id: { id, path, content, createdAt }; a file: its size and type (fileLink downloads it) */
+  readFile(path: string) {
+    return sessionCall(this, "readFile", [path]);
+  }
+  /** A download link for a file (15 minutes, 3 downloads, only while this person is in the team) */
+  fileLink(path: string) {
+    return sessionCall(this, "fileLink", [path]);
+  }
+  /** The company's apps: name, state, live address, last deploys */
+  apps() {
+    return sessionCall(this, "apps", []);
+  }
+  /** The company's own domains: hostname, app, live, status */
+  domains() {
+    return sessionCall(this, "domains", []);
+  }
+  /** The team: name, email, role, since */
+  members() {
+    return sessionCall(this, "members", []);
+  }
+  /** This month's usage cost, per app, against the budget */
+  usage() {
+    return sessionCall(this, "usage", []);
+  }
+  /** Write a whole document (its earlier version goes to the trash) */
+  writeFile(path: string, content: string) {
+    return sessionCall(this, "writeFile", [path, content]);
+  }
+  /** Change parts of a document: edits [{ oldText, newText, replaceAll? }], all or none */
+  editFile(path: string, edits: unknown) {
+    return sessionCall(this, "editFile", [path, edits]);
+  }
+  /** Store a file (bytes or text); one already there goes to the trash */
+  uploadFile(path: string, data: unknown, contentType?: string) {
+    return sessionCall(this, "uploadFile", [path, data, contentType]);
+  }
+  /** Delete a document or file into the trash (7 days) */
+  deleteFile(path: string) {
+    return sessionCall(this, "deleteFile", [path]);
+  }
+}
+

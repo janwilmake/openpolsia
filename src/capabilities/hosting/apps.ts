@@ -368,7 +368,7 @@ import {
   runView,
   type ScriptRunRow
 } from "./app-scripts";
-import { sha256Hex } from "../../platform/encode";
+import { b64url, sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
@@ -376,7 +376,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, signCompanyPass, type AuthKeyParts, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -1038,6 +1038,7 @@ export function ensureAppTables(sql: any) {
     // everyone out (setAppEnabled signOutUsers)
     ["app", "auth_epoch_preview", "INTEGER NOT NULL DEFAULT 0"],
     ["app", "auth_epoch_production", "INTEGER NOT NULL DEFAULT 0"],
+    ["app", "auth_salt", "TEXT"],
     // The object a script ran on ("Class/name"; NULL: App/main)
     ["app_script_run", "obj", "TEXT"],
     // What the version's wrangler config and openpolsia.json add (app-config.ts:
@@ -1260,6 +1261,9 @@ interface AppRow {
   cache_gen_production?: number;
   auth_epoch_preview?: number;
   auth_epoch_production?: number;
+  /** Made with the app (since env.COMPANY): part of its keys, so an app made
+   *  again under a deleted one's name has new ones (app-auth.ts) */
+  auth_salt?: string | null;
 }
 /** An app that is moving to another company right now (app-move.ts). */
 const MOVING_ERROR = (name: string) => `${name} is moving to another company right now: try again once it is done (moveToCompany with the same arguments says how far it is), then in the company it moved to.`;
@@ -1363,8 +1367,10 @@ export function parseAppSettings(
     const parsedAuth = parseAuthSetting(rawAuth, file);
     if (typeof parsedAuth === "object") return parsedAuth;
     if (parsedAuth) {
-      const clash = names.filter((n) => AUTH_ENV_NAMES.includes(n) || n === MAIL_ENV_NAME);
-      if (clash.length) return { error: `${file} asks for "auth", which sets ${[...AUTH_ENV_NAMES, MAIL_ENV_NAME].join(", ")} itself (sign-in links go from the company address): remove ${clash.join(", ")} from "secrets".` };
+      // (env.COMPANY only with the one switch "auth": true: app-company.ts)
+      const sets = [...AUTH_ENV_NAMES, MAIL_ENV_NAME, ...(parsedAuth === true ? [COMPANY_ENV_NAME] : [])];
+      const clash = names.filter((n) => sets.includes(n));
+      if (clash.length) return { error: `${file} asks for "auth", which sets ${sets.join(", ")} itself (sign-in links go from the company address): remove ${clash.join(", ")} from "secrets".` };
       auth = { auth: true };
     }
   }
@@ -1425,6 +1431,9 @@ const DOMAINS_DEPLOY_NOTE = {
   cost: "$0.11 per hostname a month (Cloudflare's $0.10 + 10%), from the company's wallet, charged daily from the moment it is added.",
   recipe: "skill start-my-business, domains-and-email.md (Your app's users' own domains)"
 };
+/** A new app's own salt for its keys (AppRow.auth_salt) */
+export const newAuthSalt = (): string => b64url(crypto.getRandomValues(new Uint8Array(12)));
+
 /** env.APP_ENV: "preview" or "production", in every app (sandboxCode) */
 export const APP_ENV_NAME = "APP_ENV";
 
@@ -1434,7 +1443,7 @@ function authDeployNote(brand: string): Record<string, unknown> {
     how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env): null, or {id, email, name, picture, via, team}. Key users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
     team: 'user.team: the person\'s role in this company ("owner", "admin", "member") or null, live on each request. Admin pages: if (!user?.team) return 403. An internal tool: handleAuth(request, env, { name, allowed: (email, u) => !!u.team }). Other roles: keep them in the app\'s own database.',
     company:
-      "env.COMPANY: this company's own data, as the signed-in team member with their role. const co = await env.COMPANY.as(request.headers) (null: not signed in, or not in the team); then co.me(), overview(), listFiles(folder), readFile(path), fileLink(path), apps(), domains(), members(), usage(); writes (only from the app's own pages): writeFile(path, text), editFile(path, edits), uploadFile(path, bytes, contentType), deleteFile(path) (7-day trash). Preview writes change the real files too.",
+      "env.COMPANY: this company's own data, as the signed-in team member with their role. const co = await env.COMPANY.as(request.headers, request.method) (null: not signed in through Firmkit's sign-in in the last 12 hours, or not in the team; AUTH_SECRET and sessions the app makes itself never open it); then co.me(), overview(), listFiles(folder), readFile(path), fileLink(path), apps(), domains(), members(), usage(); writes (only from the app's own pages): writeFile(path, text), editFile(path, edits), uploadFile(path, bytes, contentType), deleteFile(path) (7-day trash). Preview writes change the real files too.",
     routes: [
       "/auth/login?next=/account: the ready sign-in page (Google, Microsoft, email link)",
       "/auth/google and /auth/microsoft?next=/account: straight to that provider, for a page of your own",
@@ -1507,6 +1516,8 @@ function configEnvError(
   if (domains) DOMAINS_ENV_NAMES.forEach((n) => own.add(n));
   if (email) own.add(MAIL_ENV_NAME);
   if (auth) AUTH_ENV_NAMES.forEach((n) => own.add(n));
+  // env.COMPANY: only with the one switch "auth": true (app-company.ts)
+  if (auth === true) own.add(COMPANY_ENV_NAME);
   if (meet || uses.meet) MEET_ENV_NAMES.forEach((n) => own.add(n));
   if (phone) PHONE_ENV_NAMES.forEach((n) => own.add(n));
   if (stripe) PAYMENT_ENV_NAMES.forEach((n) => own.add(n));
@@ -1964,7 +1975,7 @@ export class CompanyApps {
           .all<{ hostname: string }>()
           .catch(() => ({ results: [] as { hostname: string }[] }));
         return {
-          secret: await appSessionSecret(o.env.BETTER_AUTH_SECRET, companyId, app, env, this.authEpoch(app, env)),
+          secret: await appSessionSecret(o.env.BETTER_AUTH_SECRET, companyId, app, env, this.authEpoch(app, env), this.authSalt(app)),
           previewToken: a.preview_token,
           ownHosts: (results ?? []).map((r) => r.hostname)
         };
@@ -2719,8 +2730,8 @@ export class CompanyApps {
     // changes what is derived
     let appsTag = "";
     try {
-      appsTag = ([...this.sql.exec("SELECT name, preview_version AS p, production_version AS l, auth_epoch_preview AS ep, auth_epoch_production AS el FROM app ORDER BY name")] as Record<string, unknown>[])
-        .map((r) => `${r.name}/${r.p}/${r.l}/${r.ep || 0}/${r.el || 0}`)
+      appsTag = ([...this.sql.exec("SELECT name, preview_version AS p, production_version AS l, auth_epoch_preview AS ep, auth_epoch_production AS el, auth_salt AS s FROM app ORDER BY name")] as Record<string, unknown>[])
+        .map((r) => `${r.name}/${r.p}/${r.l}/${r.ep || 0}/${r.el || 0}/${r.s || ""}`)
         .join(",");
     } catch {}
     try {
@@ -2766,7 +2777,7 @@ export class CompanyApps {
         const v = this.version(env === "preview" ? a.preview_version : a.production_version);
         if (!v) continue;
         const of = ` of ${a.name} ${env}`;
-        if (this.authOn(v)) out["AUTH_SECRET" + of] = await appSessionSecret(secret, companyId, a.name, env, this.authEpoch(a.name, env));
+        if (this.authOn(v)) out["AUTH_SECRET" + of] = await appSessionSecret(secret, companyId, a.name, env, this.authEpoch(a.name, env), this.authSalt(a.name));
         if (this.phoneOf(v)) out["PHONE_SECRET" + of] = await appPhoneSecret(secret, companyId, a.name, env);
         if (this.meetOf(v)?.webhook) out["MEET_WEBHOOK_SECRET" + of] = await meetWebhookSecret(secret, companyId, a.name, env);
       }
@@ -2865,14 +2876,40 @@ export class CompanyApps {
     return only.length === 2 ? { on: true } : { on: true, only };
   }
 
-  /** env.AUTH_SECRET of an app environment that signs in now ("auth" in
-   *  its deployed version, not turned off), else null: env.COMPANY checks
-   *  the helper's session cookie and the agent's proof with it
-   *  (app-company-run.ts). */
-  async authSessionKey(name: string, env: AppEnv): Promise<string | null> {
-    const info = this.authInfo(String(name || ""), env, null);
-    if ("error" in info || !info.on || !this.o.env?.BETTER_AUTH_SECRET) return null;
-    return appSessionSecret(this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), name, env, this.authEpoch(name, env));
+  /** What env.COMPANY's passes of an app environment are bound to (its
+   *  company, name, environment, epoch and salt), when it signs in now
+   *  ("auth": true in its deployed version, not turned off); else null. */
+  async passTarget(name: string, env: AppEnv): Promise<({ companyId: string; app: string; env: AppEnv } & AuthKeyParts) | null> {
+    const a = this.app(String(name || ""));
+    if (!a || a.disabled_at) return null;
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v || !this.usesOf(v).company) return null;
+    return { companyId: await this.o.companyId(), app: a.name, env, epoch: this.authEpoch(a.name, env), salt: this.authSalt(a.name) };
+  }
+
+  /** env.COMPANY's pass for a person the platform verified (the broker,
+   *  a mailed link: app-auth.ts), or null without "auth": true. */
+  async companyPass(name: string, env: AppEnv, email: string): Promise<string | null> {
+    const t = await this.passTarget(name, env);
+    return t && this.o.env?.BETTER_AUTH_SECRET ? signCompanyPass(this.o.env.BETTER_AUTH_SECRET, t, email, { kind: "s" }) : null;
+  }
+
+  /** Every app environment's session epoch up by one (someone left the team
+   *  or got a lower role: members.ts teamShrank): every session, sign-in
+   *  link and env.COMPANY pass of the company's apps stops working, so a key
+   *  or pass someone kept from before reaches nothing. The number of apps. */
+  raiseAllAuthEpochs(): number {
+    const n = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app")][0] as { n: number } | undefined)?.n) || 0;
+    if (!n) return 0;
+    this.sql.exec("UPDATE app SET auth_epoch_preview = auth_epoch_preview + 1, auth_epoch_production = auth_epoch_production + 1");
+    this.changed();
+    return n;
+  }
+
+  /** An app's own salt (null: made before salts) */
+  private authSalt(name: string): string | null {
+    const s = this.app(name)?.auth_salt;
+    return typeof s === "string" && s ? s : null;
   }
 
   /** The session epoch of an app environment (0 until raised). */
@@ -3940,14 +3977,15 @@ export class CompanyApps {
       );
     } else {
       this.sql.exec(
-        "INSERT INTO app (name, folder, kind, created_at, preview_version, preview_token, facet_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO app (name, folder, kind, created_at, preview_version, preview_token, facet_key, auth_salt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         name,
         folder,
         kind,
         now,
         id,
         token,
-        this.freeFacetKey(name)
+        this.freeFacetKey(name),
+        newAuthSalt()
       );
     }
     this.prune(name);
@@ -4920,7 +4958,9 @@ export class CompanyApps {
     const fullTag = this.metaOf(v).classes.length && this.objectsFull(tier) ? ":full" : "";
     // Sign-in's session epoch: a new AUTH_SECRET, so a new sandbox
     const epoch = this.authOn(v) ? this.authEpoch(name, env) : 0;
-    const epochTag = epoch ? `:e${epoch}` : "";
+    // (and its salt: an app made again under the same name has a new AUTH_SECRET)
+    const salt = this.authOn(v) ? this.authSalt(name) : null;
+    const epochTag = epoch || salt ? `:e${epoch}${salt ? `.${salt.slice(0, 8)}` : ""}` : "";
     // Sign-in by email link only (a company that holds customer data:
     // app-auth.ts appAuthEnv): its own sandbox, so the Google and Microsoft
     // buttons come and go with the switch
@@ -5068,7 +5108,7 @@ export class CompanyApps {
     const methods = this.authMethods(v);
     // (the switch as its sandbox id says it: emailOnly, then the env)
     if (methods) await this.emailOnly();
-    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft) : {};
+    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft, this.authSalt(name)) : {};
     // Calls with a webhook: the key its events are signed with (meet.ts;
     // derived, so the sandbox id needs nothing of it)
     const meet = this.meetOf(v);
@@ -9155,12 +9195,15 @@ export class CompanyApps {
       const email = who.email.trim().toLowerCase();
       const proof = await signAgentProof(
         this.o.env.BETTER_AUTH_SECRET,
-        { companyId, app: a.name, env, epoch: this.authEpoch(a.name, env) },
+        { companyId, app: a.name, env, epoch: this.authEpoch(a.name, env), salt: this.authSalt(a.name) },
         { id: await emailUserId(this.o.env.BETTER_AUTH_SECRET, companyId, email), email, name: who.name },
         { method, url: target.toString(), body }
       );
+      // env.COMPANY's pass for this request (platform key: the app can't make one)
+      const passTo = await this.passTarget(a.name, env);
+      const pass = passTo ? await signCompanyPass(this.o.env.BETTER_AUTH_SECRET, passTo, email, { kind: "a", method }) : null;
       // No Origin and no cookie: the proof is the sign-in and the CSRF check
-      req = new Request(target, { method, headers: { [AGENT_HEADER]: proof, ...(input.contentType ? { "Content-Type": input.contentType } : {}) }, body, redirect: "manual" });
+      req = new Request(target, { method, headers: { [AGENT_HEADER]: proof, ...(pass ? { [COMPANY_PASS.header]: pass } : {}), ...(input.contentType ? { "Content-Type": input.contentType } : {}) }, body, redirect: "manual" });
     } catch (e) {
       return { error: `Invalid request: ${String((e as Error)?.message || e).slice(0, 200)}` };
     }

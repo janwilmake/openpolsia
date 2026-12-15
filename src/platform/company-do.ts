@@ -661,6 +661,22 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.authConsume(String(jti), Number(exp));
   }
 
+  /** env.COMPANY's pass for a person the platform verified (AppGateway's
+   *  /verify and /consume, app-auth.ts), or null without "auth": true. */
+  async appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null> {
+    if (!this.hasApps()) return null;
+    await this.ensureInit();
+    return this.apps.companyPass(String(app), this.envOf(env), String(email));
+  }
+
+  /** Someone left the team or got a lower role (members.ts teamShrank):
+   *  every app's sessions, links and passes end (raiseAllAuthEpochs). */
+  async appRaiseAuthEpochs(): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    return this.apps.raiseAllAuthEpochs();
+  }
+
   // --- env.COMPANY of apps with "auth" (app-company.ts): AppCompany calls this ---
 
   /** One call of an app's env.COMPANY: who the app's request signs in, their
@@ -669,7 +685,7 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { error: "This company has no apps.", status: 404 };
     const { runAppCompany } = await late();
     const deps = await this.mcpDeps();
-    return runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { session: null, agent: null, site: null }, op: String(op), args: Array.isArray(args) ? args : [] });
+    return runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { pass: null, agentPass: null, method: "GET", upgrade: null, origin: null, host: null, site: null, mode: null }, op: String(op), args: Array.isArray(args) ? args : [] });
   }
 
   // --- Email from the apps (app-mail.ts): AppGateway, the Resend webhook,

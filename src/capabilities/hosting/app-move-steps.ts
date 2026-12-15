@@ -13,6 +13,7 @@ import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
 import { listDocFiles, trashFolder } from "../files/doc-files";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
+import { b64url } from "../../platform/encode";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
 
 /** A short hash of a text (the plan's fingerprint). */
@@ -472,7 +473,9 @@ export class MoveInSteps {
       db_bytes_preview: 0,
       db_bytes_production: 0,
       auth_epoch_preview: 0,
-      auth_epoch_production: 0
+      auth_epoch_production: 0,
+      // Its keys here are its own (another company's anyway; a new salt too)
+      auth_salt: b64url(crypto.getRandomValues(new Uint8Array(12)))
     };
     const cols = Object.keys(row).filter((c) => have.has(c));
     this.p.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row[c] ?? null) as any));

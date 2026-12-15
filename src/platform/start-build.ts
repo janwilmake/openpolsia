@@ -23,7 +23,7 @@ import { reserveDailyLimit } from "./caps";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { bvSignsUp } from "./entity";
-import { BUILDER_EMAIL, deleteMember, liveRuleBlock } from "./members";
+import { BUILDER_EMAIL, deleteMember, liveRuleBlock, teamShrank } from "./members";
 import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";
@@ -217,6 +217,7 @@ export async function removeBuilder(env: Env, owner: { id: string; email: string
   const jan = await builderId(env.DB);
   if (!jan || !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, owner.id).first()) || !(await deleteMember(env.DB, companyId, jan))) return null;
   await recordAudit(env.DB, { companyId, kind: "user", actorId: owner.id, label: owner.email, via: "page", action: "members", detail: JSON.stringify({ action: "remove", email: BUILDER_EMAIL }) });
+  await teamShrank(env, companyId);
   await endBuilderAccess(env, companyId);
   return jan;
 }

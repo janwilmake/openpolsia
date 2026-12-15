@@ -54,7 +54,7 @@ import { b64url, sha256Hex } from "./encode";
 import { alertOwner } from "./owner-alert";
 import { brandOf, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
-import { deleteMember } from "./members";
+import { deleteMember, teamShrank } from "./members";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
@@ -682,6 +682,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     // owner's days start (payer.ts)
     await endPayer(env, t.id, "account", { userId });
     await deleteMember(db, t.id, userId);
+    await teamShrank(env, t.id);
     await teamNote(env, t.id, "Someone left the company: they deleted their account.");
   }
   await tryRun(db, `DELETE FROM company_invite WHERE email = ? AND accepted_at IS NULL`, u.email.toLowerCase());
