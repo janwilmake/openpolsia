@@ -59,7 +59,7 @@ export type { ClientGuide };
 
 /** The footer's AIs: the ones we want people to use (the rest: /agents,
  *  which links every client page) */
-const FOOTER_AIS = ["/claude", "/grok", "/grok-bot"];
+const FOOTER_AIS = ["/claude", "/grok-bot"];
 export const FOOTER: FooterLinks = {
   clients: FOOTER_AIS.map((p) => CLIENTS.find((c) => c.path === p)!).map((c) => ({ path: c.path, name: c.name })),
   capabilities: CAPABILITIES.map((c) => ({ path: c.path, name: c.name }))

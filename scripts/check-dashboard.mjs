@@ -944,7 +944,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
   const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/social-media", "For social media"], ["/for/google", "For Google"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
   check(
-    "footer: Who it's for (every For page, once), Your AI (Claude, Grok, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
+    "footer: Who it's for (every For page, once), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
     Object.values(m.GUIDE_PAGES).every((h) => {
       const foot = h.split('<footer class="foot">')[1] || "";
       const heads = [...foot.matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]);
@@ -952,7 +952,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       return (
         heads.join("|") === "Who it&#39;s for|Your AI|What it does|OpenPolsia".replace("&#39;", "'") &&
         forLinks.every(([p, n]) => foot.split(`<a href="${p}">${n}</a>`).length === 2 && foot.split(`href="${p}"`).length === 2) &&
-        [...ais.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).join(" ") === "/claude /grok /grok-bot /agents" &&
+        [...ais.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).join(" ") === "/claude /grok-bot /agents" &&
         ais.includes("All AIs →")
       );
     })
@@ -1091,7 +1091,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
   // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
   const docs = m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs", { toc: true });
-  const docLinks = ["/claude", "/grok", "/grok-bot", "/agents", "/alternatives"];
+  const docLinks = ["/claude", "/grok-bot", "/agents", "/alternatives"];
   check("docs: links the footer's AIs, all AIs (/agents) and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check("landing page footer: /alternatives and llms.txt; no Docs, Agents or vs DIY", ['<a href="/alternatives">', '<a href="/llms.txt">llms.txt</a>'].every((a) => landing.includes(a)) && !['href="/docs"', 'href="/agents"', 'href="/vs/diy"'].some((a) => landing.includes(a)));
