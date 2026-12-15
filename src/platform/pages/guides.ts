@@ -48,6 +48,7 @@ import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
 import { cloudflarePage } from "./cloudflare";
 import { forAiAgenciesPage } from "./for-ai-agencies";
+import { forTeamsPage } from "./for-teams";
 import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
 import { alternativesPages } from "./alternatives";
@@ -411,6 +412,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/for/smb": smbPage(FOOTER),
   // For AI agencies: host what they build for clients, the handover, the builder share (for-ai-agencies.ts)
   "/for/ai-agencies": forAiAgenciesPage(FOOTER),
+  // For teams that use several AIs: one memory every AI reads, apps, own sign-ins (for-teams.ts)
+  "/for/teams": forTeamsPage(FOOTER),
   // One page per job a local business comes to us for: socials, Google, a website (for-doors.ts)
   ...doorPages(FOOTER, INBOX_NETWORKS.map(([n]) => n)),
   // For businesses that need to hire: people found and approached for them (for-doors.ts)

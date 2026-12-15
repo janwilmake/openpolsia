@@ -22,8 +22,8 @@ import { MARK, NETWORK_LOGOS, appLd, esc, faqBlock, faqLd, hero, icon, page, sec
 
 /** The waiting list's form as on the home page (public/mcp.html: the same
  *  fields, label and button; POST /waitlist, "url" and the empty "op_hp":
- *  waitlist.ts) */
-function joinForm(placeholder: string): string {
+ *  waitlist.ts). Also /for/teams' (for-teams.ts), with JOIN_CSS */
+export function joinForm(placeholder: string): string {
   const s = stringsOf("en").landing;
   return `<form class="join" method="post" action="/waitlist">
       <input type="hidden" name="lang" value="en">
@@ -125,6 +125,11 @@ const HOW: string[] = [
   "We get to know your business on a call.",
   "We do the work, faster and more affordable because we use AI. You approve from your phone."
 ];
+
+/** One line under How we work on every page built by doorPage (the three
+ *  doors and /for/hiring): what we learn stays the client's (their
+ *  company's files, which any AI they connect reads) */
+export const KEEP_LINE = "Everything we learn about your business stays yours: in your own files, ready for any AI you use.";
 
 const AFTER: [string, string] = ["What happens after I sign up?", "You're on the waiting list. We take on businesses one by one and email you when it's your turn."];
 
@@ -236,7 +241,7 @@ ${hero({
 })}
 ${d.start ? section({ h2: d.start.h2, body: `<ol class="dr-how">${d.start.items.map((x) => `<li>${x}</li>`).join("")}</ol>` }) : ""}
 ${section({ h2: "What we handle", body: `<ul class="dr-list">${d.gets.map((x) => `<li>${icon("check")}<span>${x}</span></li>`).join("")}</ul>${d.note ? `<p class="dr-note">${d.note}</p>` : ""}` })}
-${section({ h2: "How we work", body: `<ol class="dr-how">${(d.how ?? HOW).map((h) => `<li>${h}</li>`).join("")}</ol>` })}
+${section({ h2: "How we work", body: `<ol class="dr-how">${(d.how ?? HOW).map((h) => `<li>${h}</li>`).join("")}</ol><p class="dr-note dr-keep">${KEEP_LINE}</p>` })}
 ${
   others.length
     ? section({
@@ -349,7 +354,8 @@ const SMB_CSS = `
 @media (max-width:680px){.sm-cards{grid-template-columns:1fr}}
 `;
 
-const CSS = `
+/** The waiting-list form's look (joinForm), on a coloured hero */
+export const JOIN_CSS = `
 .join{display:flex;gap:8px;max-width:560px;font-family:var(--sans)}
 .join input{flex:1;min-width:0;font:inherit;font-size:17px;color:#14130f;background:#fff;border:1px solid transparent;border-radius:999px;padding:15px 22px;outline:none}
 .join input::placeholder{color:#6b6a62}
@@ -360,6 +366,11 @@ const CSS = `
 .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (max-width:420px){.join input{padding:14px 18px;font-size:16px}.cta{padding:0 18px}}
+`;
+
+const CSS =
+  JOIN_CSS +
+  `
 .pricing{padding:56px 0 64px;font-family:var(--sans)}
 .pricing h2{font-family:var(--serif);font-size:clamp(28px,3.4vw,40px);letter-spacing:-.5px}
 .pr-sub{color:var(--muted);font-size:18px;margin-top:8px}
