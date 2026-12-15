@@ -11,7 +11,7 @@
 // text, so they read the same for both groups and don't change on BV_ALL_FROM.
 import type { Env } from "./types";
 
-export const BV_ALL_FROM = "2027-01-15T00:00:00Z";
+export const BV_ALL_FROM = "2027-01-16T00:00:00Z";
 
 export const W = { name: "W", kvk: "64843769", vat: "NL002291615B66", address: "Groningen, the Netherlands" } as const;
 
@@ -35,7 +35,7 @@ export const madeUnderW = (env: Pick<Env, "BV_FROM">, createdAt: string): boolea
 export const partyOf = (env: Pick<Env, "BV_FROM">, createdAt: string, now = Date.now()): typeof W | typeof BV =>
   bvSignsUp(env, now) && (!madeUnderW(env, createdAt) || now >= Date.parse(BV_ALL_FROM)) ? BV : W;
 
-/** "14 December 2026" (UTC) */
+/** "16 December 2026" (UTC) */
 export const day = (ms: number): string => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
 /** The pages' dates (markers in the bv blocks) */
