@@ -62,12 +62,14 @@ export interface LandingForm {
  *  the line under the headline: it works from the phone */
 const app = (si: string, name: string, bg: string) => `<span class="app"><span class="ic" style="background:${bg}">${logo({ si, hex: "#ffffff" }, "")}</span>${name}</span>`;
 /** The networks in the demo's "Scheduled" step, each a tile */
-const NETS: { name: string; logo: LogoSpec; bg?: string }[] = [
+const NETS: { name: string; logo: LogoSpec; cls?: string }[] = [
   NETWORK_LOGOS.instagram,
   NETWORK_LOGOS.tiktok,
-  { name: "Snapchat", logo: { si: "snapchat", hex: "#111111" }, bg: "#FFFC00" },
-  // Its real logo (brand-icons.ts), not the site's "in" monogram
-  { name: "LinkedIn", logo: { si: "linkedin" } },
+  // The yellow ghost with its outline, as in Snapchat's own logo
+  { name: "Snapchat", logo: { si: "snapchat" }, cls: "snap" },
+  // Its real logo (brand-icons.ts), not the site's "in" monogram; drawn a
+  // little larger, or its square looks smaller than the others
+  { name: "LinkedIn", logo: { si: "linkedin" }, cls: "li" },
   NETWORK_LOGOS.x,
   NETWORK_LOGOS.threads
 ];
@@ -83,7 +85,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
     claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoPay: text("demoPay"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
-    nets: NETS.map((n) => `<span${n.bg ? ` style="background:${n.bg}"` : ""}>${logo(n.logo, n.name)}</span>`).join(""),
+    nets: NETS.map((n) => `<span${n.cls ? ` class="${n.cls}"` : ""}>${logo(n.logo, n.name)}</span>`).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
