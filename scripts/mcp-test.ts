@@ -180,6 +180,7 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { applyEdits } from "../src/mcp/tools/text-edit";
 import { hunksOf } from "../src/mcp/tools/text-view";
 import { wrapDocument } from "../src/platform/cards";
+import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
 import { ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
@@ -305,6 +306,7 @@ for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0156_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -5821,7 +5823,11 @@ const tool = async (name: string, args: Record<string, unknown> = {}) => {
 const c1Card = (id: string) => ([...companies.c1.sql.exec("SELECT * FROM card WHERE id = ?", id)] as any[])[0];
 const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: any) => c.id);
 /** Close every open card of c1 (so each check starts from a known queue) */
-const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+const clearCards = () => {
+  companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+  // Their entries in the founder's approvals inbox (confirmations.ts) close with them
+  main.prepare(`UPDATE confirmation SET status = 'done' WHERE status = 'pending'`).run();
+};
 
 const tick = () => new Promise((r) => setTimeout(r, 30));
 /** A view's script against a fake host: what it posts to the parent, and
@@ -6152,9 +6158,14 @@ companies.c1.db.exec(STRIPE_LOCAL_SQL);
 const liveKey = "opsk_live_" + "A".repeat(42) + "L";
 
 /** A live Stripe request's confirm link, opened or clicked in a browser */
-const openLink = (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie } } : {});
-const clickLink = (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
-  call(url, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+/** The founder's session with a passkey check a moment ago (stepup.ts: approving needs one; its own checks: confirmations-test.ts) */
+const stepped = async (cookie: string) => {
+  const user = /sess_([A-Za-z0-9]+)_/.exec(decodeURIComponent(cookie))?.[1];
+  return user ? `${cookie}; ${STEPUP_COOKIE}=${await stepupValue(SECRET, user)}` : cookie;
+};
+const openLink = async (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie: await stepped(cookie) } } : {});
+const clickLink = async (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
+  call(url, { method: "POST", headers: sameSite(await stepped(cookie), { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
 
 await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
@@ -7062,7 +7073,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_500 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

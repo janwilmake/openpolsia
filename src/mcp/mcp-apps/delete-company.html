@@ -139,6 +139,7 @@
       return render();
     }
     co = d.company;
+    if (d.waiting === true) { co = d.company; return waitConfirm(d); }
     if (d.deleted === true) { mode = "deleted"; until = d.restoreUntil; } else take(d, Number(meta && meta.codeUntil) || 0);
     check(d.deleted === true);
   }
@@ -179,6 +180,17 @@
     request("ui/update-model-context", { content: [{ type: "text", text: "In the delete panel: " + text }] }).catch(function () {});
   }
 
+  // A delete a restore doesn't fully undo: only the founder's own confirm,
+  // in their browser with their passkey (the link opens it)
+  var confirmUrl = "", lasting = [];
+  function waitConfirm(d) {
+    mode = "confirm"; confirmUrl = String(d.confirmUrl || ""); lasting = (d.lasting || []).slice(); clicked = ""; pending = false;
+    say("Confirm it with your passkey");
+    tell("the founder clicked Delete for the company " + co.id + ": it waits for their confirmation with their passkey (" + confirmUrl + "). Nothing is deleted yet; don't call deleteCompany for it again.");
+    render();
+  }
+  function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
+
   // It is in the trash
   function deleted() {
     mode = "deleted"; pending = false;
@@ -211,6 +223,7 @@
     say("Deleting…");
     callTool("deleteCompany", args).then(function (x) {
       busy = null;
+      if (x.d.waiting === true) return waitConfirm(x.d);
       if (x.d.deleted !== true) {
         clicked = "";
         take(x.d, Date.now() + x.d.codeMinutes * 60000);
@@ -313,7 +326,7 @@
     }
     sendSize();
   }
-  var TAGS = { ask: "Delete company", here: "Not deleted", kept: "Kept", maybe: "Not sure", deleted: "Deleted", back: "Back", gone: "Gone" };
+  var TAGS = { confirm: "Waiting for you", ask: "Delete company", here: "Not deleted", kept: "Kept", maybe: "Not sure", deleted: "Deleted", back: "Back", gone: "Gone" };
   function draw(main) {
     main.textContent = "";
     if (mode === "wait") return void main.appendChild(el("div", "fine", "Loading…"));
@@ -329,6 +342,10 @@
       var go = button(busy === "go" ? ["Deleting…"] : ["Delete ", name], "go bad", remove, "go");
       if (!ready()) go.disabled = true;
       btns.appendChild(go);
+    } else if (mode === "confirm") {
+      card.appendChild(el("div", "fine", "A restore won't undo all of it: confirm it in your browser, with your passkey."));
+      if (lasting.length) { var lr = card.appendChild(el("div", "rows")); row(lr, "For good", lasting); }
+      if (confirmUrl) btns.appendChild(button("Confirm…", "go bad", function () { openLink(confirmUrl); }));
     } else if (mode === "maybe") {
       card.appendChild(el("div", "fine", MAY));
       btns.appendChild(button("Check again", "", function () { if (clicked === "keep") keep(); else check(); }, "keep"));

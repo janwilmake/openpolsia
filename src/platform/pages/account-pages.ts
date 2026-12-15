@@ -357,7 +357,7 @@ const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
 export type Me = { id?: string; name?: string | null; image?: string | null } | null;
 
-function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[] }): string {
+function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[]; approvals?: number }): string {
   const t = brandTemplate(o.brand);
   const scripts = (o.scripts || []).filter(Boolean);
   return t`<!DOCTYPE html>
@@ -369,7 +369,7 @@ function shell(o: { title: string; brand: Brand; current: AccountPage | null; em
 <style>${DASHBOARD_CSS}</style>
 </head>
 <body>
-${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand })}
+${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand, approvals: o.approvals })}
 <main class="wrap">${o.body}</main>
 <footer class="wrap">${o.footer || ""}</footer>${scripts.length ? `
 <script>${scripts.join("\n")}</script>` : ""}
@@ -684,7 +684,7 @@ const otherAccount = `<form class="other" method="post" action="${SIGN_OUT_PATH}
 
 /** /dashboard: every company of the founder's, one row each; none: the
  *  signed-in address, Get started and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[] }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals?: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -698,7 +698,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
 ${ROUTINES_LINE}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""] });
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and
@@ -736,7 +736,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; approvals?: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -773,7 +773,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : ""] });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:

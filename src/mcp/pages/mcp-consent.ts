@@ -109,8 +109,8 @@ ${v.wrongEmail ? `<p class="wrong">That isn't your email address. Nothing was de
 }
 
 /** A plain message page of the delete link (done, used, expired, ...). */
-export function deleteMessagePageHTML(title: string, message: string): string {
-  return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/dashboard">Dashboard</a></p>`);
+export function deleteMessagePageHTML(title: string, message: string, back: { href: string; label: string } = { href: "/dashboard", label: "Dashboard" }): string {
+  return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="${escapeHtml(back.href)}">${escapeHtml(back.label)}</a></p>`);
 }
 
 /** The claim page of an agent trial (mcp-trial.ts): the signed-in founder

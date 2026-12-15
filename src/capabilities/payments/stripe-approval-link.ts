@@ -30,6 +30,14 @@
 // it needs the founder's browser session. One exception, off by default:
 // "Confirm in the chat" (mcp/confirm-in-chat.ts) runs the same page and
 // click for the founder's yes in the chat.
+//
+// Since 15 December 2026 (confirmations.ts, stepup.ts): every such card
+// also waits in the founder's inbox (/approvals: makeApprovalLink indexes
+// it, CONFIRM_TTL_MS), approved there by the same page and click
+// (approvalPage with a confirmation instead of a link), and Confirm, by
+// the link or the inbox, needs a passkey check of the founder's in the last
+// STEPUP_MS (an AI driving the browser can't pass the system's prompt).
+// The chat's yes (via "chat") is the founder's own opt-in and stays as it was.
 import { recordAudit } from "../../platform/audit";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
@@ -42,6 +50,8 @@ import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHT
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
+import { closeCardConfirmation, inboxLine, indexCard } from "../../platform/confirmations";
+import { hasStepup, verifyHref } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { confirmText, ownerAccountFor, startSharing } from "./stripe-owner";
@@ -82,7 +92,7 @@ export interface ApprovalLinkOwner {
 export async function makeApprovalLink(
   db: D1Database,
   o: ApprovalLinkOwner & { companyId: string; cardId: string }
-): Promise<{ url: string; expiresInMinutes: number } | { error: string }> {
+): Promise<{ url: string; expiresInMinutes: number; approvals?: { pending: number; inbox: string } } | { error: string }> {
   if (!o.grantId || !o.userId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `stripe_approval_links:${o.grantId}`, APPROVAL_LINKS_PER_DAY))) {
     return { error: `This connection made ${APPROVAL_LINKS_PER_DAY} confirm links today, the most a day (UTC).` };
@@ -93,7 +103,10 @@ export async function makeApprovalLink(
     .prepare(`INSERT INTO stripe_approval_link (token_hash, grant_id, user_id, company_id, card_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .bind(await hashOf(token), o.grantId, o.userId, o.companyId, o.cardId, new Date(now).toISOString(), now + APPROVAL_LINK_TTL_MS)
     .run();
-  return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES };
+  // It waits in the founder's inbox too (/approvals), for CONFIRM_TTL_MS
+  await indexCard(db, { userId: o.userId, companyId: o.companyId, cardId: o.cardId, grantId: o.grantId }, now).catch((e) => console.error("confirmation not indexed", String(e).slice(0, 120)));
+  const approvals = await inboxLine(db, o.userId, o.origin).catch(() => undefined);
+  return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES, ...(approvals ? { approvals } : {}) };
 }
 
 /** The daily cron: links a day past their end go. */
@@ -145,7 +158,19 @@ export function appRuleView(companyName: string, card: Card): AppRuleApprovalVie
   };
 }
 
-const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
+const pageOfBase = (title: string, message: string, status = 200, back?: { href: string; label: string }) => new Response(deleteMessagePageHTML(title, message, back), { status, headers: CONSENT_HEADERS });
+const pageOf = pageOfBase;
+const INBOX_BACK = { href: "/approvals", label: "Approvals" };
+
+/** Where a confirm page's card comes from: a link's hash, or the founder's
+ *  inbox entry (approvals.ts) */
+export type ApprovalSource = { hash: string } | { confirmation: string };
+
+/** The banner on a confirm page while the founder has no passkey check in
+ *  the last STEPUP_MS: Confirm then goes to the check first. */
+export const STEPUP_BANNER = (path: string) =>
+  `<div class="box">Approving needs your passkey (once per 10 minutes). <a href="${verifyHref(path)}">Verify it's you</a> first.</div>`;
+const withBanner = (html: string, path: string) => html.replace("<main>", "<main>" + STEPUP_BANNER(path));
 
 /** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
  *  was made for. POST decision=approve|reject: the click (one use). */
@@ -158,27 +183,39 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
     return signInRedirect(request, url.pathname);
   }
-  return approvalPage(request, env, url, await hashOf(token), { id: session.user.id, email: session.user.email, via: "link" }, ctx);
+  return approvalPage(request, env, url, { hash: await hashOf(token) }, { id: session.user.id, email: session.user.email, via: "link" }, ctx);
 }
 
 /** The page and its click for a link's hash, once it is known who does it:
  *  the signed-in founder (via "link"), or the founder's yes in the chat
  *  (via "chat": confirm-in-chat.ts, the only other caller). */
-export async function approvalPage(request: Request, env: Env, url: URL, hash: string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
+export async function approvalPage(request: Request, env: Env, url: URL, src: ApprovalSource | string, who: { id: string; email?: string | null; via: "link" | "chat" }, ctx?: ExecutionContext): Promise<Response> {
   const userId = who.id;
   const now = Date.now();
+  const source: ApprovalSource = typeof src === "string" ? { hash: src } : src;
+  const inbox = "confirmation" in source;
+  const pageOf = (title: string, message: string, status = 200) => pageOfBase(title, message, status, inbox ? INBOX_BACK : undefined);
   const why = async () => {
-    const row = await env.DB.prepare(`SELECT user_id, used_at FROM stripe_approval_link WHERE token_hash = ?`).bind(hash).first<{ user_id: string; used_at: number | null }>();
+    if ("confirmation" in source) {
+      const row = await env.DB.prepare(`SELECT status, expires_at FROM confirmation WHERE id = ? AND user_id = ?`).bind(source.confirmation, userId).first<{ status: string; expires_at: number }>();
+      if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
+      if (row.status !== "pending") return pageOf("Already handled", "This isn't waiting any more. Nothing was done now.", 410);
+      return pageOf("Expired", "This waited 7 days, the most. Ask your agent again if you still want it.", 410);
+    }
+    const row = await env.DB.prepare(`SELECT user_id, used_at FROM stripe_approval_link WHERE token_hash = ?`).bind(source.hash).first<{ user_id: string; used_at: number | null }>();
     if (!row || row.user_id !== userId) return pageOf("Unknown link", "This confirm link doesn't exist, or it is for another account.", 404);
     if (row.used_at) return pageOf("Link used", "This confirm link was used already: each works once.", 410);
-    return pageOf("Link expired", `Confirm links work ${MINUTES} minutes. Ask your agent for a new one.`, 410);
+    return pageOf("Link expired", `Confirm links work ${MINUTES} minutes. Ask your agent for a new one, or approve it on ${url.origin}/approvals.`, 410);
   };
 
-  const link = await env.DB.prepare(
-    `SELECT grant_id, company_id, card_id FROM stripe_approval_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`
-  )
-    .bind(hash, userId, now)
-    .first<{ grant_id: string; company_id: string; card_id: string }>();
+  const link =
+    "confirmation" in source
+      ? await env.DB.prepare(`SELECT grant_id, company_id, card_id FROM confirmation WHERE id = ? AND user_id = ? AND kind = 'card' AND status = 'pending' AND expires_at > ?`)
+          .bind(source.confirmation, userId, now)
+          .first<{ grant_id: string; company_id: string; card_id: string }>()
+      : await env.DB.prepare(`SELECT grant_id, company_id, card_id FROM stripe_approval_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
+          .bind(source.hash, userId, now)
+          .first<{ grant_id: string; company_id: string; card_id: string }>();
   if (!link) return why();
   const grant = await liveGrant(env.DB, link.grant_id);
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
@@ -192,6 +229,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, hash: s
   const card = (await stub.mcpAppData(ref, "cards")).cards.find((c) => c.id === link.card_id && c.status === "pending");
   const action = String((card?.payload as any)?._action || "");
   if (!card || !LINK_ONLY_ACTIONS.includes(action)) {
+    await closeCardConfirmation(env.DB, company.id, link.card_id, "done");
     return pageOf("Already handled", "This request isn't waiting any more: it was approved, rejected or sent already. Nothing was done now.", 410);
   }
   const rule = action === STRIPE_APP_RULE_ACTION;
@@ -213,7 +251,10 @@ export async function approvalPage(request: Request, env: Env, url: URL, hash: s
   const askWhose = makes && !(await isSharing(env.DB, company.id));
   const whose = askWhose ? confirmText(company.name, holder!.seller) : null;
 
-  if (request.method === "GET") {
+  // Approving needs the founder's passkey check (stepup.ts), except their own yes in the chat
+  const stepped = who.via === "chat" || (await hasStepup(request, env, userId));
+  const shown = (r: Response) => (stepped ? r : r.text().then((html) => new Response(withBanner(html, url.pathname), { status: r.status, headers: CONSENT_HEADERS })));
+  const getPage = async (): Promise<Response> => {
     if (ownAccount) return new Response(ownerAccountPageHTML({ companyName: company.name, seller: String(payload._seller || ""), phone: String(payload._phone || "") }, url.pathname), { headers: CONSENT_HEADERS });
     if (sharedLink) {
       const what = String(payload.what || "").split("\n").filter(Boolean).map(oneLine);
@@ -228,12 +269,15 @@ export async function approvalPage(request: Request, env: Env, url: URL, hash: s
         ? appRuleApprovalPageHTML(appRuleView(company.name, card), url.pathname)
         : liveApprovalPageHTML(approvalView(company.name, card), url.pathname);
     return new Response(html, { headers: CONSENT_HEADERS });
-  }
+  };
+  if (request.method === "GET") return shown(await getPage());
 
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 2000 ? body : "");
   const decision = form.get("decision");
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
+  // Confirm without a passkey check: to the check first (nothing used up)
+  if (decision === "approve" && !stepped) return new Response(null, { status: 303, headers: { Location: verifyHref(url.pathname), "Cache-Control": "no-store" } });
   // Whose the company is (the link stays unused when the box isn't ticked)
   const confirmed = askWhose && decision === "approve";
   if (confirmed && form.get("mine") !== "yes") return pageOf("Nothing done", `Tick the box first: your own Stripe account is only for companies that are yours. A client's company gets its own (ask your agent).`, 400);
@@ -252,11 +296,14 @@ export async function approvalPage(request: Request, env: Env, url: URL, hash: s
   }
   // Used at once (one use), only by the founder it was made for: a second
   // click finds it used
-  const used = await env.DB.prepare(
-    `UPDATE stripe_approval_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING card_id`
-  )
-    .bind(now, hash, userId)
-    .first<{ card_id: string }>();
+  const used =
+    "confirmation" in source
+      ? await env.DB.prepare(`UPDATE confirmation SET status = ?1, decided_at = ?2 WHERE id = ?3 AND user_id = ?4 AND status = 'pending' AND expires_at > ?2 RETURNING card_id`)
+          .bind(decision === "approve" ? "approved" : "declined", now, source.confirmation, userId)
+          .first<{ card_id: string }>()
+      : await env.DB.prepare(`UPDATE stripe_approval_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING card_id`)
+          .bind(now, source.hash, userId)
+          .first<{ card_id: string }>();
   if (!used) return why();
   // ... stored with the approval once the link is used, then decided
   if (adsApproval) {
@@ -268,6 +315,11 @@ export async function approvalPage(request: Request, env: Env, url: URL, hash: s
     return pageOf("Not possible", "This company can't sell through your own Stripe account: somebody else is, was or is invited in it, it was set up for a client, or Stripe paused your account. It can get its own account (ask your agent). Nothing was sent.", 409);
   }
   const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via);
+  // Its inbox entry closes (decided by the link, or by the inbox itself)
+  const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
+  if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);
+  // Not decided (Stripe refused, say): it waits in the inbox again, to try once more
+  else if ("confirmation" in source) await env.DB.prepare(`UPDATE confirmation SET status = 'pending', decided_at = NULL WHERE id = ?`).bind(source.confirmation).run();
   // The company's activity (audit.ts): the owner's click, done or not
   await recordAudit(env.DB, {
     companyId: company.id,

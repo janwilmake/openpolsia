@@ -1,0 +1,166 @@
+// Confirmations only the founder gives (decision of 15 December 2026):
+// what can't be undone, asked for by an AI, runs only after the founder's
+// own click in their browser, with a passkey (stepup.ts). The AI can't
+// approve any of them (decideCard gives the link back), and never sees a
+// token: the founder opens the confirm page or the inbox, signed in.
+// - kind "card": a card in the company's object that only a confirm link
+//   approves (stripe-approval-link.ts LINK_ONLY_ACTIONS: a live Stripe
+//   write, an app's live rule, ads, the founder's own Stripe account),
+//   indexed here when its link is made (makeApprovalLink).
+// - kind "team": an owner invite (a handover), an admin invite, a transfer,
+//   a member made admin (mcp-members.ts). The invite is made and emailed
+//   only at the confirm.
+// - kind "delete": deleting a company when it does something a restore
+//   doesn't undo (delete-company.ts lasting).
+// Each is valid CONFIRM_TTL_MS, for the company's owner who asked, and is
+// checked again when confirmed (still the owner, the asking connection
+// still connected, the target still valid). /approvals (approvals.ts) lists
+// them across the founder's companies, newest first.
+import { reserveDailyLimit } from "./caps";
+import { b64url } from "./encode";
+
+/** How long a confirmation waits for the founder */
+export const CONFIRM_TTL_MS = 7 * 86400_000;
+export const INBOX_PATH = "/approvals";
+/** New confirmations per company and day (an AI can't flood the inbox) */
+export const CONFIRMATIONS_PER_DAY = 30;
+export type ConfirmKind = "card" | "team" | "delete";
+export const CONFIRM_ID = /^cf_[A-Za-z0-9_-]{16}$/;
+
+export const confirmUrl = (origin: string, id: string) => `${origin}${INBOX_PATH}/${id}`;
+export const inboxUrl = (origin: string) => origin + INBOX_PATH;
+
+export interface ConfirmationRow {
+  id: string;
+  user_id: string;
+  company_id: string;
+  kind: ConfirmKind;
+  card_id: string | null;
+  title: string;
+  asked_by: string | null;
+  grant_id: string | null;
+  payload: string;
+  status: string;
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+  result: string | null;
+}
+
+/** A new confirmation (kind team or delete), or why not. The same pending
+ *  ask (same company, kind and key) is given back instead of a second one. */
+export async function addConfirmation(
+  db: D1Database,
+  o: { userId: string; companyId: string; kind: "team" | "delete"; key: string; title: string; askedBy: string | null; grantId: string | null; payload: Record<string, unknown> },
+  now = Date.now()
+): Promise<{ id: string; existing: boolean } | { error: string }> {
+  const same = await db
+    .prepare(`SELECT id FROM confirmation WHERE user_id = ? AND company_id = ? AND kind = ? AND status = 'pending' AND expires_at > ? AND json_extract(payload, '$.key') = ? LIMIT 1`)
+    .bind(o.userId, o.companyId, o.kind, now, o.key)
+    .first<{ id: string }>();
+  if (same) {
+    // The newest wish counts (a why changed); still the same ask
+    await db.prepare(`UPDATE confirmation SET payload = ?, title = ?, grant_id = ? WHERE id = ? AND status = 'pending'`).bind(JSON.stringify({ ...o.payload, key: o.key }), o.title.slice(0, 200), o.grantId, same.id).run();
+    return { id: same.id, existing: true };
+  }
+  if (!(await reserveDailyLimit(db, `confirmations:${o.companyId}`, CONFIRMATIONS_PER_DAY))) return { error: `${CONFIRMATIONS_PER_DAY} confirmations were asked for this company today, the most a day (UTC).` };
+  const id = "cf_" + b64url(crypto.getRandomValues(new Uint8Array(12)));
+  await db
+    .prepare(`INSERT INTO confirmation (id, user_id, company_id, kind, title, asked_by, grant_id, payload, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+    .bind(id, o.userId, o.companyId, o.kind, o.title.slice(0, 200), o.askedBy ? o.askedBy.slice(0, 200) : null, o.grantId, JSON.stringify({ ...o.payload, key: o.key }), now, now + CONFIRM_TTL_MS)
+    .run();
+  return { id, existing: false };
+}
+
+/** A link-only card's confirm link was made (the card waits): it waits in
+ *  the inbox too, once per card; a new link renews who asked, and its age
+ *  only when it had expired or was closed. */
+export async function indexCard(db: D1Database, o: { userId: string; companyId: string; cardId: string; grantId: string }, now = Date.now()): Promise<void> {
+  const id = "cf_" + b64url(crypto.getRandomValues(new Uint8Array(12)));
+  await db
+    .prepare(
+      `INSERT INTO confirmation (id, user_id, company_id, kind, card_id, grant_id, status, created_at, expires_at) VALUES (?, ?, ?, 'card', ?, ?, 'pending', ?, ?)
+       ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET grant_id = excluded.grant_id, status = 'pending', decided_at = NULL,
+         created_at = CASE WHEN confirmation.status = 'pending' AND confirmation.expires_at > excluded.created_at THEN confirmation.created_at ELSE excluded.created_at END,
+         expires_at = CASE WHEN confirmation.status = 'pending' AND confirmation.expires_at > excluded.created_at THEN confirmation.expires_at ELSE excluded.expires_at END`
+    )
+    .bind(id, o.userId, o.companyId, o.cardId, o.grantId, now, now + CONFIRM_TTL_MS)
+    .run();
+}
+
+/** Claim a pending, unexpired confirmation for its decision (one use):
+ *  true when this call got it. */
+export async function claimConfirmation(db: D1Database, id: string, userId: string, status: "approved" | "declined", now = Date.now()): Promise<boolean> {
+  const row = await db
+    .prepare(`UPDATE confirmation SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ? RETURNING id`)
+    .bind(status, now, id, userId, now)
+    .first();
+  return !!row;
+}
+
+/** What came of it, once decided (failed: it was approved but didn't run) */
+export async function settleConfirmation(db: D1Database, id: string, result: string, failed = false): Promise<void> {
+  await db.prepare(`UPDATE confirmation SET result = ?, status = CASE WHEN ? THEN 'failed' ELSE status END WHERE id = ?`).bind(result.slice(0, 500), failed ? 1 : 0, id).run();
+}
+
+/** A card decided elsewhere (its confirm link, a reject in the chat): its
+ *  inbox entry closes. */
+export async function closeCardConfirmation(db: D1Database, companyId: string, cardId: string, status: "approved" | "declined" | "done", result?: string): Promise<void> {
+  await db
+    .prepare(`UPDATE confirmation SET status = ?, decided_at = ?, result = COALESCE(?, result) WHERE company_id = ? AND card_id = ? AND status = 'pending'`)
+    .bind(status, Date.now(), result ? result.slice(0, 500) : null, companyId, cardId)
+    .run()
+    .catch(() => {});
+}
+
+/** The founder's own pending confirmations, as far as they still own the
+ *  company (a handover since: no longer theirs to confirm). */
+export async function pendingCount(db: D1Database, userId: string, now = Date.now()): Promise<number> {
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ? AND f.status = 'pending' AND f.expires_at > ?`)
+    .bind(userId, now)
+    .first<{ n: number }>()
+    .catch(() => null);
+  return Number(row?.n || 0);
+}
+
+/** For MCP answers: how many wait, and where (never a token or an approve link) */
+export async function inboxLine(db: D1Database, userId: string, origin: string): Promise<{ pending: number; inbox: string }> {
+  return { pending: await pendingCount(db, userId), inbox: inboxUrl(origin) };
+}
+
+/** The inbox's rows: pending (and expired in the last CONFIRM_TTL_MS),
+ *  newest first, only of companies the user owns now. */
+export async function inboxRows(db: D1Database, userId: string, now = Date.now()): Promise<(ConfirmationRow & { company_name: string; company_slug: string | null })[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT f.*, c.name AS company_name, c.slug AS company_slug FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id
+        WHERE f.user_id = ? AND f.status = 'pending' AND f.expires_at > ? ORDER BY f.created_at DESC LIMIT 100`
+    )
+    .bind(userId, now - CONFIRM_TTL_MS)
+    .all<ConfirmationRow & { company_name: string; company_slug: string | null }>();
+  return results ?? [];
+}
+
+/** One of the user's confirmations (any status), with its company when they still own it */
+export async function confirmationOf(db: D1Database, id: string, userId: string): Promise<(ConfirmationRow & { company_name: string | null; owned: number }) | null> {
+  if (!CONFIRM_ID.test(id)) return null;
+  return db
+    .prepare(`SELECT f.*, c.name AS company_name, (c.id IS NOT NULL) AS owned FROM confirmation f LEFT JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.id = ? AND f.user_id = ?`)
+    .bind(id, userId)
+    .first<ConfirmationRow & { company_name: string | null; owned: number }>();
+}
+
+/** The daily cron: decided or expired a month ago, gone */
+export async function pruneConfirmations(db: D1Database, now = Date.now()): Promise<void> {
+  await db.prepare(`DELETE FROM confirmation WHERE expires_at < ?`).bind(now - 30 * 86400_000).run();
+}
+
+/** A card's kind of ask, in words, for the inbox */
+export const CARD_ACTION_LABEL: Record<string, string> = {
+  stripe_live_request: "Live Stripe",
+  stripe_app_rule: "Live Stripe rule for an app",
+  ads_campaign: "Ad campaign",
+  stripe_owner_account: "Your own Stripe account",
+  stripe_shared_link: "Payment link on your own Stripe account"
+};

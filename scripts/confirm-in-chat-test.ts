@@ -5,6 +5,7 @@
 // real MCP tools on a fake company; Stripe, the wallet's Stripe and Resend
 // faked. Buying a domain, a number and ads, with their own fakes, are in
 // domain-sales-test, phone-test and ads-test.
+import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -400,7 +401,8 @@ await test("a live Stripe write: what the page shows and a code; nothing is sent
 await test("the page's click first: the code does nothing more", async () => {
   const r = await coupon();
   const before = sent("/v1/coupons");
-  const cookie = await sessionCookie("u1");
+  // The page's Confirm needs a passkey check of the founder's (stepup.ts); the chat's yes doesn't (their own switch)
+  const cookie = `${await sessionCookie("u1")}; ${STEPUP_COOKIE}=${await stepupValue(SECRET, "u1")}`;
   assert.equal((await call(r.data.approvalUrl, { method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "decision=approve" })).status, 200);
   assert.equal(sent("/v1/coupons"), before + 1);
   const late = await confirm(ada, r.actions[0].code);

@@ -1,0 +1,169 @@
+// /approvals: the founder's inbox of what their AI can't approve itself
+// (confirmations.ts), across all their companies, newest first: live Stripe
+// writes, an app's live rule, ads, handovers and admins, deletes a restore
+// doesn't undo. One line each (what, company, who asked, when, until when)
+// with Approve and Decline, so a batch goes one after the other after a
+// call. Approving needs a passkey check in the last STEPUP_MS (stepup.ts),
+// declining doesn't.
+// - GET /approvals: the list (only the signed-in user's own rows, of
+//   companies they still own). ?done=<id>: what came of the last one.
+// - GET /approvals/<id>: its page; a card's is the confirm link's own page
+//   (stripe-approval-link.ts approvalPage), the rest here.
+// - POST /approvals/<id> decision=approve|reject (same-origin only, worker.ts
+//   isCrossSiteWrite): checked again (theirs, waiting, not expired, the
+//   asking connection still connected), used once, then run.
+// The pages have no script, a strict CSP and are never framed (CONSENT_HEADERS).
+import { escapeHtml, type Env } from "./types";
+import type { Auth } from "./auth";
+import { signInRedirect } from "./sign-in";
+import { recordAudit } from "./audit";
+import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
+import { CARD_ACTION_LABEL, INBOX_PATH, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { handleStepup, hasStepup, verifyHref, VERIFY_PATH, PASSKEY_API_PATH } from "./stepup";
+import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
+import { liveGrant } from "../mcp/grants";
+import { confirmedTeamAction } from "../mcp/mcp-members";
+import { confirmedDelete } from "../mcp/delete-company";
+import type { Card } from "./cards";
+
+const BACK = { href: INBOX_PATH, label: "Approvals" };
+const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message, BACK), { status, headers: CONSENT_HEADERS });
+const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+const back303 = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
+/** Card actions whose page asks more than a click (boxes to tick): Review, not Approve, in the list */
+const REVIEW_ACTIONS = ["ads_campaign", "stripe_shared_link", "stripe_owner_account"];
+
+type CardsStub = { mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }> };
+
+/** One line of the list */
+interface Item {
+  id: string;
+  title: string;
+  company: string;
+  askedBy: string;
+  created: number;
+  expires: number;
+  review: boolean;
+}
+
+/** The rows with a card read from their companies (a card no longer waiting: closed) */
+async function items(env: Env, userId: string): Promise<Item[]> {
+  const rows = await inboxRows(env.DB, userId);
+  const byCompany = new Map<string, Promise<Card[]>>();
+  const cardsOf = (r: (typeof rows)[number]) => {
+    if (!byCompany.has(r.company_id)) {
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(r.company_id)) as unknown as CardsStub;
+      byCompany.set(r.company_id, stub.mcpAppData({ id: r.company_id, slug: r.company_slug || "", name: r.company_name }, "cards").then((x) => x.cards, () => [] as Card[]));
+    }
+    return byCompany.get(r.company_id)!;
+  };
+  const out: Item[] = [];
+  for (const r of rows) {
+    let title = r.title;
+    let askedBy = r.asked_by || "";
+    let review = false;
+    if (r.kind === "card") {
+      const card = (await cardsOf(r)).find((c) => c.id === r.card_id);
+      const action = String((card?.payload as any)?._action || "");
+      if (!card || card.status !== "pending" || !LINK_ONLY_ACTIONS.includes(action)) {
+        if (r.expires_at > Date.now()) await closeCardConfirmation(env.DB, r.company_id, String(r.card_id), "done");
+        continue;
+      }
+      title = `${CARD_ACTION_LABEL[action] || "Approve"}: ${card.title}`;
+      askedBy = String((card as any).proposed_by || askedBy || "");
+      review = REVIEW_ACTIONS.includes(action);
+    }
+    out.push({ id: r.id, title, company: r.company_name, askedBy, created: r.created_at, expires: r.expires_at, review });
+  }
+  return out;
+}
+
+const STYLE = `<style>ul.ap{list-style:none;padding:0;margin:0 0 20px}ul.ap li{border-top:1px solid var(--line);padding:12px 0}ul.ap li:last-child{border-bottom:1px solid var(--line)}
+ul.ap b{display:block;overflow-wrap:anywhere}ul.ap .muted{margin:2px 0 8px}ul.ap form{display:flex;gap:8px;align-items:center;margin:0}ul.ap a{font-size:14px}.done{font-size:14px;margin:0 0 16px}</style>`;
+
+function inboxPage(list: Item[], stepped: boolean, done: string | null, now = Date.now()): Response {
+  const e = escapeHtml;
+  const line = (i: Item) => {
+    const expired = i.expires <= now;
+    const meta = [i.company, i.askedBy ? `asked by ${i.askedBy}` : "", at(i.created), expired ? "expired" : `until ${at(i.expires)}`].filter(Boolean).map(e).join(" · ");
+    const path = `${INBOX_PATH}/${e(i.id)}`;
+    const acts = expired
+      ? `<span class="muted">Expired: ask your AI again if you still want it.</span>`
+      : i.review
+        ? `<form method="get" action="${path}"><button type="submit" class="primary">Review</button></form>`
+        : `<form method="post" action="${path}"><button type="submit" name="decision" value="approve" class="primary">Approve</button><button type="submit" name="decision" value="reject">Decline</button><a href="${path}">Details</a></form>`;
+    return `<li><b>${e(i.title)}</b><div class="muted">${meta}</div>${acts}</li>`;
+  };
+  const body = `${STYLE}<h1>Approvals</h1>
+${done ? `<p class="done">${e(done)}</p>` : ""}${!stepped && list.some((i) => i.expires > now) ? `<div class="box">Approving needs your passkey, once per 10 minutes. <a href="${verifyHref(INBOX_PATH)}">Verify it's you</a></div>` : ""}
+${list.length ? `<ul class="ap">${list.map(line).join("")}</ul>` : `<p class="muted">Nothing waits for you.</p>`}
+<p class="can"><a href="/dashboard">Dashboard</a></p>`;
+  return new Response(consentPage("Approvals", body), { headers: CONSENT_HEADERS });
+}
+
+/** A team or delete confirmation's own page */
+function itemPage(r: ConfirmationRow & { company_name: string | null }, stepped: boolean, path: string): Response {
+  const e = escapeHtml;
+  const what = r.kind === "delete" ? "Delete it" : "Confirm";
+  const body = `${stepped ? "" : `<div class="box">Approving needs your passkey, once per 10 minutes. <a href="${verifyHref(path)}">Verify it's you</a></div>`}
+<h1>${e(r.title)}</h1>
+<p class="muted">${e(r.company_name || "")}${r.asked_by ? ` · asked by ${e(r.asked_by)}` : ""} · ${e(at(r.created_at))} · until ${e(at(r.expires_at))}</p>
+<div class="box">${r.kind === "delete" ? "A restore from the trash doesn't undo this part." : r.title.includes("owner") ? "They would own the company; you stay in it as an admin." : "Admins also change settings, domains, social accounts and the team."} Only approve what you asked for yourself.</div>
+<form method="post" action="${e(path)}"><div class="actions"><button type="submit" name="decision" value="approve" class="primary">${what}</button><button type="submit" name="decision" value="reject">Decline</button></div></form>`;
+  return new Response(consentPage(r.title, body), { headers: CONSENT_HEADERS });
+}
+
+/** Everything under /approvals, or null for other paths. */
+export async function handleApprovals(request: Request, env: Env, url: URL, auth: Auth, ctx: ExecutionContext): Promise<Response | null> {
+  const path = url.pathname;
+  if (path !== INBOX_PATH && !path.startsWith(INBOX_PATH + "/")) return null;
+  if (path === VERIFY_PATH || path.startsWith(PASSKEY_API_PATH)) return handleStepup(request, env, url, auth);
+  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open it in your browser.", 405);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return request.method === "GET" ? signInRedirect(request, path) : pageOf("Signed out", "Sign in, then try again.", 401);
+  const user = { id: session.user.id, email: session.user.email as string };
+  const stepped = await hasStepup(request, env, user.id);
+
+  if (path === INBOX_PATH) {
+    if (request.method !== "GET") return pageOf("Not here", "Use the buttons on the list.", 405);
+    const doneId = url.searchParams.get("done");
+    const done = doneId ? await confirmationOf(env.DB, doneId, user.id) : null;
+    const doneLine = done && done.status !== "pending" ? `${done.title}: ${done.result || (done.status === "declined" ? "declined" : "done")}` : null;
+    return inboxPage(await items(env, user.id), stepped, doneLine);
+  }
+
+  const id = path.slice(INBOX_PATH.length + 1);
+  const row = await confirmationOf(env.DB, id, user.id);
+  if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
+  if (!row.owned) return pageOf("Not yours", "This company was deleted, or it isn't yours any more.", 404);
+  // A card: the confirm link's own page and click, from the inbox entry
+  if (row.kind === "card") return approvalPage(request, env, url, { confirmation: row.id }, { id: user.id, email: user.email, via: "link" }, ctx);
+  if (row.status !== "pending") return pageOf("Already handled", `This isn't waiting any more (${row.status}). Nothing was done now.`, 410);
+  if (row.expires_at <= Date.now()) return pageOf("Expired", "This waited 7 days, the most. Ask your AI again if you still want it.", 410);
+  if (request.method === "GET") return itemPage(row, stepped, path);
+
+  const body = await request.text().catch(() => "");
+  const decision = new URLSearchParams(body.length <= 2000 ? body : "").get("decision");
+  if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Decline on the page.", 400);
+  if (decision === "approve") {
+    if (!stepped) return back303(verifyHref(path));
+    const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
+    if (!grant || grant.user_id !== user.id) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
+  }
+  if (!(await claimConfirmation(env.DB, row.id, user.id, decision === "approve" ? "approved" : "declined"))) return pageOf("Already handled", "This isn't waiting any more. Nothing was done now.", 410);
+  const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
+  const out = decision === "reject" ? { ok: true, text: "Declined: nothing was done." } : row.kind === "team" ? await confirmedTeamAction(env, waitUntil, row) : await confirmedDelete(env, waitUntil, row);
+  await settleConfirmation(env.DB, row.id, out.text, !out.ok);
+  // The company's activity (audit.ts): the owner's click, done or not (a deleted company's goes with it)
+  await recordAudit(env.DB, {
+    companyId: row.company_id,
+    kind: "user",
+    actorId: user.id,
+    label: user.email || null,
+    via: "link",
+    action: `confirmation.${decision}`,
+    detail: JSON.stringify({ confirmation: row.id, kind: row.kind, title: row.title.slice(0, 120) }),
+    ok: out.ok
+  }).catch(() => {});
+  return back303(`${INBOX_PATH}?done=${encodeURIComponent(row.id)}`);
+}

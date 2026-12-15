@@ -23,6 +23,7 @@ import { CARD_TABLE_SQL, formatCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, seal } from "../src/platform/secrets";
 import { sha256Hex } from "../src/platform/encode";
 import { sqlShim } from "./app-fakes";
+import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -198,7 +199,9 @@ async function world() {
   const page = async (url: string, post?: Record<string, string>, userId = "u1") => {
     const u = new URL(url);
     const auth: any = { api: { getSession: async () => ({ user: { id: userId, email: userId === "u1" ? "ada@owner.example" : "bob@other.example" } }) } };
-    const res = await handleApprovalLink(new Request(u, post ? { method: "POST", body: new URLSearchParams(post).toString() } : {}), env, u, auth);
+    // The founder passed a passkey check a moment ago (stepup.ts; its own checks: confirmations-test.ts)
+    const headers = { cookie: `${STEPUP_COOKIE}=${await stepupValue(SECRET, userId)}` };
+    const res = await handleApprovalLink(new Request(u, post ? { method: "POST", body: new URLSearchParams(post).toString(), headers } : { headers }), env, u, auth);
     return { status: res.status, html: (await res.text()).replace(/^[^]*<main>/, "").replace(/&#39;/g, "'") };
   };
   const members = async (id: string, args: any): Promise<any> => {

@@ -124,6 +124,8 @@ import { domainsHandedOver, emailDomainHandover } from "../capabilities/domains/
 import { retireAccount } from "../capabilities/payments/stripe-connect";
 import { PAYER_OFFERS_PER_DAY, PAYER_PATH, giveRight, invitedToPay, payerGone, rightFromInvite, rightHolders, takeRight } from "../capabilities/payments/payer";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
+import { CONFIRM_TTL_MS, addConfirmation, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
+import { liveGrant } from "./grants";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -157,7 +159,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `The company's team, who did what, and handing the company over.\n` +
     `[list] The people and their roles, open invites, a handover waiting, and the seats left.\n` +
     `[activity] Who changed what, newest first, for a year (a member sees only their own). email, did, done: filters; before: the next page.\n` +
-    `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step.\n` +
+    `[invite] We email them a link (${INVITE_TTL_MS / 86400_000} days); only that email can join. First ask the founder what this person should do; never make it up (why: their words; task: a first message for that person's AI, by you). Show the founder both and say this person will see the company's documents, email and app data. Role member unless the work is an admin's; role "owner" (the owner only): the handover in one step. Role admin or owner, a transfer, and role admin for a member wait for the founder's own confirm in their browser, with their passkey: the answer gives a confirm link for the founder, never the invite link; you can't confirm it.\n` +
     `[revoke] Withdraws an open invite or handover.\n` +
     `[remove] Takes someone out (your own email: leave); their social accounts are disconnected. Removing someone or giving a lower role ends every sign-in to the company's own data in its apps (env.COMPANY; customers stay signed in). Someone who could deploy may have kept an app's AUTH_SECRET: redeploy its apps from reviewed code, or setAppEnabled signOutUsers.\n` +
     `[role] Member or admin (the owner only).\n` +
@@ -320,7 +322,13 @@ async function userOf(db: D1Database, id: string): Promise<{ id: string; email: 
 }
 
 /** The members tool (mcp-account.ts runs it as an account tool). */
-export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, a: Record<string, any>): Promise<McpCallAnswer> {
+/** runMembersTool's opts. confirmed: the founder confirmed this call's
+ *  handover or admin on /approvals (confirmations.ts): it runs now. */
+export interface MembersRunOpts {
+  confirmed?: boolean;
+}
+
+export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, a: Record<string, any>, opts: MembersRunOpts = {}): Promise<McpCallAnswer> {
   const db = env.DB;
   const userId = state.grant.user_id;
   const action = a.action ?? "list";
@@ -450,6 +458,47 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     ].join("\n")
   });
 
+  /** A handover, an admin invite, a member made admin: only the founder's
+   *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
+   *  is made or emailed until then; the AI never gets the invite's link. */
+  const waitForFounder = async (kind: "owner" | "admin" | "transfer" | "role"): Promise<McpCallAnswer> => {
+    const title =
+      kind === "owner"
+        ? `Hand ${c.name} over to ${email}: they become the owner`
+        : kind === "transfer"
+          ? `Hand ${c.name} over to ${email} (in the team): they become the owner`
+          : kind === "admin"
+            ? `Invite ${email} to ${c.name} as an admin`
+            : `Make ${email} an admin of ${c.name}`;
+    const payload = { action, email, ...(wantRole ? { role: wantRole } : {}), why: a.why ?? "", ...(a.task != null ? { task: a.task } : {}), ...(billing !== undefined ? { billing } : {}), origin: state.origin };
+    const cf = await addConfirmation(db, { userId, companyId: c.id, kind: "team", key: `${action}:${email}:${wantRole ?? ""}`, title, askedBy: state.grant.client_name || null, grantId: state.grant.id, payload });
+    if ("error" in cf) return fail(cf.error);
+    // A handover asked for: the owner hears of it by email too (an AI may have been talked into it)
+    if ((kind === "owner" || kind === "transfer") && !cf.existing) waitUntil(handoverNotice(env, sendPlatformEmail, { to: me.email, company: c.name, companyId: c.id, newOwner: email, client: state.grant.client_name, url: confirmUrl(state.origin, cf.id) }));
+    waitUntil(teamNote(env, c.id, `${state.grant.client_name || "An agent"} asked to ${kind === "admin" ? `invite ${email} as an admin` : kind === "role" ? `make ${email} an admin` : `hand the company over to ${email}`}: it waits for the owner's confirmation.`));
+    const inbox = await inboxLine(db, userId, state.origin);
+    return answer({
+      waiting: true,
+      confirmationId: cf.id,
+      confirmUrl: confirmUrl(state.origin, cf.id),
+      expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
+      approvals: inbox,
+      note: `Nothing ${kind === "role" ? "changed" : "sent"} yet: ${kind === "owner" || kind === "transfer" ? "handing the company over" : "an admin"} needs the founder's own confirmation in their browser, with their passkey. Give the founder this link and say in one line what it does: ${confirmUrl(state.origin, cf.id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It works ${CONFIRM_TTL_MS / 86400_000} days. You can't confirm it yourself (decideApproval can't); ${kind === "role" ? "then they are an admin" : "then we email them the link, which you never get"}.`
+    });
+  };
+
+  /** Before a handover waits for the founder: what would refuse it anyway
+   *  (one at a time, something in someone else's name), checked again at the confirm. */
+  const handoverRefusal = async (p: MemberRow | undefined): Promise<McpCallAnswer | null> => {
+    if (p?.role === "owner") return fail(p.user_id === userId ? "You own it already." : "They own it already.");
+    const busy = await otherHandover();
+    if (busy) return fail(busy);
+    const known = p ? null : await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? AND emailVerified = 1`).bind(email).first<{ id: string }>().catch(() => null);
+    const blockers = p ? await transferBlockers(db, c.id, p.user_id) : await transferBlockers(db, c.id, known?.id ?? null, email);
+    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${p?.email ?? email}'s.`, { blockers });
+    return null;
+  };
+
   /** One handover at a time: the open one (other than to this email), in words, or null. */
   const otherHandover = async (): Promise<string | null> => {
     const h = await openHandover(db, c.id);
@@ -524,6 +573,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const r = wantRole ?? "member";
       if (r === "owner") {
         if (role !== "owner") return fail(`Only the owner hands "${c.name}" over (invite with role owner): you are ${article(role)}.`);
+        if (!opts.confirmed) return (await handoverRefusal(person)) ?? waitForFounder(person ? "transfer" : "owner");
         return person ? proposeTransfer(person) : inviteOwner();
       }
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can invite people to "${c.name}": you are ${article(role)}.`);
@@ -547,6 +597,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
           ask: `What do you want ${email} to do?`,
           skip: 'The founder doesn\'t want to say: the same call with why "" (or the same call again when this tool has no why here).'
         });
+      // An admin: only on the founder's confirm in their browser
+      if (r === "admin" && !opts.confirmed) return waitForFounder("admin");
       if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
       if (!(await reserveDailyLimit(db, `team_invite_user:${userId}`, INVITES_PER_USER_DAY))) return fail(`Limit: ${INVITES_PER_USER_DAY} invites a day. Try again tomorrow (UTC).`);
       const token = randomToken("opiv_");
@@ -636,6 +688,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
     case "role": {
       if (role !== "owner") return fail(`Only the owner changes roles: you are ${article(role)}.`);
+      // A member made an admin: only on the founder's confirm in their browser
+      if (wantRole === "admin" && person && person.role === "member" && !opts.confirmed) return waitForFounder("role");
       if (billing !== undefined) {
         if (!person) return fail(`${email} isn't in "${c.name}". list shows who is; invite with billing true for someone new.`);
         if (person.role === "owner") return fail("The owner pays unless someone in the team accepted to: nothing to give.");
@@ -675,6 +729,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "transfer": {
       if (role !== "owner") return fail(`Only the owner hands "${c.name}" over: you are ${article(role)}.`);
       if (!person) return fail(`${email} isn't in "${c.name}": invite them with role owner (the handover in one step).`);
+      if (!opts.confirmed) return (await handoverRefusal(person)) ?? waitForFounder("transfer");
       return proposeTransfer(person);
     }
 
@@ -688,6 +743,52 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   return fail("Unknown action.");
 }
 
+/** The owner hears of a handover asked for, with the confirm link: an AI
+ *  may have been talked into asking. */
+async function handoverNotice(env: Env, send: typeof sendMail, o: { to: string; company: string; companyId: string; newOwner: string; client: string; url: string }): Promise<void> {
+  const brand = await companyBrand(env.DB, o.companyId);
+  const text = [
+    `Your AI (${o.client || "a connected agent"}) asked to hand ${o.company} over to ${o.newOwner}: they would own it.`,
+    "",
+    `Nothing happens unless you confirm it yourself, with your passkey: ${o.url}`,
+    "",
+    "Didn't ask for this? Decline it there, and check what your AI read before it asked.",
+    "",
+    brand.name
+  ];
+  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n") }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
+}
+
+/** The founder confirmed a team confirmation on /approvals (approvals.ts,
+ *  after their session, the owner and the passkey check): the call it was
+ *  runs now, checked again in full as the asking connection (which must
+ *  still be connected) on the company the founder still owns. */
+export async function confirmedTeamAction(env: Env, waitUntil: (p: Promise<unknown>) => void, row: Pick<ConfirmationRow, "user_id" | "company_id" | "grant_id" | "payload">): Promise<{ ok: boolean; text: string; data?: Record<string, any> }> {
+  const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
+  if (!grant || grant.user_id !== row.user_id) return { ok: false, text: "The agent that asked was disconnected, so this no longer works. Nothing was done." };
+  const c = await findCompany(env.DB, row.user_id, row.company_id);
+  if (!c || c.role !== "owner") return { ok: false, text: "This company isn't yours any more. Nothing was done." };
+  let p: Record<string, any> = {};
+  try {
+    p = JSON.parse(row.payload || "{}");
+  } catch {}
+  const { origin, key: _k, ...args } = p;
+  const state: McpState = { grant, sessionHash: null, company: c, origin: String(origin || "") };
+  const out = await runMembersTool(env, waitUntil, state, args, { confirmed: true });
+  let d: Record<string, any> = {};
+  try {
+    d = JSON.parse((out as any).content?.[0]?.text || "{}");
+  } catch {}
+  if ((out as any).isError) return { ok: false, text: `Nothing was done: ${String(d.error || "that didn't work.")}`, data: d };
+  const who = String(d.invited || d.proposed || d.email || args.email || "");
+  const text = d.waiting
+    ? String(d.note || "It waits.")
+    : d.invited || d.proposed
+      ? `${d.proposed ? `Proposed ${who} as the new owner` : `Invited ${who}${d.role === HANDOVER_INVITE ? " as the new owner" : ` as ${article(d.role)}`}`}. ${d.emailed ? "We emailed them the link." : "The email didn't go out: ask your AI to invite them again."}`
+      : `${who} is ${article(d.role || "admin")} now.`;
+  // data: the tool's own answer, for the page's caller only (never stored, never the AI's)
+  return { ok: true, text, data: d };
+}
 
 // ---------- The pages ----------
 

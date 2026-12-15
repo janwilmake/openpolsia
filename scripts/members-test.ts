@@ -25,7 +25,9 @@
 // (memberSender: internal, no reply needed, no routine).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as signData } from "node:crypto";
+import { STEPUP_COOKIE, STEPUP_MS, hasStepup, stepupValue } from "../src/platform/stepup";
+import { CONFIRM_TTL_MS, indexCard, pendingCount } from "../src/platform/confirmations";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
@@ -34,7 +36,7 @@ import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
 import { mcpNote } from "../src/mcp/mcp-note";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
-import { INVITE_PATH, MEMBERS_SEATS_TEXT, MEMBERS_TOOL, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
+import { INVITE_PATH, MEMBERS_SEATS_TEXT, MEMBERS_TOOL, TRANSFER_PATH, afterTransfer, confirmedTeamAction } from "../src/mcp/mcp-members";
 import { accountTools } from "../src/mcp/mcp-account";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { DEFAULT_BRAND } from "../src/platform/brand";
@@ -112,7 +114,7 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
     subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
 `);
-for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads", "0105_session_sign_in"]) {
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads", "0105_session_sign_in", "0156_confirmations"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -264,8 +266,27 @@ const tool = async (token: string, name: string, args: Record<string, unknown> =
   } catch {
     data = { text };
   }
+  // A handover, an admin invite, a transfer, a member made admin: they wait
+  // for the owner's confirm on /approvals (confirmations.ts; its own tests:
+  // confirmations-test.ts). Here the owner confirms at once (confirmedTeamAction,
+  // what the page runs), and the answer is what that call gave: confirmNext
+  // false keeps the waiting answer.
+  if (name === "members" && !r.result.isError && data.waiting === true && data.confirmationId) {
+    assert.equal(data.url, undefined, "the AI never gets the invite or transfer link");
+    assert.match(data.confirmUrl, /\/approvals\/cf_[A-Za-z0-9_-]{16}$/);
+    const go = confirmNext !== false;
+    confirmNext = undefined;
+    if (!go) return { isError: false, data };
+    const row = main.prepare(`SELECT * FROM confirmation WHERE id = ?`).get(data.confirmationId) as any;
+    main.prepare(`UPDATE confirmation SET status = 'approved', decided_at = ? WHERE id = ?`).run(Date.now(), row.id);
+    const out = await confirmedTeamAction(env, (p) => void pending.push(p), row);
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    return { isError: !out.ok, data: { ...(data.company ? { company: data.company } : {}), ...(out.data ?? { error: out.text }) } };
+  }
   return { isError: !!r.result.isError, data };
 };
+/** The next members call's handover or admin waits (false), or is confirmed at once (the default) */
+let confirmNext: boolean | undefined;
 const sameSite = (cookie: string) => ({ cookie, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" });
 const linkIn = (text: string, path: string) => (text.match(new RegExp(`https://[a-z.]+${path}op[a-z]{2}_[A-Za-z0-9_-]{43}`)) || [])[0];
 
@@ -804,7 +825,8 @@ await test("an invite stops when its inviter is no longer an admin; revoke withd
   const cookie = await sessionCookie("u3");
   const page = await call(new URL(url).pathname.replace(/^/, ORIGIN), { headers: { cookie } });
   assert.equal(page.status, 410);
-  assert.match(await page.text(), /no longer manages this company/);
+  const pt = await page.text();
+  assert.match(pt, /no longer manages this company/, pt.slice(-600));
   await tool(owner.token, "members", { action: "role", email: "bob@example.com", role: "admin", company: "acme" });
   const rv = await tool(bob.token, "members", { action: "revoke", email: "carol@example.com", company: "acme" });
   assert.equal(rv.isError, false);
@@ -968,6 +990,11 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   transferUrl = r.data.url;
   assert.match(r.data.moves.plan, /^Companies are free: nothing to move\./);
   assert.match(r.data.moves.you, /You stay in the team as an admin/);
+  // The owner heard of the handover their AI asked for, with the confirm link (first)
+  const notice = mails.findIndex((m) => m.to === "owner@example.com");
+  assert.equal(mails[notice].subject, "Hand Acme over to bob@example.com?");
+  assert.match(mails[notice].text, /Nothing happens unless you confirm it yourself, with your passkey: https:\/\/openpolsia\.com\/approvals\/cf_/);
+  mails.splice(notice, 1);
   assert.equal(mails[0].to, "bob@example.com");
   assert.equal(mails[0].subject, "Take over Acme?");
   assert.ok(mails[0].text.includes(transferUrl));
@@ -1259,6 +1286,10 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.match(r.data.moves.payments, /^Test mode stays\. Live payments are set up by the new owner/);
   assert.match(r.data.moves.you, /You stay in the team as an admin/);
   assert.match(r.data.note, /Only hank@example\.com can accept it \(signed in with Google or a sign-in link we email them\); then they own "Delta" and you are an admin, at once/);
+  // The owner heard of the handover their AI asked for (before they confirmed it)
+  assert.equal(mails[0].to, "owner@example.com");
+  assert.equal(mails[0].subject, "Hand Delta over to hank@example.com?");
+  mails.shift();
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "hank@example.com");
   assert.equal(mails[0].subject, "Take over Delta?");
@@ -1957,6 +1988,245 @@ await test("the dashboard's bin: only in the rows of companies they own, a menu 
     assert.deepEqual([r.status, r.headers.get("location")], [302, ORIGIN + "/dashboard"]);
   }
   assert.ok(there());
+});
+
+
+// ---------- Confirmations only the founder gives, with a passkey (confirmations.ts, approvals.ts, stepup.ts) ----------
+
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('cf1', 'u1', 'Kilo', 'kilo', 'describe', ?, 1)`).run(nowIso);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('cf2', 'u1', 'Lima', 'lima', 'describe', ?, 1)`).run(nowIso);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('cf3', 'u4', 'Mike', 'mike', 'describe', ?, 1)`).run(nowIso);
+const stepCookie = async (cookie: string, userId: string, now = Date.now()) => `${cookie}; ${STEPUP_COOKIE}=${await stepupValue(SECRET, userId, now)}`;
+const cfRow = (id: string) => q(`SELECT * FROM confirmation WHERE id = ?`, id)[0];
+const wait = async (who: { token: string }, args: Record<string, unknown>) => {
+  confirmNext = false;
+  const r = await tool(who.token, "members", { why: "", ...args });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  assert.equal(r.data.waiting, true, JSON.stringify(r.data));
+  return r.data;
+};
+const decide = (id: string, cookie: string, decision = "approve") => call(`${ORIGIN}/approvals/${id}`, { method: "POST", headers: sameSite(cookie), body: `decision=${decision}` });
+let patCf = "";
+let quinnCf = "";
+let mikeCf = "";
+
+await test("an admin or owner invite (and a transfer, a member made admin) waits for the owner: a confirm link, never the invite link; nothing made or sent; the owner hears of a handover; the AI can't approve it", async () => {
+  mails.length = 0;
+  const pat = await wait(owner, { action: "invite", email: "pat@example.com", role: "admin", company: "kilo" });
+  patCf = pat.confirmationId;
+  assert.equal(pat.url, undefined);
+  assert.equal(pat.confirmUrl, `${ORIGIN}/approvals/${patCf}`);
+  assert.deepEqual(pat.approvals, { pending: 1, inbox: `${ORIGIN}/approvals` });
+  assert.match(pat.note, /You can't confirm it yourself \(decideApproval can't\)/);
+  assert.equal(Date.parse(pat.expiresAt) - Date.now() > CONFIRM_TTL_MS - 60_000, true, "7 days");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf1'`)[0].n, 0, "no invite yet");
+  assert.equal(mails.length, 0, "nobody emailed for an admin");
+  // The same ask again: the same confirmation
+  assert.equal((await wait(owner, { action: "invite", email: "pat@example.com", role: "admin", company: "kilo" })).confirmationId, patCf);
+  const quinn = await wait(owner, { action: "invite", email: "quinn@example.com", role: "owner", company: "kilo" });
+  quinnCf = quinn.confirmationId;
+  assert.equal(quinn.url, undefined);
+  assert.deepEqual(mails.map((m) => [m.to, m.subject]), [["owner@example.com", "Hand Kilo over to quinn@example.com?"]], "only the owner, about the handover");
+  assert.ok(mails[0].text.includes(quinn.confirmUrl));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf1'`)[0].n, 0);
+  // decideApproval (decideCard): never approves it, gives the link back
+  for (const id of [patCf, quinnCf]) {
+    const d = await tool(owner.token, "decideCard", { id, decision: "approve", company: "kilo" });
+    assert.match(d.data.text, /^Not approved here: only the founder confirms this, in their browser with their passkey\. Give them this link: https:\/\/openpolsia\.com\/approvals\/cf_/);
+    assert.equal(cfRow(id).status, "pending");
+  }
+  assert.equal((await tool(owner.token, "decideCard", { id: patCf, decision: "edit", text: "x", company: "kilo" })).isError, true);
+  // Someone else's: not even seen
+  const other = await wait(dave, { action: "invite", email: "zed@example.com", role: "admin", company: "mike" });
+  mikeCf = other.confirmationId;
+  const theirs = await tool(owner.token, "decideCard", { id: mikeCf, decision: "reject", company: "kilo" });
+  assert.equal(theirs.isError, true);
+  assert.match(theirs.data.text ?? theirs.data.error, /Nothing with this id waits/);
+  assert.equal(cfRow(mikeCf).status, "pending");
+});
+
+await test("/approvals: the signed-in founder's own confirmations across their companies, newest first (never another account's); approving needs a passkey check, declining doesn't; the confirm makes and sends the invite once", async () => {
+  const cookie = await sessionCookie("u1");
+  const list = await call(`${ORIGIN}/approvals`, { headers: { cookie } });
+  assert.equal(list.status, 200);
+  assert.match(list.headers.get("content-security-policy") || "", /default-src 'none'.*frame-ancestors 'none'/);
+  const html = await list.text();
+  assert.ok(html.indexOf("Hand Kilo over to quinn@example.com") > -1 && html.indexOf("Hand Kilo over to quinn@example.com") < html.indexOf("Invite pat@example.com to Kilo as an admin"), "newest first");
+  assert.match(html, /Kilo · asked by Claude · /);
+  assert.match(html, /Verify it&#39;s you|Verify it's you/);
+  assert.doesNotMatch(html, /zed@example\.com|Mike/, "another account's");
+  assert.equal(await pendingCount(DB, "u1"), 2);
+  // Another account's id: not found, nothing done (with a passkey check too)
+  assert.equal((await call(`${ORIGIN}/approvals/${mikeCf}`, { headers: { cookie } })).status, 404);
+  assert.equal((await decide(mikeCf, await stepCookie(cookie, "u1"))).status, 404);
+  assert.equal(cfRow(mikeCf).status, "pending");
+  // No passkey check: to the check, nothing used up; someone else's check doesn't count
+  for (const c of [cookie, await stepCookie(cookie, "u4"), await stepCookie(cookie, "u1", Date.now() - STEPUP_MS - 1000)]) {
+    const r = await decide(patCf, c);
+    assert.equal(r.status, 303);
+    assert.equal(r.headers.get("location"), `/approvals/verify?next=${encodeURIComponent(`/approvals/${patCf}`)}`);
+  }
+  assert.equal(cfRow(patCf).status, "pending");
+  // Another site's post: refused before anything
+  assert.equal((await call(`${ORIGIN}/approvals/${patCf}`, { method: "POST", headers: { cookie: await stepCookie(cookie, "u1"), "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" }, body: "decision=approve" })).status, 403);
+  // With the check: the invite is made and emailed now
+  mails.length = 0;
+  const ok = await decide(patCf, await stepCookie(cookie, "u1"));
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get("location"), `/approvals?done=${patCf}`);
+  assert.equal(cfRow(patCf).status, "approved");
+  assert.deepEqual(q(`SELECT email, role FROM company_invite WHERE company_id = 'cf1'`), [{ email: "pat@example.com", role: "admin" }]);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "pat@example.com");
+  assert.ok(linkIn(mails[0].text, INVITE_PATH), "the invite link goes only to them");
+  assert.match(await (await call(`${ORIGIN}/approvals?done=${patCf}`, { headers: { cookie } })).text(), /Invite pat@example\.com to Kilo as an admin: Invited pat@example\.com as an admin\. We emailed them the link\./);
+  assert.equal((await decide(patCf, await stepCookie(cookie, "u1"))).status, 410, "once");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf1'`)[0].n, 1);
+  assert.ok(q(`SELECT action FROM company_audit WHERE company_id = 'cf1' AND action = 'confirmation.approve'`).length === 1, "in the company's activity");
+  // Decline: no passkey needed, nothing made
+  assert.equal((await decide(quinnCf, cookie, "reject")).status, 303);
+  assert.equal(cfRow(quinnCf).status, "declined");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf1' AND email = 'quinn@example.com'`)[0].n, 0);
+  assert.equal(await pendingCount(DB, "u1"), 0);
+  // The dashboard's header: Approvals, with what waits
+  await wait(owner, { action: "invite", email: "rae@example.com", role: "admin", company: "lima" });
+  const dash = await (await call(`${ORIGIN}/dashboard`, { headers: { cookie } })).text();
+  assert.match(dash, /<a class="opn-l" href="\/approvals">Approvals <span class="opn-n" aria-label="1 waiting">1<\/span><\/a>/);
+});
+
+await test("checked again at the confirm: expired after 7 days (shown, not approvable), the company no longer theirs, the asking connection disconnected", async () => {
+  const cookie = await stepCookie(await sessionCookie("u1"), "u1");
+  const rae = q(`SELECT id FROM confirmation WHERE company_id = 'cf2' AND status = 'pending'`)[0].id;
+  main.prepare(`UPDATE confirmation SET expires_at = ? WHERE id = ?`).run(Date.now() - 1, rae);
+  const html = await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text();
+  assert.match(html, /Invite rae@example\.com to Lima as an admin[\s\S]*expired[\s\S]*Expired: ask your AI again/);
+  assert.doesNotMatch(html, new RegExp(`action="/approvals/${rae}"`), "no button");
+  assert.equal((await decide(rae, cookie)).status, 410);
+  const late = await tool(owner.token, "decideCard", { id: rae, decision: "approve", company: "lima" });
+  assert.match(late.data.text ?? late.data.error, /Nothing with this id waits/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf2'`)[0].n, 0);
+  // Handed over meanwhile: not theirs to confirm (not listed either)
+  const sam = (await wait(owner, { action: "invite", email: "sam@example.com", role: "admin", company: "lima" })).confirmationId;
+  main.prepare(`UPDATE "company" SET user_id = 'u4' WHERE id = 'cf2'`).run();
+  assert.doesNotMatch(await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text(), /sam@example\.com/);
+  assert.equal((await decide(sam, cookie)).status, 404);
+  main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'cf2'`).run();
+  // The connection that asked was disconnected: refused, still waiting
+  const other = connect("u1");
+  const tom = (await wait(other, { action: "invite", email: "tom@example.com", role: "admin", company: "lima" })).confirmationId;
+  main.prepare(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ?`).run(nowIso, other.grant);
+  const r = await decide(tom, cookie);
+  assert.equal(r.status, 410);
+  assert.match(await r.text(), /The agent that asked was disconnected/);
+  assert.equal(cfRow(tom).status, "pending");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'cf2'`)[0].n, 0);
+  // A handover confirmed: the owner invite is made (and emailed to them only then)
+  mails.length = 0;
+  const uma = (await wait(owner, { action: "invite", email: "una@example.com", role: "owner", company: "lima" })).confirmationId;
+  assert.equal((await decide(uma, cookie)).status, 303);
+  assert.deepEqual(q(`SELECT email, role FROM company_invite WHERE company_id = 'cf2' AND role = 'owner'`), [{ email: "una@example.com", role: "owner" }]);
+  assert.deepEqual(mails.map((m) => m.to), ["owner@example.com", "una@example.com"]);
+});
+
+await test("a link-only card waits in the inbox too, with its kind; once it no longer waits it leaves", async () => {
+  const cookie = await sessionCookie("u1");
+  cards.cf1 = [card("k_live", "stripe_live_request")];
+  await indexCard(DB, { userId: "u1", companyId: "cf1", cardId: "k_live", grantId: owner.grant });
+  await indexCard(DB, { userId: "u1", companyId: "cf1", cardId: "k_live", grantId: owner.grant });
+  assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = 'k_live'`)[0].n, 1, "once per card");
+  assert.match(await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text(), /Live Stripe: Live: stripe_live_request/);
+  cards.cf1[0].status = "approved";
+  assert.doesNotMatch(await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text(), /stripe_live_request/);
+  assert.equal(q(`SELECT status FROM confirmation WHERE card_id = 'k_live'`)[0].status, "done");
+});
+
+// A software authenticator (ES256, the "none" attestation): what a phone or Touch ID sends
+const cbor = (v: any): Buffer => {
+  const head = (major: number, n: number) => (n < 24 ? Buffer.from([(major << 5) | n]) : n < 256 ? Buffer.from([(major << 5) | 24, n]) : Buffer.from([(major << 5) | 25, n >> 8, n & 255]));
+  if (typeof v === "number") return v >= 0 ? head(0, v) : head(1, -1 - v);
+  if (typeof v === "string") return Buffer.concat([head(3, Buffer.byteLength(v)), Buffer.from(v)]);
+  if (Buffer.isBuffer(v)) return Buffer.concat([head(2, v.length), v]);
+  const entries: [any, any][] = v instanceof Map ? [...v] : Object.entries(v);
+  return Buffer.concat([head(5, entries.length), ...entries.flatMap(([k, x]) => [cbor(k), cbor(x)])]);
+};
+const b64u = (b: Buffer) => b.toString("base64url");
+const sha = (b: Buffer | string) => createHash("sha256").update(b).digest();
+const authenticator = () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const credId = Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
+  let count = 0;
+  const rp = sha("openpolsia.com");
+  const flags = (uv: boolean) => 0x01 | (uv ? 0x04 : 0);
+  const counter = () => { const b = Buffer.alloc(4); b.writeUInt32BE(++count); return b; };
+  return {
+    create(options: any, uv = true) {
+      const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge: options.challenge, origin: ORIGIN, crossOrigin: false }));
+      const cose = cbor(new Map<number, any>([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, "base64url")], [-3, Buffer.from(jwk.y, "base64url")]]));
+      const len = Buffer.alloc(2); len.writeUInt16BE(credId.length);
+      const authData = Buffer.concat([rp, Buffer.from([flags(uv) | 0x40]), counter(), Buffer.alloc(16), len, credId, cose]);
+      return { id: b64u(credId), rawId: b64u(credId), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64u(clientDataJSON), attestationObject: b64u(cbor({ fmt: "none", attStmt: {}, authData })), transports: ["internal", "hybrid"] } };
+    },
+    get(options: any, uv = true) {
+      const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin: ORIGIN, crossOrigin: false }));
+      const authenticatorData = Buffer.concat([rp, Buffer.from([flags(uv)]), counter()]);
+      const signature = signData("sha256", Buffer.concat([authenticatorData, sha(clientDataJSON)]), privateKey);
+      return { id: b64u(credId), rawId: b64u(credId), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(authenticatorData), signature: b64u(signature) } };
+    }
+  };
+};
+
+await test("the passkey check: WebAuthn with user verification on both; the first passkey with the session (emailed), more only after a check; a check sets 10 minutes; no email-link way", async () => {
+  const cookie = await sessionCookie("u1");
+  const api = (path: string, body: unknown = {}, c = cookie) => call(`${ORIGIN}/approvals/passkey/${path}`, { method: "POST", headers: { cookie: c, "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify(body) });
+  const page = await call(`${ORIGIN}/approvals/verify?next=${encodeURIComponent("/approvals")}`, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const csp = page.headers.get("content-security-policy") || "";
+  assert.match(csp, /script-src 'nonce-[A-Za-z0-9_-]+'; connect-src 'self';.*frame-ancestors 'none'/);
+  const html = await page.text();
+  assert.match(html, /Create a passkey/);
+  assert.match(html, /Approve on a device with a passkey \(e\.g\. your phone\)/);
+  assert.doesNotMatch(html, /email/i, "no emailed link to fall back on");
+  assert.equal((await call(`${ORIGIN}/approvals/verify?next=https://evil.example`, { headers: { cookie } }).then((r) => r.text())).includes('href="/approvals"'), true, "next: only our own pages");
+  assert.equal((await api("auth/options")).status, 400, "no passkey yet");
+  const a = authenticator();
+  mails.length = 0;
+  const ro = await (await api("register/options")).json();
+  assert.equal(ro.options.authenticatorSelection.userVerification, "required");
+  assert.equal(ro.options.authenticatorSelection.authenticatorAttachment, undefined, "this device or a phone (QR)");
+  // Without user verification: refused
+  assert.equal((await api("register/verify", { challengeId: ro.challengeId, response: a.create(ro.options, false) })).status, 400);
+  const ro2 = await (await api("register/options")).json();
+  const reg = await api("register/verify", { challengeId: ro2.challengeId, response: a.create(ro2.options) });
+  assert.equal(reg.status, 200, await reg.clone().text());
+  const set = reg.headers.get("set-cookie") || "";
+  assert.match(set, new RegExp(`^${STEPUP_COOKIE}=u1\\.\\d+\\.[A-Za-z0-9_-]+; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=600$`));
+  assert.deepEqual(q(`SELECT user_id, rp_id FROM account_passkey`), [{ user_id: "u1", rp_id: "openpolsia.com" }]);
+  assert.deepEqual(mails.map((m) => [m.to, m.subject]), [["owner@example.com", "A passkey was added to your account"]]);
+  // Another passkey: only after a check
+  assert.equal((await api("register/options")).status, 403);
+  const stepped = `${cookie}; ${set.split(";")[0]}`;
+  assert.equal(await hasStepup(new Request(ORIGIN, { headers: { cookie: stepped } }), env, "u1"), true);
+  assert.equal(await hasStepup(new Request(ORIGIN, { headers: { cookie: stepped } }), env, "u1", Date.now() + STEPUP_MS + 1000), false, "10 minutes");
+  // The check: user verification required; a used challenge is gone
+  const ao = await (await api("auth/options")).json();
+  assert.equal(ao.options.userVerification, "required");
+  assert.equal((await api("auth/verify", { challengeId: ao.challengeId, response: a.get(ao.options, false) })).status, 400);
+  assert.equal((await api("auth/verify", { challengeId: ao.challengeId, response: a.get(ao.options) })).status, 400, "one use");
+  const ao2 = await (await api("auth/options")).json();
+  // Another account's session can't use this passkey
+  const bobCookie = await sessionCookie("u2");
+  assert.equal((await api("auth/verify", { challengeId: ao2.challengeId, response: a.get(ao2.options) }, bobCookie)).status, 400);
+  const ao3 = await (await api("auth/options")).json();
+  const ok = await api("auth/verify", { challengeId: ao3.challengeId, response: a.get(ao3.options) });
+  assert.equal(ok.status, 200);
+  const check = `${cookie}; ${(ok.headers.get("set-cookie") || "").split(";")[0]}`;
+  // ... and with it, an approval goes through
+  const vic = (await wait(owner, { action: "invite", email: "vic@example.com", role: "admin", company: "kilo" })).confirmationId;
+  assert.equal((await decide(vic, check)).status, 303);
+  assert.equal(cfRow(vic).status, "approved");
+  // Signed out: the API refuses
+  assert.equal((await call(`${ORIGIN}/approvals/passkey/auth/options`, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: "{}" })).status, 401);
 });
 
 await test("a deleted company's team, invites and transfer go", async () => {

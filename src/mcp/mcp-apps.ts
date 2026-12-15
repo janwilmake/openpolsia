@@ -83,6 +83,7 @@ import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
+import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { linkSite } from "../platform/brand";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
@@ -256,7 +257,10 @@ const CARD_SCHEMA = obj(
   },
   ["id", "kind", "tag", "title", "body", "from", "status", "approve", "reject", "text", "answer", "confirm", "confirmReject", "money", "approver", "details", "links", "error"]
 );
-const APPROVALS_OUTPUT = obj({ company: obj({ name: STR }), cards: { type: "array", description: "Oldest first", items: CARD_SCHEMA } });
+const APPROVALS_OUTPUT = obj(
+  { company: obj({ name: STR }), cards: { type: "array", description: "Oldest first", items: CARD_SCHEMA }, approvals: { ...obj({ pending: NUM, inbox: STR }), description: "Across the founder's companies: what waits for their passkey on the inbox page (they approve there; you can't)" } },
+  ["company", "cards"]
+);
 const REVENUE_LINE = obj({ currency: STR, payments: NUM, gross: NUM, refunds: NUM, fee: NUM, net: NUM });
 const OVERVIEW_OUTPUT = obj({
   company: obj({ name: STR, slug: STR }),
@@ -334,7 +338,7 @@ const TOOLS: McpToolDef[] = [
     title: "Decide a card",
     description:
       "One card from the founder's approvals.\n" +
-      "[approve] Does what the card says, as the founder's own click would: sends the email, posts the post, restores the database. A live Stripe request or rule only gets a confirm link for the founder (one use, 15 minutes): only their click runs it.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, posts the post, restores the database. A live Stripe request or rule, an ad campaign, and a handover, admin or delete waiting for the founder (an id cf_...) only get a confirm link for the founder: only their click, with their passkey, runs it.\n" +
       "[reject] Closes the card.\n" +
       "[edit] Saves text without deciding.\n" +
       "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
@@ -1036,10 +1040,13 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
           : role === "admin" && views.some((v) => v.approver === "owner")
             ? ' The founder works as an admin here: cards marked "Only the owner approves it" go to the owner (rejecting is fine).'
             : "";
+      // What only the founder's passkey approves, across their companies (confirmations.ts)
+      const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+      const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation with their passkey, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
       const text = views.length
-        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
-        : "Nothing waits for the founder.";
-      return answer(text, { company: { name: company.name }, cards: views }, editableMeta(cards));
+        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}${passkey}`
+        : `Nothing waits for the founder.${passkey}`;
+      return answer(text, { company: { name: company.name }, cards: views, approvals: inbox }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);
@@ -1067,6 +1074,20 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const settings = Object.fromEntries(MORE_SETTING_KEYS.filter((k) => a[k] && typeof a[k] === "object" && !Array.isArray(a[k])).map((k) => [k, a[k] as Record<string, unknown>]));
   const hasSettings = !!tiktok || Object.keys(settings).length > 0;
   if (!id) return fail("id is required (listApprovals lists the cards).");
+  // A handover, an admin or a delete waiting for the founder's passkey
+  // (confirmations.ts): never approved here; rejecting is fine
+  if (CONFIRM_ID.test(id)) {
+    const row = await x.env.DB.prepare(`SELECT id, title, status, expires_at FROM confirmation WHERE id = ? AND user_id = ? AND kind != 'card'`).bind(id, x.userId).first<{ id: string; title: string; status: string; expires_at: number }>();
+    if (!row || row.status !== "pending" || row.expires_at <= Date.now()) return fail("Nothing with this id waits for the founder's confirmation (it was handled, expired, or isn't theirs).");
+    const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+    if (decision === "approve") {
+      return answer(`Not approved here: only the founder confirms this, in their browser with their passkey. Give them this link: ${confirmUrl(x.origin, id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It still waits: ${row.title}.`, { confirmationId: id, confirmUrl: confirmUrl(x.origin, id), approvals: inbox, waiting: true });
+    }
+    if (decision !== "reject") return fail("This can't be edited: approving does exactly what it says.");
+    if (!(await claimConfirmation(x.env.DB, id, x.userId, "declined"))) return fail("It was handled just now.");
+    await settleConfirmation(x.env.DB, id, `Declined by ${(await byOf(x)) || "the founder's agent"}.`);
+    return answer(`Declined: ${row.title}. Nothing was done.`, { confirmationId: id, declined: true, approvals: await inboxLine(x.env.DB, x.userId, x.origin) });
+  }
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
     return fail("text and answer can't contain the UNTRUSTED INPUT markers: give only the words themselves (the marker lines are for reading, not part of the text).");
@@ -1109,10 +1130,11 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
     if ("error" in link) return fail(link.error);
     const view = cardView(card, x.origin);
+    const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
     if (action === ADS_CAMPAIGN_ACTION) {
       return answer(
-        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the ad balance and launches. The card still waits: ${view.title} (id ${id}).`,
-        { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the ad balance and launches. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+        { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
       );
     }
     const what =
@@ -1121,8 +1143,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
         : "a live Stripe request runs only after the founder confirms it in their browser";
     const after = action === STRIPE_APP_RULE_ACTION ? "read what it permits and click Allow" : "check what is sent and click Confirm; then it runs once";
     return answer(
-      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. The card still waits: ${view.title} (id ${id}).`,
-      { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+      { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
     );
   }
   // TikTok's choices: only what the founder changed, over what the card has
@@ -1156,6 +1178,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   }
   const view = cardView(out.body.card, x.origin, connected, conn.labels);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
+  // A link-only card rejected here: its inbox entry closes too
+  if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined");
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}`, x.actor).catch(() => {}));
