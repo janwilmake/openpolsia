@@ -21,6 +21,10 @@
 // Telegram): sent at the company's request under the network's own terms
 // (dpa.html §5, "Not our sub-processors"). Unipile is different: it
 // holds the account's session for us, so it is one (requireDpa).
+// Nor Deepgram: its models run on Workers AI, hosted by Cloudflare with zero
+// data retention, under Cloudflare's DPA (no gate, like Cloudflare's own).
+// Separate controllers (controller: true in subprocessor-list.ts) keep
+// their id and the switch here; the page lists them apart.
 import { retryRead } from "./db-retry";
 
 export type SubprocessorId =
@@ -41,7 +45,6 @@ export type SubprocessorId =
   | "microsoft-signin"
   | "google-apis"
   | "unipile"
-  | "deepgram"
   | "tiktok-ads"
   | "whatsapp";
 
@@ -66,7 +69,6 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "microsoft-signin": { name: "Microsoft", dpa: false },
   "google-apis": { name: "Google", dpa: false },
   "unipile": { name: "Unipile", dpa: false },
-  "deepgram": { name: "Deepgram", dpa: false },
   "tiktok-ads": { name: "TikTok", dpa: false },
   "whatsapp": { name: "Meta (WhatsApp)", dpa: false }
 };

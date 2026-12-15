@@ -2,7 +2,7 @@
 
 8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
-**Nothing has been sent.** The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 16 January 2027 01:00 Dutch time (`BV_ALL_FROM` 2027-01-16T00:00:00Z). The move goes out in its own notice, `move-subprocessors-2027-01` (below, with the six new sub-processors), on **16 December 2026 (UTC)**: the send is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days). The pricing notice `terms-2027-02` (below) is not sent either; it must go out by 2 January 2027 (30 days before 1 February), and its own line on the move then repeats this one: drop it or merge the two first. The send waits for Jan's go.
+**Nothing has been sent.** The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 16 January 2027 01:00 Dutch time (`BV_ALL_FROM` 2027-01-16T00:00:00Z). The move goes out in its own notice, `move-subprocessors-2027-01` (below, with the new sub-processors and separate controllers), on **16 December 2026 (UTC)**: the send is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days). The pricing notice `terms-2027-02` (below) is not sent either; it must go out by 2 January 2027 (30 days before 1 February), and its own line on the move then repeats this one: drop it or merge the two first. The send waits for Jan's go.
 
 ## Terms versions
 
@@ -21,7 +21,7 @@ shasum -a 256 public/terms-2027-02-01.html public/privacy-2027-02-01.html
 
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
-  - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms and the Privacy policy". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
+  - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms, the Privacy policy and the DPA". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
   - **accepted, accept**: OK on the dashboard's line "New terms from 1 Feb 2027. Read · OK". Shown only to users who were notified of that version, until it takes effect.
   - **notified, notice**: the notice about that version was sent to them.
   - An accepted row never goes back to notified.
@@ -106,9 +106,9 @@ This email is about your contract, so it also goes to you if you turned off our 
 
 ## The notice: move-subprocessors-2027-01 (15 December 2026, for Jan's OK)
 
-One email to every account (as above: not deleted, not an eval or trial user, a valid address, not suppressed). Two changes on the same date, 16 January 2027: the contract moves to Wilmake B.V. (only accounts made before `BV_FROM`: the `moves` block; the sale contract art. 9.1: cancel and get unused paid credit back), and six new sub-processors with the right to object (DPA §5; the list from #658). No price change in it: that is `terms-2027-02`. Terms version `2026-12-16` (the live text that names both parties), so the send records the users as notified of it.
+One email to every account (as above: not deleted, not an eval or trial user, a valid address, not suppressed). Two changes on the same date, 16 January 2027: the contract moves to Wilmake B.V. (only accounts made before `BV_FROM`: the `moves` block; the sale contract art. 9.1: cancel and get unused paid credit back), and the new providers: two new sub-processors with the right to object (DPA §5; the list from #658 as corrected in the DPA-in-terms PR: Deepgram dropped, as Cloudflare hosts its models on Workers AI under Cloudflare's DPA), and three separate controllers named for openness (no objection right needed: not sub-processors). No price change in it: that is `terms-2027-02`. Terms version `2026-12-16` (the live text that names both parties), so the send records the users as notified of it.
 
-After the send: `listedFrom: "2027-01-16"` on the six rows in `subprocessor-list.ts`.
+After the send: `listedFrom: "2027-01-16"` on the five rows in `subprocessor-list.ts` (unipile, whatsapp; microsoft-signin, google-apis, tiktok-ads).
 
 Subject: `{{brand}}: changes on 16 January 2027`
 
@@ -118,12 +118,13 @@ Hi {{first_name}},
 **Your contract moves to Wilmake B.V.** From 16 January 2027, Wilmake B.V. runs {{brand}}, instead of W (my sole proprietorship). Your contract and data move with it. The move changes nothing else: your account, companies and credit stay as they are. What you buy from now on is already sold by Wilmake B.V., which also holds our Stripe and phone accounts. Don't want this? Close your account before 16 January 2027 and we refund the credit you paid for and didn't use.
 {{/if}}
 **New sub-processors.** From 16 January 2027, we add these for features your companies may use. A company that doesn't use the feature sends them nothing.
+- **Unipile**: only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts (France; it connects through proxy providers, also outside the EU).
+- **Meta (WhatsApp)**: WhatsApp messages, when a company turns WhatsApp on (US).
+
+**New providers under their own terms.** Also from 16 January 2027, these work as separate controllers, not as our sub-processors:
 - **Microsoft**: sign-in with Microsoft, yours and your apps' customers' (US).
 - **Google** (Places, PageSpeed Insights, Search Console): the places searched, the pages measured, your own domain's search data (US).
-- **Unipile**: only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts (France).
-- **Deepgram**: only when an app or a meeting uses its speech models, through Cloudflare Workers AI: the audio or text, and the answer (US).
 - **TikTok**: only when a company runs ads there: the approved ads and the advertiser's name (US, Singapore).
-- **Meta (WhatsApp)**: WhatsApp messages, when a company turns WhatsApp on (US).
 
 With "This company holds customer data" on, none of them gets that company's data until we have a signed data processing agreement with it.
 
