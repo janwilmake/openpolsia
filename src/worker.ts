@@ -144,7 +144,7 @@ import { WAITLIST_PATH, handleWaitlist } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
-import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
+import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
 /** The landing page with its shared parts, per language (pages/landing.ts) */
 const landingPage = landingServer(mcpPageHTML);
 
@@ -1131,9 +1131,9 @@ const worker = {
       // pages, nothing from the request in them
       // Pricing and terms say what is true now: the plan's price, VAT, the fee's start (price-pages.ts)
       const rendered = await renderPricePage(url.pathname, staticPage, env);
-      // Terms, privacy, security, DPA and docs in the site's look, their text as written (info-pages.ts)
+      // Terms, privacy, security, DPA and docs in the site's look, their text as written; pricing with the site's footer (info-pages.ts)
       const info = INFO_PAGES[url.pathname];
-      const html = info ? inSiteLook(rendered, url.pathname, info) : rendered;
+      const html = info ? inSiteLook(rendered, url.pathname, info) : withSiteFooter(rendered);
       return withFirstTouch(request, url, new Response(sitePage(html, brandOfHost(hostname), url.pathname), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));

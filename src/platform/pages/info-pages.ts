@@ -12,7 +12,7 @@
 // where the page has none). The first <h2> (the page's name) becomes the
 // <h1>. A page without the expected header or footer is served as written.
 
-import { page } from "./site-kit";
+import { FOOTER_CSS, footerHTML, page } from "./site-kit";
 import { FOOTER } from "./guides";
 
 /** The pages served in this look, and which get the list of sections */
@@ -73,6 +73,18 @@ const CSS = `
   .doc td:first-child,.doc table.subs td:first-child,.doc table.subs td:last-child{width:auto}
 }
 `;
+
+/** Where a static page of public/ gets the site's footer (pricing.html):
+ *  replaced when the worker serves it (withSiteFooter), so there is one
+ *  footer and it can't drift */
+export const SITE_FOOTER_MARKER = "<!--site:footer-->";
+
+/** A static page with SITE_FOOTER_MARKER: the site's footer there, its CSS
+ *  in the head. Without the marker, the page as it is. */
+export function withSiteFooter(html: string): string {
+  if (!html.includes(SITE_FOOTER_MARKER)) return html;
+  return html.replace("</head>", `<style>${FOOTER_CSS}</style>\n</head>`).replace(SITE_FOOTER_MARKER, footerHTML(FOOTER));
+}
 
 /** The page's text between its header and footer, with its <title> and
  *  meta tags; null when it isn't one of these pages. */

@@ -78,7 +78,7 @@ writeFileSync(
     `export { default as pricingPageHTML } from ${JSON.stringify(join(root, "public/pricing.html"))};`,
     `export { default as docsPageHTML } from ${JSON.stringify(join(root, "public/docs.html"))};`,
     `export { brandOfHost, brandText } from ${JSON.stringify(join(root, "src/platform/brand.ts"))};`,
-    `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
+    `export { inSiteLook, withSiteFooter, INFO_PAGES, SITE_FOOTER_MARKER } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
     `export { COMPANIONS, GAPS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
@@ -744,10 +744,20 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   }
   const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(h));
   check("docs: links to our own pages are relative", ownLinks.length === 0, ownLinks.join(", "));
-  // (not the home page: its footer is short, 15 Dec 2026)
-  for (const f of ["public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
-    check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
-  }
+  // Every public page as served has the site's one footer (site-kit.ts footerHTML): Who it's for, Your AI,
+  // What it does, OpenPolsia, in that order. The guides and the blog through page(), the info pages through
+  // inSiteLook, pricing through its marker (withSiteFooter). Not the home page: its footer is short (15 Dec 2026)
+  const footHeads = (html) => [...(html.split('<footer class="foot">')[1] || "").matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]).join("|");
+  const FOOT_ORDER = "Who it's for|Your AI|What it does|OpenPolsia";
+  const pricingRaw = readFileSync(join(root, "public/pricing.html"), "utf8");
+  check("public/pricing.html: the site's footer by its marker, nothing of its own", pricingRaw.includes(m.SITE_FOOTER_MARKER) && !/<footer[\s>]/.test(pricingRaw));
+  const served = {
+    "/pricing": m.withSiteFooter(pricingRaw),
+    ...Object.fromEntries(Object.entries(m.INFO_PAGES).map(([p, o]) => [p, m.inSiteLook(readFileSync(join(root, `public${p.replace("/docs/", "/docs-")}.html`), "utf8"), p, o)])),
+    ...m.GUIDE_PAGES
+  };
+  for (const [p, html] of Object.entries(served)) check(`${p}: the site's footer, its four sections in order, on both brands`, footHeads(html) === FOOT_ORDER && footHeads(m.brandText(html, m.brandOfHost("firmkit.ai"))) === FOOT_ORDER.replace("OpenPolsia", "Firmkit") && (html.match(/<footer class="foot">/g) || []).length === 1, footHeads(html));
+  check("the home page keeps its own short footer", !readFileSync(join(root, "public/mcp.html"), "utf8").includes('<footer class="foot">'));
   // The mail guides (Gmail or Outlook keeps the mail; a routing rule copies it): linked from /docs, in the sitemap, no real addresses
   const mailGuides = ["/docs/google-workspace-mail", "/docs/microsoft-365-mail"];
   check("docs: links the mail guides, the sitemap lists them", mailGuides.every((p) => docs.includes(`href="${p}"`) && m.SITE_PATHS.includes(p)));

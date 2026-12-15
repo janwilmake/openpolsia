@@ -530,21 +530,9 @@ td a{color:var(--forest)}
 .prose p{margin-top:12px;font-size:16.5px}
 .prose ul{margin-top:10px;padding-left:20px;display:grid;gap:6px}
 .prose a{color:var(--forest)}
-/* footer */
-footer.foot{margin-top:84px;border-top:1px solid var(--rule);padding:48px 0 40px;font-size:14px}
-.foot-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px}
-.foot-grid h4{font:600 13px var(--sans);color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.06em}
-.foot-grid ul{list-style:none;display:grid;gap:6px}
-.foot-grid a{color:var(--ink);text-decoration:none;opacity:.85}
-.foot-grid a:hover{opacity:1;text-decoration:underline}
-.foot-brand{grid-column:1/-1;padding-top:8px}
-.foot-brand p{color:var(--muted);margin-top:10px;max-width:24em}
-.foot-base{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin-top:36px}
-.foot-base a{color:var(--muted)}
 @media (max-width:1020px){
   .hero-in{grid-template-columns:1fr;gap:28px;padding-top:48px;padding-bottom:60px}
   .visual{max-width:560px;width:100%;margin:0 auto}
-  .foot-grid{grid-template-columns:1fr 1fr}
 }
 @media (max-width:680px){
   .wrap{padding-left:20px;padding-right:20px}
@@ -567,13 +555,32 @@ footer.foot{margin-top:84px;border-top:1px solid var(--rule);padding:48px 0 40px
   .fl:nth-of-type(n+7){display:none}
   .mk-code{display:none}
   th,td{padding:11px 12px}
-  .foot-grid{grid-template-columns:1fr 1fr}
 }
 @media (prefers-reduced-motion:reduce){.fl,.tcards li{animation:none}html{scroll-behavior:auto}}
 `;
 
 export const TOKENS_CSS = TOKENS;
-const CSS = TOKENS + BASE_TOP + PARTS_CSS + BASE_REST;
+/** The site's footer (footerHTML): on every site page, and on the static
+ *  pages of public/ that carry SITE_FOOTER_MARKER (info-pages.ts
+ *  withSiteFooter). Needs --rule, --muted, --ink, --sans and --serif. */
+export const FOOTER_CSS = `
+footer.foot{margin-top:84px;border-top:1px solid var(--rule);padding:48px 0 40px;font-size:14px}
+footer.foot .brand{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:22px;font-weight:700;color:var(--ink);text-decoration:none;letter-spacing:-.3px}
+footer.foot .brand .mark,footer.foot .brand svg{width:26px;height:26px}
+.foot-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px}
+.foot-grid h4{font:600 13px var(--sans);color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.06em}
+.foot-grid ul{list-style:none;display:grid;gap:6px;margin:0;padding:0}
+.foot-grid li{padding:0;margin:0;font-size:inherit;line-height:inherit}
+.foot-grid li::before{content:none}
+.foot-grid a{color:var(--ink);text-decoration:none;opacity:.85}
+.foot-grid a:hover{opacity:1;text-decoration:underline}
+.foot-brand{grid-column:1/-1;padding-top:8px}
+.foot-brand p{color:var(--muted);margin-top:10px;max-width:24em}
+.foot-base{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin-top:36px}
+.foot-base a{color:var(--muted)}
+@media (max-width:1020px){.foot-grid{grid-template-columns:1fr 1fr}}
+`;
+const CSS = TOKENS + BASE_TOP + PARTS_CSS + BASE_REST + FOOTER_CSS;
 
 /** Copy buttons (.term .copy, [data-copy]); they show only with JS */
 export const COPY_SCRIPT = `
@@ -616,6 +623,38 @@ export const FOR_LINKS: { path: string; name: string }[] = [
   { path: "/for/hiring", name: "For hiring" }
 ];
 
+const footCol = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
+
+/** The site's footer, the one source: Who it's for, Your AI, What it does,
+ *  the company, then the brand line. Written naming OpenPolsia (brandText
+ *  makes it Firmkit on firmkit.ai). */
+export function footerHTML(footer: FooterLinks): string {
+  const col = footCol;
+  return `<footer class="foot"><div class="wrap">
+    <div class="foot-grid">
+      ${col("Who it's for", FOR_LINKS)}
+      ${col("Your AI", [...footer.clients, { path: "/agents", name: "All AIs →" }])}
+      ${col("What it does", footer.capabilities)}
+      ${col("OpenPolsia", [
+        { path: "/pricing", name: "Pricing" },
+        { path: "/docs", name: "Docs" },
+        { path: "/blog", name: "Blog" },
+        { path: "/alternatives", name: "Alternatives" },
+        { path: "/capabilities", name: "Compared" },
+        { path: "/cloudflare", name: "From Cloudflare" },
+        { path: "/works-with", name: "Works with" },
+        { path: "/terms", name: "Terms" },
+        { path: "/privacy", name: "Privacy" },
+        { path: "/security", name: "Security" },
+        { path: "/status", name: "Status" },
+        { path: "/report", name: "Report content" }
+      ])}
+      <div class="foot-brand"><a class="brand" href="/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div>
+    </div>
+    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for a co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
+  </div></footer>`;
+}
+
 export interface FooterLinks {
   clients: { path: string; name: string }[];
   capabilities: { path: string; name: string }[];
@@ -624,7 +663,6 @@ export interface FooterLinks {
 export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string; /** The page's language (default en) */ lang?: string }): string {
   const url = `${SITE}${o.path}`;
   const ld = o.ld && o.ld.length ? `\n  <script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": o.ld }).replace(/</g, "\\u003c")}</script>` : "";
-  const col = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
   return `<!DOCTYPE html>
 <html lang="${o.lang || "en"}">
 <head>
@@ -659,29 +697,7 @@ export function page(o: { path: string; title: string; description: string; body
   <main>
 ${o.body}
   </main>
-  <footer class="foot"><div class="wrap">
-    <div class="foot-grid">
-      ${col("Who it's for", FOR_LINKS)}
-      ${col("Your AI", [...o.footer.clients, { path: "/agents", name: "All AIs →" }])}
-      ${col("What it does", o.footer.capabilities)}
-      ${col("OpenPolsia", [
-        { path: "/pricing", name: "Pricing" },
-        { path: "/docs", name: "Docs" },
-        { path: "/blog", name: "Blog" },
-        { path: "/alternatives", name: "Alternatives" },
-        { path: "/capabilities", name: "Compared" },
-        { path: "/cloudflare", name: "From Cloudflare" },
-        { path: "/works-with", name: "Works with" },
-        { path: "/terms", name: "Terms" },
-        { path: "/privacy", name: "Privacy" },
-        { path: "/security", name: "Security" },
-        { path: "/status", name: "Status" },
-        { path: "/report", name: "Report content" }
-      ])}
-      <div class="foot-brand"><a class="brand" href="/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div>
-    </div>
-    <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for a co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
-  </div></footer>
+  ${footerHTML(o.footer)}
   <script>${SCRIPT}</script>
 </body>
 </html>`;
