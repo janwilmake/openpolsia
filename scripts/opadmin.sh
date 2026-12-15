@@ -57,7 +57,8 @@
 # <company> is a company id or slug. The token lasts 30 days (or until its email
 # leaves ADMIN_EMAILS, or logout) and is kept in
 # ~/.openpolsia/admin-token (mode 600). Requests: bearer token and JSON, no
-# Origin (src/admin-guard.ts). Every call is in the admin audit log.
+# Origin (src/admin-guard.ts). Every call is in the admin audit log; a look at
+# or change to one company also in that company's own activity.
 set -euo pipefail
 BASE="${OPENPOLSIA_URL:-https://openpolsia.com}"
 DIR="$HOME/.openpolsia"

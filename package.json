@@ -40,6 +40,7 @@
     "check:app-ai-api": "node scripts/check.mjs app-ai-api",
     "check:app-platform": "node scripts/check.mjs app-platform",
     "check:admin": "node scripts/check.mjs admin",
+    "check:admin-audit": "node scripts/check.mjs admin-audit",
     "check:app-auth": "node scripts/check.mjs app-auth",
     "check:app-crons": "node scripts/check.mjs app-crons",
     "check:plan-wake": "node scripts/check.mjs plan-wake",

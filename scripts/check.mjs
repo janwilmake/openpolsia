@@ -12,7 +12,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TESTS = {
-  admin: ["admin-test"],
+  admin: ["admin-test", "admin-audit-test"], // admin-audit-test: every admin route writes admin_audit, one company's data also its activity (a check on admin.ts's source)
+  "admin-audit": ["admin-audit-test"], // also in admin
   "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   gsc: ["gsc-test"], // Google Search Console for founders' domains (analytics/gsc.ts): the JWT with a test key, the pool and its 80% warning, the TXT record in our DNS or the founder's steps, sites.add and the sitemap, the daily pull, getAnalytics' search, never another company's data, move and removal, quotas (Google, Cloudflare and DNS faked)

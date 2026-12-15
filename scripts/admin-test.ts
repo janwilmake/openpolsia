@@ -100,6 +100,7 @@ function mainDb() {
     CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8"));
   // The funnel per source: grants, the call log, brands, live charges
@@ -248,9 +249,24 @@ async function main() {
 
   const logs = await call("GET", "/admin/api/company/acme/apps/site/logs?env=preview&limit=500");
   ok(logs.status === 200 && logs.data.app === "site" && logs.data.env === "preview" && logs.data.limit === "200", "app logs: the app's lines (env and limit passed on, limit capped)", logs.data);
+  // A platform admin's look at one company: in admin_audit with the company,
+  // and in the company's own activity (who, what, never the content)
+  {
+    const a = main.prepare(`SELECT actor, method, path, company_id FROM admin_audit ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(a.company_id === "co1" && a.method === "GET" && a.path.startsWith("/admin/api/company/acme/apps/site/logs") && a.actor === "token:tk1", "admin_audit: who, the company, what, for an app's logs", a);
+    const c = main.prepare(`SELECT actor_kind, actor_label, via, action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(c?.action === "admin.view" && c.via === "admin" && c.actor_kind === "system" && /admin \(admin@example\.com\)$/.test(c.actor_label) && c.detail === "app site: its logs", "company activity: the admin's look at the app's logs (the fact, not the lines)", c);
+    const full = await call("GET", "/admin/api/company/acme?full=1");
+    const v = main.prepare(`SELECT action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(full.status === 200 && v.action === "admin.view" && /^the company's data in full/.test(v.detail), "company activity: the admin's look at the company's data", v);
+  }
   // A big-volume deal: the company's own rate (migration 0069), only through this route
   main.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
   const rate = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: 750 } });
+  {
+    const c = main.prepare(`SELECT action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(c.action === "admin.change" && c.detail === "Stripe: its fee rate", "company activity: an admin's change, without its body", c);
+  }
   ok(rate.status === 200 && rate.data.feeBps === 750 && /^7.5% of each payment/.test(rate.data.fee) && /Platform pricing/.test(rate.data.note), "fee rate: set, and says to set it in Stripe too", rate.data);
   ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");
   for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);

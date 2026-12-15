@@ -403,7 +403,8 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
   const words = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   for (const f of ["terms", "privacy", "dpa", "security"]) {
-    const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1)));
+    // (who the one admin is: the director of Wilmake B.V., on both sides of BV_FROM; Jan, 15 Dec 2026)
+    const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1))).replace(/the director of Wilmake B\.V\./g, "the director");
     assert.doesNotMatch(old, /Wilmake B\.V\.|\{\{BV|\{\{W_|16 December|16 January/, `${f}: nothing of the BV before BV_FROM`);
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
     assert.match(now, /Last updated: 16 December 2026/, f);

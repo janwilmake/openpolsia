@@ -6,10 +6,16 @@
 // /admin/access with the passkey, and the client gets a bearer token that
 // expires after 30 days. It stops working at once when its user's email
 // leaves ADMIN_EMAILS, and DELETE /admin/api/token revokes it (opadmin.sh
-// logout). Every admin call is written to admin_audit.
+// logout). Every admin call is written to admin_audit (who, the path, the
+// company when there is one, when; scripts/admin-audit-check.mjs checks each
+// route). A look at or a change to one company's data (its documents, email,
+// chat, app logs, apps, settings) is also written to that company's own
+// activity (company_audit, kind "system", via "admin": "Firmkit admin
+// (<email>)", what, never the content), which its owner and admins read with
+// the members tool's "activity" (companyAdminAudit).
 
 import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
-import { forgetAudit } from "./audit";
+import { forgetAudit, recordAudit } from "./audit";
 import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
@@ -47,7 +53,7 @@ import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../ca
 import { planMove } from "../capabilities/payments/plan-move";
 import { sampleReminders, sendOnboardingReminders } from "../capabilities/payments/stripe-onboarding-reminder";
 import { sendPlatformEmail } from "../capabilities/email/mail";
-import { BRANDS } from "./brand";
+import { BRANDS, brandOf } from "./brand";
 import { adminPageElsewhere, adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { newCompanyObject } from "./company-place";
@@ -157,6 +163,24 @@ async function audit(env: Env, actor: Actor, request: Request, companyId?: strin
   await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
     .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
     .run();
+}
+
+/** A platform admin's look at or change to one company, in that company's
+ *  own activity: who (the admin's email), what (`what`: the part looked at
+ *  or changed, never the content or a body), when. Never throws. */
+async function companyAdminAudit(env: Env, actor: Actor, company: { id: string; brand?: string | null }, request: Request, what: string) {
+  const email = actor.label.startsWith("web:")
+    ? actor.label.slice(4)
+    : (await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(actor.userId).first<{ email: string | null }>().catch(() => null))?.email;
+  const read = request.method === "GET" || request.method === "HEAD";
+  await recordAudit(env.DB, {
+    companyId: company.id,
+    kind: "system",
+    label: `${brandOf(company.brand).name} admin (${email || actor.label})`,
+    via: "admin",
+    action: read ? "admin.view" : "admin.change",
+    detail: what
+  });
 }
 
 /** A JSON body as an object, or null. */
@@ -516,6 +540,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const stub = found.stub as unknown as PassStub;
     const c = found.company;
     if (method === "GET") {
+      // (the POST writes its own entry: context-pass.ts runPass)
+      await companyAdminAudit(env, actor, c, request, "the context pass's material: documents, website pages, apps, team, numbers");
       const [material, numbers, team, parent] = await Promise.all([
         stub.passMaterial(),
         last30(env.DB, c.id),
@@ -566,25 +592,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   const buildReady = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/ready$/);
   if (buildReady && method === "POST") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildReady[1]);
     const r = await markReady(env, buildReady[1]);
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildSeen = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/preview$/);
   if (buildSeen && method === "GET") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildSeen[1]);
     const r = await buildPreview(env, buildSeen[1]);
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildLive = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/live$/);
   if (buildLive && method === "POST") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildLive[1]);
     const r = await putLive(env, buildLive[1], String(jsonObject(await request.text())?.version || ""));
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildClaude = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/claude$/);
   if (buildClaude && method === "POST") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildClaude[1]);
     const r = await builderScript(env, buildClaude[1], issuerOf(env, url));
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
@@ -748,10 +774,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // size: pages of 1000 keys (at most 50 a call), "next" to go on; when
   // done (next null), its kept total is counted again ("off": how far).
   if (path === "/admin/api/file-total/reconcile" && method === "POST") {
-    await audit(env, actor, request);
     const b = jsonObject(await request.text());
     const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
     if (!company) return json({ error: "company: a company id" }, 400);
+    await audit(env, actor, request, company);
     const pages = Math.min(Math.max(Math.floor(Number(b?.pages)) || 20, 1), 50);
     return json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
   }
@@ -1057,6 +1083,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const bodyText = method === "POST" ? await request.text() : "";
     const body = method === "POST" ? jsonObject(bodyText) : null;
     await audit(env, actor, request, company.id);
+    await companyAdminAudit(env, actor, company, request, companyPart(sub, url));
     const doGet = async (p: string) => {
       const r = await stub.fetch(new Request("https://do" + p));
       return r.ok ? r.json() : null;
@@ -1205,12 +1232,32 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
 
   if (path === "/admin/api/audit" && method === "GET") {
+    await audit(env, actor, request);
     const limit = Math.min(Number(url.searchParams.get("limit") || 100), 1000);
     const { results } = await env.DB.prepare(`SELECT * FROM admin_audit ORDER BY id DESC LIMIT ?`).bind(limit).all();
     return json({ audit: results ?? [] });
   }
 
   return path.startsWith("/admin/api/") ? json({ error: "Not found" }, 404) : notFound();
+}
+
+/** What a call on /admin/api/company/<id><sub> looks at or changes, for
+ *  the company's activity: the part, never a body or the content */
+function companyPart(sub: string, url: URL): string {
+  if (sub === "") return url.searchParams.get("full") === "1" ? "the company's data in full: documents, tasks, chat, email, tool logs, apps, secret names (not values)" : "the company's data: documents, tasks, chat, email, tool logs, apps, secret names (not values)";
+  const app = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(logs|disable|enable|runtime)$/);
+  if (app) return app[2] === "logs" ? `app ${app[1]}: its logs` : app[2] === "runtime" ? `app ${app[1]}: its runtime` : `app ${app[1]}: ${app[2]}d`;
+  const known: Record<string, string> = {
+    "/apps": "the list of apps",
+    "/app-mail": "app email: paused or not, its numbers",
+    "/phone/meter": "phone usage charged",
+    "/usage/budget": "the apps' monthly budget",
+    "/usage/cloud": "a month's Cloudflare usage numbers",
+    "/stripe/fee-returns": "Stripe: fees on refunds",
+    "/stripe/fee-rate": "Stripe: its fee rate",
+    "/stripe/fee-rebate": "Stripe: a month's fee rebate"
+  };
+  return known[sub] || sub.slice(0, 100);
 }
 
 // ---------- The access page ----------
