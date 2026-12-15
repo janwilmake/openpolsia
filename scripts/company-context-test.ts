@@ -25,7 +25,9 @@
 // Context documents (context-docs.ts): their names in several languages,
 // in any folder but apps, repos, meetings and CRM ones, most relevant
 // first; only a profile, plan, concept, context, About, mission or vision
-// stops the pass writing a Business Profile.
+// stops the pass writing a FIRM.md. The document "Business Profile" becomes
+// FIRM.md once per company (firm-md.ts: ensureInit, the admin backfill), and
+// readFile, writeFile and editFile take its old title for FIRM.md.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -49,6 +51,8 @@ import { mcpInstructions } from "../src/mcp/mcp";
 import { PROFILE_MAX, passMaterial, passWrite, profilePath } from "../src/platform/context-pass";
 import { BUILD_TOOLS, buildRefuses } from "../src/mcp/mcp-oauth";
 import { TRIAL_TOOLS, trialArgsProblem } from "../src/mcp/trial-rules";
+import { DOC_REV_SQL, MCP_DOC_SOURCE, documentSource, markMcpDocuments } from "../src/platform/doc-store";
+import { firmMdRename } from "../src/platform/firm-md";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -168,6 +172,8 @@ const COMPANY_DO = {
       if (!("conflict" in out)) await pushMomentum(DB, co(id).sql, id);
       return out;
     },
+    // The FIRM.md backfill (firm-md.ts), as company-do.ts runs it
+    firmMdBackfill: async () => firmMdRename(co(id).sql),
     accountExport: async () => ({}),
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
@@ -484,7 +490,7 @@ await test("the log: caps a day and per text, newest first, older pages", () => 
 // ---------- Readers ----------
 
 await test("companyOverview: the fields, the latest log, the context documents; and in its text", async () => {
-  co("c1").write("Business Profile", "# Business Profile\nFor offices in Utrecht (founder, 14 Dec).");
+  co("c1").write("FIRM.md", "# Bakery\nFor offices in Utrecht (founder, 14 Dec).");
   co("c1").write("30-Day Growth Plan", "# Plan");
   co("c1").write("apps/site/index.html", "<h1>Bakery</h1>");
   co("c1").write("Recipes", "flour");
@@ -508,12 +514,12 @@ await test("companyOverview: the fields, the latest log, the context documents; 
   assert.deepEqual(Object.keys(c.momentum).sort(), ["engine", "founderAndTeam", "week"]);
   assert.equal(c.log.length, 4);
   assert.deepEqual(c.log.map((e: any) => e.mode), ["teammate", "engine", "teammate", "founder"]);
-  assert.deepEqual(c.documents, ["Business Profile", "30-Day Growth Plan"], "the profile first");
+  assert.deepEqual(c.documents, ["FIRM.md", "30-Day Growth Plan"], "the profile first");
   assert.match(r.text, /Sourdough boxes for offices in Utrecht · stage: first paying customer/);
   assert.match(r.text, /Done this week \(\d{4}-W\d{2}\): 2 by the founder and team, 1 by routines/);
   assert.match(r.text, /#\d+ \d{4}-\d{2}-\d{2} teammate bob@example.com: Call three offices next week \[done: trial on Friday · box sold\]/);
   assert.match(r.text, /teammate bob@example.com: Looks like a routine \[dropped: not needed; resolved by ada@example.com\]/);
-  assert.match(r.text, /Context documents: Business Profile, 30-Day Growth Plan/);
+  assert.match(r.text, /Context documents: FIRM\.md, 30-Day Growth Plan/);
 });
 
 await test("listCompanies: the dashboard's tree, nested, each with its fields", async () => {
@@ -586,7 +592,7 @@ await test("dailyIdeas: each company's context, its log and context documents; t
   assert.equal(bakery.log[2].intention, "Call three offices next week");
   assert.equal(bakery.log[2].result, "done: trial on Friday · box sold");
   assert.equal(bakery.log[2].resolvedBy, undefined, "resolved by its author");
-  assert.deepEqual(bakery.contextDocuments, ["Business Profile", "30-Day Growth Plan"]);
+  assert.deepEqual(bakery.contextDocuments, ["FIRM.md", "30-Day Growth Plan"]);
   const text = IDEAS_TOOLS.find((t) => t.name === "dailyIdeas")!.description;
   assert.match(text, /A why only when the log or a company document says it; else say what happened/);
   assert.match(text, /never the founder's/);
@@ -595,9 +601,10 @@ await test("dailyIdeas: each company's context, its log and context documents; t
 
 await test("the server's instructions: keep the context and the log up to date, unasked, never a guess", () => {
   const t = mcpInstructions({ id: "c1", name: "Bakery" });
-  assert.match(t, /Business Profile/);
+  assert.match(t, /the company's FIRM\.md/);
+  assert.doesNotMatch(t, /Business Profile/);
   assert.match(t, /Update them without being asked, but only from what the founder said in this chat or what was changed in this chat; never guess/);
-  assert.match(t, /A chat that only read writes nothing: no profile, no fields, no log/);
+  assert.match(t, /A chat that only read writes nothing: no FIRM\.md, no fields, no log/);
   assert.doesNotMatch(t, /from the chat or its data/);
 });
 
@@ -710,12 +717,12 @@ await test("pass API: only an admin (a token whose user is in ADMIN_EMAILS); oth
   assert.equal((await admin("GET", "/admin/api/context/company/nope")).status, 404);
 });
 
-await test("pass API: the companies a page at a time, with parent, owner, activity, fields and whether a Business Profile exists", async () => {
+await test("pass API: the companies a page at a time, with parent, owner, activity, fields and whether a FIRM.md exists", async () => {
   const all = await admin("GET", "/admin/api/context/companies");
   assert.equal(all.status, 200, JSON.stringify(all.data));
   const by = new Map(all.data.companies.map((c: any) => [c.id, c]));
   assert.equal(all.data.companies.length, 4);
-  assert.equal((by.get("c1") as any).profile, "Business Profile");
+  assert.equal((by.get("c1") as any).profile, "FIRM.md");
   assert.equal((by.get("c2") as any).profile, null);
   assert.equal((by.get("c3") as any).parent, "c2");
   assert.equal((by.get("x1") as any).ownerId, "u3", "customers' companies too");
@@ -773,29 +780,29 @@ await test("pass API: the caps; nothing written", async () => {
   }
   assert.equal((await admin("POST", "/admin/api/context/company/x1", undefined, ADMIN_TOKEN, JSON.stringify({ profileMarkdown: "x".repeat(70_000) }))).status, 413);
   assert.deepEqual(central("x1"), before);
-  assert.equal(co("x1").sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'Business Profile'").toArray()[0].n, 0);
+  assert.equal(co("x1").sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'FIRM.md'").toArray()[0].n, 0);
 });
 
-await test("pass API: a write sets the fields (source pass), the Business Profile, one log entry by OpenPolsia (no momentum) and the activity", async () => {
+await test("pass API: a write sets the fields (source pass), the FIRM.md, one log entry by OpenPolsia (no momentum) and the activity", async () => {
   const before = logCount("c2");
   const r = await admin("POST", "/admin/api/context/company/c2", {
     oneLiner: "Websites for bakers in Leiden",
     stage: "live",
     kpis: [{ name: "visitors", value: 40, period: "last 30 days", asOf: nowIso.slice(0, 10) }],
-    profileMarkdown: "# Business Profile\n\n- What and for whom: websites for bakers (website, " + nowIso.slice(0, 10) + ")\n- Stage: live\n- How it's run: unknown"
+    profileMarkdown: "# Bakers' websites\n\n- What and for whom: websites for bakers (website, " + nowIso.slice(0, 10) + ")\n- Stage: live\n- How it's run: unknown"
   });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const row = central("c2");
   assert.equal(row.context_line, "Websites for bakers in Leiden");
   assert.equal(row.context_source, "pass");
-  assert.equal(profilePath(co("c2").sql), "Business Profile");
-  assert.match(String(co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content), /websites for bakers/);
+  assert.equal(profilePath(co("c2").sql), "FIRM.md");
+  assert.match(String(co("c2").sql.exec("SELECT content FROM document WHERE title = 'FIRM.md'").toArray()[0].content), /websites for bakers/);
   assert.equal(logCount("c2"), before + 1);
   const e = listEntries(co("c2").sql)[0];
   assert.equal(e.mode, "pass");
   assert.equal(e.who, "OpenPolsia");
   assert.equal(e.result, "done");
-  assert.match(e.did, /filled in company context, one-time pass: one line, stage, KPIs, Business Profile/);
+  assert.match(e.did, /filled in company context, one-time pass: one line, stage, KPIs, FIRM\.md/);
   assert.equal(row.momentum_week, isoWeek(Date.now()), "pushed");
   assert.deepEqual([row.momentum_team, row.momentum_engine], [0, 0], "the pass counts nowhere");
   const act = q(`SELECT actor_kind, actor_label, via, action, detail FROM company_audit WHERE company_id = 'c2' AND action = 'context.pass'`);
@@ -806,13 +813,13 @@ await test("pass API: a write sets the fields (source pass), the Business Profil
 });
 
 await test("pass API: a founder's context document is never overwritten or doubled: 409 with its path, nothing written", async () => {
-  const before = { row: central("c2"), log: logCount("c2"), doc: co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content };
+  const before = { row: central("c2"), log: logCount("c2"), doc: co("c2").sql.exec("SELECT content FROM document WHERE title = 'FIRM.md'").toArray()[0].content };
   const again = await admin("POST", "/admin/api/context/company/c2", { stage: "first paying customer", profileMarkdown: "# Mine now" });
   assert.equal(again.status, 409);
-  assert.equal(again.data.existing, "Business Profile");
+  assert.equal(again.data.existing, "FIRM.md");
   assert.deepEqual(central("c2"), before.row);
   assert.equal(logCount("c2"), before.log);
-  assert.equal(co("c2").sql.exec("SELECT content FROM document WHERE title = 'Business Profile'").toArray()[0].content, before.doc);
+  assert.equal(co("c2").sql.exec("SELECT content FROM document WHERE title = 'FIRM.md'").toArray()[0].content, before.doc);
   // Another name for it: the founder's own file, an About or a Mission
   const x1 = await admin("POST", "/admin/api/context/company/x1", { profileMarkdown: "# x" });
   assert.equal(x1.status, 409);
@@ -848,11 +855,18 @@ await test("pass API: a founder's context document is never overwritten or doubl
   both.write("docs/Company Profile.md", "x");
   both.write("Mission", "x");
   assert.equal(profilePath(both.sql), "docs/Company Profile.md");
-  // The pass's own Business Profile counts however many documents came after it
+  // The pass's own FIRM.md counts however many documents came after it; so does its old title
   const old = fakeCompany({ companyId: "p-old" });
-  old.write("Business Profile", "x");
+  old.write("FIRM.md", "x");
   for (let i = 0; i < 5001; i++) old.write(`notes/n${i}.md`, "x");
-  assert.equal(profilePath(old.sql), "Business Profile");
+  assert.equal(profilePath(old.sql), "FIRM.md");
+  const older = fakeCompany({ companyId: "p-older" });
+  older.write("Business Profile", "x");
+  for (let i = 0; i < 10; i++) older.write(`notes/n${i}.md`, "x");
+  assert.equal(profilePath(older.sql), "Business Profile");
+  // Both: FIRM.md
+  older.write("FIRM.md", "y");
+  assert.equal(profilePath(older.sql), "FIRM.md");
   // Titles only: no read through contents, no sort by created_at
   const asked: string[] = [];
   const spy = { exec: (q: string, ...a: unknown[]) => (asked.push(q), old.sql.exec(q, ...a)) };
@@ -892,19 +906,19 @@ await test("pass API: the body is capped before it is read", async () => {
 await test("the real CompanyDO: the pass's three methods", async () => {
   const { d, f } = realDO("r3");
   assert.equal(await d.passProfile(), null);
-  const w = await d.passWrite({ profileMarkdown: "# Business Profile", did: "filled in company context, one-time pass: Business Profile" });
-  assert.equal(w.document.title, "Business Profile");
+  const w = await d.passWrite({ profileMarkdown: "# Profile", did: "filled in company context, one-time pass: FIRM.md" });
+  assert.equal(w.document.title, "FIRM.md");
   assert.equal(w.log.mode, "pass");
   assert.equal(w.log.who, "OpenPolsia");
-  assert.equal(await d.passProfile(), "Business Profile");
-  assert.deepEqual(await d.passWrite({ profileMarkdown: "# again", did: "y" }), { conflict: "Business Profile" });
+  assert.equal(await d.passProfile(), "FIRM.md");
+  assert.deepEqual(await d.passWrite({ profileMarkdown: "# again", did: "y" }), { conflict: "FIRM.md" });
   // The probe is a light read: a company object never set up answers without making its tables
   const { d: fresh, f: freshF } = realDO("r4");
   freshF.sql.exec("DROP TABLE document");
   assert.equal(await fresh.passProfile(), null);
   assert.equal(freshF.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'document'").toArray()[0].n, 0);
   const m = await d.passMaterial();
-  assert.equal(m.profile, "Business Profile");
+  assert.equal(m.profile, "FIRM.md");
   assert.equal(m.log.length, 1);
   assert.ok(Array.isArray(m.apps));
   void f;
@@ -917,6 +931,117 @@ await test("Jan's build connection may write the log (BUILD_TOOLS); agent trials
   assert.ok(!TRIAL_TOOLS.includes("companyLog"));
   assert.equal(trialArgsProblem("updateCompany", { oneLiner: "x", kpis: [] }), "Saving the company's context (one line, stage, KPIs)");
   assert.equal(trialArgsProblem("updateCompany", { slug: "x" }), "Changing the slug");
+});
+
+// ---------- FIRM.md: the document "Business Profile" before 15 Dec 2026 ----------
+
+const docRows = (sql: any) => sql.exec("SELECT id, title, content FROM document ORDER BY title").toArray().map((r: any) => ({ ...r }));
+
+await test("FIRM.md: the real CompanyDO retitles \"Business Profile\" once (ensureInit): same id, content, revision and source mark, no copy", async () => {
+  const { d, f } = realDO("fm1");
+  f.sql.exec(DOC_REV_SQL);
+  f.write("Business Profile", "# Tea shop\nLoose tea in Leiden.");
+  f.write("Recipes", "x");
+  const id = String(f.sql.exec("SELECT id FROM document WHERE title = 'Business Profile'").toArray()[0].id);
+  markMcpDocuments(f.sql, [id]);
+  const rev = f.sql.exec("SELECT rev FROM document_rev WHERE id = ?", id).toArray()[0].rev;
+  const count = docRows(f.sql).length;
+  await d.ensureInit();
+  const after = f.sql.exec("SELECT id, content FROM document WHERE title = 'FIRM.md'").toArray();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].id, id, "the same document");
+  assert.equal(after[0].content, "# Tea shop\nLoose tea in Leiden.");
+  assert.equal(f.sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'Business Profile'").toArray()[0].n, 0);
+  assert.equal(docRows(f.sql).length, count, "no copy, nothing deleted");
+  assert.equal(f.sql.exec("SELECT rev FROM document_rev WHERE id = ?", id).toArray()[0].rev, rev, "its revision");
+  assert.equal(documentSource(f.sql, id), MCP_DOC_SOURCE, "still marked as an outside agent's (readFile keeps it untrusted)");
+  assert.equal(await d.ctx.storage.get("firmMd"), 1, "once: marked done");
+  // Idempotent: again, nothing changes
+  const rows = docRows(f.sql);
+  assert.equal(await d.firmMdBackfill(), "none");
+  assert.deepEqual(docRows(f.sql), rows);
+  // Done once: a later "Business Profile" (a new instance of the object) stays as it is
+  const { d: d2, f: f2 } = realDO("fm1b");
+  await d2.ctx.storage.put("firmMd", 1);
+  f2.write("Business Profile", "x");
+  await d2.ensureInit();
+  assert.equal(f2.sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'Business Profile'").toArray()[0].n, 1);
+});
+
+await test("FIRM.md: both exist: both stay as they are; none: nothing made; no tables: none made", async () => {
+  const { d, f } = realDO("fm2");
+  f.write("Business Profile", "old");
+  f.write("FIRM.md", "new");
+  const rows = docRows(f.sql);
+  await d.ensureInit();
+  assert.deepEqual(docRows(f.sql), rows, "both kept, unchanged");
+  assert.equal(await d.firmMdBackfill(), "both");
+  assert.deepEqual(docRows(f.sql), rows);
+  const { d: n, f: nf } = realDO("fm3");
+  nf.write("Recipes", "x");
+  await n.ensureInit();
+  assert.deepEqual(docRows(nf.sql).map((r: any) => r.title), ["Recipes"]);
+  assert.equal(await n.firmMdBackfill(), "none");
+  // An object that never ran ensureInit in this release, with no tables: nothing made
+  const { d: e, f: ef } = realDO("fm4");
+  ef.sql.exec("DROP TABLE document");
+  assert.equal(await e.firmMdBackfill(), "empty");
+  assert.equal(ef.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'document'").toArray()[0].n, 0);
+  assert.equal(await e.ctx.storage.get("firmMd"), undefined);
+  // ... with tables but before ensureInit: renamed
+  const { d: b, f: bf } = realDO("fm5");
+  bf.write("Business Profile", "x");
+  assert.equal(await b.firmMdBackfill(), "renamed");
+  assert.deepEqual(docRows(bf.sql).map((r: any) => r.title), ["FIRM.md"]);
+  assert.equal(await b.ctx.storage.get("firmMd"), 1);
+  // Several copies at the old title: the newest becomes FIRM.md, the others stay
+  const g = fakeCompany({ companyId: "fm6" });
+  g.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('a', 'Business Profile', 'older', '2026-01-01'), ('b', 'Business Profile', 'newer', '2026-02-01')");
+  assert.equal(firmMdRename(g.sql), "renamed");
+  assert.deepEqual(docRows(g.sql), [{ id: "a", title: "Business Profile", content: "older" }, { id: "b", title: "FIRM.md", content: "newer" }]);
+});
+
+await test("FIRM.md: readFile, writeFile and editFile take \"Business Profile\" for FIRM.md (older skills and tool lists)", async () => {
+  const r = await tool(ada, "readFile", { company: "bakery", id: "Business Profile" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.title, "FIRM.md");
+  assert.match(r.data.content, /For offices in Utrecht/);
+  assert.match(r.data.renamed, /"Business Profile" is FIRM\.md now/);
+  const firmId = r.data.id;
+  const w = await tool(ada, "writeFile", { company: "bakery", title: "Business Profile", content: "# Bakery\nSourdough boxes for offices in Utrecht (founder, 15 Dec)." });
+  assert.equal(w.isError, false, w.text);
+  assert.equal(w.data.id, firmId, "FIRM.md written, no second document");
+  assert.equal(w.data.title, "FIRM.md");
+  assert.match(w.data.renamed, /FIRM\.md now/);
+  const e = await tool(ada, "editFile", { company: "bakery", title: "Business Profile", edits: [{ oldText: "15 Dec", newText: "16 Dec" }] });
+  assert.equal(e.isError, false, e.text);
+  assert.equal(e.data.id, firmId);
+  assert.match(e.data.renamed, /FIRM\.md now/);
+  assert.equal(co("c1").sql.exec("SELECT COUNT(*) AS n FROM document WHERE title = 'Business Profile'").toArray()[0].n, 0);
+  assert.match(String(co("c1").sql.exec("SELECT content FROM document WHERE title = 'FIRM.md'").toArray()[0].content), /\(founder, 16 Dec\)/);
+  // By its own name: no note
+  const own = await tool(ada, "readFile", { company: "bakery", id: "FIRM.md" });
+  assert.equal(own.data.renamed, undefined);
+  // Not renamed yet (an object that didn't run since): its old title still reads it
+  co("c3").write("Business Profile", "c3's profile");
+  const c3 = (await mcpRunTool(mcpContext({ sql: co("c3").sql, db: DB, apps: co("c3").apps, companyId: "c3", companySlug: "c3", companyName: "C3" } as any, { userId: "u1", grantId: "g", client: "x" }), "readFile", { id: "Business Profile" })) as any;
+  assert.match(c3.content[0].text, /c3's profile/);
+});
+
+await test("FIRM.md: the admin backfill renames page by page (renamed, both, failed, next) and is idempotent", async () => {
+  co("x1").write("Business Profile", "x1 old");
+  co("x1").write("FIRM.md", "x1 new");
+  assert.equal((await admin("POST", "/admin/api/firm-md/backfill", {}, null)).status, 403);
+  const p1 = await admin("POST", "/admin/api/firm-md/backfill", { limit: 2 });
+  assert.equal(p1.status, 200, JSON.stringify(p1.data));
+  assert.deepEqual(p1.data, { companies: 2, renamed: 0, both: [], failed: [], next: "c2" });
+  const p2 = await admin("POST", "/admin/api/firm-md/backfill", { limit: 2, after: p1.data.next });
+  assert.deepEqual(p2.data, { companies: 2, renamed: 1, both: ["x1"], failed: [], next: "x1" });
+  assert.equal(co("c3").sql.exec("SELECT content FROM document WHERE title = 'FIRM.md'").toArray()[0].content, "c3's profile");
+  const all = await admin("POST", "/admin/api/firm-md/backfill", {});
+  assert.deepEqual(all.data, { companies: 4, renamed: 0, both: ["x1"], failed: [], next: null }, "a second run renames nothing");
+  assert.deepEqual(co("x1").sql.exec("SELECT content FROM document WHERE title IN ('FIRM.md', 'Business Profile') ORDER BY title").toArray().map((r: any) => r.content), ["x1 old", "x1 new"]);
+  assert.ok(q(`SELECT 1 FROM admin_audit WHERE path = '/admin/api/firm-md/backfill'`).length, "audited");
 });
 
 // ---------- Before migration 0134 ----------
@@ -936,6 +1061,14 @@ await test("context documents: by their names, most relevant first, newest first
   const f = fakeCompany({ companyId: "d1" });
   for (const t of ["Business Profile", "business-profile.md", "notes/strategy.md", "KPIs", "apps/site/about.html", "repos/x/plan.md", "Invoice 12", "Milestones"]) f.write(t, "x");
   assert.deepEqual(contextDocs(f.sql), ["business-profile.md", "Business Profile", "Milestones", "KPIs", "notes/strategy.md"]);
+  // FIRM.md is the company's profile (firm-md.ts), in any case; not a FIRM.md under apps/
+  f.write("FIRM.md", "x");
+  f.write("apps/site/FIRM.md", "x");
+  assert.equal(contextDocs(f.sql)[0], "FIRM.md");
+  assert.ok(!contextDocs(f.sql).includes("apps/site/FIRM.md"));
+  const firm = fakeCompany({ companyId: "d-firm" });
+  firm.write("firm.md", "x");
+  assert.equal(profilePath(firm.sql), "firm.md");
   // The names the one-time pass found, in several languages, in any folder
   const g = fakeCompany({ companyId: "d2" });
   const names = [

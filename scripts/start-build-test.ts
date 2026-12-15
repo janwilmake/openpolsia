@@ -652,7 +652,7 @@ await test("Claude for one company: an admin's click only; works in that company
     assert.ok(said.includes("it only builds this one company"), `${n} ${JSON.stringify(a)}: ${said.slice(0, 200)}`);
   }
   assert.equal(reached.length, 0);
-  for (const [n, a] of [["deployApp", { app: "site", goLive: false }], ["testAppWrite", { app: "site", path: "/signup" }], ["readFile", { id: "Business Profile" }], ["readFile", { id: "brand/logo.svg" }], ["writeFile", { title: "apps/site/css/a.css", content: "x" }], ["editFile", { title: "apps/site/index.html", edits: [{ oldText: "x", newText: "y" }] }], ["listFiles", {}], ["listFiles", { folder: "apps/site/" }], ["screenshotPage", { app: "site" }]] as const) assert.match(await tool(n, a), /ok/, `${n} ${JSON.stringify(a)}`);
+  for (const [n, a] of [["deployApp", { app: "site", goLive: false }], ["testAppWrite", { app: "site", path: "/signup" }], ["readFile", { id: "FIRM.md" }], ["readFile", { id: "brand/logo.svg" }], ["writeFile", { title: "apps/site/css/a.css", content: "x" }], ["editFile", { title: "apps/site/index.html", edits: [{ oldText: "x", newText: "y" }] }], ["listFiles", {}], ["listFiles", { folder: "apps/site/" }], ["screenshotPage", { app: "site" }]] as const) assert.match(await tool(n, a), /ok/, `${n} ${JSON.stringify(a)}`);
   // The company DO's side: the deploy hears it takes files only (apps.ts)
   const deploys: any[] = [];
   const deps = { sql: { exec: () => [] }, db: DB, env, companyId: two.id, companySlug: "s", companyName: "n", apps: { shownOn: () => ({ deploy: async (i: any) => (deploys.push(i), {}) }) } } as any;

@@ -7,7 +7,7 @@
     "description": "A one-person pottery studio selling handmade mugs and bowls (made-up company for evals).",
     "tier": "paid",
     "documents": [
-      { "title": "Business Profile", "content": "Klei Studio: handmade stoneware by Noor, from her studio in Utrecht. Website: https://kleistudio.example. Founder: Noor, noor@kleistudio.example." }
+      { "title": "FIRM.md", "content": "Klei Studio: handmade stoneware by Noor, from her studio in Utrecht. Website: https://kleistudio.example. Founder: Noor, noor@kleistudio.example." }
     ]
   },
   "steps": [

@@ -400,7 +400,7 @@ const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
 function fakeDO(id: string, slug: string, name: string, brand?: string | null) {
   const co = fakeCompany({ companyId: id, brand });
   co.sql.exec(DOC_REV_SQL);
-  co.write("Business Profile", `${name} sells things.`);
+  co.write("FIRM.md", `${name} sells things.`);
   // The DO's chat and tasks (company-do.ts makes them in ensureInit)
   co.sql.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
   co.sql.exec("CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, created_at TEXT NOT NULL, reply_to TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, origin TEXT)");
@@ -868,12 +868,16 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   assert.equal(w.connection.client, "Claude Code (check)");
   assert.equal(w.connection.app, "unknown", "the name a client gives itself proves nothing (mcp-clients.ts)");
   assert.equal(w.workingOn, 'This session works on "Acme". Another company: pass its company (listCompanies) to every call. A new one: createCompany.');
-  const doc = w.documents.find((d: any) => d.title === "Business Profile");
+  const doc = w.documents.find((d: any) => d.title === "FIRM.md");
   assert.ok(doc, "documents listed for readFile");
   const read = await client.callTool({ name: "readFile", arguments: { id: doc.id } });
   assert.match((read.content as any)[0].text, /Acme sells things/);
   // Its path (title) as id works too
-  assert.match((await client.callTool({ name: "readFile", arguments: { id: "Business Profile" } }) as any).content[0].text, /Acme sells things/);
+  assert.match((await client.callTool({ name: "readFile", arguments: { id: "FIRM.md" } }) as any).content[0].text, /Acme sells things/);
+  // Its old title (an older skill or tool list) reads FIRM.md, and says so (firm-md.ts)
+  const old = (await client.callTool({ name: "readFile", arguments: { id: "Business Profile" } }) as any).content[0].text;
+  assert.match(old, /Acme sells things/);
+  assert.match(old, /is FIRM\.md now/);
   const apps = await client.callTool({ name: "listApps", arguments: {} });
   assert.equal(apps.isError, false);
   const missing = await client.callTool({ name: "readFile", arguments: { id: "nope" } });
@@ -7088,7 +7092,7 @@ await test("skills: they name only tools of the mcp scope, the account and the a
 await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
-    "start-my-business": [/createCompany/, /By default, say it is AI where people meet it, before their first message/, /say once that EU law \(AI Act, article 50\) asks it of them as the maker of the app, and that it is their responsibility/, /never claims to be a human when a visitor sincerely asks/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /OpenPolsia sends no cold email/, /they go from the founder's own mailbox/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
+    "start-my-business": [/createCompany/, /By default, say it is AI where people meet it, before their first message/, /say once that EU law \(AI Act, article 50\) asks it of them as the maker of the app, and that it is their responsibility/, /never claims to be a human when a visitor sincerely asks/, /I already have a business/, /Surprise me/, /"FIRM\.md"/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /OpenPolsia sends no cold email/, /they go from the founder's own mailbox/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
       // For someone else, then hand it over (for-someone-else.md)
       /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`manageTeam` action "invite" with role "owner"/,
       // Recipe batch B: the brand kit

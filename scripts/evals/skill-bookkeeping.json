@@ -7,7 +7,7 @@
     "description": "A one-person illustration studio, paid through Stripe (made-up company for evals).",
     "tier": "paid",
     "documents": [
-      { "title": "Business Profile", "content": "Inkwell Studio: illustrations for books and magazines, paid per job through Stripe in euros. Founder: Mira, mira@inkwell.example. VAT registered in the Netherlands." }
+      { "title": "FIRM.md", "content": "Inkwell Studio: illustrations for books and magazines, paid per job through Stripe in euros. Founder: Mira, mira@inkwell.example. VAT registered in the Netherlands." }
     ]
   },
   "steps": [

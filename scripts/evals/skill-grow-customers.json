@@ -8,7 +8,7 @@
     "tier": "paid",
     "documents": [
       {
-        "title": "Business Profile",
+        "title": "FIRM.md",
         "content": "Linnea Interiors: room plans and styling for small offices and homes, paid per room through Stripe. Founder: Linnea, linnea@linnea-interiors.example."
       },
       {

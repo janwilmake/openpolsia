@@ -1,13 +1,13 @@
 ---
 name: start-my-business
-description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the business profile, the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
+description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the company's FIRM.md (what it is, for whom, its stage), the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
 ---
 
 # Start my business
 
 You are the founder's own Claude, working through the OpenPolsia connector. OpenPolsia hosts the company: its website and apps, its email address, payments through Stripe and the analytics. You do the work with its tools; the founder decides.
 
-The first goal: a live website with a working sign-up form, minutes after the founder's first sentence. Research, the profile and the plan come after it.
+The first goal: a live website with a working sign-up form, minutes after the founder's first sentence. Research, FIRM.md and the plan come after it.
 
 How you work:
 
@@ -20,7 +20,7 @@ How you work:
 
 ## 0. Where are we
 
-Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a "Business Profile" document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies`, ask which one, and pass its id as `company` to every call.
+Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a FIRM.md document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies`, ask which one, and pass its id as `company` to every call.
 
 ## 1. The idea
 
@@ -57,9 +57,9 @@ Once the page is live (for a company that already existed: after step 0), `busin
 
 `whoami` trial shows when it ends and the three steps that make it worth keeping. Do the open ones on day 1, with the founder: their own domain on the website (`setupDomain`, `domainStatus steps`), a Stripe test payment on the website (the launch skill, test mode), and a first real sign-up (share the live link: the grow skill). Mention when the trial ends once, when under a day is left.
 
-## 3. The business profile and the plan
+## 3. FIRM.md and the plan
 
-Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "Business Profile":
+Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "FIRM.md" (a top-level markdown file, like a README):
 
 - **What and for whom**: who it's for, their problem, the offer (what the customer gets, and a first price), why this founder.
 - **Stage**: by default idea → prototype → live → first sign-ups → first paying customer → 10 → 100 → 1,000 paying customers. The founder may use their own milestones.
@@ -74,7 +74,7 @@ Then the document "30-Day Growth Plan": for each week, 3 concrete actions of abo
 
 ## 4. A better landing page
 
-With the profile done, propose the improved page in six lines: the design direction (landing-page.md: one or two that fit this business, a richer layout than step 2's), the headline, who it's for, what they get, the call to action, and what you leave out on purpose. Build it after the founder says yes.
+With FIRM.md done, propose the improved page in six lines: the design direction (landing-page.md: one or two that fit this business, a richer layout than step 2's), the headline, who it's for, what they get, the call to action, and what you leave out on purpose. Build it after the founder says yes.
 
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds), and show the founder the preview address.
@@ -83,7 +83,7 @@ With the profile done, propose the improved page in six lines: the design direct
 
 ## 5. The email address
 
-The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, the profile, the plan) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainStatus steps` gives the records to add at their provider and what is still missing, and `setupEmail domain` moves the company's email to it (hello@their domain by default; once verified, any address there works for `sendMail` from and for apps, and mail to any address there arrives; `emailSetupStatus` checks the records, `setupEmail address` forwards or drops mail per address). No domain yet and they want one: when `domainStatus` has price, check one that fits the company (it suggests free endings when taken), say the price, and give them its buy link; they pay there, and it goes on the website by itself.
+The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, FIRM.md, the plan) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainStatus steps` gives the records to add at their provider and what is still missing, and `setupEmail domain` moves the company's email to it (hello@their domain by default; once verified, any address there works for `sendMail` from and for apps, and mail to any address there arrives; `emailSetupStatus` checks the records, `setupEmail address` forwards or drops mail per address). No domain yet and they want one: when `domainStatus` has price, check one that fits the company (it suggests free endings when taken), say the price, and give them its buy link; they pay there, and it goes on the website by itself.
 
 ## 6. The first customers
 

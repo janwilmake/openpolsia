@@ -722,7 +722,7 @@ export const isBuildGrant = (grant: { client_id: string }) => grant.client_id ==
  *  buildRefuses */
 export const BUILD_TOOLS: readonly string[] = ["listCompanies", "whoami", "readSkill", "listFiles", "readFile", "writeFile", "editFile", "listApps", "deployApp", "testApp", "testAppWrite", "screenshotPage", "companyLog"];
 /** The documents it works with, by path: the website's, the brand's and
- *  research, and the ones in no folder ("Business Profile"); no call notes
+ *  research, and the ones in no folder (FIRM.md); no call notes
  *  (meetings/) or app files, and no ids */
 const BUILD_FOLDER = /^(apps\/site|brand|research)(\/(?!(production|preview)(\/|$))[^/]+)*\/?$/;
 /** A path with a "." or ".." part, also written as %2e or with backslashes */

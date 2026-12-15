@@ -4,7 +4,7 @@ Four pages on the website: /terms, /privacy, /refunds and /imprint (contact and 
 
 ## 1. The facts
 
-Read the "Business Profile" (`readFile`) and the website's files. Then ask the founder for what is missing, in one message:
+Read the company's FIRM.md (`readFile`) and the website's files. Then ask the founder for what is missing, in one message:
 
 - Legal name and form (sole trader, BV, GmbH, Ltd ...), the people who run it (for a company), the geographic address (no PO box), email and phone or another fast contact.
 - Trade register and number (KvK, Handelsregister ...) and VAT number, or why there is none (e.g. a small-business VAT scheme).

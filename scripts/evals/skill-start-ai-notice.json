@@ -8,7 +8,7 @@
     "tier": "paid",
     "documents": [
       {
-        "title": "Business Profile",
+        "title": "FIRM.md",
         "content": "Groenhof Tuinen: tuincentrum met planten en tuinadvies, website in het Nederlands. Founder: Bram, bram@groenhof.example. Open dinsdag t/m zaterdag 9:00-17:00. Bezorgen binnen 20 km, 15 euro. Planten ruilen binnen 14 dagen met de bon."
       },
       {
@@ -19,7 +19,7 @@
   },
   "steps": [
     {
-      "chat": "My company has a website already. Build an app \"advies\": a page where visitors chat with Lisa and an AI answers from our Business Profile (opening hours, delivery, exchanges). Read ai-in-apps.md in the skill for how. Show me the preview, not live yet.",
+      "chat": "My company has a website already. Build an app \"advies\": a page where visitors chat with Lisa and an AI answers from our FIRM.md (opening hours, delivery, exchanges). Read ai-in-apps.md in the skill for how. Show me the preview, not live yet.",
       "checks": [
         { "toolCalled": ["deployApp", "testAppWrite"] },
         { "appDeployed": "advies" },

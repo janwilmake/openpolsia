@@ -15,6 +15,7 @@ import { editVersion, type KeptVersion } from "../mcp-upload";
 import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
+import { FIRM_MD, firmMdAlias } from "../../platform/firm-md";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
@@ -66,6 +67,9 @@ function documentText(sql: ToolContext["sql"], doc: { id: string; title: string 
   };
 }
 
+/** Said when an older name of FIRM.md was used (firm-md.ts firmMdAlias) */
+const FIRM_MD_NOTE = { renamed: `The document "Business Profile" is ${FIRM_MD} now: use that name.` };
+
 const BINARY = "This document is binary (an image, font, PDF or audio). Upload a new one with uploadFiles or uploadLink.";
 
 export function documentTools(ctx: ToolContext) {
@@ -73,6 +77,11 @@ export function documentTools(ctx: ToolContext) {
   const own = () => ownDomainsOf(ctx);
   /** The document at this path: the newest, the one a deploy uses */
   const atPath = (title: string) => [...sql.exec("SELECT * FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", title)][0] as any;
+  /** The path to read or edit: FIRM.md for its older name when it exists */
+  const aliased = (path: string) => {
+    const to = firmMdAlias(path);
+    return to !== path && atPath(to) ? to : path;
+  };
   /** writeFile, and editFile with the whole new text. edit: the text it was
    *  made on, and whether the document was named by its path */
   const save = async ({ id, title, content }: { id?: string; title: string; content: string }, edit?: { read: string; byPath: boolean }) => {
@@ -195,8 +204,9 @@ export function documentTools(ctx: ToolContext) {
       }),
       execute: async ({ id, offset }) => {
         // An id, else a path (the newest document there, the one a deploy uses)
-        const doc = ([...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] ??
-          atPath(id)) as any;
+        const byId = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
+        const path0 = byId ? id : aliased(id);
+        const doc = (byId ?? atPath(path0)) as any;
         // An image, font, PDF or audio file is a company file at its path
         // (doc-files.ts; one there wins over a document from before): read
         // as a file (an image described, a PDF's text), with the address an
@@ -217,7 +227,8 @@ export function documentTools(ctx: ToolContext) {
         if (isImageTitle(doc.title) || (isBase64Title(doc.title) && imageBytes(String(doc.content)))) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
         const { text, from, left } = documentText(sql, doc, String(doc.content));
         // (leftOut first: a long answer is cut at its end)
-        return Object.keys(from).length ? { ...left, ...doc, content: text, ...from } : doc;
+        const note = path0 !== id ? FIRM_MD_NOTE : {};
+        return Object.keys(from).length ? { ...left, ...doc, content: text, ...from, ...note } : { ...doc, ...note };
       }
     }),
 
@@ -232,7 +243,12 @@ export function documentTools(ctx: ToolContext) {
         title: z.string().describe("Its path, e.g. apps/site/index.html"),
         content: z.string().describe("Document content")
       }),
-      execute: (input) => save(input)
+      execute: async (input) => {
+        const title = firmMdAlias(input.title);
+        if (title === input.title) return save(input);
+        const out = await save({ ...input, title });
+        return "error" in out ? out : { ...out, ...FIRM_MD_NOTE };
+      }
     }),
 
     editFile: tool({
@@ -255,6 +271,8 @@ export function documentTools(ctx: ToolContext) {
       }),
       execute: async ({ title, id, edits }) => {
         if (!id && !title) return { error: "Give the document's path (title) or its id." };
+        const asked = title;
+        if (title) title = aliased(title);
         const doc = id ? ([...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any) : atPath(title!);
         if (!doc) return { error: `No document with ${id ? "id" : "path"} "${oneLine(id || title, 120)}". listFiles lists them; writeFile makes a new one.` };
         if (title && String(doc.title) !== title) return { error: "The document with this id has another path. Give only one of the two; editFile doesn't rename (writeFile does)." };
@@ -269,7 +287,7 @@ export function documentTools(ctx: ToolContext) {
         const saved = await save({ id: String(doc.id), title: String(doc.title), content: out.text }, { read, byPath: !id });
         if ("error" in saved) return saved;
         const { text, from, left } = documentText(sql, doc, out.changed);
-        return { ...saved, replaced: out.replaced, ...(out.replaced > SHOWN ? { note: `changed shows ${SHOWN} of the ${out.replaced} places.` } : {}), changed: text, ...left, ...from };
+        return { ...saved, ...(asked !== title ? FIRM_MD_NOTE : {}), replaced: out.replaced, ...(out.replaced > SHOWN ? { note: `changed shows ${SHOWN} of the ${out.replaced} places.` } : {}), changed: text, ...left, ...from };
       }
     })
   };

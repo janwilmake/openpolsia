@@ -1,4 +1,4 @@
-// Which of the company's documents are its context: the Business Profile
+// Which of the company's documents are its context: FIRM.md (firm-md.ts)
 // and what else the founder wrote about the company (a plan, an About, a
 // mission, research, a growth log), in any language. Read by
 // companyOverview and dailyIdeas (the names) and the one-time pass
@@ -70,9 +70,9 @@ function nameOf(title: string, ext: RegExp): string | null {
 /** The name as listed and read (text files) */
 export const docName = (title: string) => nameOf(title, TEXT_EXT);
 
-/** A business profile by name (also the pass's own "Business Profile");
- *  a Google Business Profile is a listing, not this */
-const PROFILE = /(?<!google )\b(business profile|company profile|bedrijfsprofiel|firmenprofil|unternehmensprofil|perfil (da |de la |de )?empresa|profil (de l )?entreprise)\b/;
+/** A business profile by name: FIRM.md (the pass's own, "Business Profile"
+ *  before), or one named so; a Google Business Profile is a listing, not this */
+const PROFILE = /(?<!google )\b(business profile|company profile|bedrijfsprofiel|firmenprofil|unternehmensprofil|perfil (da |de la |de )?empresa|profil (de l )?entreprise)\b|^firm$/;
 /** A name that is only "Profile": a person's or a network's isn't (Founder profile, Profile - Sarah) */
 const PROFILE_ALONE = /^(\d+ )?((our|the|onze|nosso|nuestro|notre) )?(profile|profiel|perfil|profil)( v ?\d+( \d+)*)?$/;
 /** Tier 0 besides a profile: business plan, concept, context, overview */
@@ -138,7 +138,7 @@ export function contextTier(title: string): 0 | 1 | 2 | 3 | null {
 
 /** A document that is the company's profile, also under another name (a
  *  plan, concept, context, About, mission or vision) or as a .pdf or
- *  .docx: the pass writes no Business Profile next to it. Research, logs,
+ *  .docx: the pass writes no FIRM.md next to it. Research, logs,
  *  strategy or a pitch don't count. */
 export function blocksProfile(title: string): boolean {
   const n = nameOf(title, DOC_EXT);

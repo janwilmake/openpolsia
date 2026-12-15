@@ -127,6 +127,13 @@ export class CompanyDO extends DurableObject<Env> {
     return run;
   }
 
+  /** Admin backfill (admin.ts, POST /admin/api/firm-md/backfill): the
+   *  document "Business Profile" becomes FIRM.md (firm-md.ts), as ensureInit
+   *  does once. Before ensureInit: an object that never ran gets no tables. */
+  async firmMdBackfill(): Promise<string> {
+    return (await late()).firmMdOnce(this.ctx.storage);
+  }
+
   /** Admin backfill (admin.ts): this company's repo names and live apps to
    *  D1 now. Before ensureInit: a DO that never ran (or was wiped) gets no
    *  tables. */
@@ -1145,7 +1152,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   // --- The one-time context pass (context-pass.ts), after admin.ts checked
-  // the admin: the Business Profile's path, the material, the write ---
+  // the admin: the FIRM.md's path, the material, the write ---
 
   /** A light read for a list of many companies: no init, no alarm */
   async passProfile(): Promise<string | null> {
@@ -1620,6 +1627,9 @@ export class CompanyDO extends DurableObject<Env> {
     // Founder emails that waited for the company AI when it stopped: they
     // stay in the inbox, unanswered
     await this.ctx.storage.delete("founderEmailQueue");
+    // Once: the document "Business Profile" becomes FIRM.md (firm-md.ts, in
+    // the second part: asked for once per company)
+    if (!(await this.ctx.storage.get("firmMd"))) await this.firmMdBackfill().catch((e) => console.error("FIRM.md", e));
 
     this.initialized = true;
     await this.scheduleDueAlarm();
