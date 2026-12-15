@@ -70,7 +70,7 @@ import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
-import { analyticsSummary } from "../capabilities/analytics/analytics";
+import { analyticsSummary } from "../capabilities/analytics/analytics-summary";
 import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueLine } from "../capabilities/payments/stripe-connect";
 import { planPriceText } from "../capabilities/payments/stripe";
 import { moneyText } from "../capabilities/payments/money";

@@ -56,16 +56,19 @@ export interface BlockRule {
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/;
 
-/** ISO 3166-1 alpha-2, and what Cloudflare adds: XK (Kosovo), T1 (Tor), XX (unknown) */
-const COUNTRIES = new Set(
-  (
-    "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ " +
-    "DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT " +
-    "JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG " +
-    "NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH " +
-    "TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW XK T1 XX"
-  ).split(" ")
-);
+/** ISO 3166-1 alpha-2, and what Cloudflare adds: XK (Kosovo), T1 (Tor), XX (unknown).
+ *  Made when a deploy first checks a rule: an app's door never does. */
+let countries: Set<string> | undefined;
+const countryCodes = () =>
+  (countries ??= new Set(
+    (
+      "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ " +
+      "DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT " +
+      "JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG " +
+      "NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH " +
+      "TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW XK T1 XX"
+    ).split(" ")
+  ));
 
 /** A path as rules compare it: percent-escapes decoded where they decode
  *  (one that doesn't is kept as it is), runs of / as one; case kept. */
@@ -113,7 +116,7 @@ export function parseBlock(raw: unknown, file = "openpolsia.json"): { value: Blo
     if (s.userAgentContains !== undefined) r.userAgentContains = s.userAgentContains.toLowerCase();
     if (s.country !== undefined) {
       const c = s.country.toUpperCase();
-      if (!COUNTRIES.has(c)) return { error: `${which}: "country" ${JSON.stringify(s.country).slice(0, 20)} isn't a country code (ISO 3166-1 alpha-2, like "CN"; the United Kingdom is "GB").` };
+      if (!countryCodes().has(c)) return { error: `${which}: "country" ${JSON.stringify(s.country).slice(0, 20)} isn't a country code (ISO 3166-1 alpha-2, like "CN"; the United Kingdom is "GB").` };
       r.country = c;
     }
     if (s.path !== undefined) {

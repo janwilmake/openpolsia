@@ -29,8 +29,11 @@
 //               (search), other bots (bot), form posts and POST /signup
 //               per source (fsrc: the ?ref= of the page they came from), human errors (err, "<status>
 //               <path>"), human requests that crashed the app (exc), probed
-//               paths (probe). At most
-//               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
+//               paths (probe), pages people asked for that don't exist (nf:
+//               a person's page load answered 404) and where they came from
+//               (nfref, "<path> <from>": another site, one of the app's own
+//               pages, or DIRECT). At most MAX_KEYS_PER_DAY keys per app,
+//               env, day and kind (KIND_CAP: fewer for some); the rest is
 //               counted under OTHER.
 //   an_seen     today's anonymous visitor hashes (see visitorHash below:
 //               salted with the day, so they can't be linked across days),
@@ -56,6 +59,12 @@ export const MAX_VISITORS_PER_DAY = 20_000;
 export const MAX_HITS_PER_BATCH = 2_000;
 /** Where keys beyond MAX_KEYS_PER_DAY are counted */
 export const OTHER = "(other)";
+/** Missing pages (404) kept per app, env and day; the rest is OTHER */
+export const MAX_404_PATHS_PER_DAY = 50;
+/** Kinds with fewer keys a day than MAX_KEYS_PER_DAY */
+const KIND_CAP: Record<string, number> = { nf: MAX_404_PATHS_PER_DAY };
+/** A missing page's visitor came with no referrer (an old bookmark, typed, an app) */
+export const DIRECT = "(direct)";
 
 /** AI crawlers and assistants, and the search engines whose index feeds AI
  *  answers: named in analytics (the "who reads my site" signal). kind
@@ -63,37 +72,33 @@ export const OTHER = "(other)";
  *  against the user agent, first match wins, so longer names come before
  *  names they contain. Google-Extended and Applebot-Extended are robots.txt
  *  names (those companies crawl as Googlebot and Applebot), listed so a user
- *  agent that uses them is named. */
-export const AI_AGENTS: { name: string; what: string; kind: "ai" | "search" }[] = [
-  { name: "OAI-SearchBot", what: "OpenAI, for ChatGPT search", kind: "ai" },
-  { name: "ChatGPT-User", what: "ChatGPT, opened for a user", kind: "ai" },
-  { name: "GPTBot", what: "OpenAI, AI training", kind: "ai" },
-  { name: "Claude-SearchBot", what: "Anthropic, for Claude search", kind: "ai" },
-  { name: "Claude-User", what: "Claude, opened for a user", kind: "ai" },
-  { name: "ClaudeBot", what: "Anthropic, AI training", kind: "ai" },
-  { name: "anthropic-ai", what: "Anthropic", kind: "ai" },
-  { name: "Perplexity-User", what: "Perplexity, opened for a user", kind: "ai" },
-  { name: "PerplexityBot", what: "Perplexity search", kind: "ai" },
-  { name: "Google-Extended", what: "Google, Gemini", kind: "ai" },
-  { name: "Googlebot", what: "Google Search and AI Overviews", kind: "search" },
-  { name: "Bingbot", what: "Bing Search and Copilot", kind: "search" },
-  { name: "Applebot-Extended", what: "Apple, AI training", kind: "ai" },
-  { name: "Applebot", what: "Apple, Siri and Spotlight", kind: "search" },
-  { name: "CCBot", what: "Common Crawl, open data used for AI training", kind: "ai" },
-  { name: "Bytespider", what: "ByteDance, AI training", kind: "ai" },
-  { name: "Amazonbot", what: "Amazon, Alexa and AI", kind: "ai" },
-  { name: "meta-externalagent", what: "Meta, AI training", kind: "ai" },
-  { name: "DuckAssistBot", what: "DuckDuckGo, AI answers", kind: "ai" },
-  { name: "cohere-ai", what: "Cohere", kind: "ai" },
-  { name: "Diffbot", what: "Diffbot, data for AI", kind: "ai" },
-  { name: "YouBot", what: "You.com, AI search", kind: "ai" }
+ *  agent that uses them is named. What each is, for people: AI_WHAT
+ *  (analytics-summary.ts, read only by the tools). */
+export const AI_AGENTS: { name: string; kind: "ai" | "search" }[] = [
+  { name: "OAI-SearchBot", kind: "ai" },
+  { name: "ChatGPT-User", kind: "ai" },
+  { name: "GPTBot", kind: "ai" },
+  { name: "Claude-SearchBot", kind: "ai" },
+  { name: "Claude-User", kind: "ai" },
+  { name: "ClaudeBot", kind: "ai" },
+  { name: "anthropic-ai", kind: "ai" },
+  { name: "Perplexity-User", kind: "ai" },
+  { name: "PerplexityBot", kind: "ai" },
+  { name: "Google-Extended", kind: "ai" },
+  { name: "Googlebot", kind: "search" },
+  { name: "Bingbot", kind: "search" },
+  { name: "Applebot-Extended", kind: "ai" },
+  { name: "Applebot", kind: "search" },
+  { name: "CCBot", kind: "ai" },
+  { name: "Bytespider", kind: "ai" },
+  { name: "Amazonbot", kind: "ai" },
+  { name: "meta-externalagent", kind: "ai" },
+  { name: "DuckAssistBot", kind: "ai" },
+  { name: "cohere-ai", kind: "ai" },
+  { name: "Diffbot", kind: "ai" },
+  { name: "YouBot", kind: "ai" }
 ];
 const AI_LOWER = AI_AGENTS.map((a) => ({ ...a, lower: a.name.toLowerCase() }));
-
-/** What an AI crawler or search engine is, for people ("" when unknown). */
-export function aiAgentWhat(name: string): string {
-  return AI_AGENTS.find((a) => a.name === name)?.what || "";
-}
 
 /** Other automated clients: crawlers, link previews (chat apps, social
  *  sites, Google's testing tools), scripts, monitors. */
@@ -144,6 +149,8 @@ export interface Hit {
   form?: boolean;
   /** An API call: a person's other POST/PUT/PATCH/DELETE answered 2xx/3xx */
   api?: boolean;
+  /** A person's page load answered 404 (source: where they came from) */
+  notFound?: boolean;
   /** When (ms) */
   at: number;
 }
@@ -226,6 +233,20 @@ export function referrerHost(request: Request): string | null {
   }
 }
 
+/** Where a person who got a 404 came from: the source (a ?ref= tag or
+ *  another site), else the page of the same site that links to it (its
+ *  path: a broken link there), else null (direct). */
+export function notFoundFrom(request: Request): string | null {
+  const src = referrerHost(request);
+  if (src) return src;
+  try {
+    const ref = new URL(request.headers.get("referer") || "");
+    const host = (h: string) => h.toLowerCase().replace(/^www\./, "");
+    if (host(ref.hostname) === host(new URL(request.url).hostname)) return cleanPath(ref.pathname);
+  } catch {}
+  return null;
+}
+
 /** The ?ref= (or utm_source) tag of a form post: on its own address, else
  *  on the page it was sent from (the Referer, same site only), so a sign-up
  *  on the page a post linked to counts for that network (an_dim "fsrc"). */
@@ -257,7 +278,10 @@ export function refTagOf(request: Request): string | null {
  *   dashboard preview frame), not opened from the OpenPolsia dashboard; a
  *   form submission is a POST with a form body (urlencoded or multipart)
  *   answered 2xx/3xx; other POST/PUT/PATCH/DELETE answered 2xx/3xx are API
- *   calls; 4xx and 5xx are errors (per path); anything else isn't counted;
+ *   calls; 4xx and 5xx are errors (per path); a page load (a GET loaded as
+ *   a document, or of a page-like path) answered 404 is also a missing page,
+ *   with where the person came from (notFoundFrom); anything else isn't
+ *   counted;
  * - AI crawlers, search engines and other bots: GET and HEAD are counted
  *   per name (never as visitors); their errors only as one number;
  * - scanners (probeRequest: /.env, /wp-admin, ...; any method, any status,
@@ -322,6 +346,14 @@ export function hitFrom(
       return hit;
     }
   }
+  if (method === "GET" && status === 404 && !DASHBOARD_REFERER.test(h.get("referer") || "")) {
+    const dest = h.get("sec-fetch-dest");
+    if (dest === "document" || (!dest && pageLike(path))) {
+      hit.notFound = true;
+      const from = notFoundFrom(request);
+      if (from) hit.source = from;
+    }
+  }
   return status >= 400 || exception ? hit : null;
 }
 
@@ -332,13 +364,13 @@ export interface Sql {
   exec(query: string, ...bindings: any[]): Iterable<any> & { toArray(): any[] };
 }
 
-const COUNTERS = ["views", "visitors", "forms", "api", "ai", "search", "bots", "e4", "e5", "berr", "exc", "probes"] as const;
+export const COUNTERS = ["views", "visitors", "forms", "api", "ai", "search", "bots", "e4", "e5", "berr", "exc", "probes"] as const;
 export type Counter = (typeof COUNTERS)[number];
 export type Counters = Record<Counter, number>;
-const COUNTER_COLS = COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ");
-
-export const ANALYTICS_TABLES_SQL = `
-  CREATE TABLE IF NOT EXISTS an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${COUNTER_COLS}, PRIMARY KEY (app, env, day));
+// Made when used (functions, not constants): an app's door (app-edge.ts)
+// counts visits with this file but never makes the tables (app-part-test.ts)
+const analyticsTablesSql = () => `
+  CREATE TABLE IF NOT EXISTS an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ")}, PRIMARY KEY (app, env, day));
   CREATE TABLE IF NOT EXISTS an_dim (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app, env, day, kind, key));
   CREATE TABLE IF NOT EXISTS an_dims (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, m TEXT NOT NULL, PRIMARY KEY (app, env, day));
   CREATE TABLE IF NOT EXISTS an_seen (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, hashes TEXT NOT NULL, PRIMARY KEY (app, env, day));
@@ -351,8 +383,8 @@ const ANALYTICS_TABLES = ["an_day", "an_dims", "an_seen", "an_dim", "an_visitor"
 /** Characters kept of a visitor's hash (64 bits) */
 const SEEN_CHARS = 16;
 
-const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const dayBefore = (ms: number, days: number) => isoDay(ms - days * 86400000);
+export const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+export const dayBefore = (ms: number, days: number) => isoDay(ms - days * 86400000);
 
 function meta(sql: Sql, k: string): string | null {
   return (sql.exec("SELECT v FROM an_meta WHERE k = ?", k).toArray()[0] as any)?.v ?? null;
@@ -363,7 +395,7 @@ function setMeta(sql: Sql, k: string, v: string) {
 
 /** Create the tables, and add counters that came later to an_day. */
 export function ensureAnalytics(sql: Sql) {
-  sql.exec(ANALYTICS_TABLES_SQL);
+  sql.exec(analyticsTablesSql());
   for (const c of COUNTERS) {
     try {
       // Read the result: an open cursor would block the ALTER TABLE
@@ -381,19 +413,6 @@ export async function visitorHash(request: Request, companyId: string, pepper: s
   const ua = request.headers.get("user-agent") || "";
   const day = new Date().toISOString().slice(0, 10);
   return (await sha256Hex(`${pepper}|${companyId}|${day}|${ip}|${ua}`)).slice(0, 32);
-}
-
-/** The headline numbers of one app's live version for the last `days` days
- *  (UTC, today included), for the AI's prompt: the totals, the top 5
- *  sources and the top 3 AI crawlers. */
-export function recentTotals(sql: Sql, app: string, days: number, now = Date.now()) {
-  const from = dayBefore(now, days - 1);
-  const top = dimCounts(sql, app, "production", from);
-  return {
-    ...totals(sql, app, "production", from, isoDay(now)),
-    sources: top("src", 5),
-    aiCrawlers: top("ai", 3)
-  };
 }
 
 /** Drop what is past retention (at most once per UTC day, unless forced). */
@@ -448,6 +467,7 @@ function sanitize(raw: any, now: number): Hit | null {
     exception: raw.exception === true,
     form: human && raw.form === true,
     api: human && raw.api === true,
+    notFound: human && raw.notFound === true && status === 404,
     at
   };
 }
@@ -516,6 +536,11 @@ export class AnalyticsBuffer {
       c[h.status >= 500 ? "e5" : "e4"]++;
       dim("err", `${h.status} ${h.path}`);
     }
+    if (h.notFound) {
+      dim("nf", h.path);
+      // A path has no spaces (it is a URL's); the source none either
+      dim("nfref", `${h.path} ${(h.source || DIRECT).replace(/\s+/g, "")}`);
+    }
     if (h.exception) dim("exc", h.path);
     return true;
   }
@@ -567,7 +592,7 @@ export class AnalyticsBuffer {
       for (const [kind, key, add] of list) {
         let keys = m.get(kind);
         if (!keys) m.set(kind, (keys = new Map()));
-        const at = keys.has(key) || keys.size < MAX_KEYS_PER_DAY ? key : OTHER;
+        const at = keys.has(key) || keys.size < (KIND_CAP[kind] ?? MAX_KEYS_PER_DAY) ? key : OTHER;
         keys.set(at, (keys.get(at) || 0) + add);
       }
       sql.exec(
@@ -618,28 +643,6 @@ export function clearAnalytics(sql: Sql, app?: string) {
 
 // ---------- Reading ----------
 
-/** Visits (src) and sign-ups (fsrc) per source tag over the last `days`
- *  days, every app, live only: what each network's posts brought
- *  (social-posts.ts, ?ref=<network>). */
-export function sourceCounts(sql: Sql, tags: readonly string[], days: number, now = Date.now()): Record<string, { clicks: number; signups: number }> {
-  const out: Record<string, { clicks: number; signups: number }> = Object.fromEntries(tags.map((t) => [t, { clicks: 0, signups: 0 }]));
-  if (!tags.length) return out;
-  try {
-    const rows = sql
-      .exec(
-        `SELECT kind, key, SUM(n) AS n FROM an_dim_all WHERE env = 'production' AND kind IN ('src', 'fsrc') AND day >= ? AND key IN (${tags.map(() => "?").join(", ")}) GROUP BY kind, key`,
-        isoDay(now - (Math.max(1, days) - 1) * 86400000),
-        ...tags
-      )
-      .toArray();
-    for (const r of rows as any[]) {
-      const o = out[String(r.key)];
-      if (o) o[r.kind === "src" ? "clicks" : "signups"] += Number(r.n) || 0;
-    }
-  } catch {}
-  return out;
-}
-
 /** The company's production totals per UTC day since `from` (YYYY-MM-DD),
  *  over all its apps: humans' unique visitors (each app's, that day) and
  *  form submissions, with sign-ups posted by script (a POST /signup that
@@ -657,16 +660,16 @@ export function trafficDays(sql: Sql, from: string): { day: string; visitors: nu
   return [...out.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
 }
 
-const SUMS = COUNTERS.map((k) => `COALESCE(SUM(${k}), 0) AS ${k}`).join(", ");
-const pick = (r: any): Counters => Object.fromEntries(COUNTERS.map((k) => [k, Number(r?.[k]) || 0])) as Counters;
+const sums = () => COUNTERS.map((k) => `COALESCE(SUM(${k}), 0) AS ${k}`).join(", ");
+export const pick = (r: any): Counters => Object.fromEntries(COUNTERS.map((k) => [k, Number(r?.[k]) || 0])) as Counters;
 
-function totals(sql: Sql, app: string, env: AppEnv, from: string, to: string): Counters {
-  return pick(sql.exec(`SELECT ${SUMS} FROM an_day WHERE app = ? AND env = ? AND day >= ? AND day <= ?`, app, env, from, to).toArray()[0]);
+export function totals(sql: Sql, app: string, env: AppEnv, from: string, to: string): Counters {
+  return pick(sql.exec(`SELECT ${sums()} FROM an_day WHERE app = ? AND env = ? AND day >= ? AND day <= ?`, app, env, from, to).toArray()[0]);
 }
 
 /** Every kind's keys since `from`, most first. Read once for all kinds: a
  *  busy day's row is a big one. */
-function dimCounts(sql: Sql, app: string, env: AppEnv, from: string): (kind: string, limit: number) => { key: string; n: number }[] {
+export function dimCounts(sql: Sql, app: string, env: AppEnv, from: string): (kind: string, limit: number) => { key: string; n: number }[] {
   const kinds = new Map<string, { key: string; n: number }[]>();
   for (const r of sql.exec("SELECT kind, key, SUM(n) AS n FROM an_dim_all WHERE app = ? AND env = ? AND day >= ? GROUP BY kind, key ORDER BY n DESC, key ASC", app, env, from).toArray() as any[]) {
     const list = kinds.get(r.kind);
@@ -677,97 +680,21 @@ function dimCounts(sql: Sql, app: string, env: AppEnv, from: string): (kind: str
   return (kind, limit) => (kinds.get(kind) || []).slice(0, limit);
 }
 
-export interface AnalyticsSummary {
-  app: string;
-  env: AppEnv;
-  days: number;
-  from: string;
-  to: string;
-  totals: Counters;
-  /** The same numbers for the period just before (for comparison) */
-  previous: Counters;
-  /** A day reached MAX_VISITORS_PER_DAY: show visitors as "N+" */
-  visitorsCapped: boolean;
-  /** Every day of the period, oldest first */
-  series: ({ day: string } & Counters)[];
-  sources: { key: string; n: number }[];
-  pages: { key: string; n: number }[];
-  countries: { key: string; n: number }[];
-  /** Form submissions per path */
-  forms: { key: string; n: number }[];
-  /** API calls per "<METHOD> <path>" */
-  apiCalls: { key: string; n: number }[];
-  ai: { name: string; what: string; n: number; pages: { path: string; n: number }[] }[];
-  search: { name: string; what: string; n: number }[];
-  bots: { key: string; n: number }[];
-  /** Errors people got, 4xx and 5xx per path (bots' errors are only
-   *  counted: totals.berr; scanners' probes are never errors). The errors
-   *  that matter are the 5xx (totals.e5, crashes included: a crash is a
-   *  500); a 4xx is mostly a missing page. */
-  errors: { status: number | null; path: string; n: number }[];
-  /** Paths scanners probed (probeRequest), with totals.probes */
-  probes: { key: string; n: number }[];
-  /** Paths where a person's request crashed the app */
-  exceptions: { key: string; n: number }[];
-}
-
-/** Numbers of one app environment for the last `days` days (UTC, today included). */
-export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: number, now = Date.now(), limit = 10): AnalyticsSummary {
-  days = Math.max(1, Math.min(DAILY_RETENTION_DAYS, Math.floor(days) || 7));
-  const to = isoDay(now);
-  const from = dayBefore(now, days - 1);
-  const prevTo = dayBefore(now, days);
-  const prevFrom = dayBefore(now, 2 * days - 1);
-
-  const byDay = new Map<string, any>();
-  for (const r of sql.exec(`SELECT day, ${COUNTERS.join(", ")} FROM an_day WHERE app = ? AND env = ? AND day >= ? AND day <= ?`, app, env, from, to).toArray()) {
-    byDay.set(String(r.day), r);
+/** The live app's missing pages (404s people got) over the last `days`
+ *  days, most first: what testApp and promoteApp check redirects against.
+ *  Empty when nothing was counted (or the tables aren't there yet). */
+export function notFoundPaths(sql: Sql, app: string, days: number, now = Date.now(), limit = 200): { path: string; n: number }[] {
+  try {
+    return (
+      sql
+        .exec("SELECT key, SUM(n) AS n FROM an_dim_all WHERE app = ? AND env = 'production' AND kind = 'nf' AND day >= ? GROUP BY key ORDER BY n DESC, key ASC LIMIT ?", app, dayBefore(now, days - 1), limit)
+        .toArray() as any[]
+    )
+      .filter((r) => r.key !== OTHER)
+      .map((r) => ({ path: String(r.key), n: Number(r.n) || 0 }));
+  } catch {
+    return [];
   }
-  const series = Array.from({ length: days }, (_, i) => {
-    const day = dayBefore(now, days - 1 - i);
-    return { day, ...pick(byDay.get(day)) };
-  });
-
-  const top = dimCounts(sql, app, env, from);
-  const aiPages = new Map<string, { path: string; n: number }[]>();
-  for (const r of top("aipage", 200)) {
-    const i = r.key.indexOf(" ");
-    const name = i === -1 ? r.key : r.key.slice(0, i);
-    const list = aiPages.get(name) || [];
-    if (list.length < 5) list.push({ path: i === -1 ? OTHER : r.key.slice(i + 1), n: r.n });
-    aiPages.set(name, list);
-  }
-
-  return {
-    app,
-    env,
-    days,
-    from,
-    to,
-    totals: totals(sql, app, env, from, to),
-    previous: totals(sql, app, env, prevFrom, prevTo),
-    visitorsCapped: series.some((d) => d.visitors >= MAX_VISITORS_PER_DAY),
-    series,
-    sources: top("src", limit),
-    pages: top("page", limit),
-    countries: top("country", limit),
-    forms: top("form", limit),
-    apiCalls: top("api", limit),
-    ai: top("ai", 30).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n, pages: aiPages.get(r.key) || [] })),
-    search: top("search", 10).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n })),
-    bots: top("bot", limit),
-    // Days counted before probes were told apart have probes among the
-    // errors: left out here
-    errors: top("err", limit * 3)
-      .map((r) => {
-        const m = r.key.match(/^(\d{3}) (.*)$/);
-        return m ? { status: Number(m[1]), path: m[2], n: r.n } : { status: null, path: r.key, n: r.n };
-      })
-      .filter((e) => !probeRequest(e.path, e.status ?? 400))
-      .slice(0, limit),
-    exceptions: top("exc", limit),
-    probes: top("probe", limit)
-  };
 }
 
 /** Totals per app and environment for the admin API (7 and 30 days). */

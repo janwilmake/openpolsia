@@ -43,7 +43,7 @@ import { adminContextHTML } from "../src/platform/pages/admin-context";
 import { KPIS_CHARS, LINE_MAX, allContexts, contextChange, isoWeek, kpisOf, mergeKpis, readContexts, saveContext, saveMomentum, sourceOf, weekStart } from "../src/platform/company-context";
 import { LOG_PER_DAY, addEntry, contextDocs, ensureLog, forgetLogPerson, listEntries, logExport, momentumOf, pushMomentum, resolveEntry } from "../src/platform/company-log";
 import { IDEAS_TOOLS, runIdeasTool } from "../src/platform/ideas/ideas";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 import { mcpInstructions } from "../src/mcp/mcp";
 import { PROFILE_MAX, passMaterial, passWrite, profilePath } from "../src/platform/context-pass";

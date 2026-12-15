@@ -88,7 +88,8 @@ import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } fro
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
-import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
+import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/members";
+import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { introStep, isRunCall, markRun } from "../platform/founder-intro";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";

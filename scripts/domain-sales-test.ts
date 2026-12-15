@@ -73,7 +73,7 @@ import { handleDomainsAdmin } from "../src/capabilities/domains/domain-admin";
 import { DOMAINS_TOOL, runDomainsTool } from "../src/mcp/mcp-domains";
 import { runMoveTool } from "../src/mcp/mcp-move";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
-import { TOOL_ROLES } from "../src/platform/members";
+import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 
 let passed = 0;

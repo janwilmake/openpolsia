@@ -1,0 +1,209 @@
+// The permission matrix (members.ts says who may do what): the least role
+// each tool call needs. Only /mcp reads it (mcp.ts), so it is in the
+// Worker's second part (app-part-test.ts), apart from members.ts.
+import type { Role } from "./members";
+
+/** "self": the caller's own account (listCompanies, billing, the wallet,
+ *  connections), no company role; a company it names must be theirs (the
+ *  account tools check). Every other tool: the least role on the company
+ *  it works on. */
+export type Need = Role | "self";
+
+export const TOOL_ROLES: Record<string, Need> = {
+  // The caller's own account (mcp-account.ts). activateCompany and
+  // deleteCompany take only companies the caller owns; members checks its
+  // actions itself
+  listCompanies: "self",
+  switchCompany: "self",
+  createCompany: "self",
+  activateCompany: "self",
+  billing: "self",
+  listConnections: "self",
+  revokeConnection: "self",
+  connectionToken: "self",
+  deleteCompany: "self",
+  exportAccount: "self",
+  confirmAction: "self",
+  listInvites: "self",
+  deleteAccount: "self",
+  wallet: "self",
+  topUpLink: "self",
+  setWalletCap: "self",
+  autoRecharge: "self",
+  members: "member",
+  // Only the domains of companies the caller owns (mcp-domains.ts)
+  domains: "self",
+  // Only between companies the caller owns (mcp-move.ts)
+  move: "self",
+  // The caller's own intro, whatever company they work on
+  founderIntro: "self",
+  saveFounderIntro: "self",
+  // The daily ideas, only of companies the caller owns (ideas/)
+  dailyIdeas: "self",
+  sendIdeas: "self",
+  startIdea: "self",
+  setDailyIdeas: "self",
+  // Reads
+  whoami: "member",
+  readFile: "member",
+  listApps: "member",
+  appLogs: "member",
+  appEmailLog: "member",
+  appUsage: "member",
+  appScriptRuns: "member",
+  queryAppDb: "member",
+  testApp: "member",
+  testAppWrite: "member",
+  // The app's own allowed() decides what the person may do there
+  callApp: "member",
+  screenshotPage: "member",
+  getAnalytics: "member",
+  shareLinks: "member",
+  listTasks: "member",
+  listCards: "member",
+  repoHistory: "member",
+  repoCloneLink: "member",
+  stripeStatus: "member",
+  stripeEvents: "member",
+  stripeRead: "member",
+  listSecrets: "member",
+  listTrash: "member",
+  listRepos: "member",
+  domainSteps: "member",
+  checkDomain: "member",
+  mailDomainStatus: "member",
+  listMailRoutes: "member",
+  listFiles: "member",
+  fileLink: "member",
+  listRoutineTriggers: "member",
+  listSocialAccounts: "member",
+  listPosts: "member",
+  // The social inbox (social/inbox.ts): reading, and an answer that is only a card
+  socialInbox: "member",
+  replySocial: "member",
+  listSubscribers: "member",
+  listMail: "member",
+  readMail: "member",
+  businessFit: "member",
+  readSkill: "member",
+  overview: "member",
+  // The company log (log.ts): what the team meant, did and how it went
+  companyLog: "member",
+  pendingApprovals: "member",
+  // The work
+  uploadLink: "member",
+  uploadFiles: "member",
+  saveFile: "member",
+  writeFile: "member",
+  editFile: "member",
+  bash: "member",
+  bashWrite: "member",
+  deployApp: "member",
+  promoteApp: "member",
+  rollbackApp: "member",
+  runAppScript: "member",
+  runAppCron: "member",
+  importAppData: "member",
+  createRepo: "member",
+  commitFolder: "member",
+  restoreFromRepo: "member",
+  importRepo: "member",
+  deleteApp: "member",
+  deleteDocuments: "member",
+  restoreFromTrash: "member",
+  copyFile: "member",
+  deleteFile: "member",
+  stripeTestEvent: "member",
+  proposeCard: "member",
+  sendMail: "member",
+  draftReply: "member",
+  markNoReply: "member",
+  sendWeeklyUpdate: "member",
+  draftNewsletter: "member",
+  sendToList: "member",
+  uploadSecretLink: "member",
+  // The company's settings, its name in public, who is in it
+  decideCard: "admin",
+  deleteSecret: "admin",
+  moveSecret: "admin",
+  assignDomain: "admin",
+  updateCompany: "admin",
+  setAppEnabled: "admin",
+  setupDomain: "admin",
+  removeDomain: "admin",
+  setupMailDomain: "admin",
+  removeMailDomain: "admin",
+  setMailRoute: "admin",
+  removeMailRoute: "admin",
+  setReplyCopy: "admin",
+  restoreAppDb: "admin",
+  deleteRepo: "admin",
+  // Its token can force-push and delete branches
+  repoPushLink: "admin",
+  // The Public switch on the repo page is the admins' too
+  setRepoPublic: "admin",
+  deleteSignups: "admin",
+  stripeBranding: "admin",
+  setRoutineTrigger: "admin",
+  deleteRoutineTrigger: "admin",
+  testRoutineTrigger: "admin",
+  connectSocial: "admin",
+  // The location after a Google sign-in (social-connect.ts): only the founder whose sign-in it was, the owner
+  pickSocialAccount: "admin",
+  connectUnipile: "admin",
+  inviteSocial: "admin",
+  // Its businesses are checked in the tool (owned, or named and run as an admin)
+  socialLink: "admin",
+  disconnectSocial: "admin",
+  deletePost: "admin",
+  reschedulePost: "admin",
+  // Money (stripeWrite and stripeRule: by what the call does, toolRole;
+  // these are their least-safe answers)
+  setupPayments: "owner",
+  stripeWrite: "owner",
+  stripeRule: "owner",
+  // Phone (phone-tools.ts): the wallet pays, and the paperwork holds the
+  // business's and its representative's details; reads by toolRole
+  phone: "owner",
+  phoneNumber: "owner",
+  phoneCompliance: "owner",
+  // Ads (ads-tools.ts): the wallet pays; reads by toolRole
+  ads: "owner",
+  adCampaign: "owner",
+  adBalance: "owner"
+};
+
+/** updateCompany's context arguments (company-context.ts) */
+const CONTEXT_ARGS = ["oneLiner", "stage", "kpis", "source"];
+
+/** The least role one call needs: by tool, and for two tools by what it
+ *  does (stripeWrite live and stripeRule allow move live money: the owner;
+ *  test mode and revoking a rule don't). Unknown: the owner. */
+export function toolRole(name: string, args: Record<string, unknown> = {}): Need {
+  if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
+  if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
+  // Phone: looking is for members; buying, turning on, caps and paperwork the owner's
+  if (name === "phone") return args.action === undefined || args.action === "status" || args.action === "whatsapp" || args.action === "templates" ? "member" : "owner";
+  if (name === "phoneNumber") return args.action === "search" ? "member" : "owner";
+  if (name === "phoneCompliance") return args.action === "requirements" ? "member" : "owner";
+  // Ads: looking and drafting are for members, pausing and stopping for admins; proposing, launching and resuming (money) the owner's
+  if (name === "ads") return args.action === undefined || args.action === "status" || args.action === "report" ? "member" : args.action === "pause" || args.action === "stop" ? "admin" : "owner";
+  if (name === "adCampaign") return args.action === "draft" || args.action === "discard" ? "member" : "owner";
+  // The company's details (company-identity.ts) are often the owner's own
+  // name, phone and address, and the registrant of domains they buy
+  if (name === "updateCompany" && (args.identity !== undefined || args.clearIdentity !== undefined)) return "owner";
+  // Account secrets are the owner's own, for every company they own
+  // (secrets.ts): setting, deleting, moving them in or out, letting them
+  // reach this company
+  const account = (v: unknown) => String(v ?? "").trim().toLowerCase() === "account";
+  if ((name === "uploadSecretLink" || name === "deleteSecret") && account(args.level)) return "owner";
+  if (name === "moveSecret" && (account(args.from) || account(args.to))) return "owner";
+  if (name === "updateCompany" && args.accountSecrets !== undefined) return "owner";
+  // Where the company shows on the caller's own dashboard (company-tree.ts):
+  // theirs alone, so any member
+  if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent")) return "member";
+  // What the company is, its stage and KPIs (company-context.ts): knowledge
+  // anyone in the team may keep up to date
+  if (name === "updateCompany" && Object.keys(args).length && Object.keys(args).every((k) => CONTEXT_ARGS.includes(k))) return "member";
+  return Object.prototype.hasOwnProperty.call(TOOL_ROLES, name) ? TOOL_ROLES[name] : "owner";
+}

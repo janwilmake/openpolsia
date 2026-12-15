@@ -43,7 +43,7 @@ import { dnsOf, removeRecord, type RegRow } from "../src/capabilities/domains/do
 import { domainPageHTML } from "../src/capabilities/domains/pages/domain-page";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { mcpDashboardTools } from "../src/mcp/mcp-dashboard";
-import { TOOL_ROLES } from "../src/platform/members";
+import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
 

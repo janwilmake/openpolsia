@@ -33,7 +33,7 @@ import {
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { receiveSecret } from "../src/mcp/mcp-secret";
 import { companyInfoTools, deleteSecretTool, moveSecretTool } from "../src/mcp/tools/company";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { companyPageHTML } from "../src/platform/pages/account-pages";
 import { deleteForGood, fakeCompany } from "./app-fakes";
 

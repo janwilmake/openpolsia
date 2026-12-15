@@ -31,7 +31,7 @@ const TESTS = {
   "firmkit-move": ["packages/firmkit-move"], // the move kit's npm package, its own tests in workerd (Miniflare): the token, the export pages and types, the digest, the freeze, secrets only to Firmkit's sites
   "do-import": ["do-import-test"], // the move kit (packages/firmkit-move) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing; also in app-wrangler
   "app-crons": ["app-crons-test"],
-  "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
+  "app-edge": ["app-edge-test", "app-seo-test", "seo-reach-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check; seo-reach-test: missing pages, redirects, llms.txt, AI crawlers
   "app-host": ["app-host-test"],
   "app-entry": ["app-entry-test"], // "entry": "default": with class App, the default export answers at the edge and reaches the same App "main" (same data) through env.OBJECTS.App; the platform's checks first, queries, scripts and crons on App "main", isolation, the cache in front and ctx.cache.purge()
   "check-release": ["check-release-test"], // the check around a deploy (check-release.mjs) against a pretended Cloudflare: 0% of the traffic, which release answered, the old one back after
@@ -77,7 +77,8 @@ const TESTS = {
   newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, the first slice, batches, caps, breaker
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
-  seo: ["app-seo-test"], // also in app-edge
+  seo: ["app-seo-test", "seo-reach-test"], // also in app-edge
+  "seo-reach": ["seo-reach-test"], // missing pages (404s people got, where from), "redirects" in openpolsia.json (301 before the app, query kept, prefixes, checked at deploy, named by testApp and promoteApp), llms.txt, AI crawler visits per crawler; also in app-edge and seo
   "file-transfer": ["file-transfer-test", "photo-test"], // photo-test: photos made ready for an app's pages (photo.ts) on real JPEG, PNG and WebP files: smaller, upright, no location; files from a chat straight to saveFile (the MCP extension io.modelcontextprotocol/files), both sides played: the first call, the one-time URLs, the second call, what each refuses, the switch, the sweep; the real worker, D1 on SQLite
   "repo-public": ["repo-public-test"], // the agent's setRepoPublic: both ways, only the named company's repo, an admin's, in the activity (and the page's switch); the real worker, D1 on SQLite
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)

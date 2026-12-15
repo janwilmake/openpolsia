@@ -13,9 +13,7 @@ import {
   ensureAnalytics,
   applyHits,
   AnalyticsBuffer,
-  analyticsSummary,
   analyticsTotals,
-  recentTotals,
   pruneAnalytics,
   clearAnalytics,
   trafficDays,
@@ -25,6 +23,7 @@ import {
   OTHER,
   type Sql
 } from "../src/capabilities/analytics/analytics";
+import { AI_WHAT, analyticsSummary, recentTotals } from "../src/capabilities/analytics/analytics-summary";
 
 /** An in-memory database with the DO's sql.exec shape; `writes` counts
  *  INSERT/UPDATE/DELETE statements. */
@@ -83,6 +82,8 @@ test("AI crawlers and search engines are named, most specific first", () => {
   ];
   for (const [ua, name, agent] of cases) assert.deepEqual(classifyAgent(ua), { agent, name }, ua);
   assert.equal(AI_AGENTS.length, 22);
+  assert.deepEqual(AI_AGENTS.map((a) => a.name).filter((n) => !AI_WHAT[n]), [], "every AI crawler says what it is (AI_WHAT)");
+  assert.equal(Object.keys(AI_WHAT).length, AI_AGENTS.length);
 });
 
 test("other bots, link previews and people", () => {

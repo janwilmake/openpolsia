@@ -14,7 +14,7 @@ import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp/mcp-chatgpt";
 import { isAuditedCall, TOOL_META, withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { mcpToolListWithoutCompany, type McpToolDef } from "../src/mcp/mcp-tools";
 import { withCompanyArg } from "../src/mcp/mcp";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { listedTools, OLD_NAMES, resolveCall, shownAction, shownAnswer, SURFACE, UNLISTED, workingTools } from "../src/mcp/tool-surface";
 
 const ROOT = process.cwd();

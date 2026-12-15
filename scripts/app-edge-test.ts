@@ -16,7 +16,8 @@ import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_CO
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { WRAPPER_MODULE } from "../src/capabilities/hosting/app-runtime";
 import { saveSecret } from "../src/platform/secrets";
-import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/capabilities/analytics/analytics";
+import { AnalyticsBuffer, ensureAnalytics } from "../src/capabilities/analytics/analytics";
+import { analyticsSummary } from "../src/capabilities/analytics/analytics-summary";
 import { fakeCompany, fakeLoader, edgeControlOf, deleteForGood, rpcArgument } from "./app-fakes";
 import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/platform/usage";
 import { MAX_BLOCK_RULES, blockedBy, formatCidr, normalPath, parseBlock, parseCidr, parseIp } from "../src/capabilities/hosting/app-traffic";

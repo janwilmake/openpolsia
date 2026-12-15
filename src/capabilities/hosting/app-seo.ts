@@ -19,6 +19,17 @@
 //   day per company, never in the way of the promote.
 // - seoWarnings: what a page misses for search results and link previews
 //   (testApp and promoteApp report it; warnings, never errors).
+// - llms.txt (llmstxt.org) for every app that doesn't ship its own, made like
+//   sitemap.xml: the site's name and description (the home page's <title>
+//   and meta description) and its pages (the sitemap's) with their titles.
+//   Not for noindex apps (a 404).
+// - "redirects" in openpolsia.json: [{"from": "/old", "to": "/new"}], a 301
+//   before the app runs (app-serve.ts serveRecord, right after "redirect"),
+//   query kept. "from" is a path, or a prefix ending in "*" ("/blog/*": the
+//   rest of the path goes on to a "to" that ends in "*" too); "to" a path or
+//   an https address. Checked at deploy: at most MAX_REDIRECTS, no loops.
+//   getAnalytics' missing pages (analytics.ts "nf") say which to add;
+//   testApp and promoteApp name the ones a version's redirects now cover.
 //
 // Imports only types from app-serve.ts (which imports this file).
 
@@ -30,6 +41,9 @@ import { LOCAL_SITES_DOMAIN } from "../../platform/hosts";
 
 export const ROBOTS_PATH = "/robots.txt";
 export const SITEMAP_PATH = "/sitemap.xml";
+export const LLMS_PATH = "/llms.txt";
+/** Pages whose HTML llms.txt reads for their titles (the rest by path) */
+export const LLMS_TITLED_PAGES = 50;
 
 /** At most this many "sitemap" paths in openpolsia.json, and URLs in one
  *  sitemap (the protocol allows 50,000). */
@@ -82,11 +96,12 @@ export function seoTarget(
 // ---------- robots.txt and sitemap.xml ----------
 
 /** Which generated file a request asks for, or null. */
-export function seoFile(request: Request): "robots" | "sitemap" | "key" | null {
+export function seoFile(request: Request): "robots" | "sitemap" | "llms" | "key" | null {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const p = new URL(request.url).pathname;
   if (p === ROBOTS_PATH) return "robots";
   if (p === SITEMAP_PATH) return "sitemap";
+  if (p === LLMS_PATH) return "llms";
   if (/^\/[0-9a-f]{32}\.txt$/.test(p)) return "key";
   return null;
 }
@@ -157,6 +172,232 @@ export function sitemapXml(origin: string, paths: string[]): string {
 
 export function sitemapResponse(seo: Pick<SeoContext, "origin">, v: Pick<RecordVersion, "files" | "serverModules" | "sitemap" | "assets">, method = "GET"): Response {
   return textFile(sitemapXml(seo.origin, sitemapPaths(v)), "application/xml;charset=utf-8", method, false);
+}
+
+// ---------- llms.txt ----------
+
+/** A page's title, description and site name, from its HTML. */
+export function pageInfo(raw: string): { title: string; description: string; siteName: string; noindex: boolean } {
+  const html = raw.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "");
+  const title = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
+  const metas = metaTags(html);
+  const meta = (key: string, value: string) => decode(metas.find((m) => (m[key] || "").toLowerCase() === value && m.content)?.content || "");
+  return {
+    title: title ? decode(title[1]) : "",
+    description: meta("name", "description"),
+    siteName: meta("property", "og:site_name") || meta("name", "og:site_name"),
+    noindex: /\bnoindex\b/i.test(meta("name", "robots"))
+  };
+}
+
+const mdText = (s: string, max: number) => s.replace(/[\r\n]+/g, " ").replace(/([\[\]\\])/g, "\\$1").slice(0, max).trim();
+
+/** llms.txt: the site's name and description, then its pages as links
+ *  (titles where the page's HTML says one; a page that says noindex is
+ *  left out). `read`: a file's content. `titles`: false for a worker app,
+ *  whose code may serve a page only after sign-in: its paths only, no
+ *  file is read. */
+export async function llmsTxt(origin: string, v: Pick<RecordVersion, "files" | "serverModules" | "sitemap" | "assets">, read: (file: string) => Promise<string | null>, titles = true): Promise<string> {
+  const files = new Map(htmlPages(v).map((p) => [p.path, p.file]));
+  const paths = sitemapPaths(v);
+  const titled = titles ? paths.filter((p) => files.has(p)).slice(0, LLMS_TITLED_PAGES) : [];
+  const info = new Map<string, ReturnType<typeof pageInfo>>();
+  await Promise.all(
+    titled.map(async (p) => {
+      const html = await read(files.get(p)!).catch(() => null);
+      if (html) info.set(p, pageInfo(html));
+    })
+  );
+  const home = info.get("/");
+  const name = mdText(home?.siteName || home?.title || new URL(origin).host, 200);
+  const lines = [`# ${name}`, ""];
+  if (home?.description) lines.push(`> ${mdText(home.description, 500)}`, "");
+  const links: string[] = [];
+  for (const p of paths) {
+    const url = urlsOn(origin, [p])[0];
+    if (!url) continue;
+    const i = info.get(p);
+    if (i?.noindex) continue;
+    links.push(`- [${mdText(i?.title || p, 200)}](${url.replace(/\(/g, "%28").replace(/\)/g, "%29")})${i?.description ? `: ${mdText(i.description, 300)}` : ""}`);
+  }
+  if (links.length) lines.push("## Pages", "", ...links, "");
+  return lines.join("\n");
+}
+
+/** Made llms.txt texts in this isolate, per version, origin and kind
+ *  (versions never change): a crawler's next fetch reads no file. */
+const llmsCache = new Map<string, string>();
+let llmsCacheBytes = 0;
+const LLMS_CACHE_BYTES = 2 * 1024 * 1024;
+
+export async function llmsResponse(
+  seo: Pick<SeoContext, "origin">,
+  v: Pick<RecordVersion, "id" | "filesId" | "hash" | "files" | "serverModules" | "sitemap" | "assets">,
+  read: (file: string) => Promise<string | null>,
+  method = "GET",
+  titles = true
+): Promise<Response> {
+  const type = "text/plain;charset=utf-8";
+  // HEAD: the headers only, nothing read or made
+  if (method === "HEAD") return textFile("", type, method, false);
+  const key = `${v.id}|${v.filesId}|${v.hash}|${seo.origin}|${titles ? 1 : 0}`;
+  let text = llmsCache.get(key);
+  if (text === undefined) {
+    text = await llmsTxt(seo.origin, v, read, titles);
+    if (text.length <= LLMS_CACHE_BYTES / 4) {
+      llmsCache.set(key, text);
+      llmsCacheBytes += text.length;
+      // The oldest go first
+      for (const [k, t] of llmsCache) {
+        if (llmsCacheBytes <= LLMS_CACHE_BYTES) break;
+        llmsCache.delete(k);
+        llmsCacheBytes -= t.length;
+      }
+    }
+  } else {
+    // Most recently used last
+    llmsCache.delete(key);
+    llmsCache.set(key, text);
+  }
+  return textFile(text, type, method, false);
+}
+
+// ---------- Redirects ----------
+
+/** At most this many "redirects" in openpolsia.json */
+export const MAX_REDIRECTS = 200;
+/** All of them together, as JSON (UTF-8), at most this many bytes */
+export const MAX_REDIRECTS_BYTES = 16 * 1024;
+/** A chain longer than this is called a loop (browsers stop at about 20) */
+const MAX_HOPS = 10;
+
+/** One rule as stored: "from" decoded (percent-escapes); "to" as a URL
+ *  writes it (non-ASCII escaped: a Location header is ASCII). */
+export interface RedirectRule {
+  from: string;
+  to: string;
+}
+
+const safeDecode = (p: string) => {
+  try {
+    return decodeURIComponent(p);
+  } catch {
+    return p;
+  }
+};
+/** A decoded path piece back into a URL (spaces, unicode, ? and # escaped; / kept). */
+const encodePath = (p: string) => encodeURI(p).replace(/\?/g, "%3F").replace(/#/g, "%23");
+
+/** Where a path goes by the rules (the first that matches), with the
+ *  query added: "/new?x=1" or an https address; null: no rule. `pathname`
+ *  as in a URL (percent-encoded), `search` with its "?" or "". */
+export function redirectLocation(rules: RedirectRule[] | undefined, pathname: string, search = ""): string | null {
+  return matchRedirect(rules, pathname, search)?.to ?? null;
+}
+
+function matchRedirect(rules: RedirectRule[] | undefined, pathname: string, search: string): { rule: RedirectRule; to: string } | null {
+  if (!rules?.length) return null;
+  const path = safeDecode(pathname);
+  for (const r of rules) {
+    let rest: string | null = null;
+    if (r.from.endsWith("*")) {
+      const prefix = r.from.slice(0, -1);
+      if (path.startsWith(prefix)) rest = path.slice(prefix.length);
+      else if (prefix.endsWith("/") && prefix.length > 1 && path === prefix.slice(0, -1)) rest = "";
+    } else if (path === r.from || (r.from !== "/" && (path === r.from + "/" || (r.from.endsWith("/") && path === r.from.slice(0, -1))))) rest = "";
+    if (rest === null) continue;
+    let to = r.to.endsWith("*") ? r.to.slice(0, -1) + encodePath(rest) : r.to;
+    if (search && search !== "?") to += (to.includes("?") ? "&" : "?") + search.replace(/^\?/, "");
+    return { rule: r, to };
+  }
+  return null;
+}
+
+/** The answer to a request a rule redirects (301; 308 for a method other
+ *  than GET and HEAD, so the method and body are kept), or null. */
+export function redirectResponse(rules: RedirectRule[] | undefined, request: Request): Response | null {
+  const url = new URL(request.url);
+  const m = matchRedirect(rules, url.pathname, url.search);
+  if (!m) return null;
+  const location = m.to.startsWith("/") ? url.origin + m.to : m.to;
+  // The visitor's part of the path never picks the host: the address must
+  // stay on the rule's own host (else served as if there were no rule)
+  let host: string, want: string;
+  try {
+    host = new URL(location).host;
+    want = m.rule.to.startsWith("/") ? url.host : new URL(m.rule.to.replace(/\*$/, "")).host;
+  } catch {
+    return null;
+  }
+  if (host !== want) return null;
+  const keep = request.method === "GET" || request.method === "HEAD";
+  return new Response(null, { status: keep ? 301 : 308, headers: { Location: location, "Cache-Control": "public, max-age=3600" } });
+}
+
+const REDIRECT_PATH = /^\/(?!\/)[^\s#?\\]{0,500}$/;
+
+/** A rule's "to" as stored: a path with its non-ASCII and spaces escaped
+ *  (the query's too), an https address as a URL writes it. */
+function normalTo(to: string): string {
+  if (!to.startsWith("/")) return new URL(to).href;
+  const q = to.indexOf("?");
+  const path = q === -1 ? to : to.slice(0, q);
+  const query = q === -1 ? "" : to.slice(q);
+  return encodePath(safeDecode(path)) + query.replace(/[^\x21-\x7e]+/gu, (c) => encodeURIComponent(c));
+}
+
+/** "redirects" of openpolsia.json, checked. */
+export function parseRedirects(raw: unknown, file = "openpolsia.json"): { value: RedirectRule[] } | { error: string } {
+  const example = `"redirects": [{"from": "/old", "to": "/new"}, {"from": "/blog/*", "to": "/news/*"}]`;
+  if (!Array.isArray(raw)) return { error: `"redirects" in ${file} is a list of rules, like ${example}.` };
+  if (raw.length > MAX_REDIRECTS) return { error: `"redirects" in ${file} has ${raw.length} rules; at most ${MAX_REDIRECTS}.` };
+  const out: RedirectRule[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i];
+    const which = `Rule ${i + 1} of "redirects" in ${file}`;
+    if (!r || typeof r !== "object" || Array.isArray(r)) return { error: `${which} isn't {"from": "/old", "to": "/new"}: ${example}.` };
+    const extra = Object.keys(r).filter((k) => k !== "from" && k !== "to");
+    if (extra.length) return { error: `${which} has ${extra.map((k) => JSON.stringify(k)).join(", ")}; only "from" and "to".` };
+    if (typeof r.from !== "string" || typeof r.to !== "string") return { error: `${which} needs "from" and "to", both text: ${example}.` };
+    const from = safeDecode(r.from.trim());
+    const to = r.to.trim();
+    const fromStar = from.endsWith("*");
+    if (!REDIRECT_PATH.test(from) || from.slice(0, -1).includes("*")) return { error: `${which}: "from" ${JSON.stringify(r.from)} must be a path starting with "/" (no query, no spaces; "*" only at the end).` };
+    let toOk = REDIRECT_PATH.test(to.split("?")[0]) && !to.includes("#") && !/\s/.test(to);
+    if (!toOk && /^https:\/\//i.test(to)) {
+      try {
+        const u = new URL(to);
+        toOk = u.protocol === "https:" && u.hostname.includes(".") && !u.username && !u.password && !u.hash && !/\s/.test(to);
+      } catch {}
+    }
+    if (!toOk) return { error: `${which}: "to" ${JSON.stringify(r.to)} must be a path starting with "/" or an https address, like "/new" or "https://example.com/new".` };
+    if (to.slice(0, -1).includes("*") || (to.endsWith("*") && (!fromStar || to.includes("?")))) return { error: `${which}: "*" in "to" only at the end, and only when "from" ends in "*" too ("/blog/*" to "/news/*" keeps the rest of the path).` };
+    // An address with the rest of the path: a "/" after its host, so the
+    // visitor's part can never change the host ("https://example.com*")
+    if (to.endsWith("*") && !to.startsWith("/") && !/^https:\/\/[^\/?#]+\/[^#]*\*$/i.test(to)) return { error: `${which}: "to" ${JSON.stringify(r.to)} needs a "/" after the address's domain before "*", like "https://example.com/*".` };
+    if (seen.has(from)) return { error: `${which}: "from" ${JSON.stringify(from)} is listed twice.` };
+    seen.add(from);
+    out.push({ from, to: normalTo(to) });
+  }
+  if (new TextEncoder().encode(JSON.stringify(out)).length > MAX_REDIRECTS_BYTES) return { error: `"redirects" in ${file} is over ${MAX_REDIRECTS_BYTES / 1024} KB: use fewer or shorter rules (a "*" rule moves a whole folder).` };
+  // Loops: from each rule's own path (a prefix with a sample rest), follow
+  // the rules on this site; a path seen again or too many hops is a loop
+  for (let i = 0; i < out.length; i++) {
+    const r = out[i];
+    let path = r.from.endsWith("*") ? r.from.slice(0, -1) + "x" : r.from;
+    const chain = [path];
+    const been = new Set([path]);
+    for (let hop = 0; ; hop++) {
+      const to = redirectLocation(out, encodePath(path));
+      if (!to || !to.startsWith("/")) break;
+      path = safeDecode(to.split("?")[0]);
+      chain.push(path);
+      if (been.has(path) || hop >= MAX_HOPS) return { error: `Rule ${i + 1} of "redirects" in ${file} makes a loop: ${chain.slice(0, 6).join(" → ")}${chain.length > 6 ? " → ..." : ""}. Point it at a page that exists.` };
+      been.add(path);
+    }
+  }
+  return { value: out };
 }
 
 /** The "sitemap" setting of openpolsia.json: paths of pages that aren't

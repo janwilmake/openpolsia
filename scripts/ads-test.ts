@@ -39,7 +39,7 @@ import { deflateRawSync } from "node:zlib";
 import { googleCountryId } from "../src/capabilities/ads/ads-google";
 import { CARD_REJECTED } from "../src/platform/cards";
 import { LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
-import { toolRole } from "../src/platform/members";
+import { toolRole } from "../src/platform/tool-roles";
 import { toolNames } from "../src/mcp/tools";
 
 let passed = 0;

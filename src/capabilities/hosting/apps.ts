@@ -283,9 +283,11 @@ import {
   indexNowKey,
   lenientSitemap,
   parseSitemapSetting,
+  redirectLocation,
   seoSummary,
   seoWarnings
 } from "./app-seo";
+import { notFoundPaths } from "../analytics/analytics";
 import { SITES_MOVED_AT, TRIAL_SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandOf, companyBrand, type Brand } from "../../platform/brand";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, previewLabelLength } from "../../platform/slugs";
@@ -505,6 +507,14 @@ export const FREE_PLAN_NOTE =
 /** deployApp and listApps while an app has no live version */
 export const NOT_LIVE_NOTE =
   "Nothing is live yet: the preview address is secret and for the founder only (its emails do reach real recipients). To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
+
+/** testApp and promoteApp check redirects against this many days of missing pages */
+const REDIRECT_REPORT_DAYS = 30;
+
+/** testApp's note on missing pages the preview's redirects cover. */
+function redirectedNote(list: string[]): Record<string, unknown> {
+  return list.length ? { redirected: list, redirectedNote: `Pages people got a 404 for live (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that this preview redirects; promoteApp puts that live.` } : {};
+}
 
 /** testApp reads this much of a page for its SEO check (app-seo.ts) */
 const SEO_READ_BYTES = 64 * 1024;
@@ -1311,9 +1321,9 @@ export function parseAppSettings(
     return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
-  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "entry" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "entry"].includes(k));
-  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block" and "entry" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects", "entry"].includes(k));
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "places", "domains", "assets", "objects", "vars", "kv", "d1", "cache", "limits", "redirect", "block", "redirects" and "entry" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
@@ -1551,8 +1561,10 @@ function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<st
   const cpu = c.cpuMs ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : "."}` : null;
   const n = c.block?.length || 0;
   const block = n ? `${n} traffic rule${n === 1 ? "" : "s"}: a matching request gets a 403 before the app runs (still metered as one request, no app CPU). appLogs shows how many each blocked per day.` : null;
-  if (!assets && !env.length && !consumers.length && !notes.length && !redirect && !cpu && !block) return {};
-  return { config: { ...(redirect ? { redirect } : {}), ...(block ? { block } : {}), ...(cpu ? { cpu } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
+  const r = c.redirects?.length || 0;
+  const redirects = r ? `${r} redirect${r === 1 ? "" : "s"}: a 301 before the app runs, query kept.` : null;
+  if (!assets && !env.length && !consumers.length && !notes.length && !redirect && !cpu && !block && !redirects) return {};
+  return { config: { ...(redirect ? { redirect } : {}), ...(redirects ? { redirects } : {}), ...(block ? { block } : {}), ...(cpu ? { cpu } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
 }
 
 /** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
@@ -3591,7 +3603,7 @@ export class CompanyApps {
     const cfg = appConfigOf(byPath, rawSettings, { worker: !!entry, settingsFile: settingsName });
     if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
     const config = cfg.config;
-    const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect ? "static" : null;
+    const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect || config.redirects ? "static" : null;
     if (kind === "worker" && input.filesOnly) return { error: `Not with this connection: ${prefix} has code (${entry}), and it deploys files only. Use index.html; a form that posts to /signup saves sign-ups.` };
     if (kind === "worker" && config.redirect) return { error: `${prefix}${settingsName} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${settingsName}).` };
     if (!kind) {
@@ -4022,6 +4034,8 @@ export class CompanyApps {
     }
     // The pages before (makeLive may prune that version's files)
     const before = live ? this.pagesOf(live) : null;
+    // Missing pages people got that its redirects now send on
+    const redirected = this.redirectedMissing(name, v, live);
     const at = this.makeLive(name, v);
     const crons = this.cronViews(this.app(name)!);
     const now = this.pagesOf(v);
@@ -4038,11 +4052,27 @@ export class CompanyApps {
       liveSince: at,
       ...(crons.length ? { crons: crons.map((c) => ({ name: c.name, schedule: c.schedule, nextRunAt: c.nextRunAt })) } : {}),
       ...(seo.length ? { seo } : {}),
+      ...(redirected.length ? { redirected, redirectedNote: `Pages people got a 404 for (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that go on now.` } : {}),
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
       ...this.pageSpeedShown(name, speed),
       note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
     };
+  }
+
+  /** The live app's missing pages (404s people got, analytics.ts) that a
+   *  version's redirects cover and `before`'s didn't: "/old (12) → /new". */
+  private redirectedMissing(name: string, v: VersionRow | undefined, before: VersionRow | null | undefined): string[] {
+    const rules = v ? this.configOf(v)?.redirects : undefined;
+    if (!rules?.length) return [];
+    const old = before ? this.configOf(before)?.redirects : undefined;
+    const out: string[] = [];
+    for (const p of notFoundPaths(this.sql, name, REDIRECT_REPORT_DAYS)) {
+      const to = redirectLocation(rules, p.path);
+      if (to && !redirectLocation(old, p.path)) out.push(`${p.path} (${p.n}) → ${to}`);
+      if (out.length >= 10) break;
+    }
+    return out;
   }
 
   /** fetch for PageSpeed Insights (tests put a fake here) */
@@ -5122,6 +5152,8 @@ export class CompanyApps {
           ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
           // Traffic rules (app-traffic.ts): checked at the edge before anything runs
           ...(this.configOf(v)?.block?.length ? { block: this.configOf(v)!.block } : {}),
+          // Redirects by path (app-seo.ts): a 301 before the files and code
+          ...(this.configOf(v)?.redirects?.length ? { redirects: this.configOf(v)!.redirects } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(runs && origins !== null ? { copy: copyTag(origins) } : {}),
           ...(runs ? this.cpuOf(v) : {}),
@@ -8998,6 +9030,8 @@ export class CompanyApps {
             ...testLogs(a.name, logs),
             // The emails it sent meanwhile (app-mail.ts)
             ...testEmails(a.name, this.mail.since(a.name, "preview", started)),
+            // Missing pages of the live app this preview's redirects cover
+            ...redirectedNote(this.redirectedMissing(a.name, this.version(a.preview_version), this.version(a.production_version))),
             // The live home page's speed, from its last measure (promote)
             ...this.pageSpeedShown(a.name)
           };
