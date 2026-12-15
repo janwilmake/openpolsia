@@ -15,7 +15,7 @@
 // purchase without the limit for one purchase.
 //
 // Nothing here trusts a yes: a tool call can't prove who said it. So: off by
-// default and only a click turns it on (setConfirmInChat, from the Account
+// default and only a click after a passkey check made for it turns it on (setConfirmInChat, from the Account
 // page's POST with the founder's session: no tool, app or script reaches
 // it), an email for each thing done, and every maximum stays as it is.
 //

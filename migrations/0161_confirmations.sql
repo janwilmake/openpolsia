@@ -7,16 +7,21 @@
 --   kind 'team': an owner or admin invite, a transfer, a member made admin
 --   (mcp-members.ts); kind 'delete': a company delete that can't be undone
 --   (a phone number released, live payments, ads, a domain's renewal off:
---   delete-company.ts). payload: what runs at the confirm (never shown to
+--   delete-company.ts); kind 'act': a phone closed, a number released, a
+--   domain's renewal off (confirmed-act.ts). payload: what runs at the confirm (never shown to
 --   the AI). Valid CONFIRM_TTL_MS (7 days), checked again at the confirm.
 -- - account_passkey, account_passkey_challenge: the founder's passkeys
 --   (WebAuthn, user verification required) for the step-up that approving
 --   needs (stepup.ts), per host (rp_id). Not the admin's (admin_passkey).
+--   ready_at: from when it can approve (a user's first one: 24 hours after
+--   it was added). remove_hash: SHA-256 of the token in its email's link.
+-- - "Confirm in the chat" (0133) now takes a passkey to turn on: every switch
+--   that is on goes off, with its unused codes; the founder turns it on again.
 CREATE TABLE IF NOT EXISTS confirmation (
   id TEXT PRIMARY KEY,               -- cf_<random>
   user_id TEXT NOT NULL,             -- who confirms: the company's owner when asked
   company_id TEXT NOT NULL,
-  kind TEXT NOT NULL,                -- card | team | delete
+  kind TEXT NOT NULL,                -- card | team | delete | act
   card_id TEXT,                      -- kind card
   title TEXT NOT NULL DEFAULT '',    -- one line (kind card: read from the card)
   asked_by TEXT,                     -- whose agent asked (email), or the connection's name
@@ -38,7 +43,10 @@ CREATE TABLE IF NOT EXISTS account_passkey (
   public_key TEXT NOT NULL,          -- base64url
   counter INTEGER NOT NULL DEFAULT 0,
   transports TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  ready_at INTEGER NOT NULL,         -- ms
+  remove_hash TEXT,
+  remove_until INTEGER               -- ms
 );
 CREATE INDEX IF NOT EXISTS account_passkey_user ON account_passkey (user_id, rp_id);
 
@@ -47,5 +55,9 @@ CREATE TABLE IF NOT EXISTS account_passkey_challenge (
   user_id TEXT NOT NULL,
   challenge TEXT NOT NULL,
   kind TEXT NOT NULL,                -- register | authenticate
+  purpose TEXT,                      -- the confirmation a check was made for
   expires_at INTEGER NOT NULL
 );
+
+UPDATE confirm_in_chat SET off_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE off_at IS NULL;
+DELETE FROM confirm_chat_code WHERE used_at IS NULL;

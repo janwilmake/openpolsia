@@ -30,8 +30,11 @@ import { viewInChrome, viewInNode, type ViewPage } from "./mcp-app-view";
 import deletePanelHTML from "../src/mcp/mcp-apps/delete-company.html";
 import { DELETE_META, confirmedDelete } from "../src/mcp/delete-company";
 import { handleApprovals } from "../src/platform/approvals";
+import { seenOf } from "../src/platform/confirmations";
 import { runAppTool } from "../src/mcp/mcp-apps";
-import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
+import { stepupFor } from "./stepup-fake";
+import { phoneTools } from "../src/capabilities/phone/phone-tools";
+import { confirmedAct } from "../src/mcp/confirmed-act";
 import { resolveCall } from "../src/mcp/tool-surface";
 import { accountTools, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
 import { CompanyDO } from "../src/platform/company-do";
@@ -1437,16 +1440,19 @@ await test("a delete a restore doesn't undo (a phone number) waits for the found
   assert.ok(w.there());
   // The page: the founder's session; Confirm needs the passkey check
   const auth: any = (user: string) => ({ api: { getSession: async () => ({ user: { id: user, email: user === "u1" ? "ada@acme.example" : "bob@other.example" } }) } });
-  const page = async (user: string, post?: string, stepped = false) => {
+  const page = async (user: string, decision?: string, stepped = false) => {
+    // What the page it was opened from showed (its form's seen)
+    const row = w.q(`SELECT title, payload FROM confirmation WHERE id = ?`, asked.confirmationId)[0];
+    const post = decision && `${decision}&seen=${await seenOf(row)}`;
     const u = new URL(`${ORIGIN}/approvals/${asked.confirmationId}`);
-    const headers: Record<string, string> = stepped ? { cookie: `${STEPUP_COOKIE}=${await stepupValue(SECRET, user)}` } : {};
+    const headers: Record<string, string> = stepped ? { cookie: await stepupFor(w.db, SECRET, user) } : {};
     const r = await handleApprovals(new Request(u, post ? { method: "POST", body: post, headers } : { headers }), w.env, u, auth(user), { waitUntil: (p: Promise<unknown>) => void w.waits.push(p.catch(() => {})) } as any);
     return { status: r!.status, location: r!.headers.get("location"), html: await r!.text() };
   };
   const shown = await page("u1");
   assert.equal(shown.status, 200);
   assert.match(shown.html, /<h1>Delete Acme: the phone number \+1 415 555 0100 is released for good<\/h1>/);
-  assert.match(shown.html, /Verify it's you/);
+  assert.match(shown.html, /Approving needs a passkey\. <a href="\/approvals\/verify\?next=[^"]+">Add one<\/a>\. The first one works 24 hours after you add it/);
   assert.equal((await page("u2")).status, 404, "another account's");
   assert.equal((await page("u2", "decision=approve", true)).status, 404);
   const no = await page("u1", "decision=approve");
@@ -1479,6 +1485,49 @@ await test("a delete a restore doesn't undo (a phone number) waits for the found
   const plain = (await w.del({ company: "c2" })).body;
   const out = (await w.del({ company: "c2", code: plain.code })).body;
   assert.deepEqual([out.deleted, out.waiting, w.there("c2")], [true, undefined, false]);
+}));
+
+await test("no way around it: closing the phone, releasing a number and turning a renewal off each wait for the founder too; checked again then", using(undefined, async (w) => {
+  await w.account("c1");
+  w.domain("acme.example.com");
+  const ctx: any = { env: w.env, db: w.env.DB, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: "g1", userId: "u1", origin: ORIGIN } };
+  const tools = phoneTools(ctx) as any;
+  const domains = async (on: boolean) => {
+    const r = (await runDomainsTool(w.env, { grant: { id: "g1", user_id: "u1", client_name: "Claude Code" }, sessionHash: null, company: null, origin: ORIGIN } as any, { action: "autoRenew", domain: "acme.example.com", on })) as any;
+    return JSON.parse(r.content[0].text);
+  };
+  const run = (body: any) => {
+    assert.equal(body.waiting, true, JSON.stringify(body));
+    assert.match(body.confirmUrl, /\/approvals\/cf_/);
+    return confirmedAct(w.env, w.q(`SELECT * FROM confirmation WHERE id = ?`, body.confirmationId)[0]);
+  };
+  const phoneIs = () => w.q(`SELECT a.status, n.released_at FROM phone_account a JOIN phone_number n ON n.company_id = a.company_id`)[0];
+  calls = [];
+  const release = await tools.phoneNumber.execute({ action: "release", number: NUMBER });
+  const close = await tools.phone.execute({ action: "close", confirm: true });
+  const off = await domains(false);
+  assert.deepEqual([calls.length, phoneIs().status, phoneIs().released_at, w.q(`SELECT auto_renew AS r FROM domain_registration`)[0].r], [0, "active", null, 1], "nothing changed yet");
+  assert.deepEqual(
+    w.q(`SELECT title FROM confirmation ORDER BY rowid`).map((r) => r.title.replace(/ends on \d{4}-\d\d-\d\d/, "ends on D")),
+    ["Release +1 415 555 0100 of Acme for good", "Close the phone of Acme: +1 415 555 0100 released for good", "Turn the renewal of acme.example.com off: it ends on D, with the website and email on it"]
+  );
+  assert.match((await tools.phoneNumber.execute({ action: "release", number: "+14155550199" })).error, /Not one of the company's/);
+  assert.match((await (phoneTools({ ...ctx, mcp: undefined }) as any).phoneNumber.execute({ action: "release", number: NUMBER })).error, /Only the founder's own AI/);
+  // The domain went to another company meanwhile: not this ask's any more
+  w.run(`UPDATE domain_registration SET company_id = 'c2'`);
+  assert.equal((await run(off)).ok, false);
+  w.run(`UPDATE domain_registration SET company_id = 'c1'`);
+  assert.equal((await run(off)).ok, true);
+  assert.equal(w.q(`SELECT auto_renew AS r FROM domain_registration`)[0].r, 0);
+  assert.equal((await domains(false)).waiting, undefined, "off already: nothing to confirm");
+  // Another number since the founder was asked: not closed
+  w.run(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PNx', 'c1', '+14155550177', 'US', 'local', 1, '2027-01-01', '', '')`);
+  assert.match((await run(close)).text, /^Nothing was changed: the phone has other numbers now/);
+  w.run(`DELETE FROM phone_number WHERE sid = 'PNx'`);
+  const closed = await run(close);
+  assert.equal(closed.ok, true, closed.text);
+  assert.equal(phoneIs().status, "closed");
+  assert.equal((await run(release)).ok, false, "gone with the phone");
 }));
 
 await test("two second calls at once: one deletes", using(undefined, async (w) => {

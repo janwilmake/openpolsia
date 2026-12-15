@@ -51,7 +51,7 @@ import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } f
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
 import { closeCardConfirmation, inboxLine, indexCard } from "../../platform/confirmations";
-import { hasStepup, verifyHref } from "../../platform/stepup";
+import { hasStepup, stepupBanner, verifyHref } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { confirmText, ownerAccountFor, startSharing } from "./stripe-owner";
@@ -166,11 +166,6 @@ const INBOX_BACK = { href: "/approvals", label: "Approvals" };
  *  inbox entry (approvals.ts) */
 export type ApprovalSource = { hash: string } | { confirmation: string };
 
-/** The banner on a confirm page while the founder has no passkey check in
- *  the last STEPUP_MS: Confirm then goes to the check first. */
-export const STEPUP_BANNER = (path: string) =>
-  `<div class="box">Approving needs your passkey (once per 10 minutes). <a href="${verifyHref(path)}">Verify it's you</a> first.</div>`;
-const withBanner = (html: string, path: string) => html.replace("<main>", "<main>" + STEPUP_BANNER(path));
 
 /** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
  *  was made for. POST decision=approve|reject: the click (one use). */
@@ -253,7 +248,12 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
 
   // Approving needs the founder's passkey check (stepup.ts), except their own yes in the chat
   const stepped = who.via === "chat" || (await hasStepup(request, env, userId));
-  const shown = (r: Response) => (stepped ? r : r.text().then((html) => new Response(withBanner(html, url.pathname), { status: r.status, headers: CONSENT_HEADERS })));
+  // Without one the page says what to do first (verify, add one, wait for it, where it is)
+  const shown = async (r: Response) => {
+    if (stepped) return r;
+    const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname)];
+    return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
+  };
   const getPage = async (): Promise<Response> => {
     if (ownAccount) return new Response(ownerAccountPageHTML({ companyName: company.name, seller: String(payload._seller || ""), phone: String(payload._phone || "") }, url.pathname), { headers: CONSENT_HEADERS });
     if (sharedLink) {

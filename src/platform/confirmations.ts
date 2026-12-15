@@ -12,19 +12,22 @@
 //   only at the confirm.
 // - kind "delete": deleting a company when it does something a restore
 //   doesn't undo (delete-company.ts lasting).
+// - kind "act": closing the phone, releasing a number, turning a bought
+//   domain's renewal off, on their own (mcp/confirmed-act.ts): the parts of
+//   a delete that can't be undone, so they aren't a way around it.
 // Each is valid CONFIRM_TTL_MS, for the company's owner who asked, and is
 // checked again when confirmed (still the owner, the asking connection
 // still connected, the target still valid). /approvals (approvals.ts) lists
 // them across the founder's companies, newest first.
 import { reserveDailyLimit } from "./caps";
-import { b64url } from "./encode";
+import { b64url, sha256Hex } from "./encode";
 
 /** How long a confirmation waits for the founder */
 export const CONFIRM_TTL_MS = 7 * 86400_000;
 export const INBOX_PATH = "/approvals";
 /** New confirmations per company and day (an AI can't flood the inbox) */
 export const CONFIRMATIONS_PER_DAY = 30;
-export type ConfirmKind = "card" | "team" | "delete";
+export type ConfirmKind = "card" | "team" | "delete" | "act";
 export const CONFIRM_ID = /^cf_[A-Za-z0-9_-]{16}$/;
 
 export const confirmUrl = (origin: string, id: string) => `${origin}${INBOX_PATH}/${id}`;
@@ -47,11 +50,16 @@ export interface ConfirmationRow {
   result: string | null;
 }
 
-/** A new confirmation (kind team or delete), or why not. The same pending
+/** What a page showed of a confirmation (seen in its form): asked again
+ *  meanwhile with other details, the same row says something else, and the
+ *  page's click must not approve that. */
+export const seenOf = (r: Pick<ConfirmationRow, "title" | "payload">): Promise<string> => sha256Hex(`confirmation:${r.title}\n${r.payload}`);
+
+/** A new confirmation (kind team, delete or act), or why not. The same pending
  *  ask (same company, kind and key) is given back instead of a second one. */
 export async function addConfirmation(
   db: D1Database,
-  o: { userId: string; companyId: string; kind: "team" | "delete"; key: string; title: string; askedBy: string | null; grantId: string | null; payload: Record<string, unknown> },
+  o: { userId: string; companyId: string; kind: "team" | "delete" | "act"; key: string; title: string; askedBy: string | null; grantId: string | null; payload: Record<string, unknown> },
   now = Date.now()
 ): Promise<{ id: string; existing: boolean } | { error: string }> {
   const same = await db
@@ -74,26 +82,27 @@ export async function addConfirmation(
 
 /** A link-only card's confirm link was made (the card waits): it waits in
  *  the inbox too, once per card; a new link renews who asked, and its age
- *  only when it had expired or was closed. */
+ *  only when it had expired, was closed or was a former owner's. */
 export async function indexCard(db: D1Database, o: { userId: string; companyId: string; cardId: string; grantId: string }, now = Date.now()): Promise<void> {
   const id = "cf_" + b64url(crypto.getRandomValues(new Uint8Array(12)));
   await db
     .prepare(
       `INSERT INTO confirmation (id, user_id, company_id, kind, card_id, grant_id, status, created_at, expires_at) VALUES (?, ?, ?, 'card', ?, ?, 'pending', ?, ?)
-       ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET grant_id = excluded.grant_id, status = 'pending', decided_at = NULL,
-         created_at = CASE WHEN confirmation.status = 'pending' AND confirmation.expires_at > excluded.created_at THEN confirmation.created_at ELSE excluded.created_at END,
-         expires_at = CASE WHEN confirmation.status = 'pending' AND confirmation.expires_at > excluded.created_at THEN confirmation.expires_at ELSE excluded.expires_at END`
+       ON CONFLICT (company_id, card_id) WHERE card_id IS NOT NULL DO UPDATE SET grant_id = excluded.grant_id, user_id = excluded.user_id, status = 'pending', decided_at = NULL,
+         created_at = CASE WHEN confirmation.status = 'pending' AND confirmation.user_id = excluded.user_id AND confirmation.expires_at > excluded.created_at THEN confirmation.created_at ELSE excluded.created_at END,
+         expires_at = CASE WHEN confirmation.status = 'pending' AND confirmation.user_id = excluded.user_id AND confirmation.expires_at > excluded.created_at THEN confirmation.expires_at ELSE excluded.expires_at END`
     )
     .bind(id, o.userId, o.companyId, o.cardId, o.grantId, now, now + CONFIRM_TTL_MS)
     .run();
 }
 
 /** Claim a pending, unexpired confirmation for its decision (one use):
- *  true when this call got it. */
-export async function claimConfirmation(db: D1Database, id: string, userId: string, status: "approved" | "declined", now = Date.now()): Promise<boolean> {
+ *  true when this call got it. as: only while it still says this (the row
+ *  whose page was approved: what runs is what was claimed). */
+export async function claimConfirmation(db: D1Database, id: string, userId: string, status: "approved" | "declined", as?: Pick<ConfirmationRow, "title" | "payload">, now = Date.now()): Promise<boolean> {
   const row = await db
-    .prepare(`UPDATE confirmation SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ? RETURNING id`)
-    .bind(status, now, id, userId, now)
+    .prepare(`UPDATE confirmation SET status = ?1, decided_at = ?2 WHERE id = ?3 AND user_id = ?4 AND status = 'pending' AND expires_at > ?2 AND (?5 IS NULL OR (payload = ?5 AND title = ?6)) RETURNING id`)
+    .bind(status, now, id, userId, as?.payload ?? null, as?.title ?? null)
     .first();
   return !!row;
 }

@@ -180,7 +180,7 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { applyEdits } from "../src/mcp/tools/text-edit";
 import { hunksOf } from "../src/mcp/tools/text-view";
 import { wrapDocument } from "../src/platform/cards";
-import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
+import { stepupFor } from "./stepup-fake";
 import { ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
@@ -306,9 +306,9 @@ for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0161_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0161_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
@@ -6226,7 +6226,7 @@ const liveKey = "opsk_live_" + "A".repeat(42) + "L";
 /** The founder's session with a passkey check a moment ago (stepup.ts: approving needs one; its own checks: confirmations-test.ts) */
 const stepped = async (cookie: string) => {
   const user = /sess_([A-Za-z0-9]+)_/.exec(decodeURIComponent(cookie))?.[1];
-  return user ? `${cookie}; ${STEPUP_COOKIE}=${await stepupValue(SECRET, user)}` : cookie;
+  return user ? `${cookie}; ${await stepupFor(main, SECRET, user)}` : cookie;
 };
 const openLink = async (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie: await stepped(cookie) } } : {});
 const clickLink = async (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>

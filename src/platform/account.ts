@@ -738,6 +738,9 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM stripe_approval_link WHERE user_id = ?`,
     `DELETE FROM confirm_chat_code WHERE user_id = ?`,
     `DELETE FROM confirm_in_chat WHERE user_id = ?`,
+    `DELETE FROM confirmation WHERE user_id = ?`,
+    `DELETE FROM account_passkey WHERE user_id = ?`,
+    `DELETE FROM account_passkey_challenge WHERE user_id = ?`,
     // (files on their way: expired, so the cron deletes their bytes, then the rows)
     `UPDATE mcp_file_upload SET expires_at = 0 WHERE state_hash IN (SELECT state_hash FROM mcp_file_call WHERE user_id = ?)`,
     `UPDATE mcp_file_call SET expires_at = 0 WHERE user_id = ?`,

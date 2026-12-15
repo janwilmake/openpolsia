@@ -12,6 +12,7 @@ import type { McpState } from "./mcp-account";
 import { addRecord, dnsOf, nextRenewalPriceCents, removeRecord, requestTransferOut, updateRecord, DOMAIN_SALES, type DnsRow } from "../capabilities/domains/domain-sales";
 import { domainsPageUrl, listOwnerDomains, ownedDnsZone, ownedReg, ownerDnsZones, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { runMoveTool } from "./mcp-move";
+import { waitForAct } from "./confirmed-act";
 import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
 import { APP_USER_DOMAINS, appUserDomainsOfOwner, type AppUsersGroup } from "../capabilities/domains/app-user-domains";
@@ -37,7 +38,7 @@ export const DOMAINS_TOOL: McpToolDef = {
     `[updateRecord] Not SRV or CAA: delete and add again.\n` +
     `[deleteRecord] By id.\n` +
     `[records] Records only on the founder's word, only where the DNS is here; neededFor ones never change.\n` +
-    `[autoRenew] Only on the founder's word. false: it ends on its date, with the website and email on it. true needs a saved card, charged 35 days before the end.\n` +
+    `[autoRenew] Only on the founder's word. false: it ends on its date, with the website and email on it; it gives a confirm link: only the founder confirms it, with their passkey. true needs a saved card, charged 35 days before the end.\n` +
     `[transferOut] Only on the founder's word: the auth code is emailed within 5 days (not in the first 60 days).\n` +
     `[move] To another company of the founder's (company; app: the app there), as moveToCompany does with kind "domain".`,
   inputSchema: {
@@ -104,6 +105,19 @@ export async function runDomainsTool(env: Env, state: McpState, args: Record<str
       return dnsActions(env, a, row, company);
     case "autoRenew": {
       if (typeof a.on !== "boolean") return fail("on: true (renew every year) or false (cancel: it ends on its date)");
+      // Off lets the domain go: the founder confirms it with their passkey
+      // (confirmed-act.ts). Off already, or refused anyway: answered now
+      if (!a.on && row.state === "registered" && row.auto_renew === 1 && !(row.expires_at && row.renewal_paid_for === row.expires_at)) {
+        const w = await waitForAct(env.DB, {
+          userId,
+          grantId: state.grant.id,
+          origin: state.origin,
+          companyId: company.id,
+          title: `Turn the renewal of ${row.domain} off: it ends on ${String(row.expires_at || "").slice(0, 10) || "its date"}, with the website and email on it`,
+          does: { act: "renew_off", domain: row.domain }
+        });
+        return answer(w, !!w.error);
+      }
       const r = await setDomainAutoRenew(env, row, a.on, state.origin);
       return result(r.ok ? { ...r, renewalPerYearUsd: nextRenewalPriceCents(row) / 100 } : { ...r, page: r.page ?? page });
     }

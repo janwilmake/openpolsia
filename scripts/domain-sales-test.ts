@@ -69,6 +69,7 @@ import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { argsSummary } from "../src/mcp/mcp";
 import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
 import { setConfirmInChat } from "../src/platform/confirm-switch";
+import { confirmedAct } from "../src/mcp/confirmed-act";
 import { handleDomainsAdmin } from "../src/capabilities/domains/domain-admin";
 import { DOMAINS_TOOL, runDomainsTool } from "../src/mcp/mcp-domains";
 import { runMoveTool } from "../src/mcp/mcp-move";
@@ -2796,7 +2797,14 @@ const movedIn = (domain: string, daysLeft: number, autoRenew = true) =>
 const founder = (userId = "u1") => ({ grant: { id: "g1", user_id: userId, client_name: "t" }, sessionHash: null, company: null, origin: ORIGIN }) as any;
 const tool = async (a: Record<string, unknown>, userId = "u1", env?: any) => {
   const r = await runDomainsTool(env, founder(userId), a);
-  return { error: !!r.isError, body: JSON.parse((r as any).content[0].text) };
+  const body = JSON.parse((r as any).content[0].text);
+  // Auto-renew off waits for the founder's confirm with their passkey (confirmed-act.ts; its own checks:
+  // delete-company-test.ts): here they confirm at once
+  if (body.waiting) {
+    const out = await confirmedAct(env, (await env.DB.prepare(`SELECT * FROM confirmation WHERE id = ?`).bind(body.confirmationId).first()) as any);
+    return { error: !out.ok, body: out.ok ? { note: out.text } : { error: out.text } };
+  }
+  return { error: !!r.isError, body };
 };
 
 await test("import: a registration moved into the registrar account (no row) is unclaimed, not an alert; the admin attaches it to a company (owner = its owner) with Cloudflare's dates, + 10% on the ending's renewal price; again, or one not there: refused", async () => {

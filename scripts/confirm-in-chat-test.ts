@@ -5,7 +5,7 @@
 // real MCP tools on a fake company; Stripe, the wallet's Stripe and Resend
 // faked. Buying a domain, a number and ads, with their own fakes, are in
 // domain-sales-test, phone-test and ads-test.
-import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
+import { stepupFor } from "./stepup-fake";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -315,7 +315,7 @@ await test("off by default: the answers are as today, no code is made, confirmAc
   assert.match((await tool(ada, "listInvites")).data.error, /is off/);
 });
 
-await test("only the founder's click turns it on: signed in, from our own page; never a token, another site or a request without an origin; off needs no more than a session", async () => {
+await test("only the founder's click turns it on: signed in, from our own page; never a token, another site or a request without an origin; on needs a passkey check made for it, once; off needs no more than a session", async () => {
   const cookie = await sessionCookie("u1");
   const post = (headers: Record<string, string>, body: unknown = { on: true }) => call(ORIGIN + "/api/account/confirm-in-chat", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const isOn = () => q(`SELECT * FROM confirm_in_chat WHERE user_id = 'u1' AND off_at IS NULL`).length === 1;
@@ -327,9 +327,21 @@ await test("only the founder's click turns it on: signed in, from our own page; 
   assert.equal((await call(ORIGIN + "/api/account/confirm-in-chat", { headers: { cookie } })).status, 405);
   assert.ok(!isOn());
   mails.length = 0;
-  assert.equal((await post({ cookie, origin: ORIGIN, "sec-fetch-site": "same-origin" })).status, 200);
+  // Signed in isn't enough (an AI in the founder's browser is too), and neither is a batch's check
+  const batch = `${cookie}; ${await stepupFor(main, SECRET, "u1")}`;
+  const others = `${cookie}; ${await stepupFor(main, SECRET, "u2", { purpose: "chat" })}`;
+  for (const c of [cookie, batch, others]) {
+    const no = await post({ cookie: c, origin: ORIGIN, "sec-fetch-site": "same-origin" });
+    assert.equal(no.status, 403);
+    assert.deepEqual(await no.json(), { ok: false, error: "Turning it on needs your passkey.", verify: "/approvals/verify?next=%2Faccount" });
+    assert.ok(!isOn());
+  }
+  const checked = `${cookie}; ${await stepupFor(main, SECRET, "u1", { purpose: "chat" })}`;
+  const on = await post({ cookie: checked, origin: ORIGIN, "sec-fetch-site": "same-origin" });
+  assert.equal(on.status, 200);
+  assert.match(on.headers.get("set-cookie") || "", /^op_stepup=; .*Max-Age=0$/, "the check is used up");
   assert.ok(isOn());
-  assert.equal((await post({ cookie, origin: ORIGIN })).status, 200);
+  assert.equal((await post({ cookie: checked, origin: ORIGIN })).status, 200);
   const rows = q(`SELECT user_id, agreed, on_at FROM confirm_in_chat`);
   assert.equal(rows.length, 1, "on twice is once");
   assert.equal(rows[0].agreed, CONFIRM_RISK);
@@ -402,7 +414,7 @@ await test("the page's click first: the code does nothing more", async () => {
   const r = await coupon();
   const before = sent("/v1/coupons");
   // The page's Confirm needs a passkey check of the founder's (stepup.ts); the chat's yes doesn't (their own switch)
-  const cookie = `${await sessionCookie("u1")}; ${STEPUP_COOKIE}=${await stepupValue(SECRET, "u1")}`;
+  const cookie = `${await sessionCookie("u1")}; ${await stepupFor(main, SECRET, "u1")}`;
   assert.equal((await call(r.data.approvalUrl, { method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "decision=approve" })).status, 200);
   assert.equal(sent("/v1/coupons"), before + 1);
   const late = await confirm(ada, r.actions[0].code);
