@@ -12,6 +12,7 @@
 //   POST /repo/<slug>/<repo>(.git)/git-upload-pack   the read-only clone proxy for
 //                                              PUBLIC repos (git clone https://<site>/repo/<slug>/<repo>.git)
 //   /repo/-/sign-in?r=<page>                   sign in with Google, back to the page
+//   /repo/-/highlight.js?v=<hash>              the code view's colours (pages/repos-host.ts)
 //   POST /api/repo/<slug>/<repo>/(public|clone-link|share-link|revoke-links|delete)
 //                                              the team's actions on a repo page
 //
@@ -77,7 +78,7 @@ import { ALL_BRANDS, brandOf, brandOfHost, faviconResponse } from "../../platfor
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
 import { isValidSlug } from "../../platform/slugs";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, highlightAsset, HIGHLIGHT_PATH, type ReposPageCtx } from "./pages/repos-host";
 import { encodePath, inlineFile, isRasterImage } from "./pages/repo-markdown";
 import { FILES_REPO, REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
 
@@ -697,6 +698,20 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
     if (!isValidSlug(slug)) return Response.redirect(url.origin + "/dashboard", 302);
     const r = safeReturnPath(url.searchParams.get("r"));
     return Response.redirect(`${url.origin}${REPO_PATH}/${slug}${r === "/" ? "" : r}`, 302);
+  }
+
+  // The highlighter for code files: static, the same for everyone; cached
+  // for good under its hash, briefly under another (a page from before)
+  if (p === HIGHLIGHT_PATH && (request.method === "GET" || request.method === "HEAD")) {
+    const hl = highlightAsset();
+    return new Response(request.method === "HEAD" ? null : hl.body, {
+      headers: {
+        "Content-Type": "text/javascript;charset=utf-8",
+        "Cache-Control": url.searchParams.get("v") === hl.version ? "public, max-age=31536000, immutable" : "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin"
+      }
+    });
   }
 
   if (p === REPO_SIGN_IN_PATH) {
