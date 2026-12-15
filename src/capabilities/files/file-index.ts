@@ -126,14 +126,17 @@ export interface FileIndexEnv {
   COMPANY_DO?: DurableObjectNamespace;
 }
 export type FileTotals = { files: number; bytes: number };
-/** What the admin's check reads of one object (admin.ts) */
+/** What the admin's check reads of one object (admin.ts); reading it
+ *  writes nothing to D1 */
 export interface FileIndexCheck extends FileTotals {
   /** COUNT and SUM over its rows now (files and bytes: the kept ones) */
   real: FileTotals;
   /** What it last wrote to D1's file_total */
   sent: FileTotals | null;
-  /** The move's mode it was left in (d1, copy, do), and the keys it still
-   *  noted then; null: an object made after the move */
+  /** When this code last saw its totals change (null: not since it runs) */
+  changedAt: string | null;
+  /** The move's mode it is in (d1, copy, do), and the keys it still noted
+   *  then; null: no state */
   mode: string | null;
   redo: number;
 }
@@ -167,11 +170,15 @@ export type Sql = { exec: (q: string, ...a: unknown[]) => Iterable<Record<string
 //   file_sum        their count and bytes, kept in step; counted_at: the
 //                   last recount
 //   file_total_sent what D1's file_total last got from here
-// (file_index_state and file_index_redo*: the move's, left in the objects
-// that took part in it; only the admin's check reads them.)
+//   file_changed    when the totals last changed (the admin's check: was it
+//                   since the deploy that stopped D1's file_object?)
+//   file_index_state  the move's mode, "do" for an object made now: the
+//                   code from before this (a revert) then lets it decide,
+//                   instead of reading D1, which never had its rows
+// (file_index_redo*: the move's, left in the objects that took part in it.)
 export const ROW_COLS = "key, size, ver, updated_at";
 export const asRow = (r: Record<string, unknown>): FileRow => ({ key: String(r.key), size: Number(r.size) || 0, ver: String(r.ver), updated_at: String(r.updated_at) });
-export const FILE_INDEX_SQL = `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_sum (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT); INSERT OR IGNORE INTO file_sum (id, files, bytes) VALUES (1, 0, 0); CREATE TABLE IF NOT EXISTS file_total_sent (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, at TEXT NOT NULL);`;
+export const FILE_INDEX_SQL = `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_sum (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT); INSERT OR IGNORE INTO file_sum (id, files, bytes) VALUES (1, 0, 0); CREATE TABLE IF NOT EXISTS file_total_sent (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_changed (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_index_state (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL, cursor TEXT, copied INTEGER NOT NULL DEFAULT 0, d1_behind INTEGER NOT NULL DEFAULT 0, changed_at TEXT NOT NULL); INSERT OR IGNORE INTO file_index_state (id, mode, cursor, copied, changed_at) VALUES (1, 'do', NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
 
 export const one = (sql: Sql, q: string, ...a: unknown[]) => ([...sql.exec(q, ...a)][0] as Record<string, unknown> | undefined) ?? null;
 
@@ -315,10 +322,17 @@ export class FileIndexHost {
   }
 
   async run(op: FileIndexOp): Promise<unknown> {
-    // (each op is one synchronous step on the object's SQLite)
-    const out = HOT.has(op.op) ? this.rows.run(op) : (await this.o.cold()).coldLocal(this.rows, op);
+    if (READS.has(op.op)) return HOT.has(op.op) ? this.rows.run(op) : (await this.o.cold()).coldLocal(this.rows, op);
+    const cold = HOT.has(op.op) ? null : await this.o.cold();
+    // (the op, and the note that the totals changed: one synchronous step)
+    const before = this.rows.sum();
+    const out = cold ? cold.coldLocal(this.rows, op) : this.rows.run(op);
+    const after = this.rows.sum();
+    if (after.files !== before.files || after.bytes !== before.bytes) {
+      this.o.sql.exec("INSERT INTO file_changed (id, at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at", new Date().toISOString());
+    }
     // (a write on its way: one more after it, whatever D1 had before)
-    if (!READS.has(op.op) && (this.sending || !this.sentIsCurrent())) this.background();
+    if (this.sending || !this.sentIsCurrent()) this.background();
     return out;
   }
 
@@ -341,7 +355,8 @@ export class FileIndexHost {
     if (force) this.force = true;
     this.again = true;
     if (this.sending) return this.sending;
-    const run = (async () => {
+    // (set before the body starts: a throw in it can't leave it set)
+    const run = Promise.resolve().then(async () => {
       try {
         while (this.again) {
           this.again = false;
@@ -362,24 +377,32 @@ export class FileIndexHost {
         // comes after it starts a new run)
         this.sending = null;
       }
-    })();
+    });
     this.sending = run;
     return run;
   }
   private background() {
     this.o.background(this.sendTotals().catch((e) => console.error(JSON.stringify({ file_total_not_written: this.o.companyId, error: String(e).slice(0, 200) }))));
   }
+}
 
-  /** The admin's check (admin.ts): the kept totals, a full count, what D1
-   *  got, and what the move left. */
-  check(): FileIndexCheck {
-    const r = one(this.o.sql, "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object");
-    const tables = new Set([...this.o.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('file_index_state', 'file_index_redo', 'file_index_redo_prefix')")].map((t) => String(t.name)));
-    const mode = tables.has("file_index_state") ? ((one(this.o.sql, "SELECT mode FROM file_index_state WHERE id = 1")?.mode as string | undefined) ?? null) : null;
-    let redo = 0;
-    for (const t of ["file_index_redo", "file_index_redo_prefix"]) if (tables.has(t)) redo += Number(one(this.o.sql, `SELECT COUNT(*) AS n FROM ${t}`)?.n) || 0;
-    return { ...this.rows.sum(), real: { files: Number(r?.n) || 0, bytes: Number(r?.b) || 0 }, sent: this.sent(), mode, redo };
-  }
+/** The admin's check of an object (admin.ts): the kept totals, a full count,
+ *  what D1 got, when they changed, what the move left. Reads only: no host
+ *  (which would write file_total when it wakes), no tables made. */
+export function checkIndex(sql: Sql): FileIndexCheck {
+  const tables = new Set([...sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('file_object', 'file_sum', 'file_total_sent', 'file_changed', 'file_index_state', 'file_index_redo', 'file_index_redo_prefix')")].map((t) => String(t.name)));
+  const totals = (q: string, a = "files", b = "bytes"): FileTotals | null => {
+    const r = one(sql, q);
+    return r ? { files: Number(r[a]) || 0, bytes: Number(r[b]) || 0 } : null;
+  };
+  const kept = tables.has("file_sum") ? totals("SELECT files, bytes FROM file_sum WHERE id = 1") : null;
+  const real = tables.has("file_object") ? totals("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object", "n", "b") : null;
+  const sent = tables.has("file_total_sent") ? totals("SELECT files, bytes FROM file_total_sent WHERE id = 1") : null;
+  const changedAt = tables.has("file_changed") ? ((one(sql, "SELECT at FROM file_changed WHERE id = 1")?.at as string | undefined) ?? null) : null;
+  const mode = tables.has("file_index_state") ? ((one(sql, "SELECT mode FROM file_index_state WHERE id = 1")?.mode as string | undefined) ?? null) : null;
+  let redo = 0;
+  for (const t of ["file_index_redo", "file_index_redo_prefix"]) if (tables.has(t)) redo += Number(one(sql, `SELECT COUNT(*) AS n FROM ${t}`)?.n) || 0;
+  return { ...(kept ?? { files: 0, bytes: 0 }), real: real ?? { files: 0, bytes: 0 }, sent, changedAt, mode, redo };
 }
 
 // ---------- The company DO's door (CompanyDO.fileIndex) ----------
@@ -429,18 +452,20 @@ export interface FileIndexDoorOptions {
 export class FileIndexObject implements FileIndexDoor {
   private host?: FileIndexHost;
   constructor(private o: FileIndexDoorOptions) {}
-  private async hostFor(companyId: string): Promise<FileIndexHost | null> {
+  /** Is this object that company's (and not deleted)? */
+  private async isCompany(companyId: string): Promise<boolean> {
     const [stored, destroyed] = await Promise.all([this.o.storedCompanyId(), this.o.destroyed()]);
     if (destroyed) {
       this.host = undefined;
-      return null;
+      return false;
     }
     if (stored && stored !== companyId) throw new Error("file index: not this company's object");
+    if (stored || this.host?.companyId === companyId) return true;
+    return !!(await this.o.db.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?1 UNION ALL SELECT 1 FROM company_trash WHERE company_id = ?1`).bind(companyId).first());
+  }
+  private async hostFor(companyId: string): Promise<FileIndexHost | null> {
+    if (!(await this.isCompany(companyId))) return null;
     if (this.host?.companyId === companyId) return this.host;
-    if (!stored) {
-      const known = await this.o.db.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?1 UNION ALL SELECT 1 FROM company_trash WHERE company_id = ?1`).bind(companyId).first();
-      if (!known) return null;
-    }
     return (this.host = new FileIndexHost({ sql: this.o.sql, db: this.o.db, companyId, background: this.o.background, cold: this.o.cold }));
   }
   async fileIndex(companyId: string, op: FileIndexOp): Promise<unknown> {
@@ -455,8 +480,8 @@ export class FileIndexObject implements FileIndexDoor {
     await host.sendTotals(true);
     return host.rows.sum();
   }
+  /** Reads only: no host made (it would write file_total), no tables. */
   async fileIndexCheck(companyId: string): Promise<FileIndexCheck | null> {
-    const host = await this.hostFor(String(companyId));
-    return host ? host.check() : null;
+    return (await this.isCompany(String(companyId))) ? checkIndex(this.o.sql) : null;
   }
 }

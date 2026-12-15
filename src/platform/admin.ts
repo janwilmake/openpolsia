@@ -11,7 +11,7 @@
 import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
 import { forgetAudit } from "./audit";
 import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
-import { reconcileFileUsage } from "../capabilities/files/files-cron";
+import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import { handleDomainsAdmin } from "../capabilities/domains/domain-admin";
@@ -743,16 +743,17 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (path.endsWith("/backfill")) return json({ companies: ids.length, ...(await fileTotalsBackfill(env, ids)), next });
     return json({ companies: ids.length, ...(await fileTotalsCheck(env, ids)), next });
   }
-  // POST {companies: [id, ...]}: those companies' file index checked against
-  // R2 now and counted again (files-cron.ts reconcileFileUsage, the cron's
-  // own check), e.g. after a mismatch in the check above; at most 10.
+  // POST {company, after?, pages?}: one company's file index checked
+  // against R2 and fixed (files-cron.ts reconcileFilesPages), whatever its
+  // size: pages of 1000 keys (at most 50 a call), "next" to go on; when
+  // done (next null), its kept total is counted again ("off": how far).
   if (path === "/admin/api/file-total/reconcile" && method === "POST") {
     await audit(env, actor, request);
     const b = jsonObject(await request.text());
-    const only = (Array.isArray(b?.companies) ? b.companies : []).filter((x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(x)).slice(0, 10);
-    if (!only.length) return json({ error: "companies: a list of company ids" }, 400);
-    const out = await reconcileFileUsage(env, { only, maxObjects: 100_000 });
-    return json({ reconciled: out });
+    const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
+    if (!company) return json({ error: "company: a company id" }, 400);
+    const pages = Math.min(Math.max(Math.floor(Number(b?.pages)) || 20, 1), 50);
+    return json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one

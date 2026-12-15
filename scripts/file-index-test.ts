@@ -11,7 +11,8 @@
 // - the same numbers as D1's triggers on file_object computed (0120): random
 //   writes on three companies, each object's rows replayed into an old D1
 //   with the triggers, file_total compared after every round
-// - the admin's backfill and check (fileTotalsBackfill, fileTotalsCheck)
+// - the admin's backfill, check (read only, against D1's frozen file_object)
+//   and reconcile of a company of any size, in bounded calls
 // - a deleted company: an empty index that takes nothing, no tables; an
 //   object that doesn't know its company; another company's object
 // - what the move left in an object (its mode, redo): reported, not used
@@ -22,7 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { ScopedFiles, FILE_FREE_BYTES, moveObject, trashFileKey, appFilesSize, usedBytes } from "../src/capabilities/files/files";
 import { fileTrashHandler } from "../src/capabilities/files/files-api";
-import { reconcileFileUsage, copyAppFilesPage } from "../src/capabilities/files/files-cron";
+import { reconcileFileUsage, reconcileFilesPages, copyAppFilesPage } from "../src/capabilities/files/files-cron";
 import { fileIndex, prefixEnd, lowerBound, rangeSql } from "../src/capabilities/files/file-index";
 import { fileTotalsBackfill, fileTotalsCheck } from "../src/capabilities/files/file-index-cold";
 import { fileObjects } from "./file-index-fakes";
@@ -318,17 +319,20 @@ console.log("the same numbers as D1's triggers on file_object (0120)");
   ok(!wrong && checks > 1000, "random puts, replaces, deletes, trash, bulk puts, copies and reconciles: file_total from the object = the triggers' = the rows' sum", wrong || checks);
 }
 
-// ---------- The admin's backfill and check ----------
-console.log("the admin's backfill and check");
+// ---------- The admin's backfill, check and reconcile ----------
+console.log("the admin's backfill, check and reconcile");
 {
-  // Before the deploy: D1's file_total as its triggers left it
+  // After the deploy, before 0153: D1's file_object as it was then
+  // (frozen), file_total as the triggers left it
   const db = d1({ old: true });
   const co = fileObjects(db);
-  const env = { DB: db, COMPANY_DO: co.ns } as any;
+  const r2 = new FakeR2();
+  const env = { DB: db, FILES: r2 as any, COMPANY_DO: co.ns } as any;
   for (const [c, n] of [["c1", 3], ["c2", 2]] as const) {
     for (let i = 0; i < n; i++) {
-      const row = { key: `${c}/files/${i}`, size: 10 + i, ver: "v", updated_at: "x" };
+      const row = { key: `${c}/files/${i}`, size: 10 + i, ver: "v", updated_at: "2026-01-01T00:00:00.000Z" };
       co.rows(c).set(row);
+      r2.objects.set(row.key, { bytes: new Uint8Array(row.size), uploaded: new Date() });
       db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, ?, ?)").run(row.key, c, row.size, row.ver, row.updated_at);
     }
     db.raw.exec(`INSERT INTO file_total (company_id, files, bytes, counted_at) SELECT '${c}', COUNT(*), SUM(size), 'x' FROM file_object WHERE company_id = '${c}'`);
@@ -336,36 +340,105 @@ console.log("the admin's backfill and check");
   // c2's object lacks a row D1 has (a copy that failed); c3: no files, no row
   co.rows("c2").drop("c2/files/1");
   // An object the move left in "d1" mode, with a key noted
-  co.raw("c1").exec("CREATE TABLE file_index_state (id INTEGER PRIMARY KEY, mode TEXT, cursor TEXT, copied INTEGER, d1_behind INTEGER, changed_at TEXT); INSERT INTO file_index_state VALUES (1, 'd1', NULL, 0, 0, 'x'); CREATE TABLE file_index_redo (key TEXT PRIMARY KEY, seq INTEGER); INSERT INTO file_index_redo VALUES ('c1/files/9', 1)");
+  co.raw("c1").exec("UPDATE file_index_state SET mode = 'd1'; CREATE TABLE file_index_redo (key TEXT PRIMARY KEY, seq INTEGER); INSERT INTO file_index_redo VALUES ('c1/files/9', 1)");
   co.object("gone").destroyed = true;
+  co.rows("c4");
+  ok(rowsOf(co.raw("c4"), "SELECT mode FROM file_index_state")[0]?.mode === "do", "an object's index made now is in mode do (the code from before, after a revert, lets it decide)");
+  db.writes.length = 0;
   let c = await fileTotalsCheck(env, ["c1", "c2", "c3", "gone"]);
-  ok(c.same === 2 && same(c.mismatches, [{ company: "c2", object: { files: 1, bytes: 10 }, d1: { files: 2, bytes: 21 }, mode: null }]), "check: c2's object differs from file_total; c1 the same; c3 without files and without a row the same", c);
-  ok(same(c.notMoved, [{ company: "c1", mode: "d1", redo: 1 }]) && same(c.noObject, ["gone"]) && !c.countOff.length && !c.failed.length, "check: an object the move left in d1 mode, a deleted company", c);
-  ok(d1Total(db, "c2")?.files === 2 && !co.raw("c2").prepare("SELECT 1 FROM file_total_sent").get(), "check: nothing written");
+  ok(c.against === "file_object" && c.same === 2 && same(c.differs, [{ company: "c2", object: { files: 1, bytes: 10 }, fileObject: { files: 2, bytes: 21 }, fileTotal: { files: 2, bytes: 21 }, mode: "do", redo: 0 }]), "check: against D1's file_object; c2's object differs; c1 the same; c3 without files and without a row the same", c);
+  ok(same(c.fileTotalDiffers.map((x) => x.company), ["c2"]) && same(c.notMoved, [{ company: "c1", mode: "d1", redo: 1 }]) && same(c.noObject, ["gone"]) && !c.countOff.length && !c.failed.length && !c.changed.length, "check: file_total apart; an object the move left in d1 mode; a deleted company", c);
+  await co.settle();
+  ok(!db.writes.length && !co.raw("c2").prepare("SELECT 1 FROM file_total_sent").get() && !tables(co.raw("c3")).length, "check: no object writes file_total, none gets tables", db.writes);
+  const again = await fileTotalsCheck(env, ["c1", "c2", "c3"]);
+  ok(same(again.differs, c.differs), "run again: the same difference (it isn't cleared by running the check)", again);
+  // A company whose files changed since the deploy: file_object no longer follows it
+  await fileIndex(env, "c1").put([{ key: "c1/files/new", size: 5, ver: "v" }]);
+  await co.settle();
+  c = await fileTotalsCheck(env, ["c1"]);
+  ok(c.same === 0 && !c.differs.length && c.changed.length === 1 && c.changed[0].company === "c1" && !c.fileTotalDiffers.length, "changed since the deploy: listed apart, not as a difference; its file_total written by the object", c);
   co.raw("c1").exec("UPDATE file_sum SET files = files + 1");
   c = await fileTotalsCheck(env, ["c1"]);
-  ok(same(c.countOff, [{ company: "c1", kept: { files: 4, bytes: 33 }, real: { files: 3, bytes: 33 } }]) && c.mismatches.length === 1, "check: a kept count that isn't its rows'", c);
+  ok(same(c.countOff, [{ company: "c1", kept: { files: 5, bytes: 38 }, real: { files: 4, bytes: 38 } }]), "check: a kept count that isn't its rows'", c);
   co.raw("c1").exec("UPDATE file_sum SET files = files - 1");
+  // The backfill: every object's totals into file_total; c2 still differs from file_object
   const b = await fileTotalsBackfill(env, ["c1", "c2", "c3", "gone"]);
-  ok(same(b, { files: 4, bytes: 43, noObject: ["gone"], failed: [] }), "backfill: each object writes its totals", b);
+  ok(same(b, { files: 5, bytes: 48, noObject: ["gone"], failed: [] }), "backfill: each object writes its totals", b);
   ok(same(d1Total(db, "c2"), { files: 1, bytes: 10 }) && same(d1Total(db, "c3"), { files: 0, bytes: 0 }), "file_total is the objects' now (also 0 for a company without files)", [d1Total(db, "c2"), d1Total(db, "c3")]);
   c = await fileTotalsCheck(env, ["c1", "c2", "c3"]);
-  ok(c.same === 3 && !c.mismatches.length, "check again: all the same", c);
-  // The migration after it: the totals stay, the code goes on
+  ok(!c.fileTotalDiffers.length && same(c.differs.map((x) => x.company), ["c2"]), "check after it: file_total the same everywhere, c2 still differs from file_object (the backfill doesn't hide it)", c);
+  // Reconcile from R2: c2 gets its row back
+  const rc = await reconcileFilesPages(env, "c2", { now: Date.now() });
+  await co.settle();
+  c = await fileTotalsCheck(env, ["c1", "c2", "c3"]);
+  ok(rc.next === null && rc.fixed === 1 && !c.differs.length && !c.fileTotalDiffers.length, "reconcile c2 from R2: no difference left", [rc, c]);
+  // The migration after it: the check compares with file_total, the code goes on
   db.raw.exec(readFileSync("migrations/0153_drop_file_object.sql", "utf8"));
   db.raw.exec(readFileSync("migrations/0153_drop_file_object.sql", "utf8"));
-  const r2 = new FakeR2();
   await new ScopedFiles({ bucket: r2 as any, db, companies: co.ns, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("after.txt", "after");
   await co.settle();
-  ok(same(d1Total(db, "c1"), { files: 4, bytes: 38 }) && (await fileTotalsCheck(env, ["c1", "c2"])).same === 2, "0153 (also twice): file_total kept and written, the check still the same", d1Total(db, "c1"));
+  c = await fileTotalsCheck(env, ["c1", "c2"]);
+  ok(same(d1Total(db, "c1"), { files: 5, bytes: 43 }) && c.against === "file_total" && c.same === 2, "0153 (also twice): file_total kept and written; the check compares with it", [d1Total(db, "c1"), c]);
   // D1 failing in the backfill: said per company
   db.fail.total = 1;
-  co.raw("c3").exec("UPDATE file_total_sent SET files = 99");
   const quiet = console.error;
   console.error = () => {};
   const bf = await fileTotalsBackfill(env, ["c3", "c2"]);
   console.error = quiet;
-  ok(same(bf.failed, ["c3"]) && bf.files === 1, "backfill: a D1 write that fails is reported, the next company goes on", bf);
+  ok(same(bf.failed, ["c3"]) && bf.files === 2, "backfill: a D1 write that fails is reported, the next company goes on", bf);
+}
+// A company of any size, reconciled in bounded calls
+{
+  const db = d1();
+  const co = fileObjects(db);
+  const r2 = new FakeR2();
+  const env = { DB: db, FILES: r2 as any, COMPANY_DO: co.ns } as any;
+  const rows = co.rows("c1");
+  const old = "2026-01-01T00:00:00.000Z";
+  for (let i = 0; i < 2600; i++) {
+    const key = `c1/files/${String(i).padStart(5, "0")}`;
+    const size = (i % 9) + 1;
+    r2.objects.set(key, { bytes: new Uint8Array(size), uploaded: new Date() });
+    // The index: every 7th missing, every 11th the wrong size, every 13th a recent write (left alone)
+    if (i % 7 === 0) continue;
+    rows.set({ key, size: i % 11 === 0 ? size + 100 : size, ver: "v", updated_at: i % 13 === 0 ? new Date().toISOString() : old });
+  }
+  for (let i = 0; i < 40; i++) rows.set({ key: `c1/files/gone-${i}`, size: 3, ver: "v", updated_at: old });
+  let calls = 0;
+  let r: Awaited<ReturnType<typeof reconcileFilesPages>> = { checked: 0, fixed: 0, next: "" };
+  for (let after: string | null = null; calls < 20; ) {
+    r = await reconcileFilesPages(env, "c1", { after, pages: 1, limit: 1000 });
+    calls++;
+    if (!r.next) break;
+    after = r.next;
+  }
+  const want = [...r2.objects.keys()].filter((k) => k.startsWith("c1/")).sort();
+  const got = co.list("c1");
+  const wrongSize = got.filter((x) => x.size !== r2.objects.get(x.key)?.bytes.byteLength && !(Date.now() - Date.parse(x.updated_at) < 600_000));
+  ok(calls === 3 && same(got.map((x) => x.key), want) && !wrongSize.length, "2,600 keys in calls of 1,000: missing rows added, rows R2 doesn't have gone, sizes fixed (recent writes left alone)", { calls, got: got.length, want: want.length, wrongSize: wrongSize.slice(0, 3) });
+  ok(r.next === null && r.off === null, "done: counted again, the kept total right", r);
+}
+// A write of the totals that throws at once doesn't stop the next ones
+{
+  const db = d1();
+  const co = fileObjects(db);
+  const realPrepare = db.prepare;
+  let once = true;
+  db.prepare = (q: string) => {
+    if (once && /INTO file_total/.test(q)) {
+      once = false;
+      throw new Error("D1 binding gone");
+    }
+    return realPrepare(q);
+  };
+  const quiet = console.error;
+  console.error = () => {};
+  await fileIndex({ DB: db, COMPANY_DO: co.ns }, "c1").put([{ key: "c1/files/a", size: 4, ver: "v" }]);
+  await co.settle();
+  await fileIndex({ DB: db, COMPANY_DO: co.ns }, "c1").put([{ key: "c1/files/b", size: 6, ver: "v" }]);
+  await co.settle();
+  console.error = quiet;
+  ok(same(d1Total(db, "c1"), { files: 2, bytes: 10 }), "a write that throws before it starts: the next change still goes", d1Total(db, "c1"));
 }
 
 // ---------- A deleted company, an object that doesn't know its company ----------
@@ -407,8 +480,6 @@ console.log("reconcile and a copy to another company");
   await files.put("a", "aaa");
   await files.put("b", "bb");
   await co.settle();
-  // An object the move left: its old tables are only reported
-  co.raw("c1").exec("CREATE TABLE file_index_state (id INTEGER PRIMARY KEY, mode TEXT, cursor TEXT, copied INTEGER, d1_behind INTEGER, changed_at TEXT); INSERT INTO file_index_state VALUES (1, 'do', NULL, 0, 0, 'x')");
   r2.objects.delete("c1/files/b");
   r2.objects.set("c1/files/only-in-r2", { bytes: new Uint8Array(7), uploaded: new Date() });
   co.raw("c1").exec("UPDATE file_object SET updated_at = '2026-01-01T00:00:00.000Z'");

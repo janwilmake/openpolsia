@@ -45,12 +45,14 @@
 #       takes a founder's DNS move; an orphaned one keeps its DNS editing
 #       (still pending at Cloudflare: a pending move of that company again)
 #   scripts/opadmin.sh catchalls                         every catch-all and granted zone
+#   scripts/opadmin.sh file-totals check                 each object's file totals against
+#       D1's file_object while it exists (frozen since the deploy), else file_total;
+#       file_total apart. Prints what to look at, exits 1 if anything is. A
+#       difference is fixed by reconcile, never by running the check again
 #   scripts/opadmin.sh file-totals backfill              every company's object writes its
 #       file count and bytes to D1's file_total now (file-index.ts)
-#   scripts/opadmin.sh file-totals check                 each object's totals against
-#       file_total, nothing written: prints the differences, exits 1 if any
 #   scripts/opadmin.sh file-totals reconcile <id> ...    those companies' file index checked
-#       against R2 and counted again (at most 10)
+#       against R2 and fixed, any size (pages of 1000 keys), then counted again
 #
 # <company> is a company id or slug. The token lasts 30 days (or until its email
 # leaves ADMIN_EMAILS, or logout) and is kept in
@@ -143,11 +145,23 @@ case "${1:-}" in
       reconcile)
         shift 2
         [ $# -ge 1 ] || { echo "Usage: $0 file-totals reconcile <company id> ..." >&2; exit 1; }
-        api POST /admin/api/file-total/reconcile "$(jq -cn '{companies: $ARGS.positional}' --args "$@")" | jq .
+        for company in "$@"; do
+          after=""; fixed=0; checked=0
+          while :; do
+            page=$(api POST /admin/api/file-total/reconcile "$(jq -cn --arg c "$company" --arg a "$after" '{company: $c, after: $a, pages: 20}')")
+            echo "$page" | jq -e .company >/dev/null 2>&1 || { echo "Error ($company): $page" >&2; exit 1; }
+            fixed=$((fixed + $(echo "$page" | jq .fixed)))
+            checked=$((checked + $(echo "$page" | jq .checked)))
+            after=$(echo "$page" | jq -r '.next // empty')
+            [ -n "$after" ] || break
+            echo "  $company: $checked keys so far, $fixed fixed"
+          done
+          echo "$company: $checked keys, $fixed fixed; kept total off by $(echo "$page" | jq -c '.off // "nothing"')"
+        done
         exit 0 ;;
-      *) echo "Usage: $0 file-totals backfill|check|reconcile" >&2; exit 1 ;;
+      *) echo "Usage: $0 file-totals check|backfill|reconcile" >&2; exit 1 ;;
     esac
-    after=""; companies=0; bad=0; failed=0; same=0
+    after=""; companies=0; bad=0; failed=0; same=0; changed=0; tdiff=0; against=""
     while :; do
       page=$(api POST "/admin/api/file-total/$what" "$(jq -cn --arg a "$after" '{after: $a, limit: 90}')")
       echo "$page" | jq -e .companies >/dev/null 2>&1 || { echo "Error: $page" >&2; exit 1; }
@@ -155,18 +169,23 @@ case "${1:-}" in
       failed=$((failed + $(echo "$page" | jq '.failed | length')))
       echo "$page" | jq -r '.failed[] | "not reached: \(.)"'
       if [ "$what" = check ]; then
+        against=$(echo "$page" | jq -r .against)
         same=$((same + $(echo "$page" | jq .same)))
-        bad=$((bad + $(echo "$page" | jq '(.mismatches | length) + (.countOff | length) + (.notMoved | length)')))
-        echo "$page" | jq -r '.mismatches[] | "differs: \(.company)  object \(.object.files) files \(.object.bytes) B, file_total \(if .d1 then "\(.d1.files) files \(.d1.bytes) B" else "none" end)\(if .mode then "  (mode \(.mode))" else "" end)"'
+        changed=$((changed + $(echo "$page" | jq '.changed | length')))
+        bad=$((bad + $(echo "$page" | jq '(.differs | length) + (.countOff | length) + (.notMoved | length)')))
+        echo "$page" | jq -r '.differs[] | "differs: \(.company)  object \(.object.files) files \(.object.bytes) B; file_object \(if .fileObject then "\(.fileObject.files) files \(.fileObject.bytes) B" else "none" end); file_total \(if .fileTotal then "\(.fileTotal.files) files \(.fileTotal.bytes) B" else "none" end)\(if .mode then "  (mode \(.mode), redo \(.redo))" else "" end)"'
+        echo "$page" | jq -r '.changed[] | "changed since the deploy (file_object no longer follows): \(.company)  object \(.object.files) files \(.object.bytes) B, at \(.at)"'
+        echo "$page" | jq -r '.fileTotalDiffers[] | "file_total differs: \(.company)  object \(.object.files)/\(.object.bytes), file_total \(if .fileTotal then "\(.fileTotal.files)/\(.fileTotal.bytes)" else "none" end)"'
         echo "$page" | jq -r '.countOff[] | "kept count off: \(.company)  kept \(.kept.files)/\(.kept.bytes), rows \(.real.files)/\(.real.bytes)"'
         echo "$page" | jq -r '.notMoved[] | "not in do mode: \(.company)  mode \(.mode), redo \(.redo)"'
+        tdiff=$((tdiff + $(echo "$page" | jq '.fileTotalDiffers | length')))
       fi
       after=$(echo "$page" | jq -r '.next // empty')
       [ -n "$after" ] || break
     done
     if [ "$what" = check ]; then
-      echo "$companies companies: $same the same, $bad to look at, $failed not reached"
-      [ "$bad" = 0 ] && [ "$failed" = 0 ] || exit 1
+      echo "$companies companies, against $against: $same the same, $bad to look at (reconcile them), $changed changed since the deploy, $tdiff with another file_total, $failed not reached"
+      [ "$bad" = 0 ] && [ "$failed" = 0 ] && [ "$tdiff" = 0 ] || exit 1
     else
       echo "$companies companies written, $failed not reached"
       [ "$failed" = 0 ] || exit 1

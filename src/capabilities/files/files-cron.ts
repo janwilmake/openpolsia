@@ -32,7 +32,7 @@ const RECONCILE_PAGE = 2000;
 /** Correct the usage rows of a few companies from what R2 really holds
  *  (a put that crashed after its reservation, concurrent replacements):
  *  the companies with files (file_total, written by their objects) checked
- *  longest ago first, or the ones asked for (only: the admin). A company
+ *  longest ago first, or the ones asked for (only). A company
  *  with more than maxObjects files is skipped (and marked checked). Then
  *  the company's kept total is counted again and a difference logged; for
  *  those large ones at most once a day, and one per run. */
@@ -115,6 +115,64 @@ export async function reconcileFileUsage(
     out.push({ company: companyId, fixed });
   }
   return out;
+}
+
+/** One company's reconcile in bounded calls, by key, whatever its size
+ *  (the admin, for a company past reconcileFileUsage's maxObjects): each
+ *  page takes R2's next `limit` keys after `after` and the index's rows in
+ *  the same keys, and fixes them as the cron does. next: the key to go on
+ *  after in the next call; null: done, and then the kept total is counted
+ *  again (off: how far it was). */
+export async function reconcileFilesPages(
+  env: FilesBindings,
+  companyId: string,
+  o: { after?: string | null; pages?: number; limit?: number; now?: number } = {}
+): Promise<{ checked: number; fixed: number; next: string | null; off?: { files: number; bytes: number } | null }> {
+  if (!env.FILES || !validCompanyId(companyId)) throw new Error("files reconcile: no bucket, or not a company id");
+  const prefix = `${companyId}/`;
+  const end = `${companyId}0`;
+  const now = o.now ?? Date.now();
+  const limit = Math.min(Math.max(o.limit ?? MAX_LIST, 1), MAX_LIST);
+  const index = fileIndex(env, companyId);
+  const settled = (r: { updated_at: string }) => now - Date.parse(r.updated_at) > RECONCILE_GRACE_MS;
+  let after = o.after || null;
+  let checked = 0;
+  let fixed = 0;
+  for (let p = 0; p < Math.max(1, o.pages ?? 1); p++) {
+    const r = await env.FILES.list({ prefix, limit, ...(after ? { startAfter: after } : {}) });
+    const inR2 = new Map(r.objects.map((x) => [x.key, x.size]));
+    // These keys: up to R2's last one, or to the end of the company
+    const last = r.truncated && r.objects.length ? r.objects[r.objects.length - 1].key : null;
+    const rows: { key: string; size: number; updated_at: string }[] = [];
+    for (let from = after ?? undefined; ; ) {
+      const page = await index.range(prefix, end, RECONCILE_PAGE, from);
+      const within = last === null ? page : page.filter((x) => x.key <= last);
+      rows.push(...within);
+      if (page.length < RECONCILE_PAGE || within.length < page.length) break;
+      from = page[page.length - 1].key;
+    }
+    const fixes: FileFix[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      seen.add(row.key);
+      if (!settled(row)) continue;
+      const size = inR2.get(row.key);
+      if (size === undefined) fixes.push({ key: row.key, was: row.updated_at, size: null });
+      else if (size !== Number(row.size)) fixes.push({ key: row.key, was: row.updated_at, size });
+    }
+    for (const [key, size] of inR2) if (!seen.has(key)) fixes.push({ key, add: size });
+    for (let i = 0; i < fixes.length; i += RECONCILE_PAGE) await index.fix(fixes.slice(i, i + RECONCILE_PAGE));
+    checked += Math.max(rows.length, inR2.size);
+    fixed += fixes.length;
+    if (last === null) {
+      const rc = await index.recount(0, now);
+      if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));
+      return { checked, fixed, next: null, off: rc.skipped ? null : rc.off };
+    }
+    after = last;
+  }
+  if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed, next: after }));
+  return { checked, fixed, next: after };
 }
 
 /** One page of an app's files copied to the same app in another company
