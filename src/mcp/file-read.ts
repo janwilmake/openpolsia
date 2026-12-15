@@ -5,13 +5,18 @@
 // described); an image is described by toMarkdown's vision model (that
 // costs: a daily cap of its own and a usage_event).
 //
+// This runs in the company DO (128 MB, shared by the isolate), so nothing
+// large is held: a text file is read one page at a time (an R2 range read
+// of TEXT_PAGE_BYTES, offset in bytes), never whole. A file converted is
+// at most MAX_CONVERT_BYTES, held once (as a Blob); of its text at most
+// MAX_KEPT_CHARS are kept, copied off the whole, and the kept texts of an
+// isolate together stay under MAX_CACHE_CHARS (oldest out first), so the
+// next part of a long one (offset in characters) costs no new conversion.
+//
 // The file is read through the files API (mcp-files.ts filesApi), so its
 // daily reads count as listFiles' do. Each conversion takes one of the
-// company's CONVERSIONS_PER_DAY; the text of the last few conversions is
-// kept in memory (by company and the file's SHA-256), so the next part of
-// a long file (offset) costs no new conversion. The answer is at most
-// READ_CHARS characters, between untrusted markers: a file is outside text
-// (an upload, an app's visitor's file).
+// company's CONVERSIONS_PER_DAY. Every answer is between untrusted markers:
+// a file is outside text (an upload, an app's visitor's file).
 //
 // Only readFile (tools/documents.ts) imports this: it comes with the
 // Worker's second part, not with what serves apps.
@@ -21,10 +26,16 @@ import { wrapDocument } from "../platform/cards";
 import { apiPath, filesApi } from "./mcp-files";
 import { oneLine, type ToolContext } from "./tools/context";
 
-/** Characters of text in one answer (about 10,000 tokens) */
+/** Characters of converted text in one answer (about 10,000 tokens) */
 export const READ_CHARS = 40_000;
-/** The largest file read (a larger one: listFiles with path, a download link) */
-export const MAX_READ_BYTES = 20 * MB;
+/** Bytes of a text file in one answer (one range read) */
+export const TEXT_PAGE_BYTES = 48_000;
+/** The largest file converted (a larger one: listFiles with path, a download link) */
+export const MAX_CONVERT_BYTES = 10 * MB;
+/** Characters kept of one conversion; the rest is cut (the answer says so) */
+export const MAX_KEPT_CHARS = 2_000_000;
+/** Characters kept of all conversions in one isolate */
+export const MAX_CACHE_CHARS = 8_000_000;
 /** Conversions (toMarkdown) per company and UTC day, key file_convert:<companyId> */
 export const CONVERSIONS_PER_DAY = { free: 200, paid: 2_000 } as const;
 /** Images described per company and UTC day (Workers AI's vision model),
@@ -34,14 +45,12 @@ export const DESCRIPTIONS_PER_DAY = { free: 20, paid: 200 } as const;
  *  gemma-4-26b-a4b-it: about 1,500 tokens in, 300 out) */
 export const DESCRIBE_COST_USD = 0.001;
 const DESCRIBE_MODEL = "@cf/google/gemma-4-26b-a4b-it";
-/** Text kept of one conversion */
-const MAX_KEPT_CHARS = 2_000_000;
-const KEPT = 6;
 
 const TEXT_EXT = /\.(txt|text|md|markdown|csv|tsv|json|jsonl|ndjson|xml|ya?ml|log|ics|vcf|svg|css|[cm]?js|tsx?|jsx|toml|ini|sql|srt|vtt|rtf)$/i;
 const CONVERT_EXT = /\.(pdf|docx|xlsx|xlsm|xlsb|xls|et|ods|odt|numbers|html?)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
 const READS = "PDF, Word (.docx), Excel, OpenDocument, Numbers, HTML, CSV and other text, and images (described)";
+const LINK = "listFiles with path gives a download link";
 
 type Kind = "text" | "convert" | "image";
 
@@ -62,52 +71,82 @@ interface MarkdownAi {
   toMarkdown(file: { name: string; blob: Blob }, options?: Record<string, unknown>): Promise<{ format: string; data?: string; error?: string }>;
 }
 
-/** The last conversions: company and SHA-256 to text (module memory is
- *  shared by the objects of one isolate: the company is in the key) */
-const kept = new Map<string, string>();
+// ---------- The kept texts ----------
+
+/** The last conversions, oldest first (module memory is shared by the
+ *  objects of one isolate: the company is in the key) */
+const kept = new Map<string, { text: string; cut: boolean }>();
+let keptTotal = 0;
+/** Characters kept now (for the checks) */
+export const keptChars = () => keptTotal;
+
+function keep(key: string, text: string, cut: boolean) {
+  const old = kept.get(key);
+  if (old) (kept.delete(key), (keptTotal -= old.text.length));
+  kept.set(key, { text, cut });
+  keptTotal += text.length;
+  for (const [k, v] of kept) {
+    if (keptTotal <= MAX_CACHE_CHARS) break;
+    kept.delete(k);
+    keptTotal -= v.text.length;
+  }
+}
+
+/** At most MAX_KEPT_CHARS of it, in a string of its own: a slice would keep
+ *  the whole text alive */
+function own(text: string): { text: string; cut: boolean } {
+  if (text.length <= MAX_KEPT_CHARS) return { text, cut: false };
+  return { text: new TextDecoder().decode(new TextEncoder().encode(text.slice(0, MAX_KEPT_CHARS))), cut: true };
+}
 
 async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The text of these bytes (converted, or described), or why not */
-async function textOf(ctx: ToolContext, name: string, bytes: Uint8Array<ArrayBuffer>, contentType: string, kind: Kind): Promise<{ text: string } | { error: string }> {
-  if (kind === "text") return { text: new TextDecoder().decode(bytes) };
+// ---------- Conversion ----------
+
+/** The text of a file converted (or described), or why not. key: the
+ *  file's version, for the kept texts; blob: its bytes, taken only when
+ *  it has to be converted (an Error: why they can't be) */
+async function converted(ctx: ToolContext, key: string, name: string, kind: "convert" | "image", blob: () => Promise<Blob>): Promise<{ text: string; cut: boolean } | { error: string }> {
   const ai = (ctx.env?.AI ?? ctx.ai) as unknown as MarkdownAi | undefined;
-  if (typeof ai?.toMarkdown !== "function") return { error: "Reading this kind of file isn't available here: listFiles with path gives a download link." };
-  const key = `${ctx.companyId}:${await sha256(bytes)}`;
+  if (typeof ai?.toMarkdown !== "function") return { error: `Reading this kind of file isn't available here: ${LINK}.` };
   const had = kept.get(key);
-  if (had !== undefined) {
-    kept.delete(key);
-    kept.set(key, had);
-    return { text: had };
+  if (had) {
+    keep(key, had.text, had.cut);
+    return had;
+  }
+  let file: Blob;
+  try {
+    file = await blob();
+  } catch (e) {
+    return { error: String((e as Error)?.message || e) };
   }
   const tier = ctx.paidSubscriber ? "paid" : "free";
-  if (kind === "image" && !(await reserveDailyLimit(ctx.db, `file_describe:${ctx.companyId}`, DESCRIPTIONS_PER_DAY[tier]))) {
-    return { error: `The daily limit of ${DESCRIPTIONS_PER_DAY[tier]} images described is reached. Try again tomorrow, or look at it yourself: listFiles with path gives a download link.` };
-  }
   if (!(await reserveDailyLimit(ctx.db, `file_convert:${ctx.companyId}`, CONVERSIONS_PER_DAY[tier]))) {
     return { error: `The daily limit of ${CONVERSIONS_PER_DAY[tier]} files read as text is reached. Try again tomorrow.` };
+  }
+  if (kind === "image" && !(await reserveDailyLimit(ctx.db, `file_describe:${ctx.companyId}`, DESCRIPTIONS_PER_DAY[tier]))) {
+    return { error: `The daily limit of ${DESCRIPTIONS_PER_DAY[tier]} images described is reached. Try again tomorrow, or look at it yourself: ${LINK}.` };
   }
   let out: Awaited<ReturnType<MarkdownAi["toMarkdown"]>>;
   try {
     // No descriptions of images inside a document: those cost
     out = await ai.toMarkdown(
-      { name: name.split("/").pop() || "file", blob: new Blob([bytes], { type: contentType }) },
+      { name: name.split("/").pop() || "file", blob: file },
       { conversionOptions: { pdf: { images: { convert: false } }, docx: { images: { convert: false } }, html: { images: { convert: false, convertOGImage: false } } } }
     );
   } catch (e) {
     console.error("toMarkdown failed", String(e).slice(0, 200));
-    return { error: "Couldn't read the file as text right now. Try again, or listFiles with path gives a download link." };
+    return { error: `Couldn't read the file as text right now. Try again, or ${LINK}.` };
   }
   if (kind === "image") await recordDescription(ctx.db, ctx.companyId);
   if (out?.format === "error" || typeof out?.data !== "string") {
-    return { error: `Couldn't read it as text${out?.error ? ` (${oneLine(out.error, 200)})` : ""}. listFiles with path gives a download link.` };
+    return { error: `Couldn't read it as text${out?.error ? ` (${oneLine(out.error, 200)})` : ""}: ${LINK}.` };
   }
-  const text = out.data.length > MAX_KEPT_CHARS ? out.data.slice(0, MAX_KEPT_CHARS) : out.data;
-  kept.set(key, text);
-  while (kept.size > KEPT) kept.delete(kept.keys().next().value!);
-  return { text };
+  const text = own(out.data);
+  keep(key, text.text, text.cut);
+  return text;
 }
 
 async function recordDescription(db: D1Database, companyId: string): Promise<void> {
@@ -121,8 +160,9 @@ async function recordDescription(db: D1Database, companyId: string): Promise<voi
   }
 }
 
-/** One part of the text, between untrusted markers, and how to read on */
-function part(what: string, text: string, offset: number, readOn: (offset: number) => string) {
+/** One part of a converted text, between untrusted markers, and how to read on */
+function part(what: string, got: { text: string; cut: boolean }, offset: number, readOn: (offset: number) => string) {
+  const text = got.text;
   const total = text.length;
   const from = Math.min(Math.max(0, Math.floor(offset || 0)), total);
   let to = Math.min(total, from + READ_CHARS);
@@ -135,9 +175,49 @@ function part(what: string, text: string, offset: number, readOn: (offset: numbe
     characters: total,
     ...(from || to < total ? { shown: { from, to } } : {}),
     ...(to < total ? { more: `${total - to} characters more: ${readOn(to)}` } : {}),
+    ...(got.cut ? { cut: `The text is cut at ${MAX_KEPT_CHARS} characters: for the rest, ${LINK}.` } : {}),
     ...(from >= total && total ? { note: `offset is past the end (${total} characters).` } : {})
   };
 }
+
+// ---------- Text, a page at a time ----------
+
+/** Where the last whole UTF-8 character of these bytes ends */
+function wholeEnd(b: Uint8Array): number {
+  for (let i = b.length - 1; i >= Math.max(0, b.length - 4); i--) {
+    const c = b[i];
+    if ((c & 0xc0) === 0x80) continue;
+    const n = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+    return i + n > b.length ? i : b.length;
+  }
+  return b.length;
+}
+
+async function textPage(ctx: ToolContext, p: string, size: number, offset: number, about: Record<string, unknown>) {
+  const what = `file "${oneLine(p, 100)}" in the company's files, as text`;
+  const from = Math.min(Math.max(0, Math.floor(offset || 0)), size);
+  if (from >= size) return { ...about, content: wrapDocument(what, "").text, ...(size ? { note: `offset is past the end (${size} bytes).` } : {}) };
+  const last = Math.min(size, from + TEXT_PAGE_BYTES) - 1;
+  const res = await filesApi(ctx, "GET", apiPath(p), { range: `bytes=${from}-${last}` });
+  if (!res.ok) return { ...about, error: String(((await res.json().catch(() => ({}))) as { error?: string }).error || "Couldn't read the file.") };
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // Whole characters only: a page starts after a cut one, ends before one
+  let start = 0;
+  while (from && start < 3 && start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  let end = from + bytes.length < size ? wholeEnd(bytes) : bytes.length;
+  if (end <= start) end = bytes.length;
+  const to = from + end;
+  const shown = wrapDocument(what, new TextDecoder().decode(bytes.subarray(start, end)));
+  return {
+    ...about,
+    content: shown.text,
+    ...(shown.left ? { leftOut: `Left out of this text: ${shown.left}.` } : {}),
+    ...(from + start || to < size ? { shown: { fromByte: from + start, toByte: to } } : {}),
+    ...(to < size ? { more: `${size - to} bytes more: readFile {id: ${JSON.stringify(p)}, offset: ${to}}` } : {})
+  };
+}
+
+// ---------- readFile ----------
 
 /** readFile of a path with no document: the company file there, as text.
  *  null when no file is there (or files aren't available here) */
@@ -147,27 +227,27 @@ export async function readCompanyFile(ctx: ToolContext, path: string, offset = 0
   const t = parseFilesTarget(apiPath(p));
   if ("error" in t || t.folder) return null;
   if (t.scope.kind === "app" && !ctx.apps?.hasApp(t.scope.app)) return null;
-  const res = await filesApi(ctx, "GET", apiPath(p));
-  if (res.status === 404) return null;
-  if (!res.ok) return { error: String(((await res.json().catch(() => ({}))) as { error?: string }).error || "Couldn't read the file.") };
-  const size = Number(res.headers.get("content-length")) || 0;
-  const contentType = res.headers.get("content-type") || "application/octet-stream";
+  const head = await filesApi(ctx, "HEAD", apiPath(p));
+  if (head.status === 404) return null;
+  if (!head.ok) return { error: String(((await head.json().catch(() => ({}))) as { error?: string }).error || "Couldn't read the file.") };
+  const size = Number(head.headers.get("content-length")) || 0;
+  const contentType = head.headers.get("content-type") || "application/octet-stream";
   const kind = readKind(p, contentType);
   const about = { path: p, kind: "file", contentType, bytes: size };
-  if (!kind || size > MAX_READ_BYTES) {
-    res.body?.cancel().catch(() => {});
-    return {
-      ...about,
-      error: kind
-        ? `${p} is larger than ${MAX_READ_BYTES / MB} MB, the most read as text: listFiles with path gives a download link.`
-        : `${p} can't be read as text (${oneLine(contentType, 80)}): ${READS} can. listFiles with path gives a download link.`
-    };
-  }
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  const got = await textOf(ctx, p, bytes, contentType, kind);
+  if (!kind) return { ...about, error: `${p} can't be read as text (${oneLine(contentType, 80)}): ${READS} can; ${LINK}.` };
+  if (kind === "text") return textPage(ctx, p, size, offset, about);
+  if (size > MAX_CONVERT_BYTES) return { ...about, error: `${p} is larger than ${MAX_CONVERT_BYTES / MB} MB, the most converted to text: ${LINK}.` };
+  // Its version: the same path, size and time as a text kept
+  const key = `${ctx.companyId}:file:${p}:${size}:${head.headers.get("last-modified") || ""}`;
+  const got = await converted(ctx, key, p, kind, async () => {
+    const res = await filesApi(ctx, "GET", apiPath(p));
+    if (!res.ok) throw new Error(String(((await res.json().catch(() => ({}))) as { error?: string }).error || "Couldn't read the file."));
+    // (held once, as the Blob toMarkdown takes)
+    return res.blob();
+  });
   if ("error" in got) return { ...about, error: got.error };
-  const what = `file "${oneLine(p, 100)}" in the company's files, ${kind === "image" ? "an image described by AI" : kind === "convert" ? "converted to text" : "as text"}`;
-  return { ...about, ...part(what, got.text, offset, (at) => `readFile {id: ${JSON.stringify(p)}, offset: ${at}}`) };
+  const what = `file "${oneLine(p, 100)}" in the company's files, ${kind === "image" ? "an image described by AI" : "converted to text"}`;
+  return { ...about, ...part(what, got, offset, (at) => `readFile {id: ${JSON.stringify(p)}, offset: ${at}}`) };
 }
 
 /** A PDF kept as a document (base64): its text, or null for other kinds */
@@ -175,14 +255,21 @@ export async function readBinaryDocument(ctx: ToolContext, doc: { id: string; ti
   const title = String(doc.title);
   // (the one kind of document kept as base64 that converts)
   if (!/\.pdf$/i.test(title)) return null;
-  let bytes: Uint8Array<ArrayBuffer>;
+  const content = String(doc.content).replace(/\s+/g, "");
+  if (content.length * 0.75 > MAX_CONVERT_BYTES) return { error: `${title} is larger than ${MAX_CONVERT_BYTES / MB} MB, the most converted to text.` };
+  let bytes: Uint8Array<ArrayBuffer> | null;
   try {
-    bytes = Uint8Array.from(atob(String(doc.content).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+    bytes = Uint8Array.from(atob(content), (c) => c.charCodeAt(0));
   } catch {
     return null;
   }
-  if (bytes.byteLength > MAX_READ_BYTES) return { error: `${title} is larger than ${MAX_READ_BYTES / MB} MB, the most read as text.` };
-  const got = await textOf(ctx, title, bytes, "application/pdf", "convert");
+  const key = `${ctx.companyId}:doc:${await sha256(bytes)}`;
+  const got = await converted(ctx, key, title, "convert", async () => {
+    // (the Blob is the one copy held while it converts)
+    const b = new Blob([bytes!], { type: "application/pdf" });
+    bytes = null;
+    return b;
+  });
   if ("error" in got) return { error: got.error };
-  return part(`document "${oneLine(title, 100)}", converted to text`, got.text, offset, (at) => `readFile {id: ${JSON.stringify(String(doc.id))}, offset: ${at}}`);
+  return part(`document "${oneLine(title, 100)}", converted to text`, got, offset, (at) => `readFile {id: ${JSON.stringify(String(doc.id))}, offset: ${at}}`);
 }

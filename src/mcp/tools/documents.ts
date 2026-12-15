@@ -190,7 +190,7 @@ export function documentTools(ctx: ToolContext) {
         "Read a document by its id or path (e.g. apps/site/index.html), or a company file by its path as text: PDF, Word, Excel, HTML, CSV, text; an image is described. A long file comes in parts (offset).",
       inputSchema: z.object({
         id: z.string().describe("The document's id or path, or a file's path (e.g. reports/q3.pdf)"),
-        offset: z.number().int().min(0).optional().describe("A file's text from this character on (the last answer's more says where)")
+        offset: z.number().int().min(0).optional().describe("Where to go on in a long file: the offset the last answer's more gives")
       }),
       execute: async ({ id, offset }) => {
         // An id, else a path (the newest document there, the one a deploy uses)
