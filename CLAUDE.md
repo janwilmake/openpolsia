@@ -1,6 +1,14 @@
 # Agent notes
 
 - Plans, research and business ideas live in the Firmkit company's files on OpenPolsia (research/, plans/), not in this public repo. Only technical design notes go in research/ here.
+- **TODO.md lives in the Firmkit company's files** (top level, `TODO.md`), not in this repo, so Jan can talk it through with his AI. Read and change it with the openpolsia MCP (company "firmkit": readFile/editFile `TODO.md`). Code comments that say "TODO.md" mean that document. Keep it short: only open items, by owner; delete done or wrong ones.
+
+## The Firmkit company documents
+
+The Firmkit company's files (FIRM.md, TODO.md, plans/, research/, crm/playbook.md) are the company brain; this repo is the code.
+
+- **Keep them current.** When a change here makes something in them untrue (a feature shipped, a price, a decision, a TODO item done), update the document in the same session, with editFile.
+- **At the start of a coding session, look the other way too.** List the Firmkit documents changed in the last 7 days (listFiles, company "firmkit"; check FIRM.md, TODO.md, plans/ and research/ first). If one asks for something the code doesn't do yet, or says something the code contradicts, tell Jan in one or two lines and suggest the repo change. Don't build it unasked.
 
 ## Consistency: change a thing everywhere, or not at all
 
