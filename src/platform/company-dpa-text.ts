@@ -1,7 +1,6 @@
 // The DPA's version, its copy's address and the shapes of an acceptance
 // (company-dpa.ts has the rest): apart, so the company page
 // (account-pages.ts) takes only these, not the database and page code.
-import dpaPageHTML from "../../public/dpa.html";
 
 export const DPA_LABEL = "Data processing agreement";
 
@@ -14,13 +13,12 @@ export function isoOfDay(text: string): string | null {
   return m && month >= 0 ? `${m[3]}-${String(month + 1).padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
 }
 
-/** The DPA's version: the date of /dpa's "Last updated" (the if:w block), as
- *  YYYY-MM-DD (null: the page has none, a check fails) */
-export function dpaVersionOf(html: string): string | null {
-  const m = html.match(/Last updated: <!--if:w-->([^<]+)<!--\/if:w-->/);
+/** The DPA's version: the "Last updated" date /dpa shows (as rendered,
+ *  either variant), as YYYY-MM-DD; null: none (a check fails) */
+export function dpaVersionOf(rendered: string): string | null {
+  const m = rendered.match(/Last updated: ([^<]+)<\/p>/);
   return m ? isoOfDay(m[1]) : null;
 }
-export const DPA_VERSION: string = dpaVersionOf(dpaPageHTML) ?? "unknown";
 
 export const dpaPath = (companyId: string) => `/dashboard/${encodeURIComponent(companyId)}/dpa`;
 
@@ -34,7 +32,8 @@ export interface DpaDetails {
 
 export interface DpaAcceptance extends DpaDetails {
   version: string;
+  /** SHA-256 of the text accepted (company-dpa.ts dpaText); null: unknown */
+  hash: string | null;
   acceptedBy: string | null;
   acceptedAt: string;
 }
-

@@ -48,7 +48,7 @@ import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
-import { DPA_LABEL, DPA_VERSION, dpaPath, type DpaAcceptance } from "../company-dpa-text";
+import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 
 export const ADD_TO_CLAUDE_URL = claudeAddUrl();
 const MCP_ADDRESS = "https://openpolsia.com/mcp";
@@ -754,9 +754,8 @@ function customerDataCard(companyId: string, v: CustomerDataCardView): string {
 
 /** The DPA accepted for the company (company-dpa.ts): its state and the
  *  copy for everyone in the team; the form for the owner and admins. */
-function dpaCard(companyId: string, last: DpaAcceptance | null, admin: boolean, ownerEmail: string | null): string {
+function dpaCard(companyId: string, last: DpaAcceptance | null, old: boolean, admin: boolean, ownerEmail: string | null): string {
   const esc = escapeHtml;
-  const old = !!last && last.version !== DPA_VERSION;
   const state = last
     ? `<li><span class="name">${esc(last.legalName)}</span><span class="end">${esc(last.acceptedAt.slice(0, 10))}${last.acceptedBy ? `, ${esc(last.acceptedBy)}` : ""}${old ? ` <span class="pill off">New version</span>` : ""} <a href="${dpaPath(companyId)}">Copy</a></span></li>`
     : "";
@@ -780,7 +779,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null } | null; ownerEmail?: string | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -814,7 +813,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, admin, i.ownerEmail ?? null) : ""}${
+  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""] });

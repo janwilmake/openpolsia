@@ -141,8 +141,7 @@ export async function pruneAudit(db: D1Database, now = Date.now()): Promise<void
   await db.prepare(`DELETE FROM ai_attestation WHERE at < ?`).bind(new Date(now - AUDIT_DAYS * 86400_000).toISOString()).run().catch(() => {});
 }
 
-/** A company is deleted: its activity goes, its AI attestations
- *  (customer-data.ts) and its DPA acceptances (company-dpa.ts). */
+/** A company is deleted: its activity goes, and its AI attestations (customer-data.ts). */
 export async function forgetAudit(db: D1Database, companyId: string): Promise<void> {
   try {
     await db.prepare(`DELETE FROM company_audit WHERE company_id = ?`).bind(companyId).run();
@@ -150,5 +149,4 @@ export async function forgetAudit(db: D1Database, companyId: string): Promise<vo
     if (!auditMissing(e)) throw e;
   }
   await db.prepare(`DELETE FROM ai_attestation WHERE company_id = ?`).bind(companyId).run().catch(() => {});
-  await db.prepare(`DELETE FROM company_dpa WHERE company_id = ?`).bind(companyId).run().catch(() => {});
 }

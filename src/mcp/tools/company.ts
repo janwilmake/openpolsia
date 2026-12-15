@@ -364,7 +364,8 @@ export function companyInfoTools(ctx: ToolContext) {
           if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins accept the DPA." };
           const input = dpaInput(dpa);
           if ("error" in input) return input;
-          const out = await acceptDpa(ctx.db, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          if (!ctx.env) return { error: "Not available here. Accept it on the company's page." };
+          const out = await acceptDpa(ctx.env, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
           if ("error" in out) return out;
           return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath(ctx.companyId) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
         }

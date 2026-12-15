@@ -3,37 +3,64 @@
 // business's legal name, registration number and address (and a privacy
 // contact), ticks "I accept the DPA on behalf of <legal name>", and we keep
 // it: one row per acceptance in company_dpa (migration 0156; the last one
-// counts), with who, when and the DPA's version, and an entry in the
-// company's activity (audit.ts; the version and the legal name, nothing
-// else). On the company page (account-pages.ts dpaCard, POST
-// /api/company/<id>/dpa in worker.ts) and in updateCompany's `dpa` (the
-// founder's yes in the chat).
+// counts), with who, when, the DPA's version and the SHA-256 of the text
+// accepted, and an entry in the company's activity (audit.ts; the version
+// and the legal name, nothing else). On the company page (account-pages.ts
+// dpaCard, POST /api/company/<id>/dpa in worker.ts) and in updateCompany's
+// `dpa` (the founder's yes in the chat; mcp.ts logs only the legal name).
+//
+// The text is /dpa as it is served (price-pages.ts renderPricePage, the
+// same path, its annexes with it), in OpenPolsia's words for the hash, so
+// the brand a page is opened on doesn't change it. Its version is the "Last
+// updated" date it shows (either variant, W's or the BV's). A text that
+// changed since the last acceptance (its hash): the card says "New
+// version", the copy says so above the text.
 //
 // The filled-in copy, /dashboard/<company>/dpa, for anyone in the team:
-// both parties (the processor: Wilmake B.V., where Firmkit moves entirely,
-// Jan 15 Dec 2026), the customer's details, who accepted and when, the
-// version, the text of /dpa as served (price-pages.ts renderPricePage: its
-// annexes with it; the BV's text, also while BV_FROM isn't set) and the
-// sub-processors of /security. It prints to an A4 PDF.
+// both parties (the processor: whose the owner's account is, entity.ts
+// partyOf), the customer's details, who accepted and when, the version,
+// the text and the sub-processors of /security. The template is put in the
+// host's brand before the customer's own fields go in. It prints to A4.
 //
-// The version is the date of /dpa's "Last updated" (its if:w date): read from
-// the page itself, so it can't differ from it (check:dpa). A newer /dpa
-// than the last acceptance: the card asks to accept it again (the terms
-// still apply it to everyone; this is the business's own record).
-//
-// Deleted with the company (audit.ts forgetAudit). An account deleted: its
-// acceptances stay with the company, without who (account.ts).
+// Kept 7 years after the company is deleted, proof of the contract
+// (retireDpa in companies.ts deleteCompanyEverything; pruneDpa in the daily
+// cron), without the privacy contact. An account deleted: its acceptances
+// stay with the company, without who (account.ts). Not in audit.ts: that
+// one is in the Worker's first part (app-part).
 import dpaPageHTML from "../../public/dpa.html";
-import { DPA_LABEL, DPA_VERSION, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
+import { DPA_LABEL, dpaVersionOf, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
 import securityPageHTML from "../../public/security.html";
 import { recordAudit, type AuditActorKind } from "./audit";
 import { brandText, type Brand } from "./brand";
-import { BV } from "./entity";
-import { entityBlocks, renderPricePage } from "./pages/price-pages";
+import { sha256Hex } from "./encode";
+import { BV, BV_ALL_FROM, bvSignsUp, day as dayOf, partyOf } from "./entity";
+import { renderPricePage } from "./pages/price-pages";
 import { escapeHtml, type Env } from "./types";
 
 export const DPA_ACTION = "dpa.accept";
-export { DPA_LABEL, DPA_VERSION, dpaPath, dpaVersionOf, isoOfDay, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
+export { DPA_LABEL, dpaPath, dpaVersionOf, isoOfDay, type DpaAcceptance, type DpaDetails } from "./company-dpa-text";
+
+/** The part of a rendered public page between its title and its footer */
+function between(html: string, start: RegExp, end: string): string {
+  const i = html.search(start);
+  if (i < 0) return "";
+  const j = html.indexOf(end, i);
+  return j < 0 ? html.slice(i) : html.slice(i, j);
+}
+
+export interface DpaText {
+  /** /dpa's text as served now (OpenPolsia's words), title to footer */
+  html: string;
+  version: string;
+  hash: string;
+}
+
+/** /dpa's text as it is served at `now` (the same path as the page) */
+export async function dpaText(env: Env, now = Date.now()): Promise<DpaText> {
+  const page = await renderPricePage("/dpa", dpaPageHTML, env, now);
+  const html = between(page, /<h2>Data Processing Agreement<\/h2>/, `<hr class="divider" />`);
+  return { html, version: dpaVersionOf(html) ?? "unknown", hash: await sha256Hex(html) };
+}
 const LIMITS = { legalName: 200, regNo: 60, address: 300, contactEmail: 254 };
 
 const text = (v: unknown, max: number): string | null => {
@@ -66,11 +93,11 @@ const isMissing = (e: unknown) => /no such table: (main\.)?company_dpa/i.test(St
 export async function lastDpa(db: D1Database, companyId: string): Promise<DpaAcceptance | null> {
   try {
     const r = await db
-      .prepare(`SELECT legal_name, reg_no, address, contact_email, dpa_version, accepted_by_email, accepted_at FROM company_dpa WHERE company_id = ? ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT legal_name, reg_no, address, contact_email, dpa_version, dpa_hash, accepted_by_email, accepted_at FROM company_dpa WHERE company_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`)
       .bind(companyId)
-      .first<{ legal_name: string; reg_no: string; address: string; contact_email: string | null; dpa_version: string; accepted_by_email: string | null; accepted_at: string }>();
+      .first<{ legal_name: string; reg_no: string; address: string; contact_email: string | null; dpa_version: string; dpa_hash: string | null; accepted_by_email: string | null; accepted_at: string }>();
     return r
-      ? { legalName: r.legal_name, regNo: r.reg_no, address: r.address, contactEmail: r.contact_email, version: r.dpa_version, acceptedBy: r.accepted_by_email, acceptedAt: r.accepted_at }
+      ? { legalName: r.legal_name, regNo: r.reg_no, address: r.address, contactEmail: r.contact_email, version: r.dpa_version, hash: r.dpa_hash, acceptedBy: r.accepted_by_email, acceptedAt: r.accepted_at }
       : null;
   } catch (e) {
     if (isMissing(e)) return null;
@@ -81,42 +108,58 @@ export async function lastDpa(db: D1Database, companyId: string): Promise<DpaAcc
 /** Accept the DPA for the company (the caller checked: the owner or an
  *  admin, and their yes). In the company's activity, by who. */
 export async function acceptDpa(
-  db: D1Database,
+  env: Env,
   companyId: string,
   d: DpaDetails,
   who: { kind: AuditActorKind; userId: string; label?: string | null; via?: string | null },
   now = Date.now()
 ): Promise<DpaAcceptance | { error: string }> {
+  const db = env.DB;
   const at = new Date(now).toISOString();
+  const t = await dpaText(env, now);
   try {
     await db
-      .prepare(`INSERT INTO company_dpa (company_id, legal_name, reg_no, address, contact_email, dpa_version, accepted_by, accepted_by_email, accepted_at, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(companyId, d.legalName, d.regNo, d.address, d.contactEmail, DPA_VERSION, who.userId, who.label ?? null, at, who.via ?? null)
+      .prepare(`INSERT INTO company_dpa (company_id, legal_name, reg_no, address, contact_email, dpa_version, dpa_hash, accepted_by, accepted_by_email, accepted_at, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(companyId, d.legalName, d.regNo, d.address, d.contactEmail, t.version, t.hash, who.userId, who.label ?? null, at, who.via ?? null)
       .run();
   } catch (e) {
     if (isMissing(e)) return { error: "This isn't available yet. Try again later." };
     throw e;
   }
-  await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via ?? null, action: DPA_ACTION, detail: `version ${DPA_VERSION}: ${d.legalName}`.slice(0, 400) });
-  return { ...d, version: DPA_VERSION, acceptedBy: who.label ?? null, acceptedAt: at };
+  await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via ?? null, action: DPA_ACTION, detail: `version ${t.version}: ${d.legalName}`.slice(0, 400) });
+  return { ...d, version: t.version, hash: t.hash, acceptedBy: who.label ?? null, acceptedAt: at };
 }
 
-/** What the card and the tool say about it */
-export const dpaState = (a: DpaAcceptance | null) => ({
-  accepted: !!a,
-  current: !!a && a.version === DPA_VERSION,
-  version: DPA_VERSION
-});
+/** A deleted company's acceptances, kept this long: proof of the contract */
+export const DPA_KEPT_DAYS = 7 * 365 + 2;
+
+/** The company is deleted for good: its acceptances stay DPA_KEPT_DAYS,
+ *  without the privacy contact (before migration 0156: nothing to do). */
+export async function retireDpa(db: D1Database, companyId: string, now = Date.now()): Promise<void> {
+  await db
+    .prepare(`UPDATE company_dpa SET deleted_at = ?, contact_email = NULL WHERE company_id = ? AND deleted_at IS NULL`)
+    .bind(new Date(now).toISOString(), companyId)
+    .run()
+    .catch((e) => {
+      if (!isMissing(e)) throw e;
+    });
+}
+
+/** The daily cron: acceptances of companies deleted DPA_KEPT_DAYS ago go. */
+export async function pruneDpa(db: D1Database, now = Date.now()): Promise<void> {
+  await db
+    .prepare(`DELETE FROM company_dpa WHERE deleted_at < ?`)
+    .bind(new Date(now - DPA_KEPT_DAYS * 86400_000).toISOString())
+    .run()
+    .catch((e) => {
+      if (!isMissing(e)) throw e;
+    });
+}
+
+/** The text changed since this acceptance (or we can't tell) */
+export const dpaChanged = (a: DpaAcceptance | null, now: DpaText): boolean => !!a && a.hash !== now.hash;
 
 // ---------- The filled-in copy ----------
-
-/** The part of a rendered public page between its title and its footer */
-function between(html: string, start: RegExp, end: string): string {
-  const i = html.search(start);
-  if (i < 0) return "";
-  const j = html.indexOf(end, i);
-  return j < 0 ? html.slice(i) : html.slice(i, j);
-}
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
@@ -127,42 +170,58 @@ h1{font-size:28px;margin:0 0 4px}h2{font-size:22px;margin:28px 0 8px}h3{font-siz
 p,ul{margin:6px 0}ul{padding-left:22px}li{margin:3px 0}a{color:inherit}
 table{width:100%;border-collapse:collapse;margin:8px 0;font-size:13px;break-inside:auto}tr{break-inside:avoid}
 td,th{border:1px solid #ccc;padding:5px 8px;text-align:left;vertical-align:top}th{background:#f3f3f3}
-.parties td:first-child{width:28%;font-weight:600}.muted{color:#555}
+.parties td:first-child{width:28%;font-weight:600}.muted{color:#555}.changed{border:1px solid #b45309;padding:8px 12px;margin:12px 0}
 .bar{display:flex;gap:12px;align-items:center;margin-bottom:20px;font:14px -apple-system,Segoe UI,Helvetica,Arial,sans-serif}
 .bar button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #111;background:#111;color:#fff;cursor:pointer}
 .doc h2:first-child{display:none}
 @media print{.bar{display:none}.wrap{padding:0;max-width:none}a{text-decoration:none}}`;
 
+/** The processor of the owner's account at `now` (entity.ts partyOf), as
+ *  /dpa §1 names it; an account made under W: until when, and who after */
+function processorText(env: Env, ownerCreatedAt: string, now: number): string {
+  const p = partyOf(env, ownerCreatedAt, now);
+  if (p === BV) return `${BV.name}, ${BV.address}. KvK ${BV.kvk}, VAT ${BV.vat}`;
+  const w = `W, a sole proprietorship in ${p.address}. KvK ${p.kvk}, VAT ${p.vat}`;
+  return bvSignsUp(env, now) ? `${w}; up to and including ${dayOf(Date.parse(BV_ALL_FROM) - 86400_000)}. From ${dayOf(Date.parse(BV_ALL_FROM))}: ${BV.name}, ${BV.address}. KvK ${BV.kvk}, VAT ${BV.vat}` : w;
+}
+
 /** The copy for the team: both parties, the acceptance, /dpa's text and the
- *  sub-processors, in the host's brand. null text: nothing accepted yet. */
+ *  sub-processors. The template in the host's brand first, then the
+ *  customer's fields, escaped (a legal name is never re-branded). */
 export async function dpaCopyHTML(
   env: Env,
-  o: { company: { id: string; name: string }; ownerEmail: string | null; accepted: DpaAcceptance | null; brand: Brand },
+  o: { company: { id: string; name: string }; ownerEmail: string | null; ownerCreatedAt: string; accepted: DpaAcceptance | null; brand: Brand },
   now = Date.now()
 ): Promise<string> {
   const esc = escapeHtml;
-  const proc = BV;
   const a = o.accepted;
-  // The BV's text (its blocks chosen before the rest), its own date line left out: the version is in the table
-  const [dpa, security] = await Promise.all([renderPricePage("/dpa", entityBlocks(dpaPageHTML, true), env, now), renderPricePage("/security", entityBlocks(securityPageHTML, true), env, now)]);
-  const text = between(dpa, /<h2>Data Processing Agreement<\/h2>/, `<hr class="divider" />`).replace(/<p class="updated">[\s\S]*?<\/p>/, "");
+  const [t, security] = await Promise.all([dpaText(env, now), renderPricePage("/security", securityPageHTML, env, now)]);
   const subs = between(security, /<h3 id="subprocessors">/, `<hr class="divider" />`).replace(/^<h3 id="subprocessors">Sub-processors<\/h3>/, "");
+  const today = day(new Date(now).toISOString());
+  const changed = dpaChanged(a, t);
+  // The template, with a slot per customer field
+  const slot = (n: number) => `\u0000${n}\u0000`;
+  const fields: string[] = [];
+  const f = (v: string) => (fields.push(esc(v)), slot(fields.length - 1));
   const row = (k: string, v: string) => `<tr><td>${k}</td><td>${v}</td></tr>`;
   const parties = `<table class="parties">
-${row("Processor", `${esc(proc.name)}, ${esc(proc.address)}. KvK ${esc(proc.kvk)}, VAT ${esc(proc.vat)}`)}
-${row("Controller (customer)", a ? `${esc(a.legalName)}, ${esc(a.address)}. Registration number ${esc(a.regNo)}` : `<span class="muted">Not accepted yet: the owner or an admin accepts it on the company page.</span>`)}
-${row("Privacy contact", esc(a?.contactEmail || o.ownerEmail || "the company's owner"))}
-${row("Company on the service", `${esc(o.company.name)} (${esc(o.company.id)})`)}
-${a ? row("Accepted", `${esc(day(a.acceptedAt))}, ${esc(a.acceptedAt.slice(11, 16))} UTC, by ${esc(a.acceptedBy || "someone who has since left")}, on behalf of ${esc(a.legalName)}`) : ""}
-${row("Version", `${esc(a?.version ?? DPA_VERSION)}${a && a.version !== DPA_VERSION ? ` (the current text is ${esc(DPA_VERSION)}; accept it again on the company page)` : ""}`)}
+${row("Processor", esc(processorText(env, o.ownerCreatedAt, now)))}
+${row("Controller (customer)", a ? `${f(a.legalName)}, ${f(a.address)}. Registration number ${f(a.regNo)}` : `<span class="muted">Not accepted yet: the owner or an admin accepts it on the company page.</span>`)}
+${row("Privacy contact", f(a?.contactEmail || o.ownerEmail || "the company's owner"))}
+${row("Company on the service", `${f(o.company.name)} (${f(o.company.id)})`)}
+${a ? row("Accepted", `${esc(day(a.acceptedAt))}, ${esc(a.acceptedAt.slice(11, 16))} UTC, by ${f(a.acceptedBy || "someone who has since left")}, on behalf of ${f(a.legalName)}`) : ""}
+${row("Version", a ? `${esc(a.version)}, SHA-256 ${esc(a.hash || "unknown")}` : `${esc(t.version)}, SHA-256 ${esc(t.hash)}`)}
 </table>`;
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>${esc(DPA_LABEL)}: ${esc(a?.legalName || o.company.name)} and ${esc(proc.name)}</title><style>${CSS}</style></head><body><div class="wrap">
+  const note = changed
+    ? `<p class="changed">The text below is /dpa as it is now: version ${esc(t.version)}, SHA-256 ${esc(t.hash)}. It changed since this acceptance (version ${esc(a!.version)}). The owner or an admin accepts the new text on the company page.</p>`
+    : "";
+  const template = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>${esc(DPA_LABEL)}: ${a ? f(a.legalName) : f(o.company.name)}</title><style>${CSS}</style></head><body><div class="wrap">
 <div class="bar"><button type="button" onclick="print()">Print or save as PDF</button><a href="/dashboard/${encodeURIComponent(o.company.id)}">Back</a></div>
-<h1>${esc(DPA_LABEL)}</h1><p class="muted">Between the parties below, under GDPR article 28. Printed ${esc(day(new Date(now).toISOString()))}.</p>
-${parties}
-<div class="doc">${text}</div>
-<h2>Sub-processors</h2><p class="muted">As listed on /security on ${esc(day(new Date(now).toISOString()))}.</p>${subs}
+<h1>${esc(DPA_LABEL)}</h1><p class="muted">Between the parties below, under GDPR article 28. Printed ${esc(today)}.</p>
+${parties}${note}
+<div class="doc">${t.html}</div>
+<h2>Sub-processors</h2><p class="muted">As listed on /security on ${esc(today)}.</p>${subs}
 </div></body></html>`;
-  return brandText(html, o.brand);
+  return brandText(template, o.brand).replace(/\u0000(\d+)\u0000/g, (_, n: string) => fields[Number(n)] ?? "");
 }

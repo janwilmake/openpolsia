@@ -359,6 +359,11 @@ export function argsSummary(args: unknown, tool = ""): string {
   };
   // Who it went to and how they made contact (outreach.ts) first: never cut off
   if (bare(tool) === "sendmail" && args && typeof args === "object") args = { to: (args as any).to, contactedVia: (args as any).contactedVia, ...(args as object) };
+  // The DPA accepted for a business (company-dpa.ts): only whose, never its address or contacts
+  if (bare(tool) === "updatecompany" && args && typeof args === "object" && (args as any).dpa && typeof (args as any).dpa === "object") {
+    const d = (args as any).dpa;
+    args = { ...(args as object), dpa: { legalName: d.legalName, accept: d.accept } };
+  }
   // Files of a chat: their names and sizes (also from a call that put their bytes in)
   if (tool === SAVE_FILE) args = loggedFiles(args);
   // A Stripe or app path's query string can hold customer details (search by email)

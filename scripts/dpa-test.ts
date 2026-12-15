@@ -1,16 +1,21 @@
 // Checks for the DPA accepted per company (src/platform/company-dpa.ts,
 // migration 0156): node scripts/check.mjs dpa (also in subprocessors).
-// Covered: the version is /dpa's "Last updated" date (one source); before
-// migration 0156 (not available, the page still works); the card: the
+// Covered: the version is the "Last updated" date /dpa shows, in both
+// variants (W's and the BV's), and the hash is of the text as served (one
+// source); before migration 0156 (not available, the page still works); the card: the
 // owner and admins accept it, a member and a stranger can't, cross-site
 // refused, the tick required, the fields checked; the row and the company's
 // activity (the version and the legal name only); the filled-in copy for
 // the team only (a stranger gets 404, signed out goes to sign-in): both
-// parties (Wilmake B.V. the processor), the customer's details, who and
-// when, the version, /dpa's text and the sub-processors of /security, A4
-// print CSS; a member sees the state, not the form; updateCompany's dpa
-// (alone, owner or admin, the copy's link); deleted with the company
-// (forgetAudit), and an account deleted keeps the row without who.
+// parties (the processor whose the owner's account is: entity.ts partyOf,
+// before and after BV_FROM and BV_ALL_FROM), the customer's details, who
+// and when, the version and hash, /dpa's text exactly as served and the
+// sub-processors of /security, A4 print CSS; the template branded before
+// the customer's fields go in; a text changed since the acceptance (the card
+// and the copy say so); a member sees the state, not the form;
+// updateCompany's dpa (alone, owner or admin, the copy's link) and its log
+// (argsSummary: only the legal name); kept 7 years after the company is
+// deleted, without the privacy contact, then pruned.
 // The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
 // company DO, as in subprocessors-test.ts.
 import assert from "node:assert/strict";
@@ -20,9 +25,13 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { companyInfoTools } from "../src/mcp/tools/company";
-import { DPA_ACTION, DPA_VERSION, dpaVersionOf, isoOfDay, lastDpa } from "../src/platform/company-dpa";
+import { DPA_ACTION, DPA_KEPT_DAYS, dpaCopyHTML, dpaText, dpaVersionOf, isoOfDay, lastDpa, pruneDpa, retireDpa } from "../src/platform/company-dpa";
 import { forgetAudit } from "../src/platform/audit";
-import { BV } from "../src/platform/entity";
+import { BV, BV_ALL_FROM, W, day } from "../src/platform/entity";
+import { argsSummary } from "../src/mcp/mcp";
+import { renderPricePage } from "../src/platform/pages/price-pages";
+import { BRANDS } from "../src/platform/brand";
+import dpaPageHTML from "../public/dpa.html";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -143,13 +152,23 @@ const jsonPost = (cookie: string, body: unknown) => ({ method: "POST", headers: 
 const details = { legalName: "Acme Care B.V.", regNo: "KvK 12345678", address: "Damrak 1, 1012 LG Amsterdam, the Netherlands", accept: true };
 const accept = async (userId: string, body: unknown = details) => call(`${ORIGIN}/api/company/c1/dpa`, jsonPost(await sessionCookie(userId), body));
 
-await test("the version is /dpa's \"Last updated\" date, read from the page itself", () => {
-  const page = readFileSync(join(ROOT, "public/dpa.html"), "utf8");
-  const m = page.match(/Last updated: <!--if:w-->([^<]+)<!--\/if:w-->/);
-  assert.ok(m, "/dpa has its date line");
-  assert.equal(DPA_VERSION, isoOfDay(m![1]));
-  assert.match(DPA_VERSION, /^20\d\d-\d\d-\d\d$/);
-  assert.equal(dpaVersionOf(page), DPA_VERSION);
+const DAY = 86400_000;
+let VERSION = "";
+await test("the version is the \"Last updated\" date /dpa shows, in both variants; the hash is of the text as served", async () => {
+  for (const BV_FROM of ["", new Date(Date.now() - 10 * DAY).toISOString()]) {
+    const e = { ...env, BV_FROM };
+    const served = await renderPricePage("/dpa", dpaPageHTML, e);
+    const m = served.match(/Last updated: ([^<]+)<\/p>/);
+    assert.ok(m, `/dpa shows its date (BV_FROM ${BV_FROM || "unset"})`);
+    const t = await dpaText(e);
+    assert.equal(t.version, isoOfDay(m![1]), "the version is the date shown");
+    assert.match(t.version, /^20\d\d-\d\d-\d\d$/);
+    assert.ok(served.includes(t.html) && t.html.startsWith("<h2>Data Processing Agreement</h2>"), "the text is /dpa's, as served");
+    assert.ok(!t.html.includes("{{") && !t.html.includes("<!--if:"), "every marker and block resolved");
+    assert.match(t.hash, /^[0-9a-f]{64}$/);
+    assert.equal(dpaVersionOf(t.html), t.version);
+  }
+  VERSION = (await dpaText(env)).version;
   assert.equal(isoOfDay("15 December 2026"), "2026-12-15");
   assert.equal(isoOfDay("5 January 2027"), "2027-01-05");
   assert.equal(isoOfDay("Dec 15, 2026"), null);
@@ -185,15 +204,16 @@ await test("an admin accepts: the row, the company's activity (version and legal
   assert.equal(r.status, 200, await r.clone().text());
   const out: any = await r.json();
   assert.equal(out.ok, true);
-  assert.equal(out.version, DPA_VERSION);
+  assert.equal(out.version, VERSION);
   assert.equal(out.copy, "/dashboard/c1/dpa");
   const row = q(`SELECT * FROM company_dpa WHERE company_id = 'c1'`)[0];
+  assert.equal(row.dpa_hash, (await dpaText(env)).hash, "the hash of the text accepted");
   assert.deepEqual(
     { legal: row.legal_name, reg: row.reg_no, addr: row.address, contact: row.contact_email, v: row.dpa_version, by: row.accepted_by, email: row.accepted_by_email, via: row.via },
-    { legal: "Acme Care B.V.", reg: "KvK 12345678", addr: details.address, contact: "privacy@acme.example", v: DPA_VERSION, by: "u2", email: "admin@example.com", via: "page" }
+    { legal: "Acme Care B.V.", reg: "KvK 12345678", addr: details.address, contact: "privacy@acme.example", v: VERSION, by: "u2", email: "admin@example.com", via: "page" }
   );
   const audit = q(`SELECT actor_id, action, detail, via FROM company_audit WHERE company_id = 'c1' AND action = ?`, DPA_ACTION);
-  assert.deepEqual(audit.at(-1), { actor_id: "u2", action: DPA_ACTION, detail: `version ${DPA_VERSION}: Acme Care B.V.`, via: "page" });
+  assert.deepEqual(audit.at(-1), { actor_id: "u2", action: DPA_ACTION, detail: `version ${VERSION}: Acme Care B.V.`, via: "page" });
   const ownerPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text();
   assert.ok(ownerPage.includes('id="dpa"') && ownerPage.includes("Acme Care B.V.") && ownerPage.includes('href="/dashboard/c1/dpa"') && ownerPage.includes("dpaAccept(this)"), "the owner: the state and the form to change it");
   const memberPage = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u3") } })).text();
@@ -210,12 +230,16 @@ await test("the filled-in copy: the team only; both parties, who and when, the v
     assert.equal(r.headers.get("cache-control"), "no-store");
   }
   const html = await (await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u3") } })).text();
-  for (const s of [BV.name, `KvK ${BV.kvk}`, `VAT ${BV.vat}`, BV.address, "Acme Care B.V.", "KvK 12345678", details.address, "privacy@acme.example", "admin@example.com", DPA_VERSION, "on behalf of Acme Care B.V.", "<h3>1. Who</h3>", "Sub-processors", "Cloudflare", "@page{size:A4", 'name="robots" content="noindex"']) {
+  const t = await dpaText(env);
+  for (const s of ["Acme Care B.V.", "KvK 12345678", details.address, "privacy@acme.example", "admin@example.com", VERSION, t.hash, "on behalf of Acme Care B.V.", "<h3>1. Who</h3>", "Sub-processors", "Cloudflare", "@page{size:A4", 'name="robots" content="noindex"']) {
     assert.ok(html.includes(s), `the copy has ${s}`);
   }
+  assert.ok(html.includes(t.html), "/dpa's text exactly as served");
   assert.ok(!html.includes("{{") && !html.includes("<!--if:"), "every marker and block resolved");
-  assert.ok(!/<td>Processor<\/td><td>W,/.test(html), "the processor is Wilmake B.V.");
-  assert.ok(!html.includes('class="updated"'), "its own date line left out: the version is in the table");
+  assert.ok(!html.includes('class="changed"'), "the text accepted is the text now");
+  // BV_FROM unset: every account is W's, as /dpa says
+  assert.match(html, /<td>Processor<\/td><td>W, a sole proprietorship in Groningen, the Netherlands\. KvK 64843769/);
+  assert.ok(!html.includes(BV.name) || html.indexOf(BV.name) > html.indexOf("</table>"), "no Wilmake B.V. in the parties before the sale");
   const unknown = await call(`${ORIGIN}/dashboard/c2/dpa`, { headers: { cookie: await sessionCookie("u1") } });
   assert.match(await unknown.text(), /Not accepted yet/, "a company without one: says so");
 });
@@ -229,22 +253,74 @@ await test("updateCompany dpa: alone, the owner or an admin, the copy's link", a
   const r = await t("owner", "u1")({ dpa: { ...details, legalName: "Acme Care Holding B.V." } });
   assert.equal(r.updated, true);
   assert.equal(r.dpa.copy, `${ORIGIN}/dashboard/c1/dpa`);
-  assert.equal(r.dpa.version, DPA_VERSION);
+  assert.equal(r.dpa.version, VERSION);
   assert.equal((await lastDpa(DB, "c1"))?.legalName, "Acme Care Holding B.V.", "the last one counts");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 2, "the earlier one kept");
   assert.deepEqual(q(`SELECT actor_id, via FROM company_audit WHERE action = ? ORDER BY id DESC LIMIT 1`, DPA_ACTION)[0], { actor_id: "u1", via: "mcp" });
   const list = await mcpToolListWithoutCompany();
   const schema = JSON.stringify(list.find((x: any) => x.name === "updateCompany"));
   assert.ok(schema.includes('"dpa"') && schema.includes("legalName"), "in updateCompany's schema");
+  const logged = argsSummary({ dpa: { ...details, contactEmail: "jane@acme.example" } }, "updateCompany");
+  assert.ok(logged.includes("Acme Care B.V.") && !logged.includes("Damrak") && !logged.includes("12345678") && !logged.includes("jane@"), `the log has only the legal name: ${logged}`);
 });
 
-await test("an older acceptance: the card says a new version; deleted with the company", async () => {
-  main.prepare(`UPDATE company_dpa SET dpa_version = '2000-01-01' WHERE company_id = 'c1'`).run();
+await test("the processor in the copy is whose the owner's account is (partyOf), with no impossible dates", async () => {
+  const accepted = (await lastDpa(DB, "c1"))!;
+  const copy = (BV_FROM: string, ownerCreatedAt: string, now: number) =>
+    dpaCopyHTML({ ...env, BV_FROM }, { company: { id: "c1", name: "Acme Care" }, ownerEmail: "owner@example.com", ownerCreatedAt, accepted, brand: BRANDS.openpolsia }, now);
+  const processor = (h: string) => h.match(/<td>Processor<\/td><td>([^<]*)<\/td>/)![1];
+  const from = Date.parse(BV_ALL_FROM) - 30 * DAY;
+  const bvFrom = new Date(from).toISOString();
+  // Before the sale: W
+  assert.match(processor(await copy("", "2026-01-01T00:00:00Z", from + DAY)), /^W, a sole proprietorship/);
+  // After BV_FROM, an account made after it: the BV
+  assert.equal(processor(await copy(bvFrom, new Date(from + DAY).toISOString(), from + 2 * DAY)), `${BV.name}, ${BV.address}. KvK ${BV.kvk}, VAT ${BV.vat}`);
+  // An account made before it: W until the day before BV_ALL_FROM, then the BV
+  const older = processor(await copy(bvFrom, "2026-01-01T00:00:00Z", from + 2 * DAY));
+  assert.ok(older.startsWith(`W, a sole proprietorship in ${W.address}`) && older.includes(`up to and including ${day(Date.parse(BV_ALL_FROM) - DAY)}. From ${day(Date.parse(BV_ALL_FROM))}: ${BV.name}`), older);
+  assert.equal(processor(await copy(bvFrom, "2026-01-01T00:00:00Z", Date.parse(BV_ALL_FROM) + DAY)).split(",")[0], BV.name, "from BV_ALL_FROM: the BV");
+  // The text in the copy is the variant /dpa serves then
+  const served = await renderPricePage("/dpa", dpaPageHTML, { ...env, BV_FROM: bvFrom }, from + 2 * DAY);
+  const t = await dpaText({ ...env, BV_FROM: bvFrom }, from + 2 * DAY);
+  assert.ok(served.includes(t.html) && (await copy(bvFrom, "2026-01-01T00:00:00Z", from + 2 * DAY)).includes(t.html));
+});
+
+await test("the template is branded before the customer's fields go in: a legal name stays as typed", async () => {
+  const accepted = { ...(await lastDpa(DB, "c1"))!, legalName: "Open Polsia Fans B.V.", address: "openpolsia.com Street 1, Amsterdam" };
+  const h = await dpaCopyHTML(env, { company: { id: "c1", name: "Open Polsia Club" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted, brand: BRANDS.firmkit });
+  assert.ok(h.includes("Open Polsia Fans B.V.") && h.includes("openpolsia.com Street 1") && h.includes("Open Polsia Club"), "the customer's own words, untouched");
+  assert.ok(!h.includes("Firmkit Fans") && !h.includes("Firmkit Club"));
+  const plain = await dpaCopyHTML(env, { company: { id: "c1", name: "Acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted, brand: BRANDS.openpolsia });
+  assert.notEqual(h.replace(/Open Polsia (Fans|Club)/g, ""), plain.replace(/Open Polsia (Fans|Club)|Acme/g, ""), "the template itself in the host's brand");
+  assert.ok(!/\u0000/.test(h), "no slot left");
+  const xss = await dpaCopyHTML(env, { company: { id: "c1", name: "Acme" }, ownerEmail: null, ownerCreatedAt: nowIso, accepted: { ...accepted, legalName: "<script>x</script>" }, brand: BRANDS.firmkit });
+  assert.ok(!xss.includes("<script>x</script>") && xss.includes("&lt;script&gt;"), "escaped");
+});
+
+await test("a text changed since the acceptance: the card says a new version, the copy says so above the text", async () => {
+  const before = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u2") } })).text();
+  assert.ok(!before.includes("New version"), "the same text: nothing to say");
+  main.prepare(`UPDATE company_dpa SET dpa_hash = 'aaaa', dpa_version = '2000-01-01' WHERE company_id = 'c1'`).run();
   const page = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u2") } })).text();
   assert.ok(page.includes("New version"));
+  const copy = await (await call(`${ORIGIN}/dashboard/c1/dpa`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  assert.ok(copy.includes('class="changed"') && copy.includes("It changed since this acceptance (version 2000-01-01)") && copy.includes("2000-01-01, SHA-256 aaaa"));
+});
+
+await test("the company deleted: the acceptances stay 7 years (proof of the contract) without the privacy contact, then go", async () => {
+  // (as deleteCompanyEverything does, companies.ts)
   await forgetAudit(DB, "c1");
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 0);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c1'`)[0].n, 0);
+  await retireDpa(DB, "c1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c1'`)[0].n, 0, "the activity goes");
+  assert.ok(readFileSync(join(ROOT, "src/platform/companies.ts"), "utf8").match(/await forgetAudit\(env\.DB, companyId\)[\s\S]{0,300}await retireDpa\(env\.DB, companyId\)/), "deleteCompanyEverything retires them");
+  const kept = q(`SELECT legal_name, dpa_version, accepted_at, accepted_by_email, contact_email, deleted_at FROM company_dpa WHERE company_id = 'c1'`);
+  assert.equal(kept.length, 2);
+  assert.ok(kept.every((r) => r.deleted_at && r.contact_email === null && r.legal_name && r.dpa_version && r.accepted_at));
+  assert.equal(await lastDpa(DB, "c1"), null, "no longer the company's");
+  await pruneDpa(DB, Date.now() + 365 * DAY);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 2, "a year on: kept");
+  await pruneDpa(DB, Date.now() + (DPA_KEPT_DAYS + 1) * DAY);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_dpa WHERE company_id = 'c1'`)[0].n, 0, "after 7 years: gone");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
