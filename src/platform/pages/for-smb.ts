@@ -157,7 +157,7 @@ ${section({
 })}
 ${section({ h2: "Questions", body: faqBlock(FAQ) })}
   <div class="band"><div class="wrap">
-    <div><h2>Make your business AI-native</h2><p>Free to start. Built for you? <a href="/for/agencies">For agencies</a>.</p></div>
+    <div><h2>Make your business AI-native</h2><p>Free to start. One job first? <a href="/for/social-media">Your socials</a>, <a href="/for/google">Google</a> or <a href="/for/website">a website</a>. Built for you? <a href="/for/agencies">For agencies</a>.</p></div>
     <a class="btn btn-ink" href="${SMB_ADD}" target="_blank" rel="noopener">${icon("plug")}Add to Claude</a>
   </div></div>
   <script>${SCRIPT}</script>`;
