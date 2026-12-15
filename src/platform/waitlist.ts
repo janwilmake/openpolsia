@@ -23,6 +23,22 @@
 // minutes) or once used. Never in the link itself. Used, it does what the
 // cookie does (keepFromLink).
 //
+// Jan's personal touch (waitlist_contact, migration 0151):
+// - The thank-you page asks for a phone number so Jan can call (POST
+//   /waitlist/phone, signed in, same origin; checked loosely by
+//   waitlistPhone), only with the box ticked that the call may be recorded
+//   (kept with the number: when, and the box's text as they saw it), or
+//   offers a time on /call. /waitlist/call is the same block at a stable
+//   address (sign-in first), for Jan's welcome email. The number is shown to the
+//   admins only (GET /admin/api/waitlist, admin.ts) and in the person's own
+//   export; gone with the account.
+// - Once per account, on the first thank-you page of an account made within
+//   WELCOME_NEW_MS: a plain email from Jan (jan@<the brand's mail domain>,
+//   replies to WELCOME_REPLY_TO), within a daily cap, with an idempotency
+//   key; and a note to the admins (ADMIN_EMAILS) with the address, the link
+//   and, when they leave one, the phone number (a second note, once per
+//   number). Both claimed first, after the page (ctx.waitUntil).
+//
 // Waiting: a founder intro with a link, no company and no connected AI.
 // A hidden field people leave empty (WAITLIST_HONEYPOT): filled, back
 // home, nothing kept. Someone already in (a company, an AI connected) goes to
@@ -30,6 +46,11 @@
 // the address goes along to the phone's own browser (start-flow.ts
 // carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX } from "./founder-intro";
+import { reserveDailyLimit } from "./caps";
+import { alertAdmins } from "./owner-alert";
+import { WELCOME_REPLY_TO } from "./connect-welcome";
+import { platformEmailOutcome } from "../capabilities/email/mail";
+import type { Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
 import { sourceOfNewAccount } from "./start-flow";
@@ -42,6 +63,13 @@ import type { Env } from "./types";
 
 export const WAITLIST_PATH = "/waitlist";
 export const WAITLIST_THANKS_PATH = "/waitlist/thanks";
+export const WAITLIST_PHONE_PATH = "/waitlist/phone";
+/** The call block at a stable address, linked from Jan's welcome */
+export const WAITLIST_CALL_PATH = "/waitlist/call";
+/** Jan's welcome goes only to an account made this recently */
+export const WELCOME_NEW_MS = 86400_000;
+/** At most this many welcomes a day */
+const WELCOME_PER_DAY = 300;
 /** The hidden field people leave empty (a name no autofill knows) */
 export const WAITLIST_HONEYPOT = "op_hp";
 const COOKIE_DAYS = 1;
@@ -69,6 +97,114 @@ export function waitlistGiven(request: Request, url: URL): string | null {
   } catch {
     return null;
   }
+}
+
+/** A phone number to call, or null. Loose: spaces, dashes, dots, slashes
+ *  and brackets go; 6 to 15 digits, with "+" (or "00") for a country code. */
+export function waitlistPhone(raw: unknown): string | null {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s || s.length > 30) return null;
+  const intl = /^(\+|00)/.test(s);
+  const digits = s.replace(/^(\+|00)/, "").replace(/[\s().\-/]/g, "");
+  return /^\d{6,15}$/.test(digits) ? (intl ? "+" : "") + digits : null;
+}
+
+/** Jan's welcome email: plain text, in his words (approved 15 Dec 2026).
+ *  name: the account's; only a plain first name is used */
+export function janWelcome(brand: Brand, name: string | null | undefined, link: string | null): { subject: string; text: string } {
+  const first = String(name || "").trim().split(/\s+/)[0] || "";
+  const hey = /^\p{L}[\p{L}'-]{0,29}$/u.test(first) ? `Hey ${first},` : "Hey,";
+  const site = link ? link.replace(/^https:\/\//, "").replace(/\/$/, "") : "";
+  return {
+    subject: "hey from jan",
+    text: `${hey}
+
+Jan here, the guy behind ${brand.name}. Saw you signed up${site ? ` with ${site}` : ""}, cool!
+
+Curious what you're working on. Easiest is a quick call: grab a time here https://${brand.siteDomain}/call, or leave your number here https://${brand.siteDomain}${WAITLIST_CALL_PATH} and I'll ring you.
+
+Cheers,
+Jan
+`
+  };
+}
+
+const escHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** The admins' note: who, their link, their number */
+const adminNote = (brand: Brand, email: string, link: string | null, phone: string | null) =>
+  `<p>On the ${escHtml(brand.name)} waiting list:</p><ul><li>Email: ${escHtml(email)}</li><li>Link: ${link ? escHtml(link) : "none"}</li><li>Phone: ${phone ? `${escHtml(phone)} (recording OK)` : "none yet"}</li></ul><p>The whole list: GET /admin/api/waitlist</p>`;
+
+/** Their first link, or null */
+async function firstLink(db: D1Database, userId: string): Promise<string | null> {
+  const r = await db.prepare(`SELECT links FROM founder_intro WHERE user_id = ?`).bind(userId).first<{ links: string }>().catch(() => null);
+  try {
+    const l = JSON.parse(r?.links || "[]")[0];
+    return typeof l === "string" ? l : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Claims a column of their waitlist_contact row once; true when this call did */
+async function claim(db: D1Database, userId: string, col: "welcome_at" | "notified_at", at: string): Promise<boolean> {
+  const r = await db
+    .prepare(`INSERT INTO waitlist_contact (user_id, ${col}) VALUES (?1, ?2) ON CONFLICT(user_id) DO UPDATE SET ${col} = excluded.${col} WHERE waitlist_contact.${col} IS NULL RETURNING user_id`)
+    .bind(userId, at)
+    .first()
+    .catch((e) => (console.error("waitlist contact not claimed", String((e as Error)?.message || e).slice(0, 120)), null));
+  return !!r;
+}
+
+type WaitlistEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">;
+type WaitlistUser = { id: string; email: string; name?: string | null; createdAt: Date | string };
+
+/** A new account's first thank-you page: Jan's welcome and the admins'
+ *  note, each once per account. Never throws. */
+export async function welcomeNewSignup(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
+  if (!(now - new Date(user.createdAt).getTime() <= WELCOME_NEW_MS)) return;
+  const at = new Date(now).toISOString();
+  const link = await firstLink(env.DB, user.id);
+  if (await claim(env.DB, user.id, "notified_at", at)) await alertAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, link, null));
+  if (!env.RESEND_API_KEY || !(await claim(env.DB, user.id, "welcome_at", at))) return;
+  const free = await reserveDailyLimit(env.DB, "waitlist_welcome_email", WELCOME_PER_DAY).catch(() => false);
+  const out = free
+    ? await platformEmailOutcome(env.RESEND_API_KEY, { to: user.email, ...janWelcome(brand, user.name, link), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true }, `waitlist-welcome:${user.id}`)
+    : "refused";
+  // Not sent: free for a later thank-you page (the key keeps it to one email)
+  if (out !== "sent") await env.DB.prepare(`UPDATE waitlist_contact SET welcome_at = NULL WHERE user_id = ?`).bind(user.id).run().catch(() => {});
+}
+
+/** The number they left, or null */
+async function phoneOf(db: D1Database, userId: string): Promise<string | null> {
+  return (await db.prepare(`SELECT phone FROM waitlist_contact WHERE user_id = ?`).bind(userId).first<{ phone: string | null }>().catch(() => null))?.phone ?? null;
+}
+
+/** The waiting list for the admins (GET /admin/api/waitlist): people with
+ *  a link or a waitlist row, no company and no AI connected, newest first */
+type AdminRow = { email: string; name: string; brand: string | null; created_at: string; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null };
+export async function waitlistForAdmin(db: D1Database, limit = 500): Promise<(AdminRow & { links: string[] })[]> {
+  const rows =
+    (
+      await db
+        .prepare(
+          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at
+             FROM "user" u LEFT JOIN founder_intro fi ON fi.user_id = u.id LEFT JOIN waitlist_contact w ON w.user_id = u.id
+            WHERE (w.user_id IS NOT NULL OR (fi.links IS NOT NULL AND fi.links != '[]'))
+              AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = u.id)
+              AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.user_id = u.id)
+              AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.revoked_at IS NULL)
+            ORDER BY u."createdAt" DESC LIMIT ?`
+        )
+        .bind(Math.max(1, Math.min(limit, 2000)))
+        .all<AdminRow & { links: string | null }>()
+    ).results ?? [];
+  return rows.map((r) => {
+    let links: string[] = [];
+    try {
+      links = JSON.parse(r.links || "[]");
+    } catch {}
+    return { ...r, links };
+  });
 }
 
 /** Their link, when their intro has none yet (the first one stays) */
@@ -143,13 +279,60 @@ const see = (to: string, cookies: string[] = []) => {
   for (const c of cookies) headers.append("Set-Cookie", c);
   return new Response(null, { status: 303, headers });
 };
-const toSignIn = (url: URL, cookies: string[] = []) => see(`${SIGN_IN_PATH}?next=${encodeURIComponent(WAITLIST_THANKS_PATH)}`, cookies);
+const toSignIn = (url: URL, cookies: string[] = [], next = WAITLIST_THANKS_PATH) => see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`, cookies);
 
 type LandingPage = (request: Request, url: URL, lang: Lang, form?: LandingForm) => Response;
 
-/** /waitlist (POST) and /waitlist/thanks (GET), or null for any other path. */
-export async function handleWaitlist(request: Request, env: Env, url: URL, auth: Auth, landingPage: LandingPage): Promise<Response | null> {
+const thanksPage = (url: URL, lang: Lang, call: Parameters<typeof waitlistThanksHTML>[1], cookies: string[] = [], status = 200) => {
+  const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(brandText(waitlistThanksHTML(lang, call), brandOfHost(url.hostname)), { status, headers });
+};
+
+/** /waitlist (POST), /waitlist/thanks (GET) and /waitlist/phone (POST), or
+ *  null for any other path. ctx: the emails go after the page. */
+export async function handleWaitlist(request: Request, env: Env, url: URL, auth: Auth, landingPage: LandingPage, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const p = url.pathname;
+  const later = async (work: Promise<void>) => (ctx ? ctx.waitUntil(work.catch(() => {})) : await work.catch(() => {}));
+  if (p === WAITLIST_PHONE_PATH) {
+    if (request.method !== "POST") return see(WAITLIST_THANKS_PATH);
+    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    if (!session) return see("/");
+    if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard");
+    const body = await request.text().catch(() => "");
+    const form = new URLSearchParams(body.length <= 2000 ? body : "");
+    const asked = form.get("lang");
+    const lang: Lang = isLang(asked) ? asked : langOf(request);
+    const raw = String(form.get("phone") || "");
+    const value = raw.trim().slice(0, 30);
+    const phone = waitlistPhone(raw);
+    if (!phone) return thanksPage(url, lang, { error: "phone", value }, [], 400);
+    // No number without the OK that the call may be recorded
+    if (form.get("record") !== "1") return thanksPage(url, lang, { error: "consent", value }, [], 400);
+    // Kept with the OK (when, and the box as they saw it); the admins hear of each new number once
+    const before = await phoneOf(env.DB, session.user.id);
+    const at = new Date().toISOString();
+    const stored = await env.DB.prepare(
+      `INSERT INTO waitlist_contact (user_id, phone, phone_at, consented_at, consent_text) VALUES (?1, ?2, ?3, ?3, ?4)
+       ON CONFLICT(user_id) DO UPDATE SET phone = excluded.phone, phone_at = excluded.phone_at, consented_at = excluded.consented_at, consent_text = excluded.consent_text`
+    )
+      .bind(session.user.id, phone, at, stringsOf(lang).landing.callRecord)
+      .run()
+      .then(() => true)
+      .catch((e) => (console.error("waitlist phone not stored", String((e as Error)?.message || e).slice(0, 120)), false));
+    if (stored && before !== phone) {
+      const brand = brandOfHost(url.hostname);
+      await later(firstLink(env.DB, session.user.id).then((link) => alertAdmins(env, `Waiting list: ${session.user.email} left a phone number`, adminNote(brand, session.user.email, link, phone))));
+    }
+    return see(WAITLIST_THANKS_PATH);
+  }
+  // The call block on its own (from Jan's welcome): signed in first
+  if (p === WAITLIST_CALL_PATH) {
+    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    if (!session) return toSignIn(url, [], WAITLIST_CALL_PATH);
+    if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard");
+    return thanksPage(url, langOf(request), { phone: await phoneOf(env.DB, session.user.id) });
+  }
   if (p === WAITLIST_THANKS_PATH) {
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     const link = waitlistGiven(request, url);
@@ -159,10 +342,8 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     // list's; the dashboard, nothing written
     if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard", link ? [cookie(url, "", 0)] : []);
     if (link) await keepLink(env.DB, session.user.id, link);
-    const lang = langOf(request);
-    const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
-    if (link) headers.append("Set-Cookie", cookie(url, "", 0));
-    return new Response(brandText(waitlistThanksHTML(lang), brandOfHost(url.hostname)), { headers });
+    await later(welcomeNewSignup(env, session.user, brandOfHost(url.hostname)));
+    return thanksPage(url, langOf(request), { phone: await phoneOf(env.DB, session.user.id) }, link ? [cookie(url, "", 0)] : []);
   }
   if (p !== WAITLIST_PATH) return null;
   if (request.method !== "POST") return see("/");

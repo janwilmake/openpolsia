@@ -644,7 +644,7 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  address of ours (brandMail); then no other one is tried. */
 export const sendPlatformEmail = async (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<boolean> => (await platformEmailOutcome(resendApiKey, mail, idempotencyKey)) === "sent";
 
-export type PlatformEmail = { to: string; subject: string; text: string; html?: string; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string };
+export type PlatformEmail = { to: string; subject: string; text: string; html?: string; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
 
 /** sendPlatformEmail, and what is known when it isn't sent: "refused", or
  *  "unknown" (no answer, or the mail provider's own trouble: it may have
@@ -667,7 +667,7 @@ export async function platformEmailOutcome(resendApiKey: string, mail: PlatformE
           ...(key ? { "Idempotency-Key": key.slice(0, 256) } : {})
         },
         body: JSON.stringify({
-          from: `${brand.name} <${address}>`,
+          from: `${mail.fromName || brand.name} <${address}>`,
           to: [to],
           subject: b(mail.subject),
           text: b(mail.text),
@@ -700,7 +700,7 @@ export async function platformEmailOutcome(resendApiKey: string, mail: PlatformE
     // Mail one can unsubscribe from (headers) stays with Resend: Cloudflare takes transactional mail only
     if (mail.headers) return (await resend()) ? "sent" : failed();
     const content = { subject: b(mail.subject), text: b(mail.text), ...(mail.html ? { html: b(mail.html) } : {}), ...(mail.replyTo ? { replyTo: mail.replyTo } : {}) };
-    return (await sendPlatformMail({ from: { email: own, name: brand.name }, to, ...content }, idempotencyKey, resend)) ? "sent" : failed();
+    return (await sendPlatformMail({ from: { email: own, name: mail.fromName || brand.name }, to, ...content }, idempotencyKey, resend)) ? "sent" : failed();
   } catch (e) {
     console.log("platform email failed", String(e).slice(0, 120));
     return "unknown";

@@ -36,10 +36,10 @@ import { createHash } from "node:crypto";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
-import { waitlistUrl } from "../src/platform/waitlist";
+import { janWelcome, waitlistForAdmin, waitlistPhone, waitlistUrl, welcomeNewSignup } from "../src/platform/waitlist";
 import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
-import { brandOfHost } from "../src/platform/brand";
+import { BRANDS, brandOfHost } from "../src/platform/brand";
 import { linkNext } from "../src/platform/sign-in";
 import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
 import { routinesButton, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
@@ -143,13 +143,13 @@ const env: any = {
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
-const mails: { to: string; subject: string; text: string }[] = [];
+const mails: { to: string; subject: string; text: string; from?: string; replyTo?: string; html?: string }[] = [];
 let googleIdToken = "";
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (url === "https://api.resend.com/emails") {
     const b = JSON.parse(String(init?.body));
-    mails.push({ to: b.to[0], subject: b.subject, text: b.text });
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text, from: b.from, replyTo: b.reply_to, html: b.html });
     return Response.json({ id: "em_" + mails.length });
   }
   if (url === "https://oauth2.googleapis.com/token" && googleIdToken) return Response.json({ access_token: "ya29.test", id_token: googleIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
@@ -302,10 +302,13 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
 
 const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
 main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0151_waitlist_contact.sql"), "utf8"));
+const contact = (id: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, id)[0];
+const mailsTo = (to: string, from = 0) => mails.slice(from).filter((m) => m.to === to);
 /** GO on the home page: where it goes, and the browser's cookies after */
 const go = (b: Browser, url: string, lang = "en") => b.post("/waitlist", { lang, op_hp: "", url });
 
-await test("waiting list: GO keeps the address in this browser only, then sign-in, then the thank-you page with the link saved; no email, no AI step", async () => {
+await test("waiting list: GO keeps the address in this browser only, then sign-in, then the thank-you page with the link saved and the call block; Jan's welcome and the admins' note once; no AI step", async () => {
   const b = new Browser();
   await b.get("/?ref=bio");
   const before = mails.length;
@@ -328,12 +331,30 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.ok(!b.jar.has("__Host-op_waitlist"), "the cookie ends");
   assert.equal(q(`SELECT ref FROM signup_source WHERE user_id = ?`, id)[0]?.ref, "bio", "where they came from");
   assert.equal(q(`SELECT COUNT(*) AS n FROM start_flow WHERE user_id = ?`, id)[0].n, 0, "not in the start flow: no AI to connect");
-  assert.equal(mails.length, before + 1, "only the sign-in link: nothing to us");
+  // Once, after the page: Jan's welcome (plain text, from Jan, replies to Jan) and the admins' note
+  assert.equal(mails.length, before + 3, "the sign-in link, Jan's welcome, the admins' note");
+  const welcome = mailsTo("wl-wendy@example.com", before).at(-1)!;
+  assert.equal(welcome.subject, "hey from jan");
+  assert.equal(welcome.from, "Jan <jan@openpolsia.com>");
+  assert.equal(welcome.replyTo, "jan@firmkit.ai");
+  assert.equal(welcome.html, undefined, "plain text");
+  assert.equal(
+    welcome.text,
+    "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up with rose-bakery.example.com, cool!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nCheers,\nJan\n"
+  );
+  const note = mailsTo("admin@example.com", before).at(-1)!;
+  assert.equal(note.subject, "Waiting list: wl-wendy@example.com");
+  assert.ok(note.html!.includes("https://rose-bakery.example.com/") && note.html!.includes("Phone: none yet"));
+  assert.ok(contact(id).welcome_at && contact(id).notified_at && contact(id).phone === null);
+  // The call block: a number for Jan, or a time on /call
+  assert.ok(end.html.includes('<form class="call" method="post" action="/waitlist/phone">') && end.html.includes("Want to chat? Leave your number and I'll call you.") && end.html.includes("Only used to call you.") && end.html.includes('<a href="/call">Or pick a time</a>'));
+  assert.ok(end.html.includes(`<label class="ok"><input type="checkbox" name="record" value="1" required> I&#39;m OK with the call being recorded, so Jan can follow up properly.</label>`) || end.html.includes(`<label class="ok"><input type="checkbox" name="record" value="1" required> I'm OK with the call being recorded, so Jan can follow up properly.</label>`), "the recording box, unticked, required");
   assert.ok(!logs.some((l) => l.includes("rose-bakery")), "the address is never logged");
   // Again: the same page, the first link stays
   await go(b, "second.example");
   assert.equal((await b.go("/waitlist/thanks")).path, "/waitlist/thanks");
   assert.deepEqual(JSON.parse(intro(id).links), ["https://rose-bakery.example.com/"]);
+  assert.equal(mails.length, before + 3, "no second welcome or note");
   // /start still works for them
   assert.equal((await b.go("/start")).path, "/start");
 });
@@ -385,6 +406,11 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   assert.ok(t.html.includes(LANGS.nl.landing.thanksTitle), t.html.slice(0, 600));
   assert.ok(!/open ?polsia/i.test(t.html), t.html);
   assert.deepEqual(JSON.parse(intro(userId("wl-nina@example.com")).links), ["https://www.instagram.com/rosebakery"]);
+  // Jan's welcome in Firmkit's name, from Firmkit's mail domain, the call on firmkit.ai
+  const nw = mailsTo("wl-nina@example.com").find((m) => m.subject === "hey from jan")!;
+  assert.equal(nw.from, "Jan <jan@firmkit.ai>");
+  assert.ok(nw.text.includes("the guy behind Firmkit. Saw you signed up with www.instagram.com/rosebakery, cool!") && nw.text.includes("https://firmkit.ai/call, or leave your number here https://firmkit.ai/waitlist/call") && !/open ?polsia/i.test(nw.text));
+  assert.ok(t.html.includes(LANGS.nl.landing.callAsk) && t.html.includes('href="/call"'));
   // Google: back to the thank-you page
   const g = new Browser();
   await go(g, "x.com/wl_gina");
@@ -396,6 +422,75 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   const end = await g.followed(await g.get(`/api/auth/callback/google?code=c9&state=${encodeURIComponent(to.searchParams.get("state")!)}`));
   assert.equal(end.path, "/waitlist/thanks");
   assert.deepEqual(JSON.parse(intro(userId("wl-gina@example.com")).links), ["https://x.com/wl_gina"]);
+  assert.ok(mailsTo("wl-gina@example.com").find((m) => m.subject === "hey from jan")!.text.startsWith("Hey Gina,\n\n"), "the first name from Google");
+});
+
+await test("waiting list: a phone number for Jan, checked loosely, kept, the admins told once per number, shown to the admins only; old accounts get no welcome", async () => {
+  assert.equal(waitlistPhone(" +31 (0)6-12 34.56 78 "), "+310612345678");
+  assert.equal(waitlistPhone("0031 6 1234 5678"), "+31612345678");
+  assert.equal(waitlistPhone("06 12345678"), "0612345678");
+  for (const bad of ["", "abc", "12345", "+1 234 567 890 123 456", "06 1234 abcd", "x".repeat(40)]) assert.equal(waitlistPhone(bad), null, bad);
+  const b = new Browser();
+  await go(b, "wl-phil.example");
+  await openLink(b, await emailLink(b, "wl-phil@example.com", "/waitlist/thanks"));
+  const id = userId("wl-phil@example.com");
+  const before = mails.length;
+  // Not a number: the form again, with what they typed and what to fix
+  const bad = await b.post("/waitlist/phone", { lang: "en", phone: "call me maybe", record: "1" });
+  assert.equal(bad.status, 400);
+  const badHtml = await bad.text();
+  assert.ok(badHtml.includes(en.landing.badPhone) && badHtml.includes('value="call me maybe"'));
+  assert.equal(contact(id).phone, null);
+  // A number without the recording box: refused, nothing kept
+  const noOk = await b.post("/waitlist/phone", { lang: "en", phone: "06 12-34 (56) 78" });
+  assert.equal(noOk.status, 400);
+  const noOkHtml = await noOk.text();
+  assert.ok(noOkHtml.includes(en.landing.callNeedOk) && noOkHtml.includes('value="06 12-34 (56) 78"'));
+  assert.equal(contact(id).phone, null);
+  assert.equal(mailsTo("admin@example.com", before).length, 0);
+  // With it: the number and the OK kept, the admins told, the page says Jan will call
+  const ok = await b.post("/waitlist/phone", { lang: "en", phone: "06 12-34 (56) 78", record: "1" });
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get("location"), "/waitlist/thanks");
+  assert.equal(contact(id).phone, "0612345678");
+  assert.ok(contact(id).consented_at && contact(id).consented_at === contact(id).phone_at);
+  assert.equal(contact(id).consent_text, "I'm OK with the call being recorded, so Jan can follow up properly.");
+  const note = mailsTo("admin@example.com", before);
+  assert.equal(note.length, 1);
+  assert.equal(note[0].subject, "Waiting list: wl-phil@example.com left a phone number");
+  assert.ok(note[0].html!.includes("Phone: 0612345678 (recording OK)") && note[0].html!.includes("https://wl-phil.example/"));
+  const page = await b.go("/waitlist/thanks");
+  assert.ok(page.html.includes("Got it, I'll call you on 0612345678.") && !page.html.includes('action="/waitlist/phone"') && page.html.includes('<a href="/call">Or pick a time</a>'));
+  // The same number again: no second note; another site's form: refused; signed out: home
+  await b.post("/waitlist/phone", { lang: "en", phone: "0612345678", record: "1" });
+  assert.equal(mailsTo("admin@example.com", before).length, 1);
+  assert.equal((await b.post("/waitlist/phone", { phone: "0699999999", record: "1" }, { "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await new Browser().post("/waitlist/phone", { phone: "0699999999", record: "1" })).headers.get("location"), "/");
+  // /waitlist/call (the welcome email's link): the same block, signed in first
+  assert.equal((await new Browser().get("/waitlist/call")).headers.get("location"), "/sign-in?next=%2Fwaitlist%2Fcall");
+  assert.ok((await b.go("/waitlist/call")).html.includes("Got it, I'll call you on 0612345678."));
+  const fresh = new Browser();
+  await go(fresh, "wl-cleo.example");
+  await openLink(fresh, await emailLink(fresh, "wl-cleo@example.com", "/waitlist/thanks"));
+  const viaMail = await openLink(new Browser(), await emailLink(new Browser(), "wl-cleo@example.com", "/waitlist/call"));
+  assert.equal(viaMail.path, "/waitlist/call");
+  assert.ok(viaMail.html.includes('action="/waitlist/phone"') && viaMail.html.includes('name="record"'));
+  assert.equal(contact(id).phone, "0612345678");
+  // The admins' list has it; a signed-in founder's /admin doesn't answer
+  const row = (await waitlistForAdmin(DB)).find((r) => r.email === "wl-phil@example.com")!;
+  assert.equal(row.phone, "0612345678");
+  assert.ok(row.consented_at && row.consent_text!.startsWith("I'm OK with the call being recorded"));
+  assert.deepEqual(row.links, ["https://wl-phil.example/"]);
+  assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === "wl-busy@example.com"), "someone already in isn't waiting");
+  const peek = await b.req("/admin/api/waitlist", { headers: { accept: "application/json" } });
+  assert.notEqual(peek.status, 200);
+  assert.ok(!(await peek.text()).includes("0612345678"));
+  // An account older than a day: no welcome, no note
+  const n = mails.length;
+  await welcomeNewSignup(env, { id: "u-wl-old", email: "wl-old@example.com", name: "Old", createdAt: "2025-01-01T00:00:00.000Z" }, BRANDS.openpolsia);
+  assert.equal(mails.length, n);
+  assert.equal(contact("u-wl-old"), undefined);
+  assert.ok(janWelcome(BRANDS.openpolsia, "<b>Eve</b>", null).text.startsWith("Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up, cool!"), "only a plain first name; no link: no 'with'");
 });
 
 await test("waiting list: someone already in (a company, or an AI connected) goes to the dashboard; nothing written", async () => {

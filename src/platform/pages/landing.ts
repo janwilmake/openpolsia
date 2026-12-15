@@ -152,8 +152,21 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
 
 /** After the waiting list's form (waitlist.ts): one line, and home. In the
  *  landing page's look; written naming OpenPolsia (brandText). */
-export function waitlistThanksHTML(lang: Lang): string {
+export function waitlistThanksHTML(lang: Lang, call: { phone?: string | null; error?: "phone" | "consent"; value?: string } = {}): string {
   const s = stringsOf(lang).landing;
+  // Jan's call block (waitlist.ts): a number to call, or a time on /call
+  const pick = `<a href="/call">${esc(s.callPick)}</a>`;
+  const callBlock = call.phone
+    ? `<p class="got">${esc(fill(s.callGot, { phone: call.phone }))}</p>
+<p>${pick}</p>`
+    : `<form class="call" method="post" action="/waitlist/phone">
+<input type="hidden" name="lang" value="${lang}">
+<label for="w-phone">${esc(s.callAsk)}</label>
+<div class="row"><input id="w-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" required placeholder="${esc(s.callPh)}" value="${esc(call.value ?? "")}"><button type="submit">${esc(s.callButton)}</button></div>
+<label class="ok"><input type="checkbox" name="record" value="1" required> ${esc(s.callRecord)}</label>
+${call.error ? `<p class="err" role="alert">${esc(call.error === "consent" ? s.callNeedOk : s.badPhone)}</p>` : ""}<small>${esc(s.callOnly)}</small>
+</form>
+<p>${pick}</p>`;
   return `<!DOCTYPE html>
 <html lang="${langTag(lang)}">
 <head>
@@ -171,6 +184,16 @@ main{max-width:34em}
 h1{font-size:clamp(30px,5vw,46px);line-height:1.15;letter-spacing:-1px}
 p{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:18px;line-height:1.55;color:var(--muted);margin-top:16px}
 a{color:var(--forest);text-underline-offset:3px}
+.call{margin-top:28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.call label{display:block;font-size:18px;color:var(--ink);margin-bottom:10px}
+.call .row{display:flex;gap:8px}
+.call input{flex:1;min-width:0;font:inherit;font-size:17px;color:var(--ink);background:transparent;border:1px solid var(--muted);border-radius:999px;padding:12px 18px}
+.call button{font:inherit;font-weight:700;color:var(--paper);background:var(--ink);border:0;border-radius:999px;padding:0 20px;cursor:pointer;white-space:nowrap}
+.call small{display:block;font-size:13px;color:var(--muted);margin-top:8px}
+.call .ok{display:flex;gap:8px;align-items:flex-start;font-size:15px;color:var(--muted);margin:12px 0 0}
+.call .ok input{flex:none;margin-top:4px;width:16px;height:16px;padding:0;accent-color:var(--forest)}
+.err{color:#b3261e;font-size:15px;margin-top:8px}
+.got{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -178,6 +201,7 @@ a{color:var(--forest);text-underline-offset:3px}
 <h1>${esc(s.thanksTitle)}</h1>
 <p>${esc(s.thanks)}</p>
 <p>${esc(s.thanksIdea)}</p>
+${callBlock}
 <p><a href="${landingPath(lang)}">${esc(s.home)}</a></p>
 </main>
 </body>
