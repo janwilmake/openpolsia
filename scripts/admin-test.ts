@@ -137,6 +137,8 @@ async function main() {
     COMPANY_DO: {
       idFromName: (n: string) => n,
       get: (id: string) => ({
+        // The dry run of judging old app versions (app-trust.ts)
+        appTrustDryRun: async () => (id === "co1" ? [{ app: "shop", version: "v1", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] : []),
         funnelFacts: async () => {
           const f = FACTS[id];
           if (f === "boom") throw new Error("DO unreachable");
@@ -165,6 +167,7 @@ async function main() {
     return { status: res.status, data: (await res.json().catch(() => null)) as any };
   };
   const NEW_ENDPOINTS: [string, string][] = [
+    ["GET", "/admin/api/app-trust/dry-run"],
     ["POST", "/admin/api/company/co1/usage/budget"],
     ["POST", "/admin/api/eval/company"],
     ["GET", "/admin/api/eval/companies"],
@@ -184,6 +187,14 @@ async function main() {
       const form = await call(m, p, { type: "text/plain" });
       ok(form.status === 415, `${m} ${p}: refused without a JSON body`);
     }
+  }
+  // The dry run of judging old app versions: per company, read-only, paged
+  {
+    const dry = await call("GET", "/admin/api/app-trust/dry-run?limit=10");
+    ok(dry.status === 200 && dry.data.judging === "off" && dry.data.scanned === 1 && dry.data.next === null, "app-trust dry run: a page of companies, judging off", dry.data);
+    ok(JSON.stringify(dry.data.companies) === JSON.stringify([{ id: "co1", slug: "acme", owner: "founder@example.com", versions: [{ app: "shop", version: "v1", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] }]), "app-trust dry run: which live versions would lose what", dry.data);
+    const page2 = await call("GET", "/admin/api/app-trust/dry-run?after=co1");
+    ok(page2.status === 200 && page2.data.scanned === 0 && page2.data.companies.length === 0, "app-trust dry run: after the last company, nothing");
   }
   // An admin page opened on firmkit.ai goes to openpolsia.com, where the passkey works
   {

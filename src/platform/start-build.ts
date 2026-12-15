@@ -333,7 +333,7 @@ export async function buildPreview(env: Env, companyId: string): Promise<{ url: 
 /** Jan's "Put live", when the founder asked for it by email: Claude's
  *  connection can't. As promoteApp by Jan, a member, with its checks; only
  *  the version Jan looked at (buildPreview) */
-export async function putLive(env: Env, companyId: string, version: string): Promise<{ ok: true } | { error: string }> {
+export async function putLive(env: Env, companyId: string, version: string): Promise<{ ok: true; withheld?: string[]; withheldNote?: string } | { error: string }> {
   const row = (await startBuilds(env.DB)).find((r) => r.id === companyId);
   const jan = row && (await builderId(env.DB));
   const company = jan && (await companyAccess(env.DB, jan, companyId));
@@ -353,5 +353,13 @@ export async function putLive(env: Env, companyId: string, version: string): Pro
     return { error: error.slice(0, 400) || "Not put live. Try again." };
   }
   await recordAudit(env.DB, { companyId, kind: "user", actorId: jan, label: BUILDER_EMAIL, via: "page", action: "promoteApp", detail: JSON.stringify(args) });
-  return { ok: true };
+  // Put live by a member: what it runs without (no secrets, no live key: apps.ts trusted), to tell the founder
+  let live: { withheld?: string[]; withheldNote?: string } = {};
+  try {
+    live = JSON.parse(out);
+  } catch {}
+  if (!Array.isArray(live.withheld) || !live.withheld.length) return { ok: true };
+  // ... and in the company's log, so the owner hears it too (never silent)
+  await (stub as unknown as { teamNote(t: string): Promise<void> }).teamNote(`Jan put the site live as a member: it runs without ${live.withheld.join(", ")}. An admin or the owner re-promotes it to restore them.`).catch(() => {});
+  return { ok: true, withheld: live.withheld, withheldNote: String(live.withheldNote || "") };
 }

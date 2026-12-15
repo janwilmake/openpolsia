@@ -549,7 +549,7 @@ export async function receiveSecret(d: McpDeps, name: string, value: string, onl
     accountOf = owner;
   }
   const authSecret = d.env?.BETTER_AUTH_SECRET || "";
-  const out = accountOf ? await saveAccountSecret(d.db, authSecret, accountOf, { name, value }) : await saveSecret(d.sql, authSecret, d.companyId, { name, value }, level);
+  const out = accountOf ? await saveAccountSecret(d.db, authSecret, accountOf, { name, value }) : await saveSecret(d.sql, authSecret, d.companyId, { name, value }, level, { onlyNew });
   if ("error" in out) return { ok: false, error: out.error };
   try {
     await d.onSecretChange?.(out.secret.name, true, accountOf);

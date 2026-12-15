@@ -1361,6 +1361,15 @@ export class CompanyDO extends DurableObject<Env> {
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
   }
 
+  /** The admin's dry run (admin.ts /admin/api/app-trust/dry-run): which
+   *  live app versions from before roles were recorded would run without
+   *  their secrets, live key or phone key once judged (app-trust.ts).
+   *  Writes nothing. */
+  async appTrustDryRun(): Promise<{ app: string; version: string; created_at: string; withheld: string[] }[]> {
+    await this.ensureInit();
+    return this.apps.trustDryRun();
+  }
+
   /** Someone left the team, was removed or got a lower role
    *  (team-shrank.ts teamLinksOff): every repo clone and push link stops,
    *  and, for someone who left, every preview address gets a new token

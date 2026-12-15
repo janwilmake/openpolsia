@@ -17,11 +17,12 @@ import { build, type Metafile } from "esbuild";
 // 1310: env.COMPANY (15 Dec 2026, #655) needs its binding, the apps' salts and
 // epochs and the pass at sign-in on every server: 4 KB after the rest of it
 // went behind late() (the session, the pass's signing and check, the links)
-// 1313: members deploy only to preview (15 Dec 2026, security): which
+// 1315: members deploy only to preview (15 Dec 2026, security): which
 // versions get secrets, the live Stripe key and the phone key is decided
-// where every sandbox is built (apps.ts trusted), 3 KB; judging the old
+// where every sandbox is built (apps.ts trusted), and what a version runs
+// without is said wherever it shows (never silent), 5 KB; judging the old
 // versions by the company's history went behind late() (app-trust.ts)
-const MAX_FIRST_KB = 1313;
+const MAX_FIRST_KB = 1315;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 const MAX_DOOR_KB = 380;

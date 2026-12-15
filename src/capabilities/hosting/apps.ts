@@ -1319,6 +1319,7 @@ const OWNER_PUT: PutBy = { role: "owner" };
 /** A version an admin or the owner put there, or an old one judged so
  *  ("legacy": app-trust.ts, behind late()) */
 export const trustedRole = (role: string | null | undefined): boolean => role === "owner" || role === "admin" || role === "legacy";
+const WITHHELD_NOTE = "Put there by someone who isn't an admin or the owner, it runs without these. Re-promote to restore them (promoteApp by an admin or the owner).";
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 
@@ -1758,6 +1759,7 @@ export interface VersionView {
   created_at: string;
   by?: string;
   withheld?: string[];
+  withheldNote?: string;
 }
 
 export interface AppView {
@@ -2866,23 +2868,58 @@ export class CompanyApps {
    *  preview runs without them; a version not judged yet too, for a moment
    *  (settleTrust). */
   trusted(v: VersionRow): boolean {
-    return trustedRole(v.by_role);
+    return trustedRole(v.by_role) || (v.by_role == null && !this.judging());
+  }
+
+  /** Old versions are judged from APP_TRUST_FROM on (app-trust.ts); before,
+   *  they keep their secrets as they did (the admin's dry run shows what
+   *  judging would change) */
+  private judging(): boolean {
+    const raw = String(this.o.env?.APP_TRUST_FROM || "").trim();
+    const t = raw ? Date.parse(raw) : NaN;
+    return Number.isFinite(t) && t <= Date.now();
   }
 
   /** What a version would get that it doesn't, because it isn't trusted:
    *  secret names, "stripe" (the live key), "phone" (the Twilio key) */
   private withheldOf(v: VersionRow): string[] {
-    if (this.trusted(v) || v.kind !== "worker") return [];
+    return this.trusted(v) ? [] : this.needsOf(v);
+  }
+  /** ... what it would miss if it weren't trusted */
+  private needsOf(v: VersionRow): string[] {
+    if (v.kind !== "worker") return [];
     const out = [...this.secretsOf(v)];
     if (v.env === "production" && this.stripeOf(v)) out.push("the live Stripe key");
     if (this.phoneOf(v)) out.push("the phone key");
     return out;
   }
 
-  /** deployApp and promoteApp: what a member's version runs without */
-  private withheldNote(v: VersionRow | undefined, _by: PutBy): Record<string, unknown> {
+  /** deployApp, promoteApp and listApps: what a member's version runs
+   *  without (never silent), or whose code an admin's deploy or promote
+   *  now vouches for (vouched: the member who deployed the preview) */
+  private withheldNote(v: VersionRow | undefined, by: PutBy, vouched?: string | null): Record<string, unknown> {
     const missing = v ? this.withheldOf(v) : [];
-    return missing.length ? { withheld: missing, withheldNote: "A member's version runs without these until an admin or the owner deploys or promotes it." } : {};
+    if (missing.length) return { withheld: missing, withheldNote: WITHHELD_NOTE };
+    if (vouched && v && this.needsOf(v).length) return { vouched: `This code was deployed by ${vouched} (a member); put there by ${by.role === "owner" ? "the owner" : "an admin"}, it gets the company's secrets${v.env === "production" ? " and live key" : ""}.` };
+    return {};
+  }
+
+  /** The member who deployed a preview, when an admin or the owner now
+   *  takes it (null: theirs, or nobody's to name) */
+  private memberOf(v: VersionRow | undefined, by: PutBy): string | null {
+    return v && trustedRole(by.role) && v.by_role === "member" ? v.by_who || "a member" : null;
+  }
+
+  /** stripeStatus and listApps: the live versions that run without their
+   *  secrets or live key now, and how to restore them */
+  liveWithheld(): { app: string; withheld: string[]; note: string }[] {
+    const out: { app: string; withheld: string[]; note: string }[] = [];
+    for (const a of [...this.sql.exec("SELECT name, production_version FROM app")] as { name: string; production_version: string | null }[]) {
+      const v = this.version(a.production_version);
+      const withheld = v ? this.withheldOf(v) : [];
+      if (withheld.length) out.push({ app: a.name, withheld, note: WITHHELD_NOTE });
+    }
+    return out;
   }
 
   /** Old versions (by_role NULL, before roles were recorded) judged once by
@@ -2892,12 +2929,32 @@ export class CompanyApps {
   private trustTriedAt = 0;
   private trustRead: Promise<void> | null = null;
   async settleTrust(): Promise<void> {
-    if (this.trustSettled) return;
+    if (this.trustSettled || !this.judging()) return;
     if (Date.now() - this.trustTriedAt < 60_000) return;
     await (this.trustRead ??= this.readTrust().finally(() => (this.trustRead = null)));
   }
+  /** The versions not judged yet (by_role NULL), with whether each is
+   *  what its app serves and what it would run without (app-trust.ts) */
+  oldVersions(): { id: string; app: string; env: string; created_at: string; current: boolean; needs: string[] }[] {
+    const rows = [...this.sql.exec("SELECT * FROM app_version WHERE by_role IS NULL")] as VersionRow[];
+    return rows.map((v) => {
+      const a = this.app(v.app);
+      return { id: v.id, app: v.app, env: v.env, created_at: v.created_at, current: !!a && (a.production_version === v.id || a.preview_version === v.id), needs: this.needsOf(v) };
+    });
+  }
+
+  /** The admin's dry run (admin.ts): what judging the old versions would
+   *  do, without writing; only live versions that would lose something */
+  async trustDryRun(): Promise<{ app: string; version: string; created_at: string; withheld: string[] }[]> {
+    const open = this.oldVersions();
+    const live = open.filter((v) => v.env === "production" && v.current && v.needs.length);
+    if (!live.length || !this.o.env?.DB) return [];
+    const roles = await (await late()).judgeOldVersions(this.o.env.DB, await this.o.companyId(), live);
+    return live.filter((_, i) => roles[i] === "member").map((v) => ({ app: v.app, version: v.id, created_at: v.created_at, withheld: v.needs }));
+  }
+
   private async readTrust(): Promise<void> {
-    const open = [...this.sql.exec("SELECT id, app, env FROM app_version WHERE by_role IS NULL")] as { id: string; app: string; env: string }[];
+    const open = this.oldVersions();
     if (!open.length || !this.o.env?.DB) {
       this.trustSettled = true;
       return;
@@ -2905,7 +2962,7 @@ export class CompanyApps {
     this.trustTriedAt = Date.now();
     let roles: string[];
     try {
-      roles = await (await late()).judgeOldVersions(this.o.env.DB, await this.o.companyId(), open);
+      roles = await (await late()).judgeOldVersions(this.o.env.DB, await this.o.companyId(), open, { record: true });
     } catch (e) {
       console.error("apps: old versions not judged", String((e as Error)?.message || e).slice(0, 200));
       return;
@@ -3631,7 +3688,7 @@ export class CompanyApps {
         if (!v) return null;
         // What it runs without: a member's version (app-trust.ts)
         const withheld = this.withheldOf(v);
-        return { id: v.id, hash: v.hash, files: v.file_count, bytes: v.bytes, created_at: v.created_at, ...(v.by_role ? { by: v.by_role === "legacy" ? "before roles" : v.by_role } : {}), ...(withheld.length ? { withheld } : {}) };
+        return { id: v.id, hash: v.hash, files: v.file_count, bytes: v.bytes, created_at: v.created_at, ...(v.by_role ? { by: v.by_role === "legacy" ? "before roles" : v.by_role } : {}), ...(withheld.length ? { withheld, withheldNote: WITHHELD_NOTE } : {}) };
       };
       const earlier = l
         ? !![...this.sql.exec(
@@ -4050,6 +4107,7 @@ export class CompanyApps {
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
       // The same code deployed again by an admin or the owner: theirs now
       // (it gets the secrets); a member's deploy never takes them away
+      const vouched = this.memberOf(current, by);
       if (trustedRole(by.role) && !trustedRole(current.by_role)) {
         this.sql.exec("UPDATE app_version SET by_role = ?, by_who = ? WHERE id = ?", by.role, by.who ?? null, current.id);
         this.recordsChanged();
@@ -4062,7 +4120,7 @@ export class CompanyApps {
         ...secretsMissing,
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
-        ...this.withheldNote(this.version(current.id)!, by),
+        ...this.withheldNote(this.version(current.id)!, by, vouched),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
       if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
@@ -4240,11 +4298,12 @@ export class CompanyApps {
     if (live && (live.source_version || live.id) === v.id) {
       // Live already, put there by a member (or judged so): an admin's or
       // the owner's promote vouches for it now, and it gets its secrets
+      const vouched = !trustedRole(live.by_role) && trustedRole(by.role) ? live.by_who || "a member" : null;
       if (trustedRole(by.role) && !trustedRole(live.by_role)) {
         this.sql.exec("UPDATE app_version SET by_role = ?, by_who = ? WHERE id = ?", by.role, by.who ?? null, live.id);
         this.recordsChanged();
       }
-      return { live: true, alreadyLive: true, liveUrl };
+      return { live: true, alreadyLive: true, liveUrl, ...this.withheldNote(this.version(live.id)!, by, vouched) };
     }
     // A preview deployed before its secrets existed (deploy's secretsMissing):
     // live only with all of them (the owner's account secrets as last read:
@@ -4263,6 +4322,7 @@ export class CompanyApps {
     const before = live ? this.pagesOf(live) : null;
     // Missing pages people got that its redirects now send on
     const redirected = this.redirectedMissing(name, v, live);
+    const vouched = this.memberOf(v, by);
     const at = this.makeLive(name, v, by);
     const crons = this.cronViews(this.app(name)!);
     const now = this.pagesOf(v);
@@ -4283,7 +4343,7 @@ export class CompanyApps {
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
       ...this.pageSpeedShown(name, speed),
-      ...this.withheldNote(this.version(this.app(name)!.production_version)!, by),
+      ...this.withheldNote(this.version(this.app(name)!.production_version)!, by, vouched),
       note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
     };
   }

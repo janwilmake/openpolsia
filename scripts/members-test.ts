@@ -621,17 +621,22 @@ await test("inside the company's object too: a member's promote, rollback, goLiv
   assert.deepEqual(blocked, []);
 });
 
-await test("old versions are judged by the call log: what a call did to which app (app-trust.ts)", () => {
+await test("old versions are judged by the call log: what a call made, and only the version made while it ran (app-trust.ts)", () => {
   assert.deepEqual(versionCall("promoteApp", JSON.stringify({ app: "shop" })), { app: "shop", preview: false, production: true });
-  assert.deepEqual(versionCall("rollbackApp", JSON.stringify({ name: "shop" })), { app: "shop", preview: false, production: true });
+  assert.equal(versionCall("rollbackApp", JSON.stringify({ app: "shop" })), null, "a rollback makes no version");
+  assert.equal(versionCall("promoteApp", JSON.stringify({ app: "shop", back: true })), null);
   assert.deepEqual(versionCall("deployApp", JSON.stringify({ app: "shop" })), { app: "shop", preview: true, production: false });
   assert.deepEqual(versionCall("deployApp", JSON.stringify({ app: "shop", goLive: true })), { app: "shop", preview: true, production: true });
-  assert.deepEqual(versionCall("deployApp", '{"app":"sh'), { app: "*", preview: true, production: true }, "unreadable: every app, live too");
+  assert.deepEqual(versionCall("deployApp", '{"app":"sh'), { app: "*", preview: true, production: true }, "unreadable: any app, live too");
   assert.equal(versionCall("sendMail", "{}"), null);
-  const u = { preview: new Set(["blog"]), production: new Set(["shop"]) };
-  assert.equal(legacyRole(u, "shop", "production"), "member");
-  assert.equal(legacyRole(u, "shop", "preview"), "legacy");
-  assert.equal(legacyRole({ preview: new Set(), production: new Set(["*"]) }, "any", "production"), "member");
+  const t = Date.parse("2026-12-08T10:00:00Z");
+  const calls = [{ app: "shop", preview: false, production: true, from: t - 3000, to: t + 4000 }, { app: "*", preview: true, production: true, from: t + 60_000, to: t + 65_000 }];
+  const at = (ms: number) => new Date(t + ms).toISOString();
+  assert.equal(legacyRole(calls, { app: "shop", env: "production", created_at: at(500) }), "member");
+  assert.equal(legacyRole(calls, { app: "shop", env: "production", created_at: at(4 * 86400_000) }), "legacy", "the owner's v5 days later");
+  assert.equal(legacyRole(calls, { app: "shop", env: "preview", created_at: at(500) }), "legacy");
+  assert.equal(legacyRole(calls, { app: "blog", env: "production", created_at: at(61_000) }), "member", "unreadable: at that moment only");
+  assert.equal(legacyRole(calls, { app: "blog", env: "production", created_at: at(70_000) }), "legacy");
 });
 
 await test("a member: the owner's account tools refuse Acme (plan, deleting, wallet); members' writes are for admins", async () => {

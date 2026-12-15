@@ -288,6 +288,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({}),
       execute: async () => {
         await apps.ownDomains();
+        // Old versions judged first: what a live version runs without shows (never silent)
+        await apps.settleTrust();
         // One moving to another company in the background: how far (app-move-job.ts)
         return {
           apps: apps.list(slug()).map((a) => {

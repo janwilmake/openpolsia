@@ -755,6 +755,34 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const pages = Math.min(Math.max(Math.floor(Number(b?.pages)) || 20, 1), 50);
     return json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
   }
+  // GET ?after=&limit=: a page of companies (by id; "next" for the next
+  // page) and, per company, the live app versions from before roles were
+  // recorded that judging by the company's history (app-trust.ts) would
+  // leave without their secrets, live Stripe key or phone key. Read-only:
+  // run it before APP_TRUST_FROM is set (judging: "on" once it is).
+  if (path === "/admin/api/app-trust/dry-run" && method === "GET") {
+    await audit(env, actor, request);
+    const after = url.searchParams.get("after") || "";
+    const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 50, 1), 200);
+    const { results } = await env.DB.prepare(`SELECT c.id, c.slug, u.email AS owner FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id > ? ORDER BY c.id LIMIT ?`)
+      .bind(after, limit)
+      .all<{ id: string; slug: string | null; owner: string | null }>();
+    const rows = results || [];
+    const companies: { id: string; slug: string | null; owner: string | null; versions: unknown[] }[] = [];
+    const failed: string[] = [];
+    for (const c of rows) {
+      try {
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { appTrustDryRun(): Promise<unknown[]> };
+        const versions = await stub.appTrustDryRun();
+        if (versions.length) companies.push({ ...c, versions });
+      } catch (e) {
+        failed.push(c.id);
+        console.error("app trust dry run failed", c.id, String(e).slice(0, 200));
+      }
+    }
+    const from = Date.parse(String(env.APP_TRUST_FROM || ""));
+    return json({ judging: Number.isFinite(from) && from <= Date.now() ? "on" : "off", scanned: rows.length, companies, failed, next: rows.length === limit ? rows[rows.length - 1].id : null });
+  }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one
   // page of companies (by id; "next" for the next page), after each moved
