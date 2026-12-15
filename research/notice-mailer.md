@@ -2,7 +2,7 @@
 
 8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
-**Nothing has been sent.** The first notice is the combined one below (pricing, ads terms, the move to the BV), to go out on **Monday 14 December 2026**, at the latest 15 December (30 days before 15 January). Text approved by Jan 8 Dec 2026, changed 12 Dec for the move's own date; the stored draft `terms-2027-02` still has the old text. The send waits for Jan's go.
+**Nothing has been sent.** The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 16 January 2027 01:00 Dutch time (`BV_ALL_FROM` 2027-01-16T00:00:00Z). The move goes out in its own notice, `move-subprocessors-2027-01` (below, with the six new sub-processors), on **16 December 2026 (UTC)**: the send is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days). The pricing notice `terms-2027-02` (below) is not sent either; it must go out by 2 January 2027 (30 days before 1 February), and its own line on the move then repeats this one: drop it or merge the two first. The send waits for Jan's go.
 
 ## Terms versions
 
@@ -70,7 +70,7 @@ Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are n
 
 Changed on 12 December 2026 (the move has its own, earlier date: research/move-to-bv.md (Firmkit company files)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The line also says who sells what is bought before that date, and who holds the Stripe and phone accounts (the review of #471), so "Nothing else changes for you" became "The service stays the same". Also on 12 December 2026 (Jan: the flat fee starts that day): the line on the sales fee moved from the 1 February list to the top, with "now". The rest is as approved.
 
-**On the day** (after signing; admin token): deploy with `BV_FROM` = the next midnight UTC; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-14","effectiveAt":"2026-12-14T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store this text; after midnight the dry run; Jan says "send".
+**On the day** (signed 15 December 2026; admin token): deploy with `BV_FROM` = `2026-12-16T00:00:00Z`; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-16","effectiveAt":"2026-12-16T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store the notice; after midnight the dry run; Jan says "send".
 
 The plan sentence: `{{#if paid}}` is an active subscription (it paid for its period: pricing v3 credits it, `v3-subscribers.ts`) and carries the credit; a live subscription that isn't paid (past due, unpaid, incomplete, paused) gets the same sentence without the credit (`{{#if unpaid}}`): v3 cancels it at the period's end but credits nothing.
 
@@ -83,7 +83,7 @@ Your companies on {{brand}} are now free, as many as you like.
 
 Our fee on your sales is now 10% of each payment, at least €0.30, Stripe's fees included. Until the end of January no month costs more than the old fee.
 {{#if moves}}
-From 15 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
+From 16 January 2027, Wilmake B.V. runs {{brand}}, instead of W (the sole proprietorship). Your contract and data move with it. What you buy from now on is sold by Wilmake B.V., which also already holds our Stripe and phone accounts. The service stays the same.
 {{/if}}
 From 1 February 2027:
 - What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
@@ -95,6 +95,39 @@ Your Company plan stops at the end of the period that runs on 1 February 2027. N
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that.
 {{/if}}
 The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using {{brand}} after it means you accept it.
+
+Questions? Just reply.
+
+Jan
+{{brand}}
+
+This email is about your contract, so it also goes to you if you turned off our reminders.
+```
+
+## The notice: move-subprocessors-2027-01 (15 December 2026, for Jan's OK)
+
+One email to every account (as above: not deleted, not an eval or trial user, a valid address, not suppressed). Two changes on the same date, 16 January 2027: the contract moves to Wilmake B.V. (only accounts made before `BV_FROM`: the `moves` block; the sale contract art. 9.1: cancel and get unused paid credit back), and six new sub-processors with the right to object (DPA §5; the list from #658). No price change in it: that is `terms-2027-02`. Terms version `2026-12-16` (the live text that names both parties), so the send records the users as notified of it.
+
+After the send: `listedFrom: "2027-01-16"` on the six rows in `subprocessor-list.ts`.
+
+Subject: `{{brand}}: changes on 16 January 2027`
+
+```
+Hi {{first_name}},
+{{#if moves}}
+**Your contract moves to Wilmake B.V.** From 16 January 2027, Wilmake B.V. runs {{brand}}, instead of W (my sole proprietorship). Your contract and data move with it. The move changes nothing else: your account, companies and credit stay as they are. What you buy from now on is already sold by Wilmake B.V., which also holds our Stripe and phone accounts. Don't want this? Close your account before 16 January 2027 and we refund the credit you paid for and didn't use.
+{{/if}}
+**New sub-processors.** From 16 January 2027, we add these for features your companies may use. A company that doesn't use the feature sends them nothing.
+- **Microsoft**: sign-in with Microsoft, yours and your apps' customers' (US).
+- **Google** (Places, PageSpeed Insights, Search Console): the places searched, the pages measured, your own domain's search data (US).
+- **Unipile**: only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts (France).
+- **Deepgram**: only when an app or a meeting uses its speech models, through Cloudflare Workers AI: the audio or text, and the answer (US).
+- **TikTok**: only when a company runs ads there: the approved ads and the advertiser's name (US, Singapore).
+- **Meta (WhatsApp)**: WhatsApp messages, when a company turns WhatsApp on (US).
+
+With "This company holds customer data" on, none of them gets that company's data until we have a signed data processing agreement with it.
+
+Object to one on reasonable data protection grounds? Reply before 16 January 2027. If we can't solve it, you can end the service before the change and we refund what you paid in advance for the time after it (https://{{site}}/dpa, section 5). The full list: https://{{site}}/security#subprocessors
 
 Questions? Just reply.
 

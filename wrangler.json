@@ -100,7 +100,7 @@
         "PRICING_V3_BILLING_FROM": "",
         "TEAM_PAYER": "true",
         "MCP_FILES": "",
-        "BV_FROM": "",
+        "BV_FROM": "2026-12-16T00:00:00Z",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
         "RECONCILE_OK": "true",
