@@ -24,7 +24,9 @@
 //   bound to the ciphertext). They are never returned to an agent, logged,
 //   put in a note or shown on a page. listSocialAccounts gives the account
 //   (handle, the network's name for it, wrapped as outside text) and its
-//   state; disconnectSocial deletes it and revokes the token at the network.
+//   state; disconnectSocial deletes it and revokes the token at the network,
+//   and what was read from it goes within 24 hours (social-retention.ts:
+//   the one rule for network data, also its 30 days).
 // - Team accounts (social-team.ts, migration 0060): several accounts per
 //   network. A post card's bare network is the founder's own account there
 //   (their first); "<network>:<account key>" names one account (another of
@@ -129,6 +131,7 @@ import {
   type MoreNetwork
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
+import { forgetSocialAccountData, queueSocialForget } from "./social-retention";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import {
   X_MEDIA_RECONNECT,
@@ -661,6 +664,13 @@ export async function saveAccount(
   // keeps it (its old token simply runs out)
   const sameTikTok = network === "tiktok" && old?.account_id === a.profile.id;
   if (old && network !== "bluesky" && !sameTikTok) await revokeSealed(env, companyId, network, old, a.tokens);
+  // Another account in its place (same key): what was read from the old one
+  // goes (social-retention.ts), and the inbox reads the new one afresh
+  if (old && old.account_id !== a.profile.id) {
+    if (isMetaNetwork(network)) await forgetMetaInbox(env.DB, { companyId, network, accountId: old.account_id });
+    await env.DB.prepare(`UPDATE social_inbox SET cursor = NULL, polled_at = NULL, note = NULL WHERE company_id = ? AND account_key = ?`).bind(companyId, key).run().catch(() => {});
+    await forgetSocialAccountData(env, companyId, { accountKey: key, network });
+  }
   // again: this account was connected to the company already (its sign-in renewed)
   return { key, replaced: !!old && old.account_id !== a.profile.id, again: !!same };
 }
@@ -2141,23 +2151,21 @@ async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean
 }
 
 /** The social inbox of these accounts (going): a Telegram bot's webhook
- *  when ours, the social_inbox rows, their messages in the company's DO
- *  (keep: the company itself is going). Best effort. */
+ *  when ours, the social_inbox rows, and what the company's DO keeps of
+ *  them (messages, numbers, quotes in answer cards), within 24 hours: the
+ *  forget is written down first and the cron finishes it when the DO
+ *  doesn't answer (social-retention.ts). keepMessages: the company itself
+ *  is going (its DO is wiped, or trashOn forgot it all). */
 export async function forgetInbox(env: Env, companyId: string, rows: AccountRow[], keepMessages = false): Promise<void> {
+  // Written down before anything else can fail
+  if (!keepMessages) for (const r of rows) await queueSocialForget(env.DB, companyId, { accountKey: r.account_key, network: r.network });
   for (const r of rows) {
     const st = await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ? RETURNING hook_id`)
       .bind(companyId, r.account_key)
       .first<{ hook_id: string | null }>()
       .catch(() => null);
     if (r.network === "telegram") await telegramDropWebhook(env, r, st?.hook_id).catch(() => {});
-    if (!keepMessages && env.COMPANY_DO) {
-      try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { socialInboxForget(key: string): Promise<number> };
-        await stub.socialInboxForget(r.account_key);
-      } catch (e) {
-        console.log("social inbox messages not forgotten", String((e as Error)?.name || "error").slice(0, 60));
-      }
-    }
+    if (!keepMessages) await forgetSocialAccountData(env, companyId, { accountKey: r.account_key, network: r.network });
   }
 }
 

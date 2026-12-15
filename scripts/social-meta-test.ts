@@ -863,7 +863,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const status = await call(body.url);
   assert.equal(status.status, 200);
   const said = await status.text();
-  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\), the comments and messages they received in our inbox, and any Page choice in progress\\.`));
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
   assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
   assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");

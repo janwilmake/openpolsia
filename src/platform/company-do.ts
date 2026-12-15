@@ -371,7 +371,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Into the trash (after appWalletFinal): crons, objects and alarms stop,
-   *  the regions forget its apps, its repos' links end. Can run again. */
+   *  the regions forget its apps, its repos' links end, what was read from
+   *  its social accounts goes. Can run again. */
   async trashOn(): Promise<void> {
     await this.ensureInit(true);
     this.flushAnalytics();
@@ -379,7 +380,10 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS company_trashed (id INTEGER PRIMARY KEY)");
     this.trashed = true;
     this.apps.toTrash();
-    await (await late()).revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    const l = await late();
+    // What was read from its social accounts goes now (they are disconnected; social-retention.ts)
+    l.forgetAllSocialData(this.ctx.storage.sql);
+    await l.revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
   }
 
   /** Back, under this slug. Can run again. */
@@ -1053,9 +1057,10 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
   }
-  async socialInboxForget(key: string) {
+  /** key: one account's; "" with network: a whole network's (WhatsApp) */
+  async socialInboxForget(key: string, network?: string) {
     await this.ensureInit();
-    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key);
+    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key, network);
   }
   async socialInboxPrune() {
     if (!this.hasApps()) return 0;
