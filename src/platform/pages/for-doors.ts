@@ -38,6 +38,10 @@ function joinForm(placeholder: string): string {
  *  the top one is "from", on request. The same prices for marketing and
  *  for hiring */
 export const PLANS = { start: 400, growth: 800, proFrom: 1500 } as const;
+/** The one-off starter before the monthly plans (EUR, excl. VAT); it counts
+ *  toward the first month when they continue within STARTER_CREDIT_DAYS */
+export const STARTER = 1000;
+export const STARTER_CREDIT_DAYS = 30;
 const eur = (n: number) => `€${n.toLocaleString("en-US")}`;
 
 interface Plans {
@@ -62,7 +66,7 @@ const MARKETING_PLANS: Plans = {
 
 /** The plans: "Get started" to the page's form (#w-url), "Talk to us" to
  *  /call (Jan's booking page) for the top one, the small print */
-function pricingBlock(p: Plans): string {
+function pricingBlock(p: Plans, starter: string): string {
   const join = `<a class="pr-cta" href="#w-url">Get started</a>`;
   const prices = [eur(PLANS.start), eur(PLANS.growth), `from ${eur(PLANS.proFrom)}`];
   const tiers = p.tiers.map(
@@ -72,6 +76,7 @@ function pricingBlock(p: Plans): string {
   return `<section class="pricing" id="pricing">
     <h2>Prices</h2>
     <p class="pr-sub">${p.sub}</p>
+    <div class="pr-starter"><div><h3>Start with a one-off: <b>${eur(STARTER)}</b></h3><p>${starter}</p><p class="pr-call">If you continue monthly within ${STARTER_CREDIT_DAYS} days, the ${eur(STARTER)} counts toward your first month.</p></div>${join}</div>
     <div class="pr-tiers">${tiers.join("")}</div>
     <p class="pr-small">${p.small}</p>${p.diy ? `\n    <p class="pr-diy">Prefer to do it yourself with your own AI? <a href="/start">Free to start, pay only for usage.</a></p>` : ""}
   </section>`;
@@ -100,6 +105,8 @@ interface Door {
   placeholder: string;
   /** What we handle */
   gets: string[];
+  /** The one-off starter: what it gets them (pricingBlock) */
+  starter: string;
   /** A section before it: how it starts */
   start?: { h2: string; items: string[] };
   /** One line under What we handle */
@@ -136,6 +143,7 @@ function doors(inbox: string[]): Door[] {
       lead: "Your business shows up every week, without you thinking about it. We handle it; you run your business.",
       bullets: ["Customers keep seeing you, every week", "Posts about what you really sell, in your voice", "Nothing goes out without your OK"],
       placeholder: "instagram.com/yourbusiness",
+      starter: "A social kickoff: your voice and what to post, worked out from your business; a month of posts ready for your OK; your profiles set up right.",
       gets: [
         "A plan for the week, made for your business.",
         "Posts with your own photos, out at the right times.",
@@ -160,6 +168,7 @@ function doors(inbox: string[]): Door[] {
       lead: "People search Google, and more and more ask ChatGPT, Claude, Gemini or Perplexity who to call. We make you the clearest answer in both.",
       bullets: ["Higher on Google for what you sell", "The clearest answer when people ask AI tools", "Every month you see where you stand"],
       placeholder: "yourbusiness.com",
+      starter: "The audit: the questions your customers ask, tested in ChatGPT, Claude, Gemini, Perplexity and Google; what holds your website back; a plan for the next 90 days.",
       start: {
         h2: "It starts with an audit",
         items: [
@@ -196,6 +205,7 @@ function doors(inbox: string[]): Door[] {
       lead: "Customers find you, book and pay, even after closing time. We build it and keep it up to date.",
       bullets: ["Customers book and pay online", "Looks professional, on your own domain", "Changes when you ask, in plain words"],
       placeholder: "yourbusiness.com",
+      starter: "Your website built and live on your own domain, with booking and payments if you need them.",
       gets: [
         "Online booking: customers pick a time, and pay ahead if you like.",
         "A sign-up form, so you can tell customers about offers.",
@@ -236,7 +246,7 @@ ${
     : ""
 }
 ${section({ h2: "Questions", body: faqBlock(d.faq) })}
-<div class="wrap">${pricingBlock(plans)}</div>`;
+<div class="wrap">${pricingBlock(plans, d.starter)}</div>`;
   return page({ path: d.path, title: d.title, description: d.description, body, footer, css: CSS, ld: [appLd(d.path, d.description), faqLd(d.faq)] });
 }
 
@@ -261,6 +271,7 @@ const HIRING: Door = {
   lead: "We find and approach the right people for your open role, in your name, and hand you the ones who want to talk. You pay per month, not a percentage of a salary.",
   bullets: ["The right people for your role, found for you", "Approached personally, in your name", "The ones who want to talk, straight in your calendar"],
   placeholder: "yourcompany.com",
+  starter: "A role kickoff: the role and your team worked out, the search set up, and the first people approached, in your name.",
   chip: "For businesses that hire",
   hint: "Paste your company's website to join the waiting list.",
   gets: [
@@ -352,7 +363,12 @@ const CSS = `
 .pricing{padding:56px 0 64px;font-family:var(--sans)}
 .pricing h2{font-family:var(--serif);font-size:clamp(28px,3.4vw,40px);letter-spacing:-.5px}
 .pr-sub{color:var(--muted);font-size:18px;margin-top:8px}
-.pr-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:24px}
+.pr-starter{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:24px;padding:20px;border:1px solid var(--forest);border-radius:16px;background:var(--card)}
+.pr-starter h3{font-size:18px}
+.pr-starter h3 b{font-family:var(--serif);font-size:26px}
+.pr-starter p{line-height:1.45;margin-top:8px}
+.pr-starter .pr-cta{flex:none}
+.pr-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:14px}
 .pr-tier{display:flex;flex-direction:column;gap:10px;background:var(--card);border:1px solid var(--rule);border-radius:16px;padding:20px}
 .pr-tier h3{font-size:18px}
 .pr-price{color:var(--muted)}
@@ -363,7 +379,7 @@ const CSS = `
 .pr-small{color:var(--muted);font-size:13px;margin-top:16px}
 .pr-diy{margin-top:8px;font-size:15px}
 .pr-diy a{color:var(--forest)}
-@media (max-width:760px){.pr-tiers{grid-template-columns:1fr}}
+@media (max-width:760px){.pr-tiers{grid-template-columns:1fr}.pr-starter{flex-direction:column;align-items:flex-start}}
 .soon{display:inline-block;vertical-align:2px;margin-left:6px;font:700 11px var(--sans);letter-spacing:.4px;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:var(--leaf);color:var(--forest)}
 .hero .soon{background:rgba(255,255,255,.2);color:#fff}
 .dr-list{list-style:none;margin-top:20px;display:grid;gap:12px;max-width:40em}

@@ -1004,7 +1004,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
         Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/for/google"'))
     );
   }
-  check("home page: no prices", !/€400|€800|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
+  // The one-off starter (for-doors.ts pricingBlock): on every door and /for/hiring, before the monthly plans, with the 30-day credit; never on /for/smb or the home page
+  for (const p of ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"]) {
+    const html = m.GUIDE_PAGES[p];
+    const i = html.indexOf('<div class="pr-starter">');
+    check(`${p}: the €1,000 one-off starter before the monthly plans, with its 30-day credit and Get started`, i > 0 && i < html.indexOf('<div class="pr-tiers">') && html.includes("Start with a one-off: <b>€1,000</b>") && html.includes("If you continue monthly within 30 days, the €1,000 counts toward your first month.") && html.slice(i, html.indexOf('<div class="pr-tiers">')).includes('<a class="pr-cta" href="#w-url">Get started</a>'));
+  }
+  check("/for/smb: no starter, no prices", !/class="pr-starter"|€1,000/.test(m.GUIDE_PAGES["/for/smb"].split("<main>")[1].split("</main>")[0]));
+  check("home page: no prices", !/€400|€800|€1,000|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
 
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
   const cof = m.GUIDE_PAGES["/cofounder"];
