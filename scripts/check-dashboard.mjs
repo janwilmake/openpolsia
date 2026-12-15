@@ -946,6 +946,13 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       ["/for/smb", "/for/agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
   );
 
+  // The door pages (for-doors.ts): the waiting-list form, the other two doors, the plans at the bottom; no tool names; the home page shows no prices
+  for (const p of ["/for/social-media", "/for/google", "/for/website"]) {
+    const html = m.GUIDE_PAGES[p];
+    check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('name="op_hp"') && ["/for/social-media", "/for/google", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
+  }
+  check("home page: no prices", !/€400|€800|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
+
   // /cofounder (cofounder.ts): the ask, contact by /call or X, no email address in the page's own text; linked from every page's footer
   const cof = m.GUIDE_PAGES["/cofounder"];
   const cofMain = (cof || "").split("<main>")[1]?.split("</main>")[0] || "";
