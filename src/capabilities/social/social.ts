@@ -131,6 +131,7 @@ import {
   type MoreNetwork
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
+import { forgetPostRule } from "./post-rule";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import {
   X_MEDIA_RECONNECT,
@@ -875,7 +876,7 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   // Sign-up codes kept for a social link's page (signup-codes.ts)
   await env.DB.prepare(`DELETE FROM social_link_code WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // The posting rule (post-rule.ts)
-  await env.DB.prepare(`DELETE FROM post_rule WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  await forgetPostRule(env.DB, companyId);
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
   await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});

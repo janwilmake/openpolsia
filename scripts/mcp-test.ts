@@ -166,8 +166,8 @@ import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platfor
 import { decideCard } from "../src/platform/cards";
 import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
 import { docImage } from "../src/capabilities/social/social-meta";
-import { cleanRuleInput, postRuleCard, postRuleCardActions, ruleGap } from "../src/capabilities/social/post-rule";
-import { markDecidedBy, postContentHash } from "../src/platform/cards";
+import { cleanRuleInput, postRuleCard, postRuleCardActions, ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
+import { postSeenHash, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
@@ -192,7 +192,7 @@ import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRo
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/capabilities/payments/stripe-tools";
-import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
+import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
 import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -507,18 +507,12 @@ const COMPANY_DO = {
     // As company-do.ts: no company AI task from a decision over MCP
     mcpFounderCard: async (company: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(mcpFounderDeps(founderDeps(id, company)), cardId, op, input),
     // The founder's click on a confirm link (company-do.ts)
-    mcpLinkCardDecision: async (company: any, cardId: string, decision: "approve" | "reject", by?: string, via = "link", seen?: string) => {
+    mcpLinkCardDecision: async (company: any, cardId: string, decision: "approve" | "reject", by?: string, via = "link", seen?: string, markOnly?: boolean) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(link decision)" });
-      const sql = depsOf(id).sql;
-      const row = ([...sql.exec("SELECT kind, payload FROM card WHERE id = ?", cardId)] as any[])[0];
-      const action = JSON.parse(row?.payload || "{}")._action || "";
-      const post = row?.kind === "post" && !action;
-      if (!post && !LINK_ONLY_ACTIONS.includes(action)) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
-      if (post && decision === "approve" && seen !== (await postContentHash(JSON.parse(row.payload)))) return { status: 400, body: { error: "The post changed since this page was opened: open the link again to read it as it is now." } };
-      const out = await founderCard(founderDeps(id, company), cardId, "decide", { action: decision });
-      if (out.status === 200 && by) markDecidedBy(sql, cardId, by, via);
-      return out;
+      return linkCardDecision({ sql: depsOf(id).sql, deps: founderDeps(id, company), id: cardId, decision, by, via, seen, markOnly });
     },
+    // A post's confirm page (company-do.ts)
+    mcpPostSeen: async (company: any, cardId: string) => postSeenOf(depsOf(id).sql, founderDeps(id, company).publisher, cardId),
     // postRule allow (company-do.ts)
     mcpPostRuleCard: async (company: any, rule: { networks: string[]; maxPerDay: number | null }) => postRuleCard({ sql: depsOf(id).sql, slug: company.slug }, rule),
     // stripeRule allow (company-do.ts)
@@ -6039,7 +6033,14 @@ await test("decideCard: a post edited (its links follow), then marked as posted;
   assert.match((await tool("decideCard", { id: p.id, decision: "maybe" })).text, /decision must be approve, reject, edit/);
   assert.match((await tool("decideCard", { id: p.id, decision: "approve", force: "yes" })).text, /\\"force\\" is not one of its arguments/);
   assert.match((await tool("decideCard", { id: p.id, decision: "approve", answer: "ok" })).text, /answer is for decision and other cards/);
+  // No posting rule: even a post with no connected account only gets its confirm link
+  const asked = await tool("decideCard", { id: p.id, decision: "approve" });
+  assert.match(asked.text, /^Not posted: a post goes out only on the founder's own yes, and they have no posting rule\..*click Mark as posted/s);
+  assert.equal(c1Card(p.id).status, "pending");
+  // Under the owner's rule the owner's AI marks it
+  main.prepare(`INSERT OR REPLACE INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
   const done = await tool("decideCard", { id: p.id, decision: "approve" });
+  main.prepare(`DELETE FROM post_rule`).run();
   assert.equal(done.isError, false, done.text);
   assert.equal(c1Card(p.id).status, "done", "a post approved is a post the founder posted");
   assert.match(done.text, /^Marked as posted: Launch post\./);
@@ -6519,7 +6520,14 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
   main.prepare("DELETE FROM post_rule").run();
   main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'post_rule:%' OR kind LIKE 'social_posts:%' OR kind LIKE 'x_post%'").run();
   try {
-    assert.ok("key" in (await saveAccount(env, "c1", "x", { profile: { id: "333", handle: "acme_co" }, tokens: { access: "xat", refresh: "xrt", expiresAt: Date.now() + 3600_000 }, grantId: "g1" })));
+    // Connected by the owner's own connection (the rule can cover it), and a second X account by an admin's (never)
+    main.prepare(`INSERT OR IGNORE INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-owner-x', 'u1', 'c1', 'full', 'x', 'x', ?), ('g-admin-x', 'u2', 'c1', 'full', 'x', 'x', ?)`).run(now, now);
+    assert.ok("key" in (await saveAccount(env, "c1", "x", { profile: { id: "333", handle: "acme_co" }, tokens: { access: "xat", refresh: "xrt", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x" })));
+    const adminX = await saveAccount(env, "c1", "x", { profile: { id: "444", handle: "admin_own" }, tokens: { access: "xat2", refresh: "xrt2", expiresAt: Date.now() + 3600_000 }, grantId: "g-admin-x", add: true });
+    assert.ok("key" in adminX);
+    const covered = await ruleChannels(DB, "c1", "u1");
+    assert.ok(covered.includes("x"), JSON.stringify(covered));
+    assert.ok(!covered.includes(`x:${(adminX as any).key}`), "not the admin's own account");
     const propose = async (text: string) => toolJson(await callTool(T, "proposeCard", { kind: "post", title: text, payload: { text, channels: ["x"] } })).card.id as string;
     const id = await propose("We launched");
     const listed = await tool("pendingApprovals");
@@ -6559,6 +6567,12 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.match(await changed.text(), /changed since you opened this page/);
     assert.equal(tweets.length, 0);
     assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link WHERE card_id = ? AND used_at IS NOT NULL`, id)[0].n, 0, "the link still works");
+    // The object's own check, next to the post's claim (cards.ts approvePost): an old page's hash posts nothing
+    const stale = await COMPANY_DO.get("c1").mcpLinkCardDecision({ id: "c1", slug: "acme", name: "Acme" }, id, "approve", "founder@example.com", "link", seenOf(html));
+    assert.equal(stale.status, 400);
+    assert.match(String(stale.body.error), /changed since this page was opened/);
+    assert.equal(tweets.length, 0);
+    assert.equal(c1Card(id).status, "pending");
     // Read again, Post: posted once, decided by the founder on the link
     const again = await (await openLink(link, founder)).text();
     assert.match(again, /We launched today!!/);
@@ -6577,7 +6591,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const ask = await tool("postRule", { action: "allow", networks: ["linkedin"] });
     assert.equal(ask.isError, false, ask.text);
     assert.match(ask.text, /^Not on yet: only the owner turns on a posting rule\. Give the founder this link/);
-    assert.match(ask.text, /the founder's AI may approve its own post cards on LinkedIn, until the founder stops it/);
+    assert.match(ask.text, /the owner's own AI may approve its own post cards on LinkedIn, from the accounts the owner connected, until the owner stops it/);
     assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0, "nothing on yet");
     const ruleCard = (await tool("pendingApprovals")).data.cards.find((c: any) => c.id === ask.data.cardId);
     assert.equal(ruleCard.tag, "Posting rule");
@@ -6589,7 +6603,7 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal(direct.status, 400, "the DO's MCP path can't run it, whoever calls");
     const rulePage = await (await openLink(ask.data.approvalUrl, founder)).text();
     assert.match(rulePage, /Let your AI approve its own posts\?/);
-    assert.match(rulePage, /Allow means the founder(?:'|&#0?39;|&#x27;|&apos;)s AI may approve its own post cards on LinkedIn/);
+    assert.match(rulePage, /Allow means the owner(?:'|&#0?39;|&#x27;|&apos;)s own AI may approve its own post cards on LinkedIn/);
     const allowed = await clickLink(ask.data.approvalUrl, founder);
     const allowedText = await allowed.text();
     assert.equal(allowed.status, 200, allowedText);
@@ -6604,12 +6618,12 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
 
     // A rule for every network, at most 1 a day: the agent posts once, then the link again
     const all = await tool("postRule", { action: "allow", maxPerDay: 1 });
-    assert.match(all.text, /Until then the rule that is on stays: the founder's AI may approve its own post cards on LinkedIn/);
+    assert.match(all.text, /Until then the rule that is on stays: the owner's own AI may approve its own post cards on LinkedIn/);
     assert.equal(c1Card(ask.data.cardId).status, "approved");
     assert.equal((await clickLink(all.data.approvalUrl, founder)).status, 200);
     assert.deepEqual(q("SELECT networks, max_per_day FROM post_rule WHERE company_id = 'c1'"), [{ networks: "[]", max_per_day: 1 }]);
     const shown = await tool("pendingApprovals");
-    assert.match(shown.text, /Posting rule: on, the founder's AI may approve its own post cards on every network but TikTok, at most 1 a day, until the founder stops it .* \(0 used today\)\./);
+    assert.match(shown.text, /Posting rule: on, the owner's own AI may approve its own post cards on every network but TikTok, at most 1 a day, from the accounts the owner connected, until the owner stops it .* \(0 used today\)\./);
     assert.deepEqual({ ...shown.data.postingRule, since: "" }, { networks: [], maxPerDay: 1, usedToday: 0, since: "" });
     const notes = accountNotes.length;
     const posted = await tool("decideCard", { id: id2, decision: "approve" });
@@ -6618,6 +6632,12 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal(tweets.length, 2);
     assert.equal(c1Card(id2).status, "done");
     assert.ok(accountNotes.slice(notes).some((n) => / under your posting rule$/.test(n.what)), "the founder's activity says so");
+    // The admin's own X account (connected by their connection): never under the rule
+    const theirs = toolJson(await callTool(T, "proposeCard", { kind: "post", title: "On the admin's X", payload: { text: "Hi", channels: [`x:${(adminX as any).key}`] } })).card.id as string;
+    const notTheirs = await tool("decideCard", { id: theirs, decision: "approve" });
+    assert.match(notTheirs.text, /^Not posted: it posts on an account the owner didn't connect themselves/);
+    assert.equal(tweets.length, 2);
+    assert.equal(c1Card(theirs).status, "pending");
     const id3 = await propose("Third post");
     const capped = await tool("decideCard", { id: id3, decision: "approve" });
     assert.match(capped.text, /^Not posted: the founder's posting rule allows 1 a day, and today's are used\./);
@@ -6650,12 +6670,25 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
 
 await test("the posting rule's limits: TikTok and a colleague's own account are never covered; networks named only from the list", () => {
   const rule = { networks: [] as string[], maxPerDay: null, userId: "u1", createdAt: now };
-  assert.equal(ruleGap(rule, ["x", "linkedin"], []), null);
-  assert.match(String(ruleGap(rule, ["x", "tiktok"], [])), /TikTok always needs the founder's own approval/);
-  assert.match(String(ruleGap(rule, ["linkedin:abc"], ["linkedin:abc"])), /a colleague's own account/);
-  assert.equal(ruleGap(rule, ["linkedin:mine"], ["linkedin:abc"]), null, "another account of the founder's own");
-  assert.match(String(ruleGap({ ...rule, networks: ["linkedin"] }, ["x", "linkedin"], [])), /doesn't cover X$/);
+  const mine = ["x", "x:own1", "linkedin", "linkedin:own2"];
+  assert.equal(ruleGap(rule, ["x", "linkedin"], mine), null);
+  assert.equal(ruleGap(rule, [], []), null, "nothing posts (marked as posted)");
+  assert.match(String(ruleGap(rule, ["x", "tiktok"], [...mine, "tiktok"])), /TikTok always needs the founder's own approval/);
+  // Anyone else's: an admin's own, a colleague's, one through Unipile (ruleChannels never lists those)
+  assert.match(String(ruleGap(rule, ["linkedin:unipile9"], mine)), /an account the owner didn't connect themselves/);
+  assert.match(String(ruleGap(rule, ["x", "linkedin:colleague"], mine)), /an account the owner didn't connect themselves/);
+  assert.equal(ruleGap(rule, ["linkedin:own2"], mine), null, "another account of the owner's own");
+  assert.match(String(ruleGap({ ...rule, networks: ["linkedin"] }, ["x", "linkedin"], mine)), /doesn't cover X$/);
   assert.deepEqual(cleanRuleInput({}), { networks: [], maxPerDay: null });
+});
+
+await test("a post's confirm page hash (postSeenHash): its words and its media's own fingerprints, never a link", async () => {
+  const payload = { text: "Hi", channels: ["x"], media: ["images/a.png"] };
+  const fp = (etag: string) => ({ mediaFingerprint: async () => ({ "images/a.png": etag }) });
+  assert.equal(await postSeenHash(payload, fp("etag:1")), await postSeenHash({ ...payload }, fp("etag:1")));
+  assert.notEqual(await postSeenHash(payload, fp("etag:1")), await postSeenHash(payload, fp("etag:2")), "the same path, another image");
+  assert.notEqual(await postSeenHash(payload, fp("etag:1")), await postSeenHash({ ...payload, text: "Hi!" }, fp("etag:1")));
+  assert.notEqual(await postSeenHash(payload, fp("etag:1")), await postSeenHash(payload, { mediaFingerprint: async () => ({ error: "There is no file images/a.png" }) }), "a file gone");
   assert.deepEqual(cleanRuleInput({ networks: ["X", "linkedin", "x"], maxPerDay: 3 }), { networks: ["x", "linkedin"], maxPerDay: 3 });
   assert.match((cleanRuleInput({ networks: ["tiktok"] }) as any).error, /TikTok/);
   assert.match((cleanRuleInput({ networks: ["myspace"] }) as any).error, /unknown myspace/);

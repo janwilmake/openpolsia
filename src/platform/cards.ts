@@ -847,8 +847,10 @@ export async function decideCard(
   answer?: string,
   actions?: CardActions,
   /** The founder's decision: approving a post posts it from the company's
-   *  connected accounts (social.ts). Never given otherwise. */
-  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
+   *  connected accounts (social.ts). Never given otherwise. same: is this
+   *  payload still the post its confirm page showed (post-approval.ts
+   *  postSeenHash)? One changed since isn't posted or marked. */
+  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<boolean> }
 ): Promise<
   { card: Card; followUp?: { title: string; description: string }; reply?: Record<string, unknown> } | { error: string; card?: Card }
 > {
@@ -884,6 +886,8 @@ export async function decideCard(
   const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
 
   if (row.kind === "post" && action === "approve" && post) return approvePost(sql, slug, row, next, post);
+  // Marked as posted from its confirm page: only as the founder read it
+  if (row.kind === "post" && action === "done" && post?.same && !(await post.same(row.payload))) return { error: POST_CHANGED, card: card() };
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
@@ -942,17 +946,22 @@ export async function decideCard(
  *  its video or the founder's settings: nothing is posted.
  *  With payload.scheduledAt ahead: checked the same way, then scheduled
  *  (nothing posted now); the company's alarm posts it then (postDueScheduled). */
+const POST_CHANGED = "The post changed since this page was opened: open the link again to read it as it is now.";
 async function approvePost(
   sql: any,
   slug: SiteRef,
   row: any,
   next: { body: string; payload: Record<string, unknown> },
-  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef>; same?: (payload: string) => Promise<boolean> },
   /** A colleague's approval (decidePostForAccounts): only their channels; who: their name */
   colleague?: { channels: string[]; who: string }
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
   const card = () => formatCard(getCard(sql, id), slug);
+  // From its confirm page: the post as the founder read it, its media too.
+  // The claim below takes only this row's payload (AND payload = ?), so an
+  // edit after this check can't slip in either
+  if (post.same && !(await post.same(row.payload))) return { error: POST_CHANGED, card: card() };
   // What a scheduled approval froze before is decided again now
   const { _targets: _t, _mediaHash: _m, _firedAt: _f, ...fresh } = next.payload;
   next = { ...next, payload: fresh };

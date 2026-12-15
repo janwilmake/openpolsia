@@ -178,7 +178,7 @@ const founderDeps = (): FounderCardDeps => ({
   actions: () => ({}),
   publisher: socialPublisher(env, async () => "c1", (p) => docImage(co.sql, p))
 });
-const company = { id: "c1", slug: "acme", name: "Acme", active: 1 };
+const company = { id: "c1", slug: "acme", name: "Acme", active: 1, role: "owner" as const };
 const stub: any = {
   mcpAppData: async (_c: unknown, what: "cards" | "overview") => appDataInDo({ sql: co.sql, apps: co.apps, slug: "acme", site }, what),
   mcpFounderCard: (_c: unknown, id: string, op: "decide" | "edit", input: any) => founderCard(founderDeps(), id, op, input),

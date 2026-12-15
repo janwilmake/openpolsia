@@ -330,6 +330,9 @@ await test("before migration 0085: activity says it isn't recorded yet; calls wo
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
+// Confirm links and the posting rule (stripe-approval-link.ts, post-rule.ts)
+main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 
 // ---------- Invites ----------
 
@@ -729,6 +732,29 @@ await test("role: only the owner; an admin then manages settings and invites mem
   assert.match((await tool(owner.token, "members", { action: "role", email: "owner@example.com", role: "member", company: "acme" })).data.error, /That's the owner/);
 });
 
+await test("the owner's posting rule is for the owner's own AI only: an admin's AI gets the post's confirm link, the owner's AI decides it (also a post with no connected account)", async () => {
+  main.prepare(`INSERT OR REPLACE INTO post_rule (company_id, networks, max_per_day, user_id, created_at) VALUES ('c1', '[]', NULL, 'u1', ?)`).run(nowIso);
+  const post = (id: string) => ({ ...card(id, ""), kind: "post", title: "Launch", payload: { text: "We launched", channels: ["x"] } });
+  cards.c1 = [post("p_admin"), post("p_owner")];
+  decided.length = 0;
+  const byAdmin = await tool(bob.token, "decideCard", { id: "p_admin", decision: "approve", company: "acme" });
+  assert.equal(byAdmin.isError, false, JSON.stringify(byAdmin.data));
+  assert.match(byAdmin.data.text, /^Not posted: the posting rule is the owner's, for their own AI only\. Ask the founder first/);
+  assert.match(byAdmin.data.text, /click Mark as posted/);
+  assert.equal(decided.length, 0, "nothing decided");
+  assert.match((await tool(bob.token, "pendingApprovals", { company: "acme" })).data.text, /Posting rule: on, for the owner's own AI only/);
+  const byOwner = await tool(owner.token, "decideCard", { id: "p_owner", decision: "approve", company: "acme" });
+  assert.equal(byOwner.isError, false, JSON.stringify(byOwner.data));
+  assert.deepEqual(decided.map((d) => [d.cardId, d.input.action]), [["p_owner", "done"]], "under the rule: marked as posted (no account here)");
+  // Without the rule the owner's AI gets the link too, for a post with no account
+  main.prepare(`DELETE FROM post_rule`).run();
+  cards.c1 = [post("p_none")];
+  decided.length = 0;
+  assert.match((await tool(owner.token, "decideCard", { id: "p_none", decision: "approve", company: "acme" })).data.text, /^Not posted: a post goes out only on the founder's own yes, and they have no posting rule/);
+  assert.equal(decided.length, 0);
+  cards.c1 = [];
+});
+
 await test("an admin can't approve or edit any card on the live Stripe account (verification, live request, app rule, branding); rejecting is fine", async () => {
   cards.c1 = [card("k_onb", "stripe_onboard"), card("k_live", "stripe_live_request"), card("k_rule", "stripe_app_rule"), card("k_brand", "stripe_branding_live"), card("k_post", "")];
   decided.length = 0;
@@ -960,6 +986,7 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   // An onboarding the owner never finished, and a wallet cap of theirs
   main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, created_at, updated_at) VALUES ('c1', 'live', 'acct_unfinished', 0, ?, ?), ('c1', 'test', 'acct_test', 1, ?, ?)`).run(nowIso, nowIso, nowIso, nowIso);
   main.prepare(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 5000, ?)`).run(nowIso);
+  main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(nowIso);
   main.prepare(`INSERT INTO company_identity (company_id, name, email, updated_at) VALUES ('c1', 'Olive Owner', 'owner@example.com', ?)`).run(nowIso);
   // A domain from the Registrar's sandbox doesn't count
   main.prepare(
@@ -1009,6 +1036,7 @@ await test("transfer: the click moves it: owner, roles, wallet, Stripe onboardin
   assert.deepEqual(owners, [{ company: "c1", email: "bob@example.com" }]);
   assert.deepEqual(walletFinals, ["c1"]);
   assert.equal(q(`SELECT COUNT(*) AS n FROM wallet_company WHERE company_id = 'c1'`)[0].n, 0, "the old owner's cap is gone");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM post_rule WHERE company_id = 'c1'`)[0].n, 0, "the old owner's posting rule is gone (it doesn't come back after a hand-back)");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c1'`)[0].n, 0, "the old owner's details are gone");
   assert.deepEqual(q(`SELECT mode, account_id FROM stripe_account WHERE company_id = 'c1'`), [{ mode: "test", account_id: "acct_test" }], "the unfinished live onboarding went; test mode stays");
   assert.deepEqual(stripeCalls, ["GET /v1/accounts/acct_unfinished", "DELETE /v1/accounts/acct_unfinished"], "and its account is deleted at Stripe (nobody submitted details: read first)");
@@ -1017,7 +1045,7 @@ await test("transfer: the click moves it: owner, roles, wallet, Stripe onboardin
   assert.ok(notes.some((n) => n.text === "owner@example.com handed the company over to bob@example.com; they are an admin now."));
   // The old owner's open live Stripe cards are closed
   // The old owner's live Stripe cards and ad campaigns (paid from their wallet)
-  assert.deepEqual(closedCards, [{ company: "c1", actions: [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION] }]);
+  assert.deepEqual(closedCards, [{ company: "c1", actions: [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION] }]);
   // Used: the link is gone
   assert.equal((await call(ORIGIN + path, { headers: { cookie } })).status, 404);
   // The admin invite the old owner made stopped with their ownership

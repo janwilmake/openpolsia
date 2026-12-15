@@ -24,7 +24,7 @@ import {
   clearAnalytics,
   trafficDays
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postContentHash, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
@@ -1100,34 +1100,27 @@ export class CompanyDO extends DurableObject<Env> {
    *  the worker checked the link, the founder's session, the grant and the
    *  owner (an admin too for a post): approving sends a live Stripe request
    *  once, stores an app's rule (stripeCardActions) or the posting rule
-   *  (post-rule.ts), or posts a post card. Only cards of the link-only
-   *  actions, and post cards. seen: a post as its page showed it
-   *  (postContentHash); one changed since isn't posted. */
-  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link", seen?: string): Promise<FounderCardAnswer> {
-    const { LINK_ONLY_ACTIONS, companyRequest, founderCard } = await late();
+   *  (post-rule.ts), or posts a post card (markOnly: none of its channels
+   *  has an account, so it is marked as posted). Only cards of the
+   *  link-only actions, and post cards. seen: a post as its page showed it
+   *  (mcpPostSeen); cards.ts checks it next to the post's claim. */
+  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link", seen?: string, markOnly?: boolean): Promise<FounderCardAnswer> {
+    const { companyRequest, linkCardDecision } = await late();
     await this.ensureInit();
-    const row = [...this.ctx.storage.sql.exec("SELECT kind, payload FROM card WHERE id = ?", String(id))][0] as { kind?: string; payload?: string } | undefined;
-    const action = cardActionOf(row);
-    const post = row?.kind === "post" && !action;
-    if (!post && !LINK_ONLY_ACTIONS.includes(action)) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
-    if (post && decision === "approve") {
-      let payload: Record<string, unknown> = {};
-      try {
-        payload = JSON.parse(row?.payload || "{}");
-      } catch {}
-      if (typeof seen !== "string" || seen !== (await postContentHash(payload))) return { status: 400, body: { error: "The post changed since this page was opened: open the link again to read it as it is now." } };
-    }
-    const deps = await this.founderCardDeps(companyRequest(company));
-    const out = await founderCard(deps, String(id), "decide", { action: decision === "approve" ? "approve" : "reject" });
-    // Who decided it: the founder, on their confirm link or in the chat (cards.ts)
-    if (out.status === 200 && typeof by === "string") {
-      markDecidedBy(this.ctx.storage.sql, String(id), by, via);
-      if (out.body.card && out.body.card.status !== "pending") out.body.card = { ...out.body.card, decided_by: by.slice(0, 320) };
-    }
+    const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: await this.founderCardDeps(companyRequest(company)), id: String(id), decision, by, via, seen, markOnly });
     // A post just scheduled: the alarm comes for it
     if (out.body.card?.status === "scheduled") await this.ensureAlarm();
-    if (post) this.onTaskData("card");
+    this.onTaskData("card");
     return out;
+  }
+
+  /** A post card's confirm page (stripe-approval-link.ts): the post as it
+   *  shows, with its media's fingerprints (post-approval.ts); null:
+   *  no such post. */
+  async mcpPostSeen(company: McpAppCompany, id: string): Promise<string | null> {
+    const { companyRequest, postSeenOf } = await late();
+    await this.ensureInit();
+    return postSeenOf(this.ctx.storage.sql, (await this.founderCardDeps(companyRequest(company))).publisher, String(id));
   }
 
   /** postRule allow over MCP (mcp-apps.ts): a card asking the owner for the

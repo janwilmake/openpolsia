@@ -129,6 +129,8 @@ export function pageText(html: string, origin: string): string {
       .replace(/<div class="actions">[^]*?<\/div>/g, "")
       .replace(/<p class="can"><a href="\/dashboard">[^]*?<\/p>/g, "")
       .replace(/<input type="checkbox"[^>]*>/g, "\n" + BOX)
+      // A link that changes on each read (a signed media link): only its words
+      .replace(/<a data-volatile [^>]*>([^]*?)<\/a>/g, "$1")
       .replace(/<a [^>]*?href="([^"]*)"[^>]*>([^]*?)<\/a>/g, (_, href: string, t: string) => `${t} (${href.startsWith("/") ? origin : ""}${href})`)
       .replace(/<li[^>]*>/g, "\n- ")
       .replace(/<(?:h1|p|div|ul|br)\b[^>]*>/g, "\n")

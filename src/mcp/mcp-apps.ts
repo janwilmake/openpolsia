@@ -93,7 +93,7 @@ import { linkSite } from "../platform/brand";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
-import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, colleagueChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
+import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, ruleChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
 import { LOG_SHOWN, contextDocs, listEntries, type LogEntry } from "../platform/company-log";
 import { contextShown, readContexts, type Kpi } from "../platform/company-context";
 import approvalsHTML from "./mcp-apps/approvals.html";
@@ -1096,7 +1096,9 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       // Whether their AI may approve its own posts (post-rule.ts)
       const rule = await postRuleOf(x.env.DB, company.id);
       const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;
-      const ruleLine = rule
+      const ruleLine = rule && !(x.company.role === "owner" && rule.userId === x.userId)
+        ? "Posting rule: on, for the owner's own AI only; for you a post waits for the founder's own yes (decideApproval approve gives them its confirm link)."
+        : rule
         ? `Posting rule: on, ${ruleText(rule)}${rule.maxPerDay ? ` (${used} used today)` : ""}.`
         : "Posting rule: none, so a post waits for the founder's own yes (decideApproval approve gives them its confirm link).";
       const text = views.length
@@ -1221,19 +1223,23 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const editedView = card.kind === "post" ? cardView(edited, x.origin, connected, conn.labels) : null;
   const postsTo = editedView?.postsTo || [];
   const posts = card.kind === "post" && (postsTo.length > 0 || !!(card.payload as any)?._posted);
-  // A post the model approves (decision of 15 December 2026, post-rule.ts):
-  // only under the founder's posting rule for its networks. Otherwise its
+  // A post the model approves (decision of 15 December 2026, post-rule.ts),
+  // also one only marked as posted: only under the owner's posting rule,
+  // for the owner's own AI, on accounts the owner connected. Otherwise its
   // edits are saved and the founder gets the post's confirm link: their
   // click (or their yes in the chat: confirmInChat) posts it, as it is then
   let underRule = false;
-  if (decision === "approve" && card.kind === "post" && postsTo.length) {
+  if (decision === "approve" && card.kind === "post") {
     const rule = await postRuleOf(x.env.DB, company.id);
-    const gap = rule ? ruleGap(rule, postsTo, await colleagueChannels(x.env.DB, company.id)) : null;
-    if (rule && !gap && (await usePostRule(x.env.DB, company.id, rule))) underRule = true;
+    const mine = rule && x.company.role === "owner" && rule.userId === x.userId ? rule : null;
+    const gap = mine ? ruleGap(mine, postsTo, await ruleChannels(x.env.DB, company.id, mine.userId)) : null;
+    if (mine && !gap && (!postsTo.length || (await usePostRule(x.env.DB, company.id, mine)))) underRule = true;
     else {
       const why = !rule
         ? "a post goes out only on the founder's own yes, and they have no posting rule"
-        : gap || `the founder's posting rule allows ${rule.maxPerDay} a day, and today's are used`;
+        : !mine
+          ? "the posting rule is the owner's, for their own AI only"
+          : gap || `the founder's posting rule allows ${mine.maxPerDay} a day, and today's are used`;
       if (edits) {
         const saved = await x.stub.mcpFounderCard(company, id, "edit", { edits }, await byOf(x));
         if (saved.status !== 200 || !saved.body.card) return fail(String(saved.body.error || "That didn't work. Try again in a minute."));
@@ -1248,7 +1254,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
       const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
       if ("error" in link) return fail(`Not posted: ${why}. ${link.error} The founder can approve it in the approvals view meanwhile.`);
       return answer(
-        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The card still waits: ${view.title} (id ${id}).`,
+        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The card still waits: ${view.title} (id ${id}).`,
         { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
       );
     }

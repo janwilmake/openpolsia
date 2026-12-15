@@ -4,11 +4,15 @@
 // founder this page's link; their click there, or their yes in the chat
 // (confirm-in-chat.ts reads and presses the same page), posts it. The form
 // carries the post's hash (cards.ts postContentHash): a card edited after
-// the page was read isn't posted (company-do.ts mcpLinkCardDecision).
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postSchedule, tiktokConsent, tiktokSettingsOf, type Card } from "../../platform/cards";
+// the page was read isn't posted (postSeenHash: its media's
+// fingerprints too, made in the company's object: mcpPostSeen). The media
+// links expire, so they are marked data-volatile: confirm-in-chat.ts leaves
+// them out of the words it compares (the hash in the form covers them).
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, networksOf, postContentHash, postSchedule, tiktokConsent, tiktokSettingsOf, type Card, type PostPublisher } from "../../platform/cards";
 import { moreRows, postsFromAccount } from "./post-settings";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "./social";
 import { mediaLink } from "./social-meta";
+import { sha256Hex } from "../../platform/encode";
 import { escapeHtml, type Env } from "../../platform/types";
 import { consentPage } from "../../mcp/pages/mcp-consent";
 
@@ -18,6 +22,8 @@ export interface PostApprovalView {
   postsOn: string[];
   /** On the card, but not posted from here (no account, posted already) */
   notFromHere: string[];
+  /** Nothing posts from here, nothing did: approving marks it as posted */
+  markOnly: boolean;
   /** When (null: at once) */
   when: string | null;
   text: string;
@@ -41,15 +47,45 @@ const label = (ch: string, labels: Record<string, string>) => {
   return n === ch ? base : `${base} (${ch})`;
 };
 
+/** A post card as its confirm page shows it, as a hash: what it says
+ *  (cards.ts postContentHash) and its media's own fingerprints (an image
+ *  replaced under the same path counts), never a link (those expire). */
+export async function postSeenHash(payload: Record<string, unknown>, publisher?: Pick<PostPublisher, "mediaFingerprint">): Promise<string> {
+  const media = publisher?.mediaFingerprint ? await publisher.mediaFingerprint(payload).catch((e) => ({ error: String((e as Error)?.message || e) })) : {};
+  return (await sha256Hex(JSON.stringify([await postContentHash(payload), media]))).slice(0, 32);
+}
+
+/** A post as its confirm page shows it (company-do.ts mcpPostSeen): its
+ *  words and its media's fingerprints (postSeenHash), or null. */
+export async function postSeenOf(sql: any, publisher: Parameters<typeof postSeenHash>[1], id: string): Promise<string | null> {
+  const row = [...sql.exec("SELECT kind, payload FROM card WHERE id = ?", id)][0] as { kind?: string; payload?: string } | undefined;
+  if (row?.kind !== "post") return null;
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(row.payload || "{}");
+  } catch {}
+  return postSeenHash(payload, publisher);
+}
+
 const MEDIA_TTL_MS = 15 * 60_000;
 
-export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Card, origin: string): Promise<PostApprovalView> {
+/** Where approving a post card posts it now (as mcp-apps.ts cardView), and
+ *  whether it only marks it as posted. */
+export async function postTargets(env: Env, companyId: string, card: Pick<Card, "payload">): Promise<{ postsTo: string[]; posted: string[]; labels: Record<string, string>; markOnly: boolean }> {
   const p = (card.payload || {}) as Record<string, any>;
   const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
   const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
   const unfinished = (ch: string) => !!(p._errors && typeof p._errors === "object" && p._errors[ch]);
-  const conn = await connectedChannels(env, company.id);
+  const conn = await connectedChannels(env, companyId);
   const postsTo = channels.filter((ch) => conn.channels.includes(ch) && (!posted.includes(ch) || unfinished(ch)) && postsFromAccount(channelNetwork(ch) || ch, p));
+  return { postsTo, posted, labels: conn.labels, markOnly: !postsTo.length && !posted.length };
+}
+
+export async function postApprovalView(env: Env, company: { id: string; name: string }, card: Card, origin: string, seen: string): Promise<PostApprovalView> {
+  const p = (card.payload || {}) as Record<string, any>;
+  const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
+  const { postsTo, posted, labels, markOnly } = await postTargets(env, company.id, card);
+  const conn = { labels };
   const nets: string[] = networksOf(channels);
   const tiktok = networksOf(postsTo).includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
   const when = postSchedule(p);
@@ -63,6 +99,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
   return {
     companyName: company.name,
     postsOn: postsTo.map((ch) => label(ch, conn.labels)),
+    markOnly,
     notFromHere: channels.filter((ch) => !postsTo.includes(ch)).map((ch) => `${label(ch, conn.labels)}${posted.includes(ch) ? " (posted already)" : " (no account connected: by hand)"}`),
     when: when ? `${when.label}${when.zoneKnown ? "" : " (UTC)"}` : null,
     text: String(p.text || ""),
@@ -88,7 +125,7 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
       ...moreRows(p, nets)
     ],
     consent: tiktok ? tiktokConsent(tiktok) : null,
-    seen: await postContentHash(p)
+    seen
   };
 }
 
@@ -96,20 +133,20 @@ export async function postApprovalView(env: Env, company: { id: string; name: st
  *  goes out, Post (or Schedule) and Reject. seen goes back with the click. */
 export function postApprovalPageHTML(v: PostApprovalView, action: string): string {
   const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
-  const verb = v.when ? "Schedule" : "Post";
+  const verb = v.markOnly ? "Mark as posted" : v.when ? "Schedule" : "Post";
   const lines = [
-    row("Posts on", v.postsOn.join(", ") || "nothing (no account connected)"),
+    row("Posts on", v.postsOn.join(", ") || "nothing from here (no account connected): you post it yourself, then mark it"),
     ...(v.notFromHere.length ? [row("Not from here", v.notFromHere.join(", "))] : []),
     row("When", v.when || "at once"),
     ...(v.title ? [row("Title", v.title)] : []),
     ...(v.link ? [row("Link", v.link)] : []),
     ...v.settings.map(([k, val]) => row(k, val))
   ];
-  const media = v.media.map((m) => (m.url ? `<li><a href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.name)}</a></li>` : `<li>${escapeHtml(m.name)}</li>`)).join("");
+  const media = v.media.map((m) => (m.url ? `<li><a data-volatile href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.name)}</a></li>` : `<li>${escapeHtml(m.name)}</li>`)).join("");
   return consentPage(
-    `${verb} this post?`,
-    `<h1>${verb} this post for ${escapeHtml(v.companyName)}?</h1>
-<p class="muted">Your agent wrote it. Nothing goes out until you click ${verb}.</p>
+    v.markOnly ? "Mark this post as posted?" : `${verb} this post?`,
+    `<h1>${v.markOnly ? "Mark this post as posted" : `${verb} this post`} for ${escapeHtml(v.companyName)}?</h1>
+<p class="muted">${v.markOnly ? "Your agent wrote it. Nothing is posted from here." : `Your agent wrote it. Nothing goes out until you click ${verb}.`}</p>
 <ul class="gone">${lines.join("")}</ul>
 <p class="can">The post:</p>
 <div class="box" style="white-space:pre-wrap">${escapeHtml(v.text)}</div>

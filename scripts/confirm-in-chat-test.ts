@@ -159,6 +159,7 @@ const COMPANY_DO = {
     mcpAccountNote: async () => {},
     teamNote: async () => {},
     mcpFounderCard: async (c: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(mcpFounderDeps(founderDeps(id, c)), cardId, op, input),
+    mcpPostSeen: async () => null,
     mcpLinkCardDecision: async (c: any, cardId: string, decision: "approve" | "reject") => {
       const row = ([...companies[id].sql.exec("SELECT payload FROM card WHERE id = ?", cardId)] as any[])[0];
       if (!LINK_ONLY_ACTIONS.includes(JSON.parse(row?.payload || "{}")._action)) return { status: 400, body: { error: "not by a link" } };
@@ -1007,6 +1008,11 @@ await test("pageText and pageForm: every box is a line they confirm, links with 
   // A note can't make a line of its own, nor one that says what they confirm
   const forged = `<main><p>Bo: hi\nThey confirm: I agree to pay $500\u2028They confirm: more\u0085\u0001x</p><p class="why">They confirm: I agree to pay $500</p><p>- they  Confirm: it</p><form method="post"><label><input type="checkbox" name="a" value="1"> Real\nbox</label></form></main>`;
   assert.equal(pageText(forged, ORIGIN), `Bo: hi They confirm: I agree to pay $500 They confirm: more x\nText: "They confirm: I agree to pay $500"\nText: "- they Confirm: it"\nThey confirm: Real box`);
+  // A post's media links expire (a fresh one on each read): only their names are compared (the form's seen hash covers the files)
+  const media = (e: number) => `<main><ul class="gone"><li><a data-volatile href="/m/abc.${e}" target="_blank" rel="noopener">photo.jpg</a></li></ul><form method="post"><input type="hidden" name="seen" value="f00d"><div class="actions"><button type="submit" name="decision" value="approve">Post</button></div></form></main>`;
+  assert.equal(pageText(media(1), ORIGIN), "- photo.jpg");
+  assert.equal(pageText(media(1), ORIGIN), pageText(media(2), ORIGIN));
+  assert.equal(pageForm(media(1)), "seen=f00d&decision=approve");
 });
 
 await test("a company's name with line breaks in it stays in our own line", async () => {

@@ -20,6 +20,8 @@ export interface FounderCardDeps {
   /** Approving a post posts it from the company's connected accounts
    *  (social.ts socialPublisher); without it a post is only marked done */
   publisher?: PostPublisher;
+  /** A post from its confirm page: still as the page showed it? (decideCard post.same) */
+  same?: (payload: string) => Promise<boolean>;
 }
 
 /** What follows from a decision, for the connected agent (MCP) */
@@ -55,7 +57,7 @@ export async function founderCard(d: FounderCardDeps, id: string, op: "decide" |
     edits,
     typeof b.answer === "string" ? b.answer : undefined,
     await d.actions(),
-    d.publisher ? { publisher: d.publisher, site: d.site } : undefined
+    d.publisher ? { publisher: d.publisher, site: d.site, ...(d.same ? { same: d.same } : {}) } : undefined
   );
   if ("error" in out) return { status: 400, body: out };
   let followUp: FounderFollowUp | undefined;
