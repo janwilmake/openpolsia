@@ -24,7 +24,9 @@
 //   DNS now, so the newest one wins: it removes every other company's claim
 //   on the zone (a former owner's too, proven or not, whose record may still
 //   look like it reaches us: a CNAME to us doesn't say whose it is) and
-//   releases the addresses their AI made in the zone (they get an email),
+//   releases their addresses in the zone that weren't proven with a TXT
+//   record (those their AI made with "*", and any connected with only the
+//   CNAME, which "*"'s record may have made reach us; they get an email),
 //   so no claim can lock the real owner out; it also covers every name in
 //   the zone (needsOwnershipProof).
 //   At most MAX_OPEN_CLAIMS claims per company that aren't live; an
@@ -32,11 +34,18 @@
 // - Only a row live now (proven, and its record seen at the last check)
 //   keeps other companies out of the zone (wildcardOwner in domains.ts);
 //   the cron reads live rows again about hourly, so a former owner's row
-//   whose record is gone stops holding the zone.
-// - Once live, "*.<zone>" goes into domain_history like any hostname: after
-//   "*" is removed or dropped, another company needs the TXT proof for the
-//   zone and for every name in it (needsOwnershipProof), so a CNAME the
-//   founder leaves behind can't be used by someone else.
+//   whose record is gone stops holding the zone. Any claim that counts
+//   (live or not, proven or not) makes other companies prove each name in
+//   the zone with the TXT record (needsOwnershipProof): the founder may add
+//   the *.<zone> record before the claim is live, and then every name in
+//   the zone reaches us.
+// - "*.<zone>" goes into domain_history when "*" is ticked (when nobody
+//   had it there before; not in a domain bought here, where the
+//   registration decides) and for the company once it proved the zone or
+//   its "*" is live: after "*" is removed or dropped, another company needs
+//   the TXT proof for the zone and for every name in it
+//   (needsOwnershipProof), so a CNAME the founder leaves behind can't be
+//   used by someone else.
 // - A subdomain that another company had before still needs its own TXT
 //   proof, so the AI can't assign it.
 
@@ -45,7 +54,9 @@ import { getDomain } from "tldts";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
   ELIGIBLE_SQL,
+  FOUNDER_ROW,
   USED_BY_OTHER_SQL,
+  WILDCARD_CLAIM_DAYS,
   boughtBy,
   cfConfigured,
   connectDomain,
@@ -76,7 +87,7 @@ const CHECK_MIN_MS = 20_000;
 /** A live "*" is read again in DNS once its last check is this old (the cron) */
 const LIVE_RECHECK_MS = 60 * 60_000;
 /** "*" whose record was never seen this long after it was ticked: dropped */
-export const WILDCARD_GIVE_UP_MS = 14 * DAY;
+export const WILDCARD_GIVE_UP_MS = WILDCARD_CLAIM_DAYS * DAY;
 
 export interface WildcardRow {
   zone: string;
@@ -227,6 +238,10 @@ export async function addWildcard(
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;
   }
+  // Ticked: from now on another company proves every name in the zone,
+  // also once this claim is gone (its record may be left at the DNS)
+  // (Not in a domain bought here: there the registration decides, boughtBy)
+  if ((await boughtBy(env.DB, zone, companyId)) === null) await recordWildcardTicked(env.DB, zone, companyId);
   // Bought by someone else meanwhile: no longer new
   if (proof === "new" && (await boughtBy(env.DB, zone, companyId)) === "theirs") {
     await env.DB.prepare(`UPDATE domain_wildcard SET verified_at = NULL, proof = NULL WHERE zone = ? AND company_id = ? AND proof = 'new'`).bind(zone, companyId).run();
@@ -244,8 +259,19 @@ function probeName(zone: string): string {
   return "op-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("") + "." + zone;
 }
 
-/** "*.<zone>" in domain_history for this company: from now on another
- *  company needs the TXT proof for the zone and every name in it. */
+/** "*.<zone>" in domain_history for a company that ticked "*", only when
+ *  nobody had it there yet: a claim proves nothing, so it never takes the
+ *  history from another company (whose record may still reach us). */
+async function recordWildcardTicked(db: D1Database, zone: string, companyId: string) {
+  await db
+    .prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?) ON CONFLICT(hostname) DO NOTHING`)
+    .bind(wildcardName(zone), companyId, new Date().toISOString())
+    .run();
+}
+
+/** "*.<zone>" in domain_history for this company (it proved the zone, or
+ *  its "*" is live): from now on another company needs the TXT proof for
+ *  the zone and every name in it. */
 async function recordWildcardConnected(db: D1Database, zone: string, companyId: string) {
   await db
     .prepare(
@@ -257,9 +283,11 @@ async function recordWildcardConnected(db: D1Database, zone: string, companyId: 
 }
 
 /** The zone is proven for this company with a TXT record or Connect with
- *  Cloudflare: other companies' claims on it that aren't proven that way
- *  go, and so do the addresses their AI made in the zone with "*" (at
- *  Cloudflare too); their founders get an email. */
+ *  Cloudflare: other companies' claims on it go, and so do their addresses
+ *  in the zone that weren't proven with a TXT record: the ones their AI made
+ *  with "*", and any connected with only the CNAME (verified when it was
+ *  added: "*"'s record, this company's or a former one's, may be what made it
+ *  reach us), at Cloudflare too; their founders get an email. */
 export async function markWildcardProven(env: Env, zone: string, companyId: string, kind: "txt" | "cloudflare") {
   const db = env.DB;
   const now = new Date().toISOString();
@@ -267,22 +295,26 @@ export async function markWildcardProven(env: Env, zone: string, companyId: stri
     .prepare(`UPDATE domain_wildcard SET verified_at = COALESCE(verified_at, ?), proof = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(now, kind, now, zone, companyId)
     .run();
+  await recordWildcardConnected(db, zone, companyId);
+  // Its own names under the zone that waited for their TXT proof (asked
+  // while another company claimed "*" here): the zone's proof covers them
+  // (the founder's own; an app's users' own prove theirs: app-user-domains.ts)
+  const under = "%." + zone;
+  await db.batch([
+    db.prepare(`UPDATE custom_domain SET verified_at = ?1, updated_at = ?1 WHERE company_id = ?2 AND hostname LIKE ?3 AND verified_at IS NULL AND ${FOUNDER_ROW()}`).bind(now, companyId, under),
+    db.prepare(`UPDATE domain_alias SET verified_at = ?1, updated_at = ?1 WHERE company_id = ?2 AND hostname LIKE ?3 AND verified_at IS NULL`).bind(now, companyId, under)
+  ]);
   // The newest proof of control wins: every other company's claim goes
-  const { results: gone } = await db
-    .prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id != ? RETURNING company_id`)
-    .bind(zone, companyId)
-    .all<{ company_id: string }>();
-  const losers = [...new Set((gone || []).map((g) => g.company_id))];
-  if (!losers.length) return;
-  const { results: made } = await db
+  await db.prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id != ?`).bind(zone, companyId).run();
+  const { results: unproven } = await db
     .prepare(
-      `SELECT * FROM custom_domain WHERE (hostname = ? OR hostname LIKE ?) AND setup_method = 'wildcard'
-       AND company_id IN (${losers.map(() => "?").join(", ")})`
+      `SELECT * FROM custom_domain WHERE (hostname = ?1 OR hostname LIKE ?2) AND company_id != ?3
+       AND (setup_method = 'wildcard' OR verified_at IS NULL OR verified_at = created_at)`
     )
-    .bind(zone, "%." + zone, ...losers)
+    .bind(zone, "%." + zone, companyId)
     .all<CustomDomainRow>();
   const byCompany = new Map<string, string[]>();
-  for (const row of made || []) {
+  for (const row of unproven || []) {
     await releaseDomain(env, row, true);
     byCompany.set(row.company_id, [...(byCompany.get(row.company_id) || []), row.hostname]);
   }

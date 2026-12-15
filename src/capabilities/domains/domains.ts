@@ -481,17 +481,27 @@ export async function boughtBy(db: D1Database, hostname: string, companyId: stri
 export const USED_BY_OTHER_SQL = (c: string, ours: string) =>
   `(last_company_id IS NULL OR (last_company_id != ${c} AND NOT (${ours} = 1 AND last_company_id IN (SELECT o.id FROM "company" o JOIN "company" m ON m.user_id = o.user_id WHERE m.id = ${c}))))`;
 
+/** An unproven "*" claim older than this counts for nothing (domain-wildcard.ts
+ *  drops it then: WILDCARD_GIVE_UP_MS) */
+export const WILDCARD_CLAIM_DAYS = 14;
+
 /** The TXT ownership record is needed only when the hostname, or "*" of
- *  one of its parent domains, was connected on OpenPolsia before by a
- *  different company (a CNAME to us may be left over from them: a "*"
- *  record makes every name under it reach us), or when it is in a domain
- *  bought here by someone else (boughtBy). New hostnames, or ones
- *  coming back to the same company, (in a domain bought here: to the same owner)
- *  only need the CNAME. A company that
- *  proved a parent domain with a TXT record or Connect with Cloudflare
- *  ("*", domain-wildcard.ts) needs nothing more for the names under it. */
+ *  one of its parent domains, was connected (or "*" ticked) on OpenPolsia
+ *  before by a different company (a CNAME to us may be left over from
+ *  them: a "*" record makes every name under it reach us), when another
+ *  company claims "*" on the hostname's domain now, in any state (its
+ *  "*" record may reach us before its claim is live or proven: no name
+ *  under it without the TXT proof; not in a domain bought here for this
+ *  owner), or when it is in a domain bought here by someone else (boughtBy). New hostnames, or ones coming back to the
+ *  same company, (in a domain bought here: to the same owner) only need
+ *  the CNAME. A company that proved a parent domain with a TXT record or
+ *  Connect with Cloudflare ("*", domain-wildcard.ts) needs nothing more for
+ *  the names under it. Asked by every way a hostname comes in: connectDomain,
+ *  the bare or www twin (domain-setup.ts addAlias), "*"'s own addresses
+ *  (assignSubdomain) and an app's users' own (app-user-domains.ts needsTxt). */
 export async function needsOwnershipProof(env: Env, hostname: string, companyId: string): Promise<boolean> {
-  const parents = suffixesOf(hostname).slice(1);
+  const zones = suffixesOf(hostname);
+  const parents = zones.slice(1);
   if (parents.length) {
     const proven = await env.DB.prepare(
       `SELECT 1 FROM domain_wildcard WHERE company_id = ? AND proof IN ('txt', 'cloudflare') AND zone IN (${parents.map(() => "?").join(", ")}) LIMIT 1`
@@ -503,10 +513,17 @@ export async function needsOwnershipProof(env: Env, hostname: string, companyId:
   const bought = await boughtBy(env.DB, hostname, companyId);
   if (bought === "theirs") return true;
   const names = [hostname.toLowerCase(), ...parents.map((z) => "*." + z)];
+  // ?1 company, ?2 ours, ?3 a claim's oldest counted start, then the names, then the zones
+  const n = (i: number) => `?${i + 4}`;
+  const z = (i: number) => `?${i + 4 + names.length}`;
+  // (In a domain bought here for this owner nobody else's "*" record can be
+  // at its DNS: others' claims there don't count; they need a proof anyway)
   const h = await env.DB.prepare(
-    `SELECT 1 FROM domain_history WHERE hostname IN (${names.map((_, i) => `?${i + 3}`).join(", ")}) AND ${USED_BY_OTHER_SQL("?1", "?2")} LIMIT 1`
+    `SELECT 1 FROM domain_history WHERE hostname IN (${names.map((_, i) => n(i)).join(", ")}) AND ${USED_BY_OTHER_SQL("?1", "?2")}
+     UNION ALL SELECT 1 FROM (SELECT company_id AS last_company_id FROM domain_wildcard WHERE ?2 = 0 AND zone IN (${zones.map((_, i) => z(i)).join(", ")}) AND (verified_at IS NOT NULL OR created_at > ?3))
+       WHERE ${USED_BY_OTHER_SQL("?1", "?2")} LIMIT 1`
   )
-    .bind(companyId, bought ? 1 : 0, ...names)
+    .bind(companyId, bought ? 1 : 0, new Date(Date.now() - WILDCARD_CLAIM_DAYS * 86_400_000).toISOString(), ...names, ...zones)
     .first();
   return !!h;
 }

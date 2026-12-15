@@ -100,6 +100,18 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "polsia",
   // stripe.openpolsia.com is OpenPolsia's Stripe API for companies (stripe-proxy.ts)
   "stripe",
+  // 15 Dec 2026: both brands, sign-in and connection words, and mail
+  // addresses servers and people trust (a company that had one keeps it)
+  "firmkit",
+  "login",
+  "signin",
+  "auth",
+  "oauth",
+  "mcp",
+  "account",
+  "accounts",
+  "mailer-daemon",
+  "dmarc",
 ]);
 
 export function isReservedSlug(slug: string): boolean {
