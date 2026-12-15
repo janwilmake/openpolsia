@@ -1,4 +1,4 @@
-// Search engines and the apps (research/tools-roi.md, "SEO basics"):
+// Search engines and the apps (Firmkit company files: research/tools-roi.md, "SEO basics"):
 //
 // - robots.txt and sitemap.xml for every app that doesn't ship its own (a
 //   file in the version, or a worker that answers the path with anything

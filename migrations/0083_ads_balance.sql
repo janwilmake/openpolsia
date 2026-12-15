@@ -1,4 +1,4 @@
--- Ads (src/capabilities/ads/, research/ads-legal.md): the ad balance. The
+-- Ads (src/capabilities/ads/, Firmkit company files: research/ads-legal.md): the ad balance. The
 -- BV sells the ads, so ad money is held by the BV, on its own Stripe
 -- account, per company: never W's usage wallet. Additive only.
 

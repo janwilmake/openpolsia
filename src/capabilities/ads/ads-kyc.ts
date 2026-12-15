@@ -1,5 +1,5 @@
 // Who the founder is, before their first campaign, and sanctions
-// (research/ads-legal.md "Sanctions and KYC"):
+// (Firmkit company files: research/ads-legal.md "Sanctions and KYC"):
 // - KYC: Stripe Identity on the BV's account (a document and a selfie): 18
 //   or older by the full date of birth, neither the document's country nor
 //   the address blocked, the ID's name matching the founder's account or

@@ -1,4 +1,4 @@
-// Tests for pricing v3 (research/pricing-v3.md; src/platform/pricing.ts and
+// Tests for pricing v3 (Firmkit company files: research/pricing-v3.md; src/platform/pricing.ts and
 // what reads it): the billing part's flag (inert unset), the card gate, the shared free
 // allowance, the auto-charge limits (an agent can't raise them; the
 // founder's link or page can), purchase reservations against both limits,

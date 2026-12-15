@@ -1,5 +1,5 @@
 // Who an account's contract and data are with: W or the BV
-// (research/move-to-bv.md). Two dates:
+// (Firmkit company files: research/move-to-bv.md). Two dates:
 // - BV_FROM (wrangler.json, ISO time UTC; empty: W runs everything): accounts
 //   made from then on are with the BV. Set it once the sale is signed, to the
 //   first midnight UTC after the deploy: it must not have passed yet, or the

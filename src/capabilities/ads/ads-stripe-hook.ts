@@ -3,7 +3,7 @@
 // (a bank transfer once it arrives; a prepaid card refused), refunds and
 // disputes booked (ads-balance.ts). A dispute or an early fraud warning
 // freezes the company's ad balance and stops every campaign of the founder
-// at once, Tier 0 until a person decides (research/ads-legal.md "Fraud
+// at once, Tier 0 until a person decides (Firmkit company files: research/ads-legal.md "Fraud
 // rules"); a lost dispute bans the person from ads.
 import type { Env } from "../../platform/types";
 import { verifyStripeSignature } from "../payments/stripe-connect";

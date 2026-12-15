@@ -1,5 +1,5 @@
-// The founder's approval of a campaign (research/ads-legal.md "Consumers",
-// "DSA and TTPA"; texts: research/ads-terms-draft.md §4–5): the confirm
+// The founder's approval of a campaign (Firmkit company files: research/ads-legal.md "Consumers",
+// "DSA and TTPA"; texts: research/ads-terms-draft.md (Firmkit company files) §4–5): the confirm
 // page's lines, the declarations every founder ticks (own business, true,
 // rights, not political under TTPA art. 7, not banned, job/housing/credit
 // 18+, not sanctioned, not in Russia or Belarus), the consumer's "start
@@ -23,7 +23,7 @@ const nowIso = (now = Date.now()) => new Date(now).toISOString();
 /** The status line's key, as shown on the page and checked at the click. */
 export const statusKey = (st: { consumer: boolean; country: string; registration?: string | null }) => `${st.consumer ? "consumer" : "business"}:${st.registration || ""}:${st.country}`;
 
-/** Countries where we sell ads to businesses only (VAT from the first sale: research/ads-legal.md). */
+/** Countries where we sell ads to businesses only (VAT from the first sale: research/ads-legal.md (Firmkit company files)). */
 export const BUSINESS_ONLY_COUNTRIES = ["GB", "CH"];
 export const GOOGLE_THIRD_PARTY_GUIDE = "https://support.google.com/adspolicy/answer/9457109";
 

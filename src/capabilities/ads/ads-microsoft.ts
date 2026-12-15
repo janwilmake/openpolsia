@@ -9,7 +9,7 @@
 //
 // Accounts: our one account, for our own company's ads only
 // (ADS_SHARED_ACCOUNT_COMPANY: one advertiser per account). An account per
-// company needs Microsoft's Aggregator role (research/ads.md): until then
+// company needs Microsoft's Aggregator role (Firmkit company files: research/ads.md): until then
 // other companies get "not available for this company yet".
 //
 // A campaign: AddCampaigns (Search, PAUSED, daily budget, Max clicks, all

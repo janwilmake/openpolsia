@@ -1,4 +1,4 @@
-// The agent-first trial (research/agent-first-trial.md): an agent starts a
+// The agent-first trial (Firmkit company files: research/agent-first-trial.md): an agent starts a
 // trial company without a human sign-in, and the founder keeps it later
 // with one click.
 //

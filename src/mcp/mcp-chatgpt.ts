@@ -1,7 +1,7 @@
 // ChatGPT connections (Jan's decision, December 2026: for now, maybe back
 // later in another way): ChatGPT's plugin review takes no generic Stripe
 // pass-through, no money moved by the model and no plans, subscriptions,
-// upgrade or checkout links (research/submissions.md, section 3). So a
+// upgrade or checkout links (Firmkit company files: research/submissions.md, section 3). So a
 // ChatGPT connection doesn't get stripeRead, stripeWrite, billing (or the old
 // stripeRequest), nor the usage wallet's tools (wallet, topUpLink,
 // setWalletCap, autoRecharge: wallet-tools.ts): tools/list leaves them out, a call gets CHATGPT_REFUSAL,

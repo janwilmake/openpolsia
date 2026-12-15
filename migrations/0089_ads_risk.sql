@@ -1,4 +1,4 @@
--- Ads, the fraud rules (src/capabilities/ads/ads-risk.ts, research/ads-legal.md
+-- Ads, the fraud rules (src/capabilities/ads/ads-risk.ts, Firmkit company files: research/ads-legal.md
 -- "Fraud rules"): limits that rise with history, how ad money may be paid,
 -- a ban that follows the person, and automatic stops. Additive only.
 

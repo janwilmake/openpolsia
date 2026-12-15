@@ -1,5 +1,5 @@
 -- Ads, PR D part 2 (src/capabilities/ads/ads-landing.ts, ads-notice.ts,
--- research/ads-legal.md): the landing page as approved, notices about ads
+-- Firmkit company files: research/ads-legal.md): the landing page as approved, notices about ads
 -- and hosted pages (DSA art. 16), and per-network monthly reports. Additive only.
 
 -- The landing page's text when the founder approved the campaign, and the

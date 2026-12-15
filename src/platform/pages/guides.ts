@@ -358,7 +358,7 @@ function featuresPage(): string {
 
 /** /phone: run it from a phone. Text it (Poke, Pally), talk to it (the
  *  Claude app), or use another app: the clients the start flow offers on a
- *  phone (clients.ts phone). Facts and sources: research/phone-assistants.md
+ *  phone (clients.ts phone). Facts and sources: research/phone-assistants.md (Firmkit company files)
  *  (7 Dec 2026), checked again on 13 Dec 2026. */
 function phonePage(): string {
   const faq: [string, string][] = [

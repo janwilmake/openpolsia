@@ -1,4 +1,4 @@
-// Where sign-ups come from (research/rename-firmkit.md, step 0), small and
+// Where sign-ups come from (Firmkit company files: research/rename-firmkit.md, step 0), small and
 // first-party: no third-party analytics, no full referrer URL, no IP address.
 //
 // - A visitor's first page view on the platform host (whatever host it is:

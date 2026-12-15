@@ -1,4 +1,4 @@
-// Notices about ads and hosted pages (DSA art. 16; research/ads-legal.md
+// Notices about ads and hosted pages (DSA art. 16; Firmkit company files: research/ads-legal.md
 // "Ad content and liability": a notice channel, a pause within 24 hours of a
 // credible complaint, then a decision told to both sides).
 // - GET /report: the form (art. 16(2): why it is illegal, the exact

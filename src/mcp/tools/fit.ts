@@ -1,7 +1,7 @@
 // businessFit: what OpenPolsia covers for the founder's kind of business,
 // its gaps, and for each gap another MCP server the founder can add in the
 // same client (business-fit.ts holds the map, from
-// research/business-types.md). The model picks the type from the list
+// Firmkit company files: research/business-types.md). The model picks the type from the list
 // (a call without type returns it); nothing here guesses it from words.
 // hit looks up one gap by its id. Read-only for the company: it only counts
 // (company, type, gap ids). Nothing of the conversation is stored: no text,

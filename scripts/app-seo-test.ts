@@ -1,5 +1,5 @@
 // Tests for search engines and the apps (src/capabilities/hosting/app-seo.ts,
-// research/tools-roi.md "SEO basics"): robots.txt and sitemap.xml made for
+// Firmkit company files: research/tools-roi.md "SEO basics"): robots.txt and sitemap.xml made for
 // live apps without their own (never over the founder's files), noindex for
 // previews and apps turned off, Link rel="canonical" on
 // the addresses that aren't an app's own, IndexNow on promote with the

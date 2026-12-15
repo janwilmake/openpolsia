@@ -1,5 +1,5 @@
 // Pricing v3's end of the Company plan for existing subscribers (Jan,
-// approved 8 Dec 2026; research/pricing-v3.md): each subscription is
+// approved 8 Dec 2026; Firmkit company files: research/pricing-v3.md): each subscription is
 // cancelled at the end of the period already paid (no new charge, no
 // refund), and the founder gets usage-wallet credit of EARLY_BUILDER_MONTHS
 // (2) months of what they pay a month now. Their companies stay active (no

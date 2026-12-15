@@ -1,6 +1,6 @@
 -- Ads (src/capabilities/ads/): a network suspended an advertiser. A new
 -- account at that network for the same company or the same person would be
--- circumventing the suspension (every network bans it, research/ads.md), so
+-- circumventing the suspension (every network bans it, Firmkit company files: research/ads.md), so
 -- ensureAccount refuses one. Recorded by an admin (ads-admin.ts). Additive.
 CREATE TABLE IF NOT EXISTS ad_suspension (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

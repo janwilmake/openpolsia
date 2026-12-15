@@ -1,4 +1,4 @@
-// Members, roles and who may do what (multiplayer v1, step 1: research/multiplayer-and-team.md §2;
+// Members, roles and who may do what (multiplayer v1, step 1: research/multiplayer-and-team.md (Firmkit company files) §2;
 // the members tool and its pages: src/mcp/mcp-members.ts).
 //
 // A company has one owner (company.user_id: billing, the

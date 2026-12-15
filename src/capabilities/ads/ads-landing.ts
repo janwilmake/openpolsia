@@ -1,4 +1,4 @@
-// The landing page a campaign was approved with (research/ads-legal.md
+// The landing page a campaign was approved with (Firmkit company files: research/ads-legal.md
 // "Fraud rules": cloaking is egregious at every network): its text is kept
 // when the founder approves (the confirm page's click), and read again every
 // hour while the campaign runs. A material change pauses the campaign:

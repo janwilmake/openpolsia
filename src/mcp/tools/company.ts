@@ -536,7 +536,7 @@ export function whoamiTool(ctx: ToolContext) {
       const apps = ctx.apps;
       const site = apps?.list(ctx.companySlug).find((a) => a.main);
       const liveWebsite = !!site?.production;
-      // A preview that never went live (research/drop-off.md): say so
+      // A preview that never went live (Firmkit company files: research/drop-off.md): say so
       const previewOnly = !liveWebsite && !!site?.preview;
       const [usage, own, signups, live, weekly, context] = await Promise.all([
         apps ? apps.usageStatus().catch(() => null) : null,
