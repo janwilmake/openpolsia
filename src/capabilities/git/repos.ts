@@ -2433,6 +2433,29 @@ export async function revokeAllRepoLinks(sql: any, artifacts?: Artifacts): Promi
   if (bad) throw (bad as PromiseRejectedResult).reason;
 }
 
+/** Someone left the team, was removed or got a lower role (team-shrank.ts
+ *  teamLinksOff): every clone link and push link of every repo stops (the
+ *  tokens aren't per person, so the team's too: anyone in it makes a new
+ *  one). A public repo's permanent address (the clone proxy's tokens)
+ *  stays. Each repo under its lock (a commit's own push token isn't in
+ *  use). The number revoked; throws when a repo couldn't be done (the
+ *  caller says so). */
+export async function revokeTeamRepoLinks(sql: any, artifacts?: Artifacts): Promise<number> {
+  if (!artifacts) return 0;
+  const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
+  const out = await Promise.allSettled(
+    rows.map((r) =>
+      serialized(r.artifact_name, () => {
+        const proxy = new Set(([...sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", r.artifact_name)] as { id: string }[]).map((t) => t.id));
+        return revokeReadTokens(artifacts, r.artifact_name, proxy, true);
+      })
+    )
+  );
+  const bad = out.find((o) => o.status === "rejected");
+  if (bad) throw (bad as PromiseRejectedResult).reason;
+  return out.reduce((n, o) => n + (o.status === "fulfilled" ? o.value : 0), 0);
+}
+
 export async function deleteAllRepos(sql: any, artifacts?: Artifacts) {
   const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
   if (artifacts) {

@@ -15,6 +15,7 @@
 // deploys static apps only). Never here: deciding a card (the MCP has its
 // own, mcp-apps.ts), and setting a secret's value in a call.
 import { appTools } from "../../capabilities/hosting/apps-tools";
+import { liveRuleBlock } from "../../platform/members";
 import { repoTools } from "../../capabilities/git/repos";
 import { stripeTools, stripeReadTool, stripeWriteTool, type StripeToolsContext } from "../../capabilities/payments/stripe-tools";
 import { makeApprovalLink } from "../../capabilities/payments/stripe-approval-link";
@@ -152,7 +153,13 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const repoCtx = { ...ctx, site: linkSite(ctx.mcp?.origin).brand.siteDomain };
   const all: Record<string, any> = {
     // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
-    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen) : {}),
+    ...(ctx.apps
+      ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat", () => ctx.mcp?.origin, ctx.mcp?.build, ctx.mcp?.seen, {
+          role: () => ctx.mcp?.role,
+          who: () => ctx.mcp?.actor,
+          ruleBlock: (tool, args) => liveRuleBlock(ctx.db, ctx.companyId, tool, args)
+        })
+      : {}),
     readFile: docs.readFile,
     writeFile: docs.writeFile,
     editFile: docs.editFile,

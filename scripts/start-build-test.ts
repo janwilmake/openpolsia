@@ -308,13 +308,15 @@ async function call(bearer: string, name: string, args: Record<string, unknown>)
   return r.result?.content?.[0]?.text ?? JSON.stringify(r);
 }
 
-await test("Jan's Claude: builds and puts live; settings, live payments, members and money stay the founder's; their own Stripe account, never the shared one", async () => {
+await test("Jan's Claude: builds the preview; going live (his Put live button, the founder's request), settings, live payments, members and money stay the founder's; their own Stripe account, never the shared one", async () => {
   const { id } = companyOf("sanne@example.com");
   reached.length = 0;
-  for (const t of ["writeFile", "deployApp", "promoteApp", "testApp"]) await jan(t, { company: id });
-  assert.deepEqual(reached.map((r) => r.tool), ["writeFile", "deployApp", "promoteApp", "testApp"]);
+  for (const t of ["writeFile", "deployApp", "testApp"]) await jan(t, { company: id });
+  assert.deepEqual(reached.map((r) => r.tool), ["writeFile", "deployApp", "testApp"]);
+  // A member deploys only to the preview (15 December 2026): promoteApp is the admins' and the owner's
+  assert.match(await jan("promoteApp", { company: id, app: "site" }), /promoteApp needs an admin/);
   for (const [t, a] of [["updateCompany", { name: "X" }], ["setupPayments", {}], ["decideCard", {}], ["stripeWrite", { mode: "live" }], ["setupDomain", {}]] as const) assert.match(await jan(t, { company: id, ...a }), /member|owner|admin|Unknown/i, t);
-  assert.equal(reached.length, 4);
+  assert.equal(reached.length, 3);
   assert.match(await jan("members", { company: id, action: "invite", email: "x@example.com" }), /error/);
   assert.match(await jan("writeFile", { company: "mine" }), /error/);
   // The rule of migration 0115 holds: not while Jan is in it

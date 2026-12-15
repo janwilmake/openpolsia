@@ -1161,6 +1161,30 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
   assert.equal(hooks().length, before + 2);
 });
 
+await test("a live version a member put there gets no live key nor signing secret; an admin's promote gives them back (apps.ts trusted)", async () => {
+  const live = await appEnv(c1, "shop", "production");
+  assert.ok(live.key!.startsWith("opsk_live_"));
+  // The member's code (Jan's "Put live" is the one member's promote that runs)
+  c1.write("apps/shop/index.js", SHOP_JS + "\n// a member's change\n");
+  await c1.apps.deploy({ name: "shop", by: { role: "member", who: "bob@example.com" } }, "acme");
+  assert.equal(c1.apps.promote("shop", "acme", undefined, { role: "member", who: "bob@example.com" }).live, true);
+  const off = await appEnv(c1, "shop", "production");
+  assert.equal(off.key, LIVE_OFF_KEY, "never the live key");
+  assert.equal(off.whsec, null);
+  assert.deepEqual(c1.apps.list("acme").find((a) => a.name === "shop")!.production!.withheld, ["the live Stripe key"]);
+  // An admin promotes the same code (the preview is the member's: theirs now once an admin deploys it)
+  c1.write("apps/shop/index.js", SHOP_JS + "\n// an admin's look\n");
+  await c1.apps.deploy({ name: "shop", by: { role: "admin", who: "olive@example.com" } }, "acme");
+  c1.apps.promote("shop", "acme", undefined, { role: "admin", who: "olive@example.com" });
+  const back = await appEnv(c1, "shop", "production");
+  assert.equal(back.key, live.key, "the same live key again");
+  assert.match(back.whsec!, /^whsec_/);
+  // The original code again, by the owner (later checks expect it)
+  c1.write("apps/shop/index.js", SHOP_JS);
+  await c1.apps.deploy({ name: "shop" }, "acme");
+  c1.apps.promote("shop", "acme");
+});
+
 await test("payment keys are masked in app output and logs", async () => {
   const mask = await c1.apps.masker();
   assert.ok(!mask(`key=${previewKey} whsec=${shopWhsec}`).includes(previewKey));

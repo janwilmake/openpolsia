@@ -479,9 +479,10 @@ const COMPANY_DO = {
       doCalls.push({ company: id, caller, name: "(upload begin)" });
       return beginDropZone(depsOf(id), caller, folder);
     },
-    mcpSecret: async (name: string, value: string) => {
+    mcpSecret: async (name: string, value: string, onlyNew?: boolean, level?: string, userId?: string) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(secret)" });
-      const out = await receiveSecret(depsOf(id), name, value);
+      // (as company-do.ts mcpSecret)
+      const out = await receiveSecret(depsOf(id), name, value, onlyNew === true, level, userId);
       if (secretSaveThrows) throw new Error("connection lost after the save");
       return out;
     },
@@ -2868,11 +2869,11 @@ await test("the page: GET shows name and company and spends nothing, with strict
   assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE, "unchanged");
 });
 
-await test("curl: PUT with the value from stdin replaces it and answers {ok:true}; a bad value doesn't spend the link; POST without a form type works too", async () => {
+await test("curl: PUT with the value from stdin adds a new name and answers {ok:true}; a bad value doesn't spend the link; POST without a form type works too", async () => {
   freshMinute();
-  const link = await secretLink(build.access_token, "RESEND_KEY");
-  assert.equal(link.replaces, true);
-  assert.match(await answerText(await openPage(link.url)), /Saving replaces its current value/);
+  const link = await secretLink(build.access_token, "CURL_NEW_KEY");
+  assert.equal(link.replaces, false);
+  assert.equal(link.curl, `curl -sS -X PUT --data-binary @- '${link.url}'`);
   for (const [value, status, why] of [
     ["abc", 400, /too short/],
     [SECRET_VALUE + "\nmore", 400, /printable ASCII/],
@@ -2889,14 +2890,14 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   assert.match(typoHtml, /too short/);
   assert.match(typoHtml, /<input type="password" name="value"/, "the form again, empty");
   assert.doesNotMatch(typoHtml, /value="/, "the value isn't put back");
-  assert.equal(linkRows().find((r) => r.name === "RESEND_KEY" && r.used_at === null) !== undefined, true, "not spent");
+  assert.equal(linkRows().find((r) => r.name === "CURL_NEW_KEY" && r.used_at === null) !== undefined, true, "not spent");
   // As `printf '%s\n' "$KEY" | curl -sS -X PUT --data-binary @- '<url>'` sends it
   const ok = await putValue(link.url, SECRET_VALUE + "2\n");
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await ok.json(), { ok: true, name: "RESEND_KEY" });
-  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE + "2");
-  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `RESEND_KEY` through a one-time link.)");
+  assert.deepEqual(await ok.json(), { ok: true, name: "CURL_NEW_KEY" });
+  assert.equal(await c1Secret("CURL_NEW_KEY"), SECRET_VALUE + "2");
+  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `CURL_NEW_KEY` through a one-time link.)");
   assert.equal((await putValue(link.url, SECRET_VALUE + "3")).status, 410, "once");
   // POST with another content type is the raw value too; multipart isn't taken
   const other = await secretLink(build.access_token, "OTHER_KEY");
@@ -2905,7 +2906,37 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   const raw = await call(other.url, { method: "POST", headers: { "content-type": "text/plain" }, body: SECRET_VALUE + "3" });
   assert.equal(raw.status, 200);
   assert.equal(await c1Secret("OTHER_KEY"), SECRET_VALUE + "3");
+  await callTool(build.access_token, "deleteSecret", { name: "CURL_NEW_KEY" });
   assert.deepEqual(toolJson(await callTool(build.access_token, "listSecrets")).secrets.map((x: any) => x.name), ["OTHER_KEY", "RESEND_KEY"]);
+});
+
+await test("a link that replaces a value takes it only on the page, signed in: curl's PUT (or a raw POST) is refused and the link stays unused; a name made meanwhile isn't overwritten by a PUT (M2)", async () => {
+  freshMinute();
+  const link = await secretLink(build.access_token, "RESEND_KEY");
+  assert.equal(link.replaces, true);
+  assert.equal(link.curl, undefined, "no curl for a replacement");
+  assert.match(link.note, /RESEND_KEY exists already, so only the page saves it/);
+  assert.match(await answerText(await openPage(link.url)), /Saving replaces its current value/);
+  const before = await c1Secret("RESEND_KEY");
+  for (const r of [await putValue(link.url, SECRET_VALUE + "9"), await call(link.url, { method: "POST", headers: { "content-type": "text/plain" }, body: SECRET_VALUE + "9" })]) {
+    assert.equal(r.status, 403);
+    assert.match(((await r.json()) as any).error, /replaces a secret that exists, or sets the owner's account secret: open it in a browser, signed in/);
+  }
+  assert.equal(await c1Secret("RESEND_KEY"), before, "unchanged");
+  assert.equal(linkRows().find((r) => r.name === "RESEND_KEY" && r.used_at === null) !== undefined, true, "not spent");
+  // The page, signed in: it replaces
+  assert.equal((await postForm(link.url, SECRET_VALUE + "2")).status, 200);
+  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE + "2");
+  // A link made for a new name, and the name made meanwhile: a PUT doesn't overwrite it
+  const fresh = await secretLink(build.access_token, "RACE_KEY");
+  assert.ok(fresh.curl);
+  const first = await secretLink(build.access_token, "RACE_KEY");
+  assert.equal((await postForm(first.url, SECRET_VALUE + "A")).status, 200);
+  const race = await putValue(fresh.url, SECRET_VALUE + "B");
+  assert.equal(race.status, 400);
+  assert.match(((await race.json()) as any).error, /exists now/);
+  assert.equal(await c1Secret("RACE_KEY"), SECRET_VALUE + "A");
+  await callTool(build.access_token, "deleteSecret", { name: "RACE_KEY" });
 });
 
 await test("uploadSecretLink names: one link per name, each counted; the move kit (the firmkit-move package; this origin is one of its own) sends an old worker's own values straight to them, server to server", async () => {
@@ -3142,7 +3173,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const saves = callArgs("secretLink");
   assert.ok(saves.length >= 5);
   assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"page"}' && r.ok === 1));
-  assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"curl"}' && r.ok === 1));
+  assert.ok(saves.some((r) => r.args === '{"name":"CURL_NEW_KEY","via":"curl"}' && r.ok === 1), "a PUT's save");
   assert.ok(saves.some((r) => r.args === '{"name":"ROOM_KEY","via":"curl"}' && r.ok === 0), "a save that failed");
   assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"***","value":"***"}' && r.ok === 0), "masked in the log");
   const everything = [

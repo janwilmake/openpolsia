@@ -1047,6 +1047,13 @@ export function ensureAppTables(sql: any) {
     // The runtime (app-runtime.ts, runtimes/index.ts) it was deployed with
     // and runs on; NULL: deployed before runtimes were recorded (BASELINE_RUNTIME)
     ["app_version", "runtime", "TEXT"],
+    // Who put it there (app-trust.ts): a preview's deployer, a production
+    // version's promoter ("owner", "admin", "member"; "legacy": from before,
+    // judged by the company's history; NULL: not judged yet), and their
+    // email when it wasn't the owner. Secrets, the live Stripe key and the
+    // phone key reach only an admin's or the owner's versions (trusted)
+    ["app_version", "by_role", "TEXT"],
+    ["app_version", "by_who", "TEXT"],
     // The runner slot of a cron run (app-cron-runner.ts), and whether its
     // runner's report came (its logs and metering are taken once)
     ["app_cron_run", "slot", "INTEGER"],
@@ -1295,7 +1302,23 @@ interface VersionRow {
   config?: string | null;
   /** The runtime it runs on (runtimes/index.ts runtimeFor); NULL: the baseline */
   runtime?: string | null;
+  /** Who put it there (app-trust.ts VersionRole; NULL: not judged yet) */
+  by_role?: string | null;
+  /** ... their email, when it wasn't the owner */
+  by_who?: string | null;
 }
+
+/** Who deploys or puts a version live (the caller's role: members.ts) */
+export interface PutBy {
+  role: "owner" | "admin" | "member";
+  /** Their email when it isn't the owner (the activity names them) */
+  who?: string | null;
+}
+/** Calls without a caller (the platform's own, checks): the owner's */
+const OWNER_PUT: PutBy = { role: "owner" };
+/** A version an admin or the owner put there, or an old one judged so
+ *  ("legacy": app-trust.ts, behind late()) */
+export const trustedRole = (role: string | null | undefined): boolean => role === "owner" || role === "admin" || role === "legacy";
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 
@@ -1726,6 +1749,17 @@ export interface AppsHostOptions {
   runtimes?: RuntimeRegistry;
 }
 
+/** A version in listApps: who put it there, what it runs without (app-trust.ts) */
+export interface VersionView {
+  id: string;
+  hash: string;
+  files: number;
+  bytes: number;
+  created_at: string;
+  by?: string;
+  withheld?: string[];
+}
+
 export interface AppView {
   name: string;
   /** The company website (MAIN_APP) */
@@ -1737,8 +1771,8 @@ export interface AppView {
   /** The secret part of the preview host (the dashboard builds the link) */
   previewToken: string | null;
   liveUrl: string | null;
-  preview: { id: string; hash: string; files: number; bytes: number; created_at: string } | null;
-  production: { id: string; hash: string; files: number; bytes: number; created_at: string } | null;
+  preview: VersionView | null;
+  production: VersionView | null;
   /** The preview is newer than what is live */
   previewAhead: boolean;
   /** A preview and no live version yet (NOT_LIVE_NOTE) */
@@ -2826,6 +2860,62 @@ export class CompanyApps {
     return f ? runtimeSettings(f.content).secrets : [];
   }
 
+  /** Whether a version gets the company's secrets, the live Stripe key and
+   *  the phone key: an admin or the owner deployed it (a preview) or put it
+   *  live (production), or an old one judged so (app-trust.ts). A member's
+   *  preview runs without them; a version not judged yet too, for a moment
+   *  (settleTrust). */
+  trusted(v: VersionRow): boolean {
+    return trustedRole(v.by_role);
+  }
+
+  /** What a version would get that it doesn't, because it isn't trusted:
+   *  secret names, "stripe" (the live key), "phone" (the Twilio key) */
+  private withheldOf(v: VersionRow): string[] {
+    if (this.trusted(v) || v.kind !== "worker") return [];
+    const out = [...this.secretsOf(v)];
+    if (v.env === "production" && this.stripeOf(v)) out.push("the live Stripe key");
+    if (this.phoneOf(v)) out.push("the phone key");
+    return out;
+  }
+
+  /** deployApp and promoteApp: what a member's version runs without */
+  private withheldNote(v: VersionRow | undefined, _by: PutBy): Record<string, unknown> {
+    const missing = v ? this.withheldOf(v) : [];
+    return missing.length ? { withheld: missing, withheldNote: "A member's version runs without these until an admin or the owner deploys or promotes it." } : {};
+  }
+
+  /** Old versions (by_role NULL, before roles were recorded) judged once by
+   *  the company's history (app-trust.ts). A failed read is asked again a
+   *  minute later; meanwhile those versions run without secrets. */
+  private trustSettled = false;
+  private trustTriedAt = 0;
+  private trustRead: Promise<void> | null = null;
+  async settleTrust(): Promise<void> {
+    if (this.trustSettled) return;
+    if (Date.now() - this.trustTriedAt < 60_000) return;
+    await (this.trustRead ??= this.readTrust().finally(() => (this.trustRead = null)));
+  }
+  private async readTrust(): Promise<void> {
+    const open = [...this.sql.exec("SELECT id, app, env FROM app_version WHERE by_role IS NULL")] as { id: string; app: string; env: string }[];
+    if (!open.length || !this.o.env?.DB) {
+      this.trustSettled = true;
+      return;
+    }
+    this.trustTriedAt = Date.now();
+    let roles: string[];
+    try {
+      roles = await (await late()).judgeOldVersions(this.o.env.DB, await this.o.companyId(), open);
+    } catch (e) {
+      console.error("apps: old versions not judged", String((e as Error)?.message || e).slice(0, 200));
+      return;
+    }
+    open.forEach((r, i) => this.sql.exec("UPDATE app_version SET by_role = ? WHERE id = ? AND by_role IS NULL", roles[i], r.id));
+    this.trustSettled = true;
+    this.trustTriedAt = 0;
+    this.recordsChanged();
+  }
+
   /** The crons a version lists in its settings file (checked at deploy;
    *  read leniently here, see runtimeSettings). */
   private cronsOf(v: VersionRow): CronSpec[] {
@@ -3537,8 +3627,12 @@ export class CompanyApps {
     return apps.map((a) => {
       const p = this.version(a.preview_version);
       const l = this.version(a.production_version);
-      const view = (v?: VersionRow) =>
-        v ? { id: v.id, hash: v.hash, files: v.file_count, bytes: v.bytes, created_at: v.created_at } : null;
+      const view = (v?: VersionRow) => {
+        if (!v) return null;
+        // What it runs without: a member's version (app-trust.ts)
+        const withheld = this.withheldOf(v);
+        return { id: v.id, hash: v.hash, files: v.file_count, bytes: v.bytes, created_at: v.created_at, ...(v.by_role ? { by: v.by_role === "legacy" ? "before roles" : v.by_role } : {}), ...(withheld.length ? { withheld } : {}) };
+      };
       const earlier = l
         ? !![...this.sql.exec(
             "SELECT 1 FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? LIMIT 1",
@@ -3599,7 +3693,11 @@ export class CompanyApps {
     }
   }
 
-  async deploy(input: { name: string; folder?: string; goLive?: boolean; /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */ filesOnly?: boolean }, slug: string): Promise<Record<string, unknown>> {
+  async deploy(
+    input: { name: string; folder?: string; goLive?: boolean; /** No code (Jan's build, mcp-oauth.ts): it could read the company's secrets */ filesOnly?: boolean; /** Who deploys (a member's preview gets no secrets) */ by?: PutBy },
+    slug: string
+  ): Promise<Record<string, unknown>> {
+    const by = input.by ?? OWNER_PUT;
     const name = String(input.name || "").trim();
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
@@ -3950,6 +4048,12 @@ export class CompanyApps {
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
     // (a preview on an older runtime is deployed again: deploys get the current one)
     if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
+      // The same code deployed again by an admin or the owner: theirs now
+      // (it gets the secrets); a member's deploy never takes them away
+      if (trustedRole(by.role) && !trustedRole(current.by_role)) {
+        this.sql.exec("UPDATE app_version SET by_role = ?, by_who = ? WHERE id = ?", by.role, by.who ?? null, current.id);
+        this.recordsChanged();
+      }
       const out: Record<string, unknown> = {
         name,
         kind,
@@ -3958,9 +4062,10 @@ export class CompanyApps {
         ...secretsMissing,
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
+        ...this.withheldNote(this.version(current.id)!, by),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
-      if (input.goLive) return { ...out, ...this.promote(name, slug) };
+      if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
       return out;
     }
 
@@ -3978,7 +4083,7 @@ export class CompanyApps {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at, config, runtime) VALUES (?, ?, 'preview', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at, config, runtime, by_role, by_who) VALUES (?, ?, 'preview', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       kind,
@@ -3989,7 +4094,9 @@ export class CompanyApps {
       JSON.stringify(sizes),
       now,
       configJson,
-      this.runtimes.current
+      this.runtimes.current,
+      by.role,
+      by.who ?? null
     );
     for (const f of stored) this.sql.exec("INSERT INTO app_file (version_id, path, content) VALUES (?, ?, ?)", id, f.path, f.content);
     // Re-read the app row: another deploy may have created it meanwhile
@@ -4071,11 +4178,13 @@ export class CompanyApps {
     // Free: say what the trial adds before the agent builds around it (an
     // AI model in the visitor's browser, a key in the page)
     const plan = (await this.tier()) === "free" ? { plan: FREE_PLAN_NOTE } : {};
-    if (input.goLive) return { ...out, ...plan, ...this.promote(name, slug) };
+    const withheld = this.withheldNote(this.version(id)!, by);
+    if (input.goLive) return { ...out, ...plan, ...withheld, ...this.promote(name, slug, undefined, by) };
     const live = this.app(name)?.production_version;
     return {
       ...out,
       ...plan,
+      ...withheld,
       liveUrl: live ? this.address(name, slug, "production") : null,
       ...(live ? {} : { notLive: NOT_LIVE_NOTE }),
       next: "Test the preview with testApp (the main paths) and testAppWrite (a POST if it takes forms). When it works, promoteApp puts it live (ask the founder first if it is a big change)."
@@ -4086,11 +4195,11 @@ export class CompanyApps {
    *  on its runtime. (upgradeRuntime: `v` may be a live version, `runtime`
    *  the one the copy runs on.) Synchronous, so nothing can change in
    *  between. */
-  private makeLive(name: string, v: VersionRow, runtime?: string): string {
+  private makeLive(name: string, v: VersionRow, by: PutBy | { role: string | null; who?: string | null }, runtime?: string): string {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config, runtime) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config, runtime, by_role, by_who) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       v.kind,
@@ -4102,7 +4211,9 @@ export class CompanyApps {
       v.files,
       now,
       v.config ?? null,
-      runtime ?? v.runtime ?? null
+      runtime ?? v.runtime ?? null,
+      by.role ?? null,
+      by.who ?? null
     );
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", id, name);
     this.prune(name);
@@ -4116,7 +4227,7 @@ export class CompanyApps {
 
   /** Put the current preview live, right away (the AI decides; it asks the
    *  founder first for big changes). */
-  promote(name: string, slug: string, seen?: string): Record<string, unknown> {
+  promote(name: string, slug: string, seen?: string, by: PutBy = OWNER_PUT): Record<string, unknown> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
@@ -4126,7 +4237,15 @@ export class CompanyApps {
     if (seen !== undefined && v.id !== seen) return { error: "The preview changed since you opened it. Look at it again." };
     const liveUrl = this.address(name, slug, "production");
     const live = this.version(a.production_version);
-    if (live && (live.source_version || live.id) === v.id) return { live: true, alreadyLive: true, liveUrl };
+    if (live && (live.source_version || live.id) === v.id) {
+      // Live already, put there by a member (or judged so): an admin's or
+      // the owner's promote vouches for it now, and it gets its secrets
+      if (trustedRole(by.role) && !trustedRole(live.by_role)) {
+        this.sql.exec("UPDATE app_version SET by_role = ?, by_who = ? WHERE id = ?", by.role, by.who ?? null, live.id);
+        this.recordsChanged();
+      }
+      return { live: true, alreadyLive: true, liveUrl };
+    }
     // A preview deployed before its secrets existed (deploy's secretsMissing):
     // live only with all of them (the owner's account secrets as last read:
     // the callers read them first)
@@ -4144,7 +4263,7 @@ export class CompanyApps {
     const before = live ? this.pagesOf(live) : null;
     // Missing pages people got that its redirects now send on
     const redirected = this.redirectedMissing(name, v, live);
-    const at = this.makeLive(name, v);
+    const at = this.makeLive(name, v, by);
     const crons = this.cronViews(this.app(name)!);
     const now = this.pagesOf(v);
     const seo = seoSummary(now.pages.map((p) => ({ file: p.file, html: p.content })));
@@ -4164,6 +4283,7 @@ export class CompanyApps {
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
       ...this.pageSpeedShown(name, speed),
+      ...this.withheldNote(this.version(this.app(name)!.production_version)!, by),
       note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
     };
   }
@@ -4956,8 +5076,9 @@ export class CompanyApps {
         // (re-read: the checks awaited)
         const now = this.app(name);
         if (!now || now.preview_version !== prev.id || now.production_version !== live.id) return { ...out, error: `${name} changed while its runtime was checked; try again.` };
-        this.makeLive(name, prev);
-      } else if (opts.force) this.makeLive(name, live, cur);
+        // (the same code as live: whoever put live there still did)
+        this.makeLive(name, prev, { role: live.by_role ?? null, who: live.by_who ?? null });
+      } else if (opts.force) this.makeLive(name, live, { role: live.by_role ?? null, who: live.by_who ?? null }, cur);
       else return { ...out, error: `Live isn't the current preview, so it wasn't checked and stays on ${from}: promoteApp puts the preview (on ${cur}) live, or force: true moves live without a check.` };
       console.log(`apps: ${name} live moved from runtime ${from} to ${cur}${opts.force ? " (forced)" : ""}`);
       out.live = { from, to: cur };
@@ -4977,10 +5098,13 @@ export class CompanyApps {
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
     // Each listed name's level and date (resolveSecrets; the owner's
     // account secrets as last read: accountSecrets() runs before this)
-    const wanted = this.secretsOf(v);
+    // A version nobody trusted gets none of them (trusted): its own sandbox
+    const trusted = this.trusted(v);
+    const wanted = trusted ? this.secretsOf(v) : [];
     const account = this.accountCache?.state || null;
     const secretsTag = wanted.length ? `:s${syncHash([resolvedVersion(resolveSecrets(this.sql, account, name, wanted), account)])}` : "";
-    const paymentsTag = this.stripeOf(v) ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
+    const paymentsTag = this.stripeOf(v) ? (trusted || env !== "production" ? `:p${this.stripe.tag(appHolder(name, env))}` : ":poff") : "";
+    const untrustedTag = trusted ? "" : ":u";
     // Its objects' mode is fixed in env.OBJECTS: a new sandbox when it changes
     const fullTag = this.metaOf(v).classes.length && this.objectsFull(tier) ? ":full" : "";
     // Sign-in's session epoch: a new AUTH_SECRET, so a new sandbox
@@ -4993,13 +5117,13 @@ export class CompanyApps {
     // buttons come and go with the switch
     const emailOnlyTag = this.authOn(v) && this.emailOnlyNow ? ":eo" : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
-    const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
+    const phoneTag = trusted && this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
     // Its CPU limit, when it isn't the default (cpuOf)
     const cpuMs = this.cpuOf(v).cpuMs;
     const cpuTag = cpuMs ? `:cpu${cpuMs}` : "";
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${untrustedTag}${fullTag}${epochTag}${emailOnlyTag}${phoneTag}${cpuTag}${v.id.length > 36 ? `:m${v.id.slice(37)}` : ""}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** Whether the owner has paid (paid-limits.ts), as knowPays last read it
@@ -5115,14 +5239,18 @@ export class CompanyApps {
    *  edge (edgeCode) and this DO (runInSandbox). */
   private async sandboxCode(name: string, env: AppEnv, v: VersionRow, companyId: string, script?: SandboxScript): Promise<SandboxCode> {
     const code = this.sandboxModules(v, await this.tier(), script);
-    const secretEnv = await this.appSecretValues(name, this.secretsOf(v));
+    // Secrets, the live Stripe key and the phone key: only for a version an
+    // admin or the owner put there (trusted; old ones judged first)
+    await this.settleTrust();
+    const trusted = this.trusted(v);
+    const secretEnv = trusted ? await this.appSecretValues(name, this.secretsOf(v)) : {};
     // STRIPE_KEY and friends (an app that asks for "stripe" can't also
     // list secrets of those names: deployApp refuses it). A data script's
     // sandbox has them too: while a script runs, the app's own requests
     // run in that sandbox. Its live calls are the app's (the same key),
     // so they wait for approval exactly like the app's (stripe-proxy.ts)
     const payments = this.stripeOf(v);
-    const paymentEnv = payments ? await this.stripe.appEnv(name, env, payments) : {};
+    const paymentEnv = payments ? await this.stripe.appEnv(name, env, payments, { live: trusted }) : {};
     // Email: the placeholder only AppGateway takes (app-mail.ts; a secret of
     // that name can't be listed with "email": deployApp refuses it)
     const mailEnv: Record<string, string> = this.emailOf(v) ? { [MAIL_ENV_NAME]: APP_MAIL_KEY } : {};
@@ -5145,7 +5273,7 @@ export class CompanyApps {
     const uses = this.usesOf(v);
     // Phone: the subaccount's restricted key, PHONE_URL and PHONE_SECRET
     // (phone-keys.ts; a secret of those names can't be listed with "phone")
-    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
+    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, trusted ? await this.phoneKey() : null) : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
     const config = this.configOf(v);
@@ -5205,6 +5333,8 @@ export class CompanyApps {
       this.phoneKey().catch(() => null),
       this.emailOnly().catch(() => null),
       this.accountSecrets().catch(() => null),
+      // Old versions judged (app-trust.ts) before a sandbox id names them
+      this.settleTrust().catch(() => null),
       asks && this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
       this.usageStatus().catch(() => null), // (kept: read again below)
     ]);
@@ -6602,7 +6732,7 @@ export class CompanyApps {
    *  against one environment's database, in one transaction. Production
    *  needs a successful preview run of the same content, and gets a
    *  restore point first (unless withoutUndo). `who`: the chat or task. */
-  async runScript(input: { app: string; script: string; env: string; withoutUndo?: boolean; className?: string; objectName?: string }, who: string, slug = ""): Promise<Record<string, unknown>> {
+  async runScript(input: { app: string; script: string; env: string; withoutUndo?: boolean; className?: string; objectName?: string }, who: string, slug = "", by: PutBy = OWNER_PUT): Promise<Record<string, unknown>> {
     if (this.moveOut.isMoving(String(input.app || ""))) return { error: MOVING_ERROR(String(input.app)) };
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
     if (!env) return { error: 'env must be "preview" or "production".' };
@@ -6638,6 +6768,12 @@ export class CompanyApps {
       if (bad.length) return { error: `${title} imports ${bad.map((b) => `"${b}"`).join(", ")}: a script can only import files of the app folder.` };
       if (!exportsDefaultFunction(content)) {
         return { error: `${title} must export its work as a function: export default async function (db, env) { db.exec("UPDATE ...") } (db is the app's this.ctx.storage.sql).` };
+      }
+      // A JS script runs with the version's env: a member's own code never
+      // sees the secrets an admin's or the owner's version gets (trusted)
+      await this.settleTrust();
+      if (by.role === "member" && this.trusted(v) && v.kind === "worker" && (this.secretsOf(v).length || this.phoneOf(v) || (env === "production" && this.stripeOf(v)))) {
+        return { error: "A JS script here runs with secrets: an admin or the owner runs it. SQL works, or deploy the preview yourself first." };
       }
     }
     const hash = await scriptHash(content);

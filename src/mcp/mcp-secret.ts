@@ -9,6 +9,10 @@
 //   the agent's shell sends it, reading the value from stdin (never in a
 //   command line or the shell's history):
 //     printf %s "$OPENAI_API_KEY" | curl -sS -X PUT --data-binary @- '<url>'
+//   only for a new name: the link alone is the credential, so a PUT never
+//   replaces a value (nor adds one that changes what an app gets) and never
+//   sets the owner's account secret; those only on the page, signed in
+//   (15 December 2026, M2),
 //
 //   or an old Cloudflare Worker that moves here sends its own value, server
 //   to server, with the move kit (firmkit-move: uploadSecretLink {names}
@@ -91,6 +95,8 @@ const TOKEN = /^opsl_[A-Za-z0-9_-]{43}$/;
 export const secretLinkHash = (token: string) => sha256Hex("mcp-secret-link:" + token);
 const hashOf = secretLinkHash;
 const MINUTES = SECRET_LINK_TTL_MS / 60_000;
+/** Why curl's PUT doesn't take a link: it replaces a value, or it is the owner's account secret */
+const PAGE_ONLY = "This link replaces a secret that exists, or sets the owner's account secret: open it in a browser, signed in to OpenPolsia, and paste the value there. A PUT (curl, the move kit) adds new names only.";
 
 // ---------- The tool ----------
 
@@ -122,7 +128,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Add an API key (a secret) for the apps, or replace one, with a one-time link; never ask for a value in the chat or put one in a tool call. " +
-      "The founder opens it signed in (as the owner) and pastes the value, or your shell sends it with the answer's curl command, the value from stdin. " +
+      "The founder opens it signed in (as the owner) and pastes the value, or, for a new name only, your shell sends it with the answer's curl command, the value from stdin (a replacement or an account secret: only the page). " +
       `One use, ${MINUTES} minutes. The value is never shown again, also not to you. level: "company" (default), "app" with app, or "account" (the owner's own, for all their companies); the most specific wins. ` +
       `names: up to ${SECRET_LINKS_PER_CALL} links at once (also for the move kit, ${MOVE_KIT_INSTALL}). More: readSkill start-my-business account-and-team.md.`,
     inputSchema: z.object({
@@ -188,14 +194,18 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       }
       if (!batch) {
         const [l] = links;
+        // A replacement or the owner's account secret: only the page (PAGE_ONLY)
+        const pageOnly = l.replaces || level === "account";
         return {
           url: l.url,
           name: l.name,
           replaces: l.replaces,
           ...(level === "company" ? {} : { level }),
           expiresAt,
-          curl: l.curl,
-          note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
+          ...(pageOnly ? {} : { curl: l.curl }),
+          note: pageOnly
+            ? `${l.replaces ? `${l.name} exists already, so only` : "An account secret: only"} the page saves it: the founder opens the URL in a browser, signed in to OpenPolsia, and pastes the value (a PUT with curl is refused). One use, within ${MINUTES} minutes.`
+            : `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command; a new name only). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
         };
       }
       const missing = wanted.slice(links.length).map((w) => w.name);
@@ -210,7 +220,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
           token: moveTokenCommand(ctx.companyId),
           body: { secrets: links.map((l) => ({ env: l.name, url: l.url })) },
           curl: `curl -sS -X POST 'https://<the old worker>/__firmkit/secrets' -H "Authorization: Bearer $(cat ~/.firmkit-move-token)" -H 'content-type: application/json' --data-binary @<a file with the body>`,
-          note: `An old worker running the move kit sends its own values for these names (env: its env name, change it when the name here differs) straight to the links: the answer says saved, missing or the link's error per name, never a value. Within ${MINUTES} minutes; each link works once. Each link also works on its own like uploadSecretLink's (a browser or curl PUT).`
+          note: `An old worker running the move kit sends its own values for these names (env: its env name, change it when the name here differs) straight to the links: the answer says saved, missing or the link's error per name, never a value. Within ${MINUTES} minutes; each link works once. Each link also works on its own like uploadSecretLink's (a browser, or curl PUT for a new name). A link that replaces a value (replaces: true) or an account secret takes it only on the page, signed in: not from the kit or curl.`
         }
       };
     }
@@ -383,6 +393,10 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const oldKit = moveKitVersionError(request.headers.get(MOVE_KIT_VERSION_HEADER));
   if (oldKit) return refuse(400, "Not allowed", `Not saved: ${oldKit}`);
 
+  // curl's PUT (and the move kit's) carries only the link: new names only,
+  // never a replacement nor the owner's account secret (PAGE_ONLY). The
+  // chat's save (known) comes from the link's own connection, confirmed
+  if (!page && !known && !routineEvents && (link.replace === 1 || link.level === "account")) return refuse(403, "Not allowed", PAGE_ONLY);
   // The page and its form: the owner, signed in
   if (page) {
     const session = (await auth?.api.getSession({ headers: request.headers }).catch(() => null)) ?? null;
@@ -454,7 +468,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
         const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link${replaced}`;
         ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("routine link note failed", String((e as Error)?.name || "error").slice(0, 60))));
       }
-    } else out = await stub.mcpSecret(link.name, value, still.role === "member", link.level || undefined, grant.user_id);
+    } else out = await stub.mcpSecret(link.name, value, still.role === "member" || (!page && !known), link.level || undefined, grant.user_id);
   } catch (e) {
     // It may have been saved: the link stays used
     threw = true;

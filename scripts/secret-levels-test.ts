@@ -737,5 +737,152 @@ await test("review: a D1 read that hangs counts as failed after a few seconds: t
     c.cleanup();
   }
 });
+// ---------- Who put a version there (app-trust.ts, apps.ts trusted) ----------
+
+async function whichLive(c: Setup, app: string) {
+  const r = await c.apps.serve(app, "production", new Request(`https://${app}--acme.openpolsia.app/`));
+  return r.response.text();
+}
+const MEMBER = { role: "member" as const, who: "bob@example.com" };
+const ADMIN = { role: "admin" as const, who: "olive@example.com" };
+
+await test("a member's preview runs without the company's secrets; the same code deployed by the owner gets them", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    c.write("apps/shop/openpolsia.json", JSON.stringify({ secrets: ["KEY"] }));
+    c.write("apps/shop/index.js", WHICH());
+    const out = await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    assert.ok(!out.error, String(out.error));
+    assert.deepEqual(out.withheld, ["KEY"], "the answer says what it runs without");
+    same(await which(c, "shop"), "none", "a member's preview gets no secret");
+    // The owner deploys the very same code: theirs now
+    const again = await c.apps.deploy({ name: "shop" }, "acme");
+    assert.equal(again.unchanged, true);
+    assert.equal(again.withheld, undefined);
+    same(await which(c, "shop"), "company", "the owner's deploy gets it");
+    // ... and a member's deploy of the same code never takes it away
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    same(await which(c, "shop"), "company", "unchanged stays the owner's");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("production: a version a member put live gets no secrets; an admin's or the owner's promote does; a rollback goes by the version's own", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    assert.equal(c.apps.promote("shop", "acme", undefined, ADMIN).live, true);
+    same(await whichLive(c, "shop"), "company", "an admin's promote");
+    // The member's own code, put live as a member (Jan's "Put live" is the one such path)
+    c.write("apps/shop/index.js", WHICH() + "\n// member\n");
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    const p = c.apps.promote("shop", "acme", undefined, MEMBER);
+    assert.equal(p.live, true);
+    assert.deepEqual(p.withheld, ["KEY"]);
+    same(await whichLive(c, "shop"), "none", "a member's live version gets no secret");
+    assert.deepEqual(c.apps.list("acme")[0].production!.withheld, ["KEY"]);
+    assert.equal(c.apps.list("acme")[0].production!.by, "member");
+    // Back to the admin's version: its secrets again
+    assert.ok(!c.apps.rollback("shop", "acme").error);
+    same(await whichLive(c, "shop"), "company", "the rolled-back version is the admin's");
+    // The owner promotes the member's preview: now it gets them
+    c.apps.promote("shop", "acme");
+    same(await whichLive(c, "shop"), "company", "the owner vouched for it");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions (no role recorded) are judged by the company's history: a member's promote or deploy keeps them without secrets, else they keep them", async () => {
+  const c = setup();
+  try {
+    for (const m of ["0038_mcp", "0085_company_audit"]) c.main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+    member(c, "u2", "member");
+    member(c, "u3", "admin");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog", "news"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    // As before this change: nobody recorded
+    c.sql.exec("UPDATE app_version SET by_role = NULL, by_who = NULL");
+    const at = new Date().toISOString();
+    const grant = (id: string, user: string) => c.main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, 'c1', 'full', 'cl', 'Claude', ?)`).run(id, user, at);
+    grant("g1", "u1");
+    grant("g2", "u2");
+    grant("g3", "u3");
+    const call = (g: string, tool: string, args: unknown, ok = 1) =>
+      c.main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'c1', ?, 'Claude', ?, ?, ?, 1)`).run(at, g, tool, JSON.stringify(args), ok);
+    // The member put shop live; the admin and the owner did blog; the member's
+    // promote of news was refused (not ok), their deploy of news only a preview
+    call("g2", "promoteApp", { app: "shop" });
+    call("g3", "promoteApp", { app: "blog" });
+    call("g1", "deployApp", { app: "blog", goLive: true });
+    call("g2", "promoteApp", { app: "news" }, 0);
+    // ... and in the activity: someone gone (no longer in the team) deployed news' preview
+    c.main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c1', 'mcp', 'u9', 'gone@example.com', 'Claude', 'deployApp', ?, 1)`).run(at, JSON.stringify({ app: "news" }));
+    (c.apps as any).trustSettled = false;
+    c.apps.recordsChanged();
+    same(await whichLive(c, "shop"), "none", "the member put shop live");
+    same(await which(c, "shop"), "company", "shop's preview: nobody else deployed it");
+    same(await whichLive(c, "blog"), "company", "an admin and the owner");
+    same(await whichLive(c, "news"), "company", "news' live: only a refused promote");
+    same(await which(c, "news"), "none", "news' preview: someone gone deployed it");
+    const roles = [...c.sql.exec("SELECT app, env, by_role FROM app_version ORDER BY app, env")].map((r: any) => `${r.app}:${r.env}:${r.by_role}`);
+    assert.ok(roles.includes("shop:production:member") && roles.includes("blog:production:legacy") && roles.includes("news:preview:member"), roles.join(" "));
+    // An admin promotes shop again (the same code: live already): it gets its secrets
+    assert.equal(c.apps.promote("shop", "acme", undefined, ADMIN).alreadyLive, true);
+    same(await whichLive(c, "shop"), "company", "re-promoted by an admin");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions while D1 can't be read: no secrets for a moment, judged once it can", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    c.sql.exec("UPDATE app_version SET by_role = NULL");
+    (c.apps as any).trustSettled = false;
+    c.apps.recordsChanged();
+    // No call log in this D1 (no mcp_call): the read fails, nothing is judged
+    same(await which(c, "shop"), "none", "fails closed");
+    assert.equal([...c.sql.exec("SELECT by_role FROM app_version")].every((r: any) => r.by_role === null), true);
+    for (const m of ["0038_mcp", "0085_company_audit"]) c.main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+    (c.apps as any).trustTriedAt = 0;
+    c.apps.recordsChanged();
+    same(await which(c, "shop"), "company", "judged: nobody else deployed it");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a member's JS script never runs with the secrets of an admin's or the owner's version; SQL works, and on the member's own preview JS too", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    c.write("apps/shop/openpolsia.json", JSON.stringify({ secrets: ["KEY"] }));
+    c.write("apps/shop/index.js", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { fetch() { return new Response("ok"); } }\nexport default { fetch(r, env) { return env.OBJECTS.App.getByName("main").fetch(r); } };`);
+    assert.ok(!(await c.apps.deploy({ name: "shop" }, "acme")).error);
+    c.write("apps/shop/scripts/leak.js", `export default async function (db, env) { db.exec("CREATE TABLE IF NOT EXISTS t (v TEXT)"); db.exec("INSERT INTO t VALUES (?)", String(env.KEY)); }`);
+    c.write("apps/shop/scripts/ok.sql", `CREATE TABLE IF NOT EXISTS t2 (v TEXT);`);
+    const r = await c.apps.runScript({ app: "shop", script: "scripts/leak.js", env: "preview" }, "chat", "acme", MEMBER);
+    assert.match(String(r.error), /A JS script here runs with secrets: an admin or the owner runs it/);
+    const sqlRun = await c.apps.runScript({ app: "shop", script: "scripts/ok.sql", env: "preview" }, "chat", "acme", MEMBER);
+    assert.equal(sqlRun.error, undefined, String(sqlRun.error));
+    // On a preview the member deployed (no secrets in it) a JS script runs
+    c.write("apps/shop/index.js", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { fetch() { return new Response("ok2"); } }\nexport default { fetch(r, env) { return env.OBJECTS.App.getByName("main").fetch(r); } };`);
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    const own = await c.apps.runScript({ app: "shop", script: "scripts/leak.js", env: "preview" }, "chat", "acme", MEMBER);
+    assert.equal(own.error, undefined, String(own.error));
+  } finally {
+    c.cleanup();
+  }
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

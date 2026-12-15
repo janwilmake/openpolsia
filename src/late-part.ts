@@ -6,7 +6,7 @@ export { adsCardActions } from "./capabilities/ads/ads-tools";
 export { removeAppDomain } from "./capabilities/domains/domains";
 // An app's users' own domains (app-user-domains.ts): AppGateway's answer to the app, and the purge of a deleted app
 export { handleAppDomainsApi, removeAppUserDomains } from "./capabilities/domains/app-user-domains";
-export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks } from "./capabilities/git/repos";
+export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks, revokeTeamRepoLinks } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
 export { LINK_ONLY_ACTIONS, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
@@ -45,3 +45,5 @@ export { createOrGetCustomer, getStripe } from "./capabilities/payments/stripe";
 // Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
+// Old app versions judged by the company's history (apps.ts readTrust)
+export { judgeOldVersions } from "./capabilities/hosting/app-trust";

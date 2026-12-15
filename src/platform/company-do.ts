@@ -1361,6 +1361,18 @@ export class CompanyDO extends DurableObject<Env> {
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
   }
 
+  /** Someone left the team, was removed or got a lower role
+   *  (team-shrank.ts teamLinksOff): every repo clone and push link stops,
+   *  and, for someone who left, every preview address gets a new token
+   *  (they knew the old ones). The repo links revoked; throws when a repo
+   *  couldn't be done. */
+  async teamLinksOff(previews: boolean): Promise<{ repoLinks: number; previews: number }> {
+    await this.ensureInit();
+    const rotated = previews ? this.apps.rotatePreviewTokens() : 0;
+    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    return { repoLinks, previews: rotated };
+  }
+
   /** An ownership transfer (mcp-members.ts): open cards of these actions
    *  (the old owner's live Stripe ones) are rejected, so the new owner
    *  can't approve what was asked in the old owner's name. The count. */
