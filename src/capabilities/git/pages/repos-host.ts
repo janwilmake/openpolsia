@@ -1,7 +1,7 @@
 // The repo pages on the brand's site, /repo/<slug>/... (see repos-host.ts):
 // the list of repos, and per repo its folders (the repo page is the top
 // one), files, commits. Laid out like a familiar code-hosting repo page, on
-// white (light only), server-rendered, no external assets; icons are our own
+// white (light only), server-rendered, no third-party assets; icons are our own
 // inline SVGs. Images and Raw links point to the raw host, never the site.
 //
 // Repo names, folders, file paths, file contents, commit messages and
@@ -10,11 +10,16 @@
 // HTML, safe links). The page script only reads data-* attributes and ids it
 // owns and writes with textContent / value (never innerHTML), and asks for
 // confirmation inline (no confirm() / prompt()). The pages are served with a
-// CSP that allows only the script carrying this response's nonce.
+// CSP that allows only the script carrying this response's nonce. A code
+// file's page also loads the highlighter (public/repo-highlight.js.txt, from
+// /repo/-/highlight.js, with the nonce): it colours the cells' text with
+// text nodes and spans, in the browser; the server sends the same escaped
+// lines either way.
 import { FILES_REPO, REPO_PATH, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
 import { MD_RENDER_MAX, decodeText, encodePath, inlineFile, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
 import { escapeHtml } from "../../../platform/types";
+import HIGHLIGHT_JS from "../../../../public/repo-highlight.js.txt";
 
 const esc = escapeHtml;
 
@@ -435,6 +440,8 @@ interface ShellOpts {
   commitCount?: string;
   /** Extra attributes for <body> */
   attrs?: string;
+  /** A code view to colour: load the highlighter */
+  highlight?: boolean;
 }
 
 function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOpts = {}): string {
@@ -452,7 +459,10 @@ function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOp
     : r
       ? `<nav class="tabs container" aria-label="Repository"><a class="tab${o.tab === "code" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}"${o.tab === "code" ? ' aria-current="page"' : ""}>${ICON.code}Code</a>${r.virtual ? "" : `<a class="tab${o.tab === "commits" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}/commits"${o.tab === "commits" ? ' aria-current="page"' : ""}>${ICON.history}Commits${o.commitCount ? ` <span class="count">${esc(o.commitCount)}</span>` : ""}</a>`}</nav>`
       : `<nav class="tabs container" aria-label="Company"><a class="tab active" href="${esc(ctx.base)}" aria-current="page">${ICON.repo}Repositories</a></nav>`;
-  const scripts = ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r && !r.virtual ? TEAM_SCRIPT : ""}</script>` : "";
+  const hl = ctx && o.highlight ? highlightAsset() : null;
+  const scripts = ctx
+    ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r && !r.virtual ? TEAM_SCRIPT : ""}</script>${hl ? `<script src="${hl.path}?v=${hl.version}" nonce="${esc(ctx.nonce)}" defer></script>` : ""}`
+    : "";
   const hosted = ctx ? `Hosted on <a href="https://${esc(ctx.site.host)}">${esc(ctx.site.name)}</a>. ` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
 <body${o.attrs || ""}>
@@ -640,10 +650,39 @@ export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string 
 
 // ---------- A repo: one file ----------
 
+/** The code files coloured in the browser: extension -> Prism's language
+ *  (those in public/repo-highlight.js.txt); other files stay plain text */
+const HIGHLIGHT_LANGS: Record<string, string> = {
+  js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "jsx",
+  ts: "typescript", mts: "typescript", cts: "typescript", tsx: "tsx",
+  json: "json", jsonc: "json", webmanifest: "json",
+  html: "markup", htm: "markup", xml: "markup", svg: "markup",
+  css: "css", md: "markdown", markdown: "markdown", py: "python",
+  sh: "bash", bash: "bash", zsh: "bash", sql: "sql", yml: "yaml", yaml: "yaml", toml: "toml"
+};
+/** Larger files stay plain (tokenizing them would hold up the page) */
+export const HIGHLIGHT_MAX = 200_000;
+/** The language a file is coloured as, or null */
+export function highlightLang(name: string, text: string): string | null {
+  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() || "";
+  return text.length <= HIGHLIGHT_MAX && Object.hasOwn(HIGHLIGHT_LANGS, ext) ? HIGHLIGHT_LANGS[ext] : null;
+}
+export const HIGHLIGHT_PATH = "/repo/-/highlight.js";
+let highlightVersion = "";
+/** The highlighter as served on the site: /repo/-/highlight.js?v=<its hash> */
+export function highlightAsset(): { path: string; version: string; body: string } {
+  if (!highlightVersion) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < HIGHLIGHT_JS.length; i++) h = Math.imul(h ^ HIGHLIGHT_JS.charCodeAt(i), 0x01000193);
+    highlightVersion = (h >>> 0).toString(36);
+  }
+  return { path: HIGHLIGHT_PATH, version: highlightVersion, body: HIGHLIGHT_JS };
+}
+
 /** Lines shown on a file page; the rest is behind "Raw". */
 export const MAX_CODE_LINES = 5000;
 
-function codeLines(text: string, raw: string): string {
+function codeLines(text: string, raw: string, lang: string | null = null): string {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const shown = lines.slice(0, MAX_CODE_LINES);
@@ -651,7 +690,7 @@ function codeLines(text: string, raw: string): string {
     lines.length > shown.length
       ? `<div class="empty"><p>Showing the first ${MAX_CODE_LINES.toLocaleString("en")} of ${lines.length.toLocaleString("en")} lines. <a href="${esc(raw)}">View raw</a> for the whole file.</p></div>`
       : "";
-  return `<div class="code-view"><table><tbody>${shown.map((l, i) => `<tr><td class="ln" data-n="${i + 1}"></td><td class="lc">${esc(l)}</td></tr>`).join("")}</tbody></table></div>${more}`;
+  return `<div class="code-view${lang ? ` language-${lang}" data-lang="${lang}` : ""}"><table><tbody>${shown.map((l, i) => `<tr><td class="ln" data-n="${i + 1}"></td><td class="lc">${esc(l)}</td></tr>`).join("")}</tbody></table></div>${more}`;
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -674,6 +713,7 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
   let meta = esc(kb(page.size));
   let view: string;
   let seg = "";
+  let lang: string | null = null;
   if (page.unavailable) view = `<div class="empty"><p>This file can&#39;t be read right now. Please try again in a moment.</p></div>`;
   else if (isRasterImage(name)) view = `<div class="img-view"><img src="${esc(raw)}" alt="${esc(name)}"></div>`;
   else if (inlineFile(name)) {
@@ -701,12 +741,16 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
         const self = blobHref(ctx, r.name, page.path);
         seg = `<span class="seg"><a href="${esc(self)}"${opts.plain ? "" : ' class="on" aria-current="true"'}>Preview</a><a href="${esc(self)}?plain=1"${opts.plain ? ' class="on" aria-current="true"' : ""}>Code</a></span>`;
       }
-      view = renders && !opts.plain ? `<article class="md">${renderRepoMarkdownCached(page.sha, text, mdLinks(ctx, r.name, dir))}</article>` : codeLines(text, raw);
+      if (renders && !opts.plain) view = `<article class="md">${renderRepoMarkdownCached(page.sha, text, mdLinks(ctx, r.name, dir))}</article>`;
+      else {
+        lang = highlightLang(name, text);
+        view = codeLines(text, raw, lang);
+      }
     }
   }
   const head = `<div class="box-head file-head"><span class="meta">${meta}</span><span class="right">${seg}<a class="btn btn-sm" href="${esc(raw)}">Raw</a></span></div>`;
   const body = `<div class="toolbar">${pathCrumbs(ctx, r.name, page.path)}</div><div class="box">${head}${view}</div>`;
-  return shell(ctx, `${r.name}/${page.path} · ${ctx.companyName}`, body, { repo: r, tab: "code", attrs: repoAttrs(ctx, r) });
+  return shell(ctx, `${r.name}/${page.path} · ${ctx.companyName}`, body, { repo: r, tab: "code", attrs: repoAttrs(ctx, r), highlight: !!lang });
 }
 
 // ---------- A repo: commits ----------

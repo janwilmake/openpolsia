@@ -32,7 +32,8 @@ import { readFileSync } from "node:fs";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, type ReposPageCtx } from "../src/capabilities/git/pages/repos-host";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, highlightAsset, highlightLang, HIGHLIGHT_MAX, type ReposPageCtx } from "../src/capabilities/git/pages/repos-host";
+import vm from "node:vm";
 import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/capabilities/git/pages/repo-markdown";
 import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/capabilities/git/repos-host";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
@@ -1555,6 +1556,115 @@ await test("files repo: at the root without a README, FIRM.md shows as the readm
   const root = readme(await page(env, "/repo/acme/files", "member"));
   assert.ok(root.includes('class="readme-name">FIRM.md</a>') && root.includes('<h1 id="md-acme">Acme</h1>'), "FIRM.md rendered as a README: " + root.slice(300, 900));
   assert.equal(readme(await page(env, "/repo/acme/files/tree/notes", "member")), "", "a folder's FIRM.md isn't its readme");
+});
+
+// ---------- Pages: the code view's colours ----------
+
+/** A DOM just big enough for the highlighter: cells, fragments, spans, text */
+class FakeNode {
+  kids: FakeNode[] = [];
+  className = "";
+  constructor(public tag: string, public text = "") {}
+  appendChild(n: FakeNode) {
+    if (n.tag === "#frag") this.kids.push(...n.kids.splice(0));
+    else this.kids.push(n);
+    return n;
+  }
+  get textContent(): string {
+    return this.tag === "#text" ? this.text : this.kids.map((k) => k.textContent).join("");
+  }
+  set textContent(v: string) {
+    this.kids = v ? [new FakeNode("#text", v)] : [];
+  }
+  html(): string {
+    if (this.tag === "#text") return this.text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const inner = this.kids.map((k) => k.html()).join("");
+    return this.tag === "span" ? `<span class="${this.className}">${inner}</span>` : inner;
+  }
+}
+/** Runs the served highlighter on a code view of `lines` as `lang`; the cells after */
+function runHighlighter(lang: string, lines: string[]) {
+  const cells = lines.map((l) => Object.assign(new FakeNode("td"), { textContent: l }));
+  const head = new FakeNode("head");
+  const view = { getAttribute: (a: string) => (a === "data-lang" ? lang : null), querySelectorAll: () => cells };
+  const document = {
+    querySelector: (q: string) => (q === ".code-view[data-lang]" ? view : null),
+    createElement: (t: string) => new FakeNode(t),
+    createTextNode: (t: string) => new FakeNode("#text", t),
+    createDocumentFragment: () => new FakeNode("#frag"),
+    getElementsByTagName: () => [],
+    head,
+    currentScript: null,
+    readyState: "complete"
+  };
+  const win: any = { document };
+  win.window = win;
+  vm.runInNewContext(highlightAsset().body, win);
+  return { cells: cells.map((c) => c.html()), text: cells.map((c) => c.textContent), style: head.kids.map((k) => k.textContent).join("") };
+}
+
+await test("code files: the highlighter (our origin, the page's nonce) and a language class; not on other files, Markdown's preview or a large file", async () => {
+  const { env } = setup();
+  const res = await site(env, "/repo/acme/open/blob/apps/site/app.js");
+  const csp = String(res.headers.get("content-security-policy"));
+  assert.ok(/script-src 'nonce-[^']+'(;|$)/.test(csp) && !csp.includes("script-src 'self'") && csp.includes("style-src 'unsafe-inline'"), "the CSP stays as it was: " + csp);
+  const nonce = /'nonce-([^']+)'/.exec(csp)![1];
+  const js = await res.text();
+  const { version } = highlightAsset();
+  assert.ok(js.includes(`<script src="/repo/-/highlight.js?v=${version}" nonce="${nonce}" defer></script>`), "the highlighter, with this response's nonce");
+  assert.ok(js.includes('<div class="code-view language-javascript" data-lang="javascript">') && js.includes('<td class="lc">alert(7)</td>'), "a language class; the line itself as before");
+  const html = await page(env, "/repo/acme/open/blob/apps/site/index.html");
+  assert.ok(html.includes('class="code-view language-markup" data-lang="markup"') && html.includes("<td class=\"lc\">&lt;script&gt;alert(5)&lt;/script&gt;</td>"), "HTML: markup, still escaped");
+  const plainMd = await page(env, "/repo/acme/open/blob/apps/site/README.md?plain=1");
+  assert.ok(plainMd.includes('data-lang="markdown"') && plainMd.includes("/repo/-/highlight.js"), "Markdown's code view");
+  // Not on: no known language, Markdown's preview, the README, images, binary, too large, the commits
+  for (const p of ["/open/blob/Mission", "/open/blob/many.txt", "/open/blob/apps/site/README.md", "/open", "/open/tree/apps/site", "/open/blob/apps/site/logo.png", "/open/blob/data.bin", "/open/blob/big.txt", "/open/commits", ""]) {
+    const other = await page(env, "/repo/acme" + p);
+    assert.ok(!other.includes("/repo/-/highlight.js") && !other.includes('class="code-view language-'), p);
+  }
+  // The files repo too
+  const { env: fenv } = filesSetup();
+  assert.ok((await page(fenv, "/repo/acme/files/blob/Mission.md?plain=1", "member")).includes('data-lang="markdown"'));
+  assert.ok(!(await page(fenv, "/repo/acme/files/blob/notes.txt", "member")).includes("/repo/-/highlight.js"));
+  // From the extension only; never from a key of Object's prototype; plain above HIGHLIGHT_MAX
+  assert.equal(highlightLang("a/b.TSX", "x"), "tsx");
+  assert.equal(highlightLang("wrangler.toml", "x"), "toml");
+  for (const n of ["Mission", "a.txt", "a.constructor", "a.__proto__", "a.toString", "js"]) assert.equal(highlightLang(n, "x"), null, n);
+  assert.equal(highlightLang("a.js", "x".repeat(HIGHLIGHT_MAX)), "javascript");
+  assert.equal(highlightLang("a.js", "x".repeat(HIGHLIGHT_MAX + 1)), null);
+  const name = EVIL + ".js";
+  const evil = repoBlobPageHTML(pageCtx(), { repo: { name: "r", folder: "", public: true, files: 1 }, path: name, size: 9, content: Buffer.from(EVIL).toString("base64") } as any);
+  assert.ok(evil.includes('data-lang="javascript"') && !evil.includes("<script>alert") && !evil.includes("<img src=x"));
+});
+
+await test("the highlighter: served from /repo/-/ as JavaScript, cached for good under its hash; colours lines with spans and text, never markup from the file", async () => {
+  const { env } = setup();
+  const { version, body } = highlightAsset();
+  const res = await site(env, "/repo/-/highlight.js?v=" + version);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "text/javascript;charset=utf-8");
+  assert.equal(res.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(await res.text(), body);
+  assert.equal((await site(env, "/repo/-/highlight.js?v=old")).headers.get("cache-control"), "public, max-age=300", "another hash: briefly");
+  assert.equal((await site(env, "/repo/-/highlight.js", null, { method: "POST" })).status, 404);
+  assert.ok(body.length < 60_000, "small: " + body.length);
+  assert.ok(body.startsWith("/*") && body.includes("window.Prism={manual:true"), "Prism in manual mode: it colours nothing by itself");
+  const ours = body.slice(body.indexOf("// ---------- Ours"));
+  assert.ok(ours.length > 500 && !/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(ours), "ours builds nodes only");
+  // A block comment over two lines, a string with markup, a template literal over two lines
+  const lines = ["/* a", " b */", 'const s = "<img src=x onerror=alert(1)>";', "f(`x", "${y}`);", ""];
+  const out = runHighlighter("javascript", lines);
+  assert.deepEqual(out.text, lines, "the same text in each line");
+  assert.equal(out.cells[0], '<span class="token comment">/* a</span>');
+  assert.equal(out.cells[1], '<span class="token comment"> b */</span>');
+  assert.ok(out.cells[2].startsWith('<span class="token keyword">const</span> s <span class="token operator">=</span> <span class="token string">"&lt;img src=x onerror=alert(1)>"</span>'), out.cells[2]);
+  assert.ok(out.cells[4].includes('<span class="token template-string"><span class="token interpolation"><span class="token interpolation-punctuation punctuation">${</span>'), out.cells[4]);
+  assert.ok(out.style.includes(".code-view .token.keyword,") && out.style.includes(".code-view .token.deleted{color:#cf222e}") && out.style.includes("prefers-color-scheme: dark"), "light colours; dark ones for a dark page");
+  // Other languages; an unknown one or a prototype key leaves the cells alone
+  assert.ok(runHighlighter("python", ["def f(x):", "    return 'y'  # z"]).cells[1].includes('<span class="token comment"># z</span>'));
+  assert.ok(runHighlighter("yaml", ["name: x"]).cells[0].includes('<span class="token key atrule">name</span>'));
+  for (const l of ["nope", "constructor", "extend"]) assert.deepEqual(runHighlighter(l, ["<b>x</b>"]).cells, ["&lt;b>x&lt;/b>"], l);
 });
 
 await test("files repo: a document's text, images whether document or stored, stored files as a download", async () => {
