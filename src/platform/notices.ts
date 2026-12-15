@@ -62,6 +62,7 @@ import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
 import { BV_ALL_FROM, bvFrom, bvSignsUp, day, madeUnderW } from "./entity";
 import { notEvalUser } from "./evals";
+import { emailLayout, type LaidOutHtml } from "./email-layout";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
 import { getVersion, recordNotified, VERSION_ID } from "./terms-versions";
@@ -212,7 +213,8 @@ function inlineText(line: string): string {
   return line.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => (t === u ? u : `${t} (${u})`));
 }
 
-/** Markdown (paragraphs, "- " lists, **bold**, links) as text and HTML. */
+/** Markdown (paragraphs, "- " lists, **bold**, links) as text and as the
+ *  HTML of the email's body (email-layout.ts puts the rest around it). */
 export function markdownToMail(md: string): { text: string; html: string } {
   const blocks = md.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim().split(/\n\s*\n/);
   const text = blocks.map((b) => b.split("\n").map(inlineText).join("\n")).join("\n\n") + "\n";
@@ -231,7 +233,7 @@ export function markdownToMail(md: string): { text: string; html: string } {
     .join("\n");
   return {
     text,
-    html: `<div style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:600px">${html}</div>`
+    html
   };
 }
 
@@ -243,7 +245,7 @@ export function unfilled(text: string): string[] {
 export interface Rendered {
   subject: string;
   text: string;
-  html: string;
+  html: LaidOutHtml;
   variant: string;
   unfilled: string[];
 }
@@ -273,7 +275,8 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   const mail = markdownToMail(bodyMarked);
   const subject = fill(subjectMarked, false).replace(/\s+/g, " ").trim().slice(0, NOTICE_LIMITS.subjectChars);
   const text = fill(mail.text, false);
-  return { subject, text, html: fill(mail.html, true), variant, unfilled: unfilled(`${subject}\n${text}`) };
+  const html = emailLayout({ brand: r.brand, bodyHtml: fill(mail.html, true), why: `You get this because you have a ${r.brand.name} account.` });
+  return { subject, text, html, variant, unfilled: unfilled(`${subject}\n${text}`) };
 }
 
 /** What a send must confirm: the text as stored, the pages of its terms

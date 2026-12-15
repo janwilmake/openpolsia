@@ -41,6 +41,7 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { brandMail, brandOf, brandOfHost, type Brand } from "../../platform/brand";
 import { reserveDailyCap } from "../../platform/caps";
+import { emailButton, emailLayout, MUTED_STYLE, type LaidOutHtml } from "../../platform/email-layout";
 import { sendPlatformEmail } from "../email/mail";
 import { platformCall, saveAccountStatus, StripeApiError } from "./stripe-connect";
 import { dueInWords } from "./stripe-due";
@@ -113,7 +114,7 @@ export async function handleOnboardingReminderStop(request: Request, env: Pick<E
 export interface ReminderEmail {
   subject: string;
   text: string;
-  html: string;
+  html: LaidOutHtml;
 }
 
 /** The reminder, in the company's brand. client: set up in a client's
@@ -144,15 +145,17 @@ export function reminderEmail(o: {
   const text = [`Hi ${o.firstName},`, "", ...paras.flatMap((p) => [p, ""]), `${linkLabel}: ${o.link}`, linkLine, "", `${until} Stop these reminders: ${o.stopUrl}`, "", o.brand.name].join("\n");
 
   const e = escapeHtml;
-  const p = (s: string) => `<p style="margin:0 0 14px">${s}</p>`;
-  const html =
-    `<div style="font-family:system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:520px">` +
-    p(`Hi ${e(o.firstName)},`) +
-    paras.map((s) => p(e(s))).join("") +
-    p(`<a href="${e(o.link)}">${e(linkLabel)}</a><br><span style="color:#666;font-size:13px">${e(linkLine)}</span>`) +
-    `<p style="margin:0 0 14px;color:#666;font-size:13px">${e(until)} <a href="${e(o.stopUrl)}" style="color:#666">Stop these reminders</a></p>` +
-    p(e(o.brand.name)) +
-    `</div>`;
+  const p = (s: string) => `<p>${s}</p>`;
+  const html = emailLayout({
+    brand: o.brand,
+    bodyHtml:
+      p(`Hi ${e(o.firstName)},`) +
+      paras.map((s) => p(e(s))).join("") +
+      emailButton(o.brand, linkLabel, o.link) +
+      `<p class="el-muted" style="${MUTED_STYLE}">${e(linkLine)}</p>` +
+      `<p class="el-muted" style="${MUTED_STYLE}">${e(until)} <a href="${e(o.stopUrl)}" class="el-muted" style="${MUTED_STYLE}">Stop these reminders</a></p>` +
+      p(e(o.brand.name))
+  });
   return { subject: `Finish setting up payments for ${c}`, text, html };
 }
 

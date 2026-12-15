@@ -73,6 +73,9 @@ export interface Brand {
   /** The brand's GitHub organization and X account */
   github: string;
   x: string | null;
+  /** The one colour of its emails' links and button (email-layout.ts): the
+   *  site's green (public/mcp.html --forest), and the one for dark mode */
+  accent: { light: string; dark: string };
 }
 
 export const BRANDS: Record<BrandId, Brand> = {
@@ -85,7 +88,8 @@ export const BRANDS: Record<BrandId, Brand> = {
     appsDomain: "openpolsia.app",
     repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/janwilmake",
-    x: null
+    x: null,
+    accent: { light: "#2f5d46", dark: "#8fc3a5" }
   },
   firmkit: {
     id: "firmkit",
@@ -96,7 +100,8 @@ export const BRANDS: Record<BrandId, Brand> = {
     appsDomain: "firmkit.cloud",
     repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/firmkit-ai",
-    x: "https://x.com/firmkit_ai"
+    x: "https://x.com/firmkit_ai",
+    accent: { light: "#2f5d46", dark: "#8fc3a5" }
   }
 };
 

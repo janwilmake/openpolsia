@@ -52,6 +52,7 @@ import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } 
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
+import type { LaidOutHtml } from "../../platform/email-layout";
 import { ADDR, singleAddress } from "./address";
 import { copyRefusal, repliedCopy } from "./copied-mail";
 
@@ -642,13 +643,14 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  that brand (a Firmkit founder reads Firmkit and firmkit.ai). Refused
  *  because that domain isn't verified at Resend: sent once more from
  *  noreply@openpolsia.com.
- *  html: also an HTML part (links behind their text). headers: e.g.
+ *  html: also an HTML part, from emailLayout (email-layout.ts: the one
+ *  look; nothing else passes the typecheck). headers: e.g.
  *  List-Unsubscribe. textIsData: the subject and body are sent as given
  *  (text the model wrote: never rewritten into the brand). from: another
  *  address of ours (brandMail); then no other one is tried. */
 export const sendPlatformEmail = async (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<boolean> => (await platformEmailOutcome(resendApiKey, mail, idempotencyKey)) === "sent";
 
-export type PlatformEmail = { to: string; subject: string; text: string; html?: string; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
+export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
 
 /** sendPlatformEmail, and what is known when it isn't sent: "refused", or
  *  "unknown" (no answer, or the mail provider's own trouble: it may have
