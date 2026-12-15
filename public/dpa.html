@@ -184,7 +184,9 @@
       <strong>Customer data switch.</strong> With "This company holds customer data" on, only sub-processors we have a
       signed data processing agreement with receive the company's data, and an AI works on the company only after the
       person whose AI it is confirms that their AI account is covered by a data processing agreement with the company.
-      Turning it on or off, and each confirmation, is in the company's activity.
+      Turning it on or off, and each confirmation, is in the company's activity. Anthropic's, OpenAI's and Google's
+      models in apps stay on with it: apps reach them only through Cloudflare AI Gateway, where they are Cloudflare's
+      sub-processors under Cloudflare's data processing agreement.
     </p>
     <p>
       When you ask us to build in your company, or for support, we work with Claude (Anthropic) on a Claude Team
@@ -278,7 +280,7 @@
       <tr><td>Phone</td><td>Numbers, calls, voicemail, texts</td><td>Callers, customers</td><td>Twilio</td></tr>
       <tr><td>Payments</td><td>Orders, amounts, buyer's name and email (no card numbers)</td><td>Customers</td><td>Stripe</td></tr>
       <tr><td>Ads</td><td>The approved ads, audience settings, the advertiser's name</td><td>The company</td><td>None: the ad networks are separate controllers (Annex 3)</td></tr>
-      <tr><td>AI models in apps</td><td>What an app sends to a model, and its answer</td><td>Whoever the app's data is about</td><td>Cloudflare; Anthropic, OpenAI, Google</td></tr>
+      <tr><td>AI models in apps</td><td>What an app sends to a model, and its answer</td><td>Whoever the app's data is about</td><td>Cloudflare; through its AI Gateway, Anthropic, OpenAI or Google (Cloudflare's sub-processors)</td></tr>
       <tr><td>Visitor statistics</td><td>Pages, referrers, country, device type; no cookies</td><td>Visitors</td><td>Cloudflare</td></tr>
       <tr><td>Building and support, when you ask</td><td>What Claude reads in the company for that work</td><td>Whoever the company's data is about</td><td>Anthropic (Claude)</td></tr>
       <tr><td>Calls in apps</td><td>Audio, video, recordings and notes the app keeps</td><td>Participants</td><td>Cloudflare</td></tr>

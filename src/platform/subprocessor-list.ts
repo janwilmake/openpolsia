@@ -41,12 +41,14 @@ const LISTED = "2026-12-13";
 const DETAILS: readonly Detail[] = [
   // ----- Our sub-processors (dpa.html §5): they process the data only for us -----
   { id: "cloudflare", row: "cloudflare", uses: "Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway; also the partner models Cloudflare hosts itself, such as Deepgram's speech models, with zero data retention), browser rendering, bot checks. Everything stored on the service", region: "Global network; D1 and R2 in Western Europe", listedFrom: LISTED, off: null },
+  // Reached only through Cloudflare AI Gateway with Unified Billing (Cloudflare holds the keys and pays them):
+  // Cloudflare's sub-processors, under Cloudflare's DPA (dpa: true in subprocessors.ts). Named so customers see where data goes
+  { id: "anthropic", row: "ai-models", uses: "Only when an app uses one of their AI models, through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare's sub-processors for AI Gateway, under Cloudflare's data processing agreement (Cloudflare holds the accounts with them); the gateway's log keeps no prompts or answers", region: "US", listedFrom: LISTED, off: "Anthropic's models in apps" },
+  { id: "openai", row: "ai-models", listedFrom: LISTED, off: "OpenAI's models in apps" },
+  { id: "google-ai", row: "ai-models", listedFrom: LISTED, off: "Google's models in apps" },
   { id: "stripe", row: "stripe", uses: "The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)", region: "US, Ireland", listedFrom: LISTED, off: null, stays: "payments: the company's own Stripe account, under Stripe's own terms" },
   { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps (only sign-in links still go out)" },
   { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts" },
-  { id: "anthropic", row: "ai-models", uses: "Only when an app uses one of their AI models (through Cloudflare AI Gateway): what the app sends to the model, and its answer", region: "US", listedFrom: LISTED, off: "Anthropic's models in apps" },
-  { id: "openai", row: "ai-models", listedFrom: LISTED, off: "OpenAI's models in apps" },
-  { id: "google-ai", row: "ai-models", listedFrom: LISTED, off: "Google's models in apps" },
   // Wilmake's own Claude (Jan, 15 Dec 2026): building in a company when asked ("Jan builds", start-build.ts) and support;
   // on the page from the day its notice (move-subprocessors-2027-01) gives, 30 days after it
   { id: "anthropic-claude", row: "anthropic-claude", uses: "Only when you ask us to build in your company, or for support: what Claude reads there for that work (Claude Team, under Anthropic's commercial terms and data processing addendum)", region: "US", listedFrom: "2027-01-16", off: null, stays: "only on your request; with the switch on, our connection too needs the AI confirmation" },

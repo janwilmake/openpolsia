@@ -23,6 +23,12 @@
 // holds the account's session for us, so it is one (requireDpa).
 // Nor Deepgram: its models run on Workers AI, hosted by Cloudflare with zero
 // data retention, under Cloudflare's DPA (no gate, like Cloudflare's own).
+// Anthropic, OpenAI and Google's models in apps (Jan, 15 Dec 2026): dpa: true,
+// as apps reach them only through Cloudflare AI Gateway with Unified Billing
+// (app-ai-frontier.ts: Cloudflare holds the provider keys and pays them; no
+// key of ours), so they are Cloudflare's sub-processors under Cloudflare's
+// DPA (Cloudflare's list, 1 Oct 2025, names them under AI Gateway). Our own
+// Claude Team account is a direct contract: "anthropic-claude", apart.
 // Separate controllers (controller: true in subprocessor-list.ts) keep
 // their id and the switch here; the page lists them apart.
 import { retryRead } from "./db-retry";
@@ -58,10 +64,10 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "resend": { name: "Resend", dpa: false },
   "google-signin": { name: "Google", dpa: false },
   "twilio": { name: "Twilio", dpa: false },
-  "anthropic": { name: "Anthropic", dpa: false },
+  "anthropic": { name: "Anthropic", dpa: true },
   "anthropic-claude": { name: "Anthropic (Claude)", dpa: false },
-  "openai": { name: "OpenAI", dpa: false },
-  "google-ai": { name: "Google", dpa: false },
+  "openai": { name: "OpenAI", dpa: true },
+  "google-ai": { name: "Google", dpa: true },
   "google-ads": { name: "Google Ads", dpa: false },
   "meta-ads": { name: "Meta", dpa: false },
   "snap-ads": { name: "Snap", dpa: false },
