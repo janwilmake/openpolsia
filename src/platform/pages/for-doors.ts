@@ -4,7 +4,8 @@
 // "Also included" links the other two, then the plans (pricingBlock, only
 // here: the home page shows no prices). /for/hiring (hiringPage) is built
 // the same way for businesses that need to hire; not a door: no "Also
-// included" either way, linked from the footer. The CTA is the home page's
+// included" either way, linked from the footer. /for/smb (smbPage) is the
+// overview: the four, a card each, and the form. The CTA is the home page's
 // waiting-list form, the same fields (joinForm; POST /waitlist, waitlist.ts
 // keeps the logic). English only, like /for/smb.
 //
@@ -270,6 +271,54 @@ const HIRING_PLANS: Plans = {
 };
 
 export const hiringPage = (footer: FooterLinks): string => doorPage(HIRING, [], HIRING_PLANS, footer);
+
+/** /for/smb's cards: what each page gets the owner */
+const SMB_CARDS: [path: string, ic: string, name: string, what: string][] = [
+  ["/for/social-media", "social", "Social media", "Your business shows up every week, without you thinking about it."],
+  ["/for/google", "chart", "Google", "People nearby find you when they search for what you do."],
+  ["/for/website", "site", "A website", "Customers book and pay online, even after closing time."],
+  ["/for/hiring", "user", "Hiring", "The right people for your open role, found and approached for you. No fee per hire."]
+];
+
+/** /for/smb: for local businesses, what they'd rather not do themselves */
+export function smbPage(footer: FooterLinks): string {
+  const description = "For local businesses: your socials every week, found on Google, a website that sells, and hiring without the agency fee. We handle it; you run your business.";
+  const body = `
+${hero({
+  colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
+  chip: `<span class="tile">${icon("user")}</span><span>For local businesses</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
+  h1: "What do you want off your plate?",
+  lead: "Pick what you'd rather not do yourself. We handle it; you run your business.",
+  bullets: [],
+  ctas: `<a class="btn btn-w" href="#join">Join the waiting list${icon("arrow")}</a>`,
+  visual: ""
+})}
+${section({
+  h2: "Pick one, or all four",
+  body: `<div class="sm-cards">${SMB_CARDS.map(([path, ic, name, what]) => `<a class="sm-card" href="${path}"><span class="cap-ic">${icon(ic)}</span><h3>${name}</h3><p>${what}</p><span class="sm-more">See how${icon("arrow")}</span></a>`).join("")}</div>`
+})}
+${section({
+  id: "join",
+  h2: "Tell us about your business",
+  sub: "Paste your website or social page to join the waiting list. We take on businesses one by one.",
+  body: `<div class="sm-join">${joinForm("yourbusiness.com")}</div>`
+})}`;
+  return page({ path: "/for/smb", title: "For local businesses: what do you want off your plate? | OpenPolsia", description, body, footer, css: CSS + SMB_CSS, ld: [appLd("/for/smb", description)] });
+}
+
+const SMB_CSS = `
+.hero .ticks:empty{display:none}
+.sm-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:22px;max-width:900px}
+.sm-card{display:flex;flex-direction:column;gap:10px;padding:20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:var(--ink);text-decoration:none}
+.sm-card h3{font-size:20px}
+.sm-card p{color:var(--muted);line-height:1.45;flex:1}
+.sm-more{display:inline-flex;align-items:center;gap:6px;color:var(--forest);font-weight:600;font-family:var(--sans)}
+.sm-more .ico{width:16px;height:16px}
+.sm-join{margin-top:20px}
+.sm-join .join input{border-color:var(--rule)}
+.sm-join .cta{background:var(--ink);color:var(--paper)}
+@media (max-width:680px){.sm-cards{grid-template-columns:1fr}}
+`;
 
 const CSS = `
 .join{display:flex;gap:8px;max-width:560px;font-family:var(--sans)}
