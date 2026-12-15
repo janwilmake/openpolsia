@@ -21,8 +21,8 @@
 // Telegram): sent at the company's request under the network's own terms
 // (dpa.html §5, "Not our sub-processors"). Unipile is different: it
 // holds the account's session for us, so it is one (requireDpa).
-// Nor Deepgram: its models run on Workers AI, hosted by Cloudflare with zero
-// data retention, under Cloudflare's DPA (no gate, like Cloudflare's own).
+// Nor Deepgram: its models run on Workers AI, hosted by Cloudflare on its own
+// infrastructure, under Cloudflare's DPA (no gate, like Cloudflare's own).
 // Anthropic, OpenAI and Google's models in apps (Jan, 15 Dec 2026): dpa: true,
 // as apps reach them only through Cloudflare AI Gateway with Unified Billing
 // (app-ai-frontier.ts: Cloudflare holds the provider keys and pays them; no

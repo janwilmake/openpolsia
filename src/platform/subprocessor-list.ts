@@ -9,7 +9,7 @@
 // networks, the registrar) are on the same list for the switch, but not our
 // sub-processors: the page shows them apart, under CONTROLLERS_HEADING.
 // Not here at all: models Cloudflare hosts itself on Workers AI (Deepgram's
-// included: Cloudflare's DPA covers them) and the social networks a company
+// included: Cloudflare runs them on its own infrastructure, under its DPA) and the social networks a company
 // connects with its own accounts (subprocessors.ts).
 import { PROCESSORS, type SubprocessorId } from "./subprocessors";
 
@@ -40,7 +40,7 @@ const LISTED = "2026-12-13";
 
 const DETAILS: readonly Detail[] = [
   // ----- Our sub-processors (dpa.html §5): they process the data only for us -----
-  { id: "cloudflare", row: "cloudflare", uses: "Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway; also the partner models Cloudflare hosts itself, such as Deepgram's speech models, with zero data retention), browser rendering, bot checks. Everything stored on the service", region: "Global network; D1 and R2 in Western Europe", listedFrom: LISTED, off: null },
+  { id: "cloudflare", row: "cloudflare", uses: "Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway; also partner models such as Deepgram's speech models, hosted by Cloudflare on its own infrastructure; Cloudflare keeps the data only as long as needed to run the model), browser rendering, bot checks. Everything stored on the service", region: "Global network; D1 and R2 in Western Europe", listedFrom: LISTED, off: null },
   // Reached only through Cloudflare AI Gateway with Unified Billing (Cloudflare holds the keys and pays them):
   // Cloudflare's sub-processors, under Cloudflare's DPA (dpa: true in subprocessors.ts). Named so customers see where data goes
   { id: "anthropic", row: "ai-models", uses: "Only when an app uses one of their AI models, through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare's sub-processors for AI Gateway, under Cloudflare's data processing agreement (Cloudflare holds the accounts with them); the gateway's log keeps no prompts or answers", region: "US", listedFrom: LISTED, off: "Anthropic's models in apps" },
@@ -65,7 +65,7 @@ const DETAILS: readonly Detail[] = [
   { id: "snap-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Snapchat" },
   { id: "microsoft-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Microsoft" },
   // Not on the public page yet
-  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with Microsoft, yours and your apps' customers', under Microsoft's own terms (personal accounts)", region: "US", listedFrom: null, off: "Sign-in with Microsoft in its apps (email links still work)" },
+  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: null, off: "Sign-in with Microsoft in its apps (email links still work)" },
   { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: null, off: "Google Places and PageSpeed in its apps; Search Console" },
   { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: null, off: "New ads on TikTok" }
 ];

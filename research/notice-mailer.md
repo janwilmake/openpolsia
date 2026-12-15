@@ -126,7 +126,7 @@ Hi {{first_name}},
 - **Google** (Places, PageSpeed Insights, Search Console): the places searched, the pages measured, your own domain's search data (US).
 - **TikTok**: only when a company runs ads there: the approved ads and the advertiser's name (US, Singapore).
 
-With "This company holds customer data" on, none of them gets that company's data until we have a signed data processing agreement with it.
+With "This company holds customer data" on, the two new sub-processors get none of that company's data until we have a signed data processing agreement with them, and the features of the three separate controllers stay off.
 
 Object to one on reasonable data protection grounds? Reply before 16 January 2027. If we can't solve it, you can end the service before the change and we refund what you paid in advance for the time after it (https://{{site}}/dpa, section 5). The full list: https://{{site}}/security#subprocessors
 
