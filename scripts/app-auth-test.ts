@@ -44,8 +44,8 @@ import {
   signAppAuthToken,
   verifyAppAuthToken,
   type AppAuthClaims,
-  type ResolveAppHost, resetAppAuthOnCache, COMPANY_PASS, audienceOf } from "../src/capabilities/hosting/app-auth";
-import { verifyCompanyPass, linkPassesIn } from "../src/capabilities/hosting/app-company-run";
+  type ResolveAppHost, resetAppAuthOnCache, COMPANY_PASS } from "../src/capabilities/hosting/app-auth";
+import { verifyCompanyPass } from "../src/capabilities/hosting/app-company-run";
 import { handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "../src/capabilities/hosting/app-auth-broker";
 import type { AppTarget } from "../src/capabilities/hosting/app-serve";
 import { b64url, sha256 } from "../src/platform/encode";
@@ -181,7 +181,7 @@ async function setup(opts: { settings?: string; brand?: string; name?: string; c
     ...hostControlOf(c.apps),
     appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))),
     appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp),
-    appCompanyPass: async (app: string, env: any, email: string, link?: { lp: string; jti: string }) => c.apps.companyPass(app, env, email, link)
+    appCompanyPass: async (app: string, env: any, email: string) => c.apps.companyPass(app, env, email)
   };
   c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => door };
   c.write("apps/portal/index.js", opts.code ?? APP);
@@ -1395,40 +1395,31 @@ await test("company pass: a Google sign-in keeps the platform's pass in its own 
   }
 });
 
-await test("company pass: an email link gets one only with the link pass the platform added when it mailed it (to that recipient); without it, none", async () => {
+await test("company pass: never from an email link: a link pass (lp) in the link, in an <img> or on another host changes nothing; the link's session clears an older pass", async () => {
   const t = await setup();
   try {
     const origin = `https://${t.previewHost}`;
+    // Signed in with Google first: a pass
+    const { back } = await googleSignIn(t, origin);
+    assert.ok(cookiesOf(back)[COMPANY_PASS.cookie]);
     resend.length = 0;
     await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "member@acme.example" }, { "cf-connecting-ip": "198.51.100.5" }));
     const mail = resend[0].body;
-    const aud = audienceOf("c1", "portal", "preview");
-    // As AppGateway's mail sends it: the link pass added for this recipient only
-    const sent = await linkPassesIn(t.env.BETTER_AUTH_SECRET, aud, "member@acme.example", { html: mail.html, text: mail.text });
-    assert.match(sent.html!, /\/auth\/email\?t=[^"&]+&amp;lp=/);
-    const other = await linkPassesIn(t.env.BETTER_AUTH_SECRET, aud, "someone@else.example", { text: mail.text });
-    assert.ok(!/lp=/.test(other.text!), "another recipient: no link pass");
-    const withLp = new URL(sent.text!.match(/https:\S+/)![0]);
-    const page = await (await serve(t, "preview", withLp.toString())).text();
-    assert.match(page, /name="lp"/, "the button carries it");
-    const signed = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: withLp.searchParams.get("t")!, lp: withLp.searchParams.get("lp")! }));
-    const pass = cookiesOf(signed)[COMPANY_PASS.cookie];
-    assert.ok(pass, "a pass");
-    assert.equal((await verifyCompanyPass(t.env.BETTER_AUTH_SECRET, (await t.c.apps.passTarget("portal", "preview"))!, pass))!.e, "member@acme.example");
-    // The link as the app made it (no lp): a session, no pass (and an older one removed)
-    resend.length = 0;
-    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "member@acme.example" }, { "cf-connecting-ip": "198.51.100.6" }));
-    const plain = new URL(resend[0].body.text.match(/https:\S+/)[0]);
-    const noPass = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: plain.searchParams.get("t")! }));
-    assert.equal(noPass.status, 303);
-    assert.ok(cookiesOf(noPass)["__Host-op_session"]);
-    assert.equal(cookiesOf(noPass)[COMPANY_PASS.cookie], "", "no pass: the cookie is cleared");
-    // A link pass for another link (another jti) doesn't count
-    resend.length = 0;
-    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "member@acme.example" }, { "cf-connecting-ip": "198.51.100.7" }));
-    const third = new URL(resend[0].body.text.match(/https:\S+/)[0]);
-    const swapped = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: third.searchParams.get("t")!, lp: withLp.searchParams.get("lp")! }));
-    assert.equal(cookiesOf(swapped)[COMPANY_PASS.cookie], "");
+    assert.ok(!/lp=/.test(mail.text + (mail.html || "")), "the email as it goes out has no link pass");
+    const link = new URL(mail.text.match(/https:\S+/)[0]);
+    // The app seals its own link for the owner and puts it where a mail scanner fetches it: /consume still makes no pass
+    const sandbox = t.gateway("portal", "preview");
+    for (const [i, lp] of ["x".repeat(40), "eyJqIjoiYSJ9.c2ln"].entries()) {
+      const out = (await (await sandbox.fetch(new Request(`https://${APP_AUTH_API_HOST}/consume`, { method: "POST", body: JSON.stringify({ jti: "j".repeat(22) + i, exp: Date.now() + 60_000, email: "Owner@Acme.example".toLowerCase(), lp }) }))).json()) as any;
+      assert.equal(out.ok, true, JSON.stringify(out));
+      assert.equal(out.pass, undefined, "no pass from /consume, whatever lp says");
+    }
+    const page = await (await serve(t, "preview", link.toString() + "&lp=" + "y".repeat(40))).text();
+    assert.ok(!/name="lp"/.test(page), "the helper carries no lp");
+    const signed = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: link.searchParams.get("t")!, lp: "z".repeat(40) }, { cookie: `${COMPANY_PASS.cookie}=${cookiesOf(back)[COMPANY_PASS.cookie]}` }));
+    assert.equal(signed.status, 303);
+    assert.ok(cookiesOf(signed)["__Host-op_session"], "signed in by the link");
+    assert.equal(cookiesOf(signed)[COMPANY_PASS.cookie], "", "and the older pass is removed: an email-link session has no company access");
   } finally {
     t.c.cleanup();
   }

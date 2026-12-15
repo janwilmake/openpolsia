@@ -80,7 +80,6 @@
 // is billed ($1 per 1,000, usage.ts "emails").
 
 import { requireDpa } from "../../platform/subprocessors";
-import { audienceOf } from "../hosting/app-auth";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -1579,12 +1578,6 @@ export class CompanyAppMail {
       return refuse(fail(429, "rate_limit_exceeded", "OpenPolsia's app email is busy right now. Try again in a few seconds.", { "retry-after": "5" }));
     }
 
-    // Sign-in links mailed to this recipient get their link pass (app-auth.ts
-    // linkPassesIn): only that mailbox sees it (not the app, nor the preview's log)
-    // (with the Worker's second part; without it the links go as they are: no pass)
-    const { html: sentHtml, text: sentText } = await late()
-      .then((l) => l.linkPassesIn(this.h.env.BETTER_AUTH_SECRET, audienceOf(companyId, app, env), sentTo, { html, text }))
-      .catch(() => ({ html, text }));
     const name = (email.fromName || displayName(`${facts.name} <x@x.x>`) || facts.slug).replace(/"/g, "");
     const headers: Record<string, string> = {};
     if (email.entityRefId) headers["X-Entity-Ref-ID"] = email.entityRefId;
@@ -1599,8 +1592,8 @@ export class CompanyAppMail {
       from: `"${name}" <${identity.address}>`,
       to: [sentTo],
       subject,
-      ...(sentHtml ? { html: sentHtml } : {}),
-      ...(sentText ? { text: sentText } : {}),
+      ...(html ? { html } : {}),
+      ...(text ? { text } : {}),
       ...(email.attachments?.length ? { attachments: email.attachments.map((a) => ({ filename: a.filename, content: a.content, content_type: a.contentType })) } : {}),
       ...(replyTo ? { reply_to: replyTo } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),

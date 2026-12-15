@@ -21,7 +21,8 @@ import { fakeCompany } from "./app-fakes";
 import { APP_AUTH_API_HOST, COMPANY_PASS, appSessionSecret, sealForApp } from "../src/capabilities/hosting/app-auth";
 import { AppCompany } from "../src/capabilities/hosting/app-company";
 import { APP_COMPANY_LIMITS, credsOf, runAppCompany, resetAppCompanyBurst, signCompanyPass } from "../src/capabilities/hosting/app-company-run";
-import { teamShrank } from "../src/platform/team-shrank";
+import { PASSES_LATER, teamShrank } from "../src/platform/team-shrank";
+import { CompanyTrash } from "../src/platform/trash";
 import { deleteForGood } from "./app-fakes";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-files";
@@ -54,7 +55,7 @@ const OTHER_OWNER = "olga@other.example";
 // The platform's D1: two companies, their people, the activity and the daily caps
 const main = new DatabaseSync(":memory:");
 main.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER);
-  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, slug TEXT, description TEXT, brand TEXT, created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, slug TEXT, description TEXT, brand TEXT, pass_epoch INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',
     context_line TEXT, context_stage TEXT, context_kpis TEXT, context_updated_at TEXT, context_source TEXT, momentum_week TEXT, momentum_team INTEGER, momentum_engine INTEGER);
   CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '2026-02-01T00:00:00Z', PRIMARY KEY (company_id, user_id));
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
@@ -115,10 +116,12 @@ async function company(companyId: string, slug: string, name: string) {
   const deps: McpDeps & { apps: typeof c.apps } = { sql: c.sql, db: DB, env: { ...c.workerEnv, DB }, apps: c.apps, companyId, companySlug: slug, companyName: name, paid: true, onDataChange: () => {}, transact: (fn: any) => fn() };
   const door = {
     appCompanyCall: (app: string, env: any, creds: any, op: string, args: unknown[]) => runAppCompany(deps, { app, env, creds: structuredClone(creds), op, args }),
-    appRaiseAuthEpochs: async () => c.apps.raiseAllAuthEpochs(),
     appEdgeReport: async () => ({})
   };
   const ns = { idFromName: (n: string) => n, get: () => door };
+  // The company's pass epoch is D1's (migration 0155): those reads go to the test's D1
+  const stubPrepare = c.workerEnv.DB.prepare;
+  c.workerEnv.DB = { ...c.workerEnv.DB, prepare: (q: string) => (/pass_epoch/.test(q) ? DB.prepare(q) : stubPrepare(q)) };
   c.hosts.exports.AppCompany = (o: { props: any }) => Object.assign(Object.create(AppCompany.prototype), { env: { COMPANY_DO: ns }, ctx: { props: o.props, waitUntil() {} } });
   c.write("apps/admin/index.js", ADMIN_APP);
   c.write("apps/admin/openpolsia.json", `{"auth": true}`);
@@ -268,7 +271,7 @@ await test("another site: a WebSocket from another origin, a cross-site or same-
   assert.match(w.error, /only from this app's own pages/);
 });
 
-await test("a removal counts on the next call; someone leaving (teamShrank) raises every app's epoch: every pass ends", async () => {
+await test("a removal counts on the next call; someone leaving (teamShrank) raises the company's pass epoch: every pass ends, customers stay signed in", async () => {
   main.exec(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u4', 'member')`);
   const creds = await credsFor(STRANGER);
   assert.equal(((await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "listFiles", args: [""] })) as any).ok, true);
@@ -277,11 +280,43 @@ await test("a removal counts on the next call; someone leaving (teamShrank) rais
   // The owner's pass, kept by someone: ends when the team shrinks
   const kept = await passFor(OWNER);
   assert.equal((await ask("me", [], { pass: kept })).status, 200);
-  const before = (await c.apps.passTarget("admin", "production"))!.epoch;
-  await teamShrank({ COMPANY_DO: c.ns } as any, "c1");
-  assert.equal((await c.apps.passTarget("admin", "production"))!.epoch, before + 1);
+  const before = (await c.apps.passTarget("admin", "production"))!;
+  const authBefore = await appSessionSecret(SECRET, "c1", "admin", "production", before.epoch, before.salt);
+  assert.equal(await teamShrank({ DB } as any, "c1"), true);
+  const after = (await c.apps.passTarget("admin", "production"))!;
+  assert.equal(after.pe, before.pe + 1);
+  assert.equal(after.epoch, before.epoch, "the app's session epoch stays: customers stay signed in");
+  assert.equal(await appSessionSecret(SECRET, "c1", "admin", "production", after.epoch, after.salt), authBefore, "AUTH_SECRET unchanged");
   assert.equal((await ask("me", [], { pass: kept })).status, 401, "the kept pass is over");
   assert.equal((await ask("me", [], {})).status, 200, "a new sign-in works");
+  // Another company's passes are untouched
+  assert.equal((await ask("me", [], { co: other, email: OTHER_OWNER })).status, 200);
+});
+
+await test("teamShrank tries three times; when D1 still refuses it says so (the passes end within 12 hours); before the migration there is nothing to raise", async () => {
+  let n = 0;
+  const failing = { prepare: () => ({ bind: () => ({ run: async () => { n++; throw new Error("D1 is down"); } }) }) };
+  assert.equal(await teamShrank({ DB: failing } as any, "c1", async () => {}), false);
+  assert.equal(n, 3);
+  assert.match(PASSES_LATER, /within 12 hours/);
+  const old = { prepare: () => ({ bind: () => ({ run: async () => { throw new Error("D1_ERROR: no such column: pass_epoch"); } }) }) };
+  assert.equal(await teamShrank({ DB: old } as any, "c1", async () => {}), true);
+});
+
+await test("a trashed app restored gets the company's pass epoch of now: a pass from before a team change stays over", async () => {
+  c.write("apps/back/index.js", ADMIN_APP);
+  c.write("apps/back/openpolsia.json", `{"auth": true}`);
+  assert.equal(((await c.apps.deploy({ name: "back", goLive: true }, "acme")) as any).error, undefined);
+  const old = await passFor(OWNER, { app: "back" });
+  assert.equal((await ask("me", [], { pass: old, app: "back" })).status, 200);
+  const del: any = await c.apps.deleteApp("back", "acme");
+  assert.equal(del.error, undefined, String(del.error));
+  await teamShrank({ DB } as any, "c1");
+  const restored: any = await new CompanyTrash(c.sql, { app: c.apps.trashHandler(() => "acme") }).restore(String(del.trashId));
+  assert.ok(!restored?.error, JSON.stringify(restored));
+  assert.equal((await ask("me", [], { pass: old, app: "back" })).status, 401, "the old pass");
+  assert.equal((await ask("me", [], { app: "back", pass: await passFor(OWNER, { app: "back" }) })).status, 200, "a new one");
+  await deleteForGood(c, "back");
 });
 
 await test("an app deleted and made again under its name has new keys: an old pass and AUTH_SECRET reach nothing", async () => {

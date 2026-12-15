@@ -72,7 +72,7 @@ return Response.json({ me, files: files.documents.map((d) => d.path), firm: firm
 
 Also `co.overview()`, `co.fileLink(path)`, `co.domains()`, `co.members()`, `co.usage()`. Writes, files only and only from the app's own pages: `co.writeFile(path, text)`, `co.editFile(path, edits)`, `co.uploadFile(path, bytes, type)`, `co.deleteFile(path)` (7-day trash; the activity names the person and the app). Preview writes change the real files too. No deploys, team, secrets, money or settings.
 
-Only Firmkit's own sign-in (Google, Microsoft, a mailed link, `useAppAsFounder`) opens it, for 12 hours, then they sign in again: `env.AUTH_SECRET`, a session the app makes, or someone who left the team reach no company file. Pages on other sites can't use it either.
+Sign in with Google or Microsoft to use company data in apps (or `useAppAsFounder`); an email link doesn't open it. It lasts 12 hours. `env.AUTH_SECRET`, a session the app makes, or someone who left the team reach no company file.
 
 ## What the helper does
 

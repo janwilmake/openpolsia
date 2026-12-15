@@ -662,19 +662,11 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** env.COMPANY's pass for a person the platform verified (AppGateway's
-   *  /verify and /consume, app-auth.ts), or null without "auth": true. */
-  async appCompanyPass(app: string, env: AppEnv, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
+   *  /verify, app-auth.ts), or null without "auth": true. */
+  async appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null> {
     if (!this.hasApps()) return null;
     await this.ensureInit();
-    return this.apps.companyPass(String(app), this.envOf(env), String(email), link && typeof link.lp === "string" && typeof link.jti === "string" ? { lp: link.lp, jti: link.jti } : undefined);
-  }
-
-  /** Someone left the team or got a lower role (members.ts teamShrank):
-   *  every app's sessions, links and passes end (raiseAllAuthEpochs). */
-  async appRaiseAuthEpochs(): Promise<number> {
-    if (!this.hasApps()) return 0;
-    await this.ensureInit();
-    return this.apps.raiseAllAuthEpochs();
+    return this.apps.companyPass(String(app), this.envOf(env), String(email));
   }
 
   // --- env.COMPANY of apps with "auth" (app-company.ts): AppCompany calls this ---

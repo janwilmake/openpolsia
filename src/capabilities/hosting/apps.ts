@@ -376,7 +376,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type AuthKeyParts, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -1431,6 +1431,16 @@ const DOMAINS_DEPLOY_NOTE = {
   cost: "$0.11 per hostname a month (Cloudflare's $0.10 + 10%), from the company's wallet, charged daily from the moment it is added.",
   recipe: "skill start-my-business, domains-and-email.md (Your app's users' own domains)"
 };
+/** The company's pass epoch (company.pass_epoch, migration 0155; raised by
+ *  team-shrank.ts): 0 before the migration, null when D1 can't say. */
+export async function passEpoch(db: D1Database, companyId: string): Promise<number | null> {
+  try {
+    return Number((await db.prepare(`SELECT pass_epoch FROM "company" WHERE id = ?`).bind(companyId).first<{ pass_epoch: number }>())?.pass_epoch) || 0;
+  } catch (e) {
+    return /no such column: pass_epoch/i.test(String((e as Error)?.message ?? e)) ? 0 : null;
+  }
+}
+
 /** A new app's own salt for its keys (AppRow.auth_salt) */
 export const newAuthSalt = (): string => b64url(crypto.getRandomValues(new Uint8Array(12)));
 
@@ -1442,7 +1452,7 @@ function authDeployNote(brand: string): Record<string, unknown> {
   return {
     how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env): null, or {id, email, name, picture, via, team}. Key users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
     team: 'user.team: the person\'s role in this company ("owner", "admin", "member") or null, live on each request. Admin pages: if (!user?.team) return 403. An internal tool: handleAuth(request, env, { name, allowed: (email, u) => !!u.team }). Other roles: keep them in the app\'s own database.',
-    company: "env.COMPANY: the company's files, apps, domains, team and usage as the signed-in member: (await env.COMPANY.as(request.headers, request.method))?.listFiles(\"\") (null: no Firmkit sign-in in 12 h, or not in the team). Writes only from the app's own pages. Recipe: customer-login.md.",
+    company: "env.COMPANY: the company's files, apps, domains, team and usage as the signed-in member: (await env.COMPANY.as(request.headers, request.method))?.listFiles(\"\") (null: no Google or Microsoft sign-in in 12 h, or not in the team). Writes only from the app's own pages. Recipe: customer-login.md.",
     routes: [
       "/auth/login?next=/account: the ready sign-in page (Google, Microsoft, email link)",
       "/auth/google and /auth/microsoft?next=/account: straight to that provider, for a page of your own",
@@ -2876,34 +2886,26 @@ export class CompanyApps {
   }
 
   /** What env.COMPANY's passes of an app environment are bound to (its
-   *  company, name, environment, epoch and salt), when it signs in now
-   *  ("auth": true in its deployed version, not turned off); else null. */
-  async passTarget(name: string, env: AppEnv): Promise<({ companyId: string; app: string; env: AppEnv } & AuthKeyParts) | null> {
+   *  company, name, environment, epoch and salt, and the company's pass
+   *  epoch, read live), when it signs in now ("auth": true in its deployed
+   *  version, not turned off); else null (also when the pass epoch can't
+   *  be read: no pass on a guess). */
+  async passTarget(name: string, env: AppEnv): Promise<PassTarget | null> {
     const a = this.app(String(name || ""));
     if (!a || a.disabled_at) return null;
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v || !this.usesOf(v).company) return null;
-    return { companyId: await this.o.companyId(), app: a.name, env, epoch: this.authEpoch(a.name, env), salt: this.authSalt(a.name) };
+    const companyId = await this.o.companyId();
+    const pe = await passEpoch(this.o.env.DB, companyId);
+    return pe === null ? null : { companyId, app: a.name, env, epoch: this.authEpoch(a.name, env), salt: this.authSalt(a.name), pe };
   }
 
-  /** env.COMPANY's pass for a person the platform verified (the broker,
-   *  a mailed link: app-auth.ts), or null without "auth": true. */
-  async companyPass(name: string, env: AppEnv, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
+  /** env.COMPANY's pass for a person the platform verified (the broker:
+   *  app-auth.ts), or null without "auth": true. */
+  async companyPass(name: string, env: AppEnv, email: string): Promise<string | null> {
     const t = await this.passTarget(name, env);
     // (made with the Worker's second part: app-company-run.ts)
-    return t && this.o.env?.BETTER_AUTH_SECRET ? (await late()).mintCompanyPass(this.o.env.BETTER_AUTH_SECRET, t, email, link) : null;
-  }
-
-  /** Every app environment's session epoch up by one (someone left the team
-   *  or got a lower role: members.ts teamShrank): every session, sign-in
-   *  link and env.COMPANY pass of the company's apps stops working, so a key
-   *  or pass someone kept from before reaches nothing. The number of apps. */
-  raiseAllAuthEpochs(): number {
-    const n = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app")][0] as { n: number } | undefined)?.n) || 0;
-    if (!n) return 0;
-    this.sql.exec("UPDATE app SET auth_epoch_preview = auth_epoch_preview + 1, auth_epoch_production = auth_epoch_production + 1");
-    this.changed();
-    return n;
+    return t && this.o.env?.BETTER_AUTH_SECRET ? (await late()).mintCompanyPass(this.o.env.BETTER_AUTH_SECRET, t, email) : null;
   }
 
   /** An app's own salt (null: made before salts) */

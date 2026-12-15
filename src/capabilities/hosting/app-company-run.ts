@@ -22,10 +22,7 @@ import { toolRole } from "../../platform/tool-roles";
 import { recordAudit } from "../../platform/audit";
 import { readContexts } from "../../platform/company-context";
 import { storedDomainSummaries } from "../domains/domain-setup";
-import { COMPANY_PASS, audienceOf, brandSiteOrigin, sign, unsign, type AuthKeyParts, type CompanyPass } from "./app-auth";
-import { timingSafeEqual } from "../../platform/encode";
-import { fromB64url } from "../../platform/encode";
-import type { AppEnv as Env2 } from "./app-serve";
+import { COMPANY_PASS, brandSiteOrigin, sign, unsign, type CompanyPass, type PassTarget } from "./app-auth";
 import type { AppCompanyAnswer, AppCompanyCreds, AppCompanyDoor, AppCompanyOp, AppCompanyProps } from "./app-company";
 import { companySink, usageBuffer } from "../../platform/usage";
 import { isMemberRole, withMembers } from "../../platform/members";
@@ -442,65 +439,29 @@ async function uploadFile(ctx: ToolContext, path: string, data: unknown, content
   return done ?? fail(STILL_RUNNING, 503);
 }
 
-// ---------- The pass (app-auth.ts COMPANY_PASS): made, checked, and added to mailed links; here, with the second part ----------
+// ---------- The pass (app-auth.ts COMPANY_PASS): made and checked here, with the second part ----------
 
-export const passPurpose = (t: { companyId: string; app: string; env: AppEnv } & AuthKeyParts) => `company-pass|${t.companyId}|${t.app}|${t.env}|${t.epoch}|${t.salt || ""}`;
+export const passPurpose = (t: PassTarget) => `company-pass|${t.companyId}|${t.app}|${t.env}|${t.epoch}|${t.salt || ""}|${t.pe}`;
 
-export async function signCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, email: string, o: { kind: "s" | "a"; method?: string; now?: number } = { kind: "s" }): Promise<string> {
+export async function signCompanyPass(secret: string, target: PassTarget, email: string, o: { kind: "s" | "a"; method?: string; now?: number } = { kind: "s" }): Promise<string> {
   const now = o.now ?? Date.now();
   const pass: CompanyPass = { e: String(email).trim().toLowerCase(), k: o.kind, ...(o.kind === "a" ? { m: String(o.method || "GET").toUpperCase() } : {}), exp: now + (o.kind === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) };
   return sign(secret, passPurpose(target), pass);
 }
 
-/** A link pass for this sign-in link (jti) and this email, else false. */
-export async function linkPassOk(secret: string, aud: string, lp: unknown, jti: string, email: string): Promise<boolean> {
-  const d = await unsign<{ j: string; e: string; exp: number }>(secret, `link-pass|${aud}`, typeof lp === "string" ? lp : null);
-  return !!d && timingSafeEqual(String(d.j), jti) && d.e === String(email).trim().toLowerCase();
-}
-
 /** The pass for a person the platform verified (the company DO's
- *  appCompanyPass: the broker's /verify; /consume with the link pass). */
-export async function mintCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
-  if (link && !(await linkPassOk(secret, audienceOf(target.companyId, target.app, target.env), link.lp, link.jti, email))) return null;
+ *  appCompanyPass: the broker's /verify). */
+export async function mintCompanyPass(secret: string, target: PassTarget, email: string): Promise<string> {
   return signCompanyPass(secret, target, email, { kind: "s" });
 }
 
 /** A pass of this app environment, valid now; else null. */
-export async function verifyCompanyPass(secret: string, target: { companyId: string; app: string; env: Env2 } & AuthKeyParts, token: string | null | undefined): Promise<CompanyPass | null> {
+export async function verifyCompanyPass(secret: string, target: PassTarget, token: string | null | undefined): Promise<CompanyPass | null> {
   const p = await unsign<CompanyPass>(secret, passPurpose(target), token);
   if (!p || typeof p.e !== "string" || !p.e.includes("@") || (p.k !== "s" && p.k !== "a")) return null;
   // (no pass lives longer than its kind's time, whatever it says)
   if (p.exp > Date.now() + (p.k === "a" ? COMPANY_PASS.agentMs : COMPANY_PASS.sessionMs) + 60_000) return null;
   return p;
-}
-
-/** The sign-in links in an email the platform sends for an app (app-mail.ts),
- *  each with its link pass added (lp: the link's id and this recipient,
- *  signed with a platform key). Only a link for this very recipient, mailed
- *  by the helper (m: 1), gets one; the app never sees the email as sent, so
- *  only that mailbox has it, and /consume makes a company pass only with it. */
-export async function linkPassesIn(secret: string, aud: string, to: string, parts: { html?: string; text?: string }, now = Date.now()): Promise<{ html?: string; text?: string }> {
-  const rcpt = String(to).trim().toLowerCase();
-  const re = /\/auth\/email\?t=([A-Za-z0-9_-]{8,3000}\.[A-Za-z0-9_-]{20,100})(?![A-Za-z0-9_.&-])/g;
-  const passes = new Map<string, string | null>();
-  const passFor = async (t: string): Promise<string | null> => {
-    if (passes.has(t)) return passes.get(t)!;
-    let lp: string | null = null;
-    try {
-      const d = JSON.parse(new TextDecoder().decode(fromB64url(t.split(".")[0])));
-      if (d && d.m === 1 && typeof d.jti === "string" && typeof d.email === "string" && d.email.toLowerCase() === rcpt && typeof d.exp === "number" && d.exp > now && d.exp <= now + COMPANY_PASS.linkMs)
-        lp = await sign(secret, `link-pass|${aud}`, { j: d.jti, e: rcpt, exp: d.exp });
-    } catch {}
-    passes.set(t, lp);
-    return lp;
-  };
-  const add = async (body: string | undefined, amp: string) => {
-    if (!body) return body;
-    const found = [...new Set([...body.matchAll(re)].map((m) => m[1]))];
-    for (const t of found) await passFor(t);
-    return body.replace(re, (all, t: string) => (passes.get(t) ? `${all}${amp}lp=${passes.get(t)}` : all));
-  };
-  return { html: await add(parts.html, "&amp;"), text: await add(parts.text, "&") };
 }
 
 // ---------- The session the app gets (env.COMPANY.as's answer) ----------

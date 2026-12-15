@@ -1,5 +1,5 @@
 // Frozen app runtime r37: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 4139974b), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 72927e3f), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r37 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -3445,7 +3445,7 @@ const AUTH_SETTINGS = "openpolsia.json (or firmkit.json)";
 const AUTH_COOKIE = "__Host-op_session";
 const AUTH_STATE_COOKIE = "__Host-op_auth_state";
 // env.COMPANY's pass (since r37, app-auth.ts COMPANY_PASS): the platform's,
-// from a verified sign-in; the app can't make one, env.COMPANY reads it
+// from a Google or Microsoft sign-in; the app can't make one, env.COMPANY reads it
 const PASS_COOKIE = "__Host-op_pass";
 const AUTH_API = "https://auth.openpolsia.internal";
 const SESSION_DAYS = 30;
@@ -3710,9 +3710,7 @@ export async function handleAuth(request, env, opts) {
     const t = url.searchParams.get("t") || "";
     const link = await unseal(env, "link", t);
     if (!link) return msg(400, "This sign-in link expired or isn't valid. Please ask for a new one.", again, "Sign in");
-    // lp: the platform's link pass (it added it when it mailed the link)
-    const lp = (url.searchParams.get("lp") || "").slice(0, 2000);
-    return page(200, "Sign in", '<p>Sign in to ' + esc(name) + ' as <strong>' + esc(link.email) + '</strong>?</p><form method="post" action="' + AUTH_PREFIX + '/email"><input type="hidden" name="t" value="' + esc(t) + '">' + (lp ? '<input type="hidden" name="lp" value="' + esc(lp) + '">' : "") + '<button type="submit">Sign in</button></form>');
+    return page(200, "Sign in", '<p>Sign in to ' + esc(name) + ' as <strong>' + esc(link.email) + '</strong>?</p><form method="post" action="' + AUTH_PREFIX + '/email"><input type="hidden" name="t" value="' + esc(t) + '"><button type="submit">Sign in</button></form>');
   }
   if (route === "/email" && request.method === "POST") {
     const isJson = (request.headers.get("content-type") || "").includes("application/json");
@@ -3727,13 +3725,14 @@ export async function handleAuth(request, env, opts) {
     if (typeof fields.t === "string" && fields.t) {
       const link = await unseal(env, "link", fields.t);
       if (!link || typeof link.jti !== "string") return reply(400, "This sign-in link expired or isn't valid. Please ask for a new one.", false);
-      const taken = await authApi("/consume", { jti: link.jti, exp: link.exp, email: link.email, ...(typeof fields.lp === "string" && fields.lp ? { lp: fields.lp.slice(0, 2000) } : {}) });
+      const taken = await authApi("/consume", { jti: link.jti, exp: link.exp, email: link.email });
       if (!taken.ok) return reply(400, taken.status === 503 ? "Sign-in is unavailable right now. Please try again in a minute." : "This sign-in link was already used. Please ask for a new one.", false);
       // Only a link sent to that mailbox (sendSignInLink) proves the address: else no team
       const mailed = link.m === 1;
       if (!(await mayUse(opts, link.email, mailed ? undefined : null))) return reply(403, link.email + " has no access here.", false);
       // The id: the platform's per-company one (it stays when everyone is signed out)
-      return startSession(request, env, { id: String(taken.id), email: link.email, name: null, picture: null, via: "email" }, link.next, mailed, mailed ? taken : null);
+      // (no company pass from a link: an email link opens no company data, env.COMPANY)
+      return startSession(request, env, { id: String(taken.id), email: link.email, name: null, picture: null, via: "email" }, link.next, mailed);
     }
     const email = String(fields.email || "").trim().toLowerCase();
     if (!validEmail(email)) return reply(400, "Please enter a valid email address.", false);

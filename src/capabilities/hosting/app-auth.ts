@@ -167,21 +167,27 @@ export interface AuthKeyParts {
   epoch: number;
   salt: string | null;
 }
+/** What a company pass is bound to: the app environment's key parts and
+ *  the company's pass epoch (company.pass_epoch, migration 0155) */
+export type PassTarget = { companyId: string; app: string; env: AppEnv; pe: number } & AuthKeyParts;
 
 // ---------- The company pass (env.COMPANY, app-company.ts) ----------
 //
 // env.COMPANY acts for a person only with a pass the app can't make: signed
 // with a key derived from BETTER_AUTH_SECRET for "company-pass" and the
 // company, app, environment, salt and session epoch (AUTH_SECRET is another
-// key, and the app holds that one). Made by the platform only where it
-// verified the person itself: the broker's token (/verify: Google's or
-// Microsoft's ID token), a sign-in link the platform saw go to that mailbox
-// (/consume with the link's pass, app-company-run.ts linkPassesIn), and callApp (the
-// founder's or a member's own connection). The helper keeps it in a cookie
-// of its own (COMPANY_PASS.cookie, runtime r37); callApp sends it in
-// COMPANY_PASS.header, which the edge strips from visitors. Short-lived; a
-// raised epoch (signOutUsers, someone removed from the team or given a
-// lower role: raiseAllAuthEpochs) ends every pass of that app environment.
+// key, and the app holds that one), and the company's pass epoch. Made by
+// the platform only where it verified the person itself: the broker's token
+// (/verify: Google's or Microsoft's ID token) and callApp (the founder's or
+// a member's own connection). Never from an email sign-in link: the app
+// writes those emails, so a link the app made for someone else's address
+// could be opened by a mail scanner and spent by the app (review, 15 Dec).
+// The helper keeps it in a cookie of its own (COMPANY_PASS.cookie, runtime
+// r37); callApp sends it in COMPANY_PASS.header, which the edge strips
+// from visitors. Short-lived; the app's session epoch (signOutUsers) and
+// the company's pass epoch (company.pass_epoch: someone removed from the
+// team or given a lower role, team-shrank.ts) end it. Customers' sessions
+// stay.
 
 export const COMPANY_PASS = {
   cookie: "__Host-op_pass",
@@ -189,9 +195,7 @@ export const COMPANY_PASS = {
   /** A pass from a sign-in: the person signs in again after this */
   sessionMs: 12 * 3600_000,
   /** callApp's, for one request */
-  agentMs: 60_000,
-  /** A sign-in link's (as the link: 15 minutes, with slack) */
-  linkMs: 16 * 60_000
+  agentMs: 60_000
 } as const;
 
 /** What a pass says (short names: it rides in a cookie). */
@@ -382,7 +386,7 @@ export interface AppAuthDoor {
   appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<AppAuthInfo | { error: string }>;
   appAuthConsume(jti: string, exp: number): Promise<boolean>;
   /** env.COMPANY's pass for a person the platform verified (null: no "auth": true there) */
-  appCompanyPass(app: string, env: AppEnv, email: string, link?: { lp: string; jti: string }): Promise<string | null>;
+  appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null>;
 }
 export function appAuthDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppAuthDoor {
   return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as AppAuthDoor;
@@ -435,9 +439,8 @@ export function isAppAuthApiRequest(request: Request): boolean {
  *    (and env.COMPANY's pass, for a verified address);
  *  - POST /link {ip}: may this visitor get an email sign-in link now (the
  *    app's and the visitor's daily throttle);
- *  - POST /consume {jti, exp, email, lp}: an email link's id, once, and the
- *    user id of that address (emailUserId); with the link pass the platform
- *    added when it mailed the link (lp), env.COMPANY's pass too;
+ *  - POST /consume {jti, exp, email}: an email link's id, once, and the
+ *    user id of that address (emailUserId); never a company pass;
  *  - POST /team {email}: that address's role in this app's own company
  *    ("owner", "admin", "member" or null), asked live on each request
  *    (members.ts roleByEmail: a verified account of that email); only for
@@ -506,9 +509,8 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
     const used = await takeOnce(`${aud}|link:${jti}`, exp);
     if (used) return used;
     // A company pass only for a link the platform saw go to this mailbox (since r37)
-    // (the company DO checks the link pass: app-company-run.ts linkPassOk)
-    const pass = typeof j.lp === "string" && j.lp ? await companyPassFor(env, p, email, { lp: j.lp.slice(0, 2000), jti }) : null;
-    return Response.json({ ok: true, id: await emailUserId(env.BETTER_AUTH_SECRET, p.companyId, email), ...(pass ? { pass, passMs: COMPANY_PASS.sessionMs } : {}) });
+    // (no company pass from an email link: the app writes those emails)
+    return Response.json({ ok: true, id: await emailUserId(env.BETTER_AUTH_SECRET, p.companyId, email) });
   }
 
   const c = await verifyAppAuthToken(env.BETTER_AUTH_SECRET, typeof j.token === "string" ? j.token : "");
@@ -522,9 +524,9 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
 }
 
 /** The company DO's pass for this person (no pass when it can't: the sign-in goes on without one). */
-async function companyPassFor(env: Env, p: { companyId: string; app: string; env: AppEnv }, email: string, link?: { lp: string; jti: string }): Promise<string | null> {
+async function companyPassFor(env: Env, p: { companyId: string; app: string; env: AppEnv }, email: string): Promise<string | null> {
   try {
-    return await appAuthDoor(env, p.companyId).appCompanyPass(p.app, p.env, String(email).trim().toLowerCase(), link);
+    return await appAuthDoor(env, p.companyId).appCompanyPass(p.app, p.env, String(email).trim().toLowerCase());
   } catch (e) {
     console.log(JSON.stringify({ app_auth: "pass_failed", error: String((e as Error)?.message || e).slice(0, 120), company: p.companyId, app: p.app }));
     return null;

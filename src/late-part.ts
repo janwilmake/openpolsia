@@ -18,7 +18,7 @@ export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
 // env.COMPANY of apps with "auth" (app-company.ts): one call, in the company's object
-export { runAppCompany, appCompanyAs, linkPassesIn, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
+export { runAppCompany, appCompanyAs, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
 export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
 export { saveStagedFiles } from "./mcp/mcp-file-transfer";
 export { companyTrash } from "./mcp/tools/context";

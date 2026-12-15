@@ -18,10 +18,12 @@
 // real people.
 //
 // Who acts: only a pass the app can't make (app-auth.ts COMPANY_PASS):
-// signed with a platform key for this company, app, environment, salt and
-// session epoch, given only where the platform verified the person itself
-// (the broker's Google or Microsoft sign-in, a sign-in link it saw go to
-// that mailbox, callApp), kept by the helper in its own cookie (runtime
+// signed with a platform key for this company, app, environment, salt,
+// session epoch and the company's pass epoch, given only where the platform
+// verified the person itself (the broker's Google or Microsoft sign-in,
+// callApp; never an email link: the app writes those emails, so a link it
+// made for someone else's address could be fetched by a mail scanner and
+// spent by the app), kept by the helper in its own cookie (runtime
 // r37) or sent by callApp in a header the edge strips from visitors. So
 // env.AUTH_SECRET, which the app's code holds, is not enough: a session the
 // app seals itself, or a key someone logged, reaches no company file. The
@@ -33,8 +35,11 @@
 // elsewhere (apps on the apps domain are same-site to each other): a
 // WebSocket or a request that isn't GET or HEAD only from the app's own
 // origin, and a write only from it (or callApp). Someone leaving the team or
-// getting a lower role raises every app's epoch (members.ts teamShrank):
-// every pass ends. Each write is in the company's activity and log:
+// getting a lower role raises the company's pass epoch (team-shrank.ts):
+// every pass ends, customers stay signed in. Someone who could deploy may
+// have kept an app's AUTH_SECRET and could still fake user.team inside that
+// app: redeploy it from reviewed code, or signOutUsers (the members tool
+// says so). Each write is in the company's activity and log:
 // "<email> via the app `admin` changed ...".
 //
 // This part is small (the Worker's first part); the work is in the company
