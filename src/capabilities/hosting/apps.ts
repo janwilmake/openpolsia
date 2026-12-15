@@ -376,7 +376,7 @@ import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, mee
 import type { buildApp } from "./app-build";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
+import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassKey, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -1440,6 +1440,9 @@ export async function passEpoch(db: D1Database, companyId: string): Promise<numb
     return /no such column: pass_epoch/i.test(String((e as Error)?.message ?? e)) ? 0 : null;
   }
 }
+
+/** How long a company object keeps the pass epoch it read (passEpochNow) */
+export const PASS_EPOCH_MS = 20_000;
 
 /** A new app's own salt for its keys (AppRow.auth_salt) */
 export const newAuthSalt = (): string => b64url(crypto.getRandomValues(new Uint8Array(12)));
@@ -2891,13 +2894,35 @@ export class CompanyApps {
    *  version, not turned off); else null (also when the pass epoch can't
    *  be read: no pass on a guess). */
   async passTarget(name: string, env: AppEnv): Promise<PassTarget | null> {
+    const key = this.passKey(name, env);
+    if (!key) return null;
+    const pe = await this.passEpochNow();
+    return pe === null ? null : { ...key, companyId: await this.o.companyId(), pe };
+  }
+
+  /** The part of passTarget without I/O: what a pass's key is bound to
+   *  (companyId: the caller's), or null when it doesn't sign in now. */
+  passKey(name: string, env: AppEnv): Omit<PassKey, "companyId"> | null {
     const a = this.app(String(name || ""));
     if (!a || a.disabled_at) return null;
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v || !this.usesOf(v).company) return null;
-    const companyId = await this.o.companyId();
-    const pe = await passEpoch(this.o.env.DB, companyId);
-    return pe === null ? null : { companyId, app: a.name, env, epoch: this.authEpoch(a.name, env), salt: this.authSalt(a.name), pe };
+    return { app: a.name, env, epoch: this.authEpoch(a.name, env), salt: this.authSalt(a.name) };
+  }
+
+  /** The company's pass epoch (D1, passEpoch), kept PASS_EPOCH_MS in this
+   *  object: a team change counts within that time. null: D1 can't say. */
+  async passEpochNow(): Promise<number | null> {
+    const hit = this.passEpochKept;
+    if (hit && Date.now() - hit.at < PASS_EPOCH_MS) return hit.pe;
+    const pe = await passEpoch(this.o.env.DB, await this.o.companyId());
+    if (pe !== null) this.passEpochKept = { pe, at: Date.now() };
+    return pe;
+  }
+  private passEpochKept: { pe: number; at: number } | null = null;
+  /** Tests: read it again now */
+  forgetPassEpoch(): void {
+    this.passEpochKept = null;
   }
 
   /** env.COMPANY's pass for a person the platform verified (the broker:

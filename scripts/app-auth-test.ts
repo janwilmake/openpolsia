@@ -1385,7 +1385,7 @@ await test("company pass: a Google sign-in keeps the platform's pass in its own 
     assert.match(line, /HttpOnly; Secure; SameSite=Lax; Max-Age=43200$/);
     const pass = cookiesOf(back)[COMPANY_PASS.cookie];
     const target = (await t.c.apps.passTarget("portal", "preview"))!;
-    assert.deepEqual({ ...(await verifyCompanyPass(t.env.BETTER_AUTH_SECRET, target, pass))!, exp: 0 }, { e: "ada@example.com", k: "s", exp: 0 });
+    assert.deepEqual({ ...(await verifyCompanyPass(t.env.BETTER_AUTH_SECRET, target, pass))!, exp: 0 }, { e: "ada@example.com", k: "s", pe: 0, exp: 0 });
     // Not a key the app has: AUTH_SECRET doesn't make or check it
     assert.equal(await verifyCompanyPass("another-secret", target, pass), null);
     const out = await serve(t, "preview", `${origin}/auth/logout`, { method: "POST" });

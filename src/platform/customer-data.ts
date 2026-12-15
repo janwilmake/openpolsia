@@ -23,7 +23,7 @@ export { ATTEST_DAYS, attestValid, attestationMissing };
 
 export const CUSTOMER_DATA_LABEL = "This company holds customer data";
 /** Under the switch, on the company page and in the MCP's answer */
-export const CUSTOMER_DATA_HINT = "Then only providers with a data processing agreement (DPA) get its data, and an AI reaches it only after its user confirms their AI account is covered by a DPA with the company. Apps with sign-in can read this company's files.";
+export const CUSTOMER_DATA_HINT = "Then only providers with a data processing agreement (DPA) get its data, and an AI reaches it only after its user confirms their AI account is covered by a DPA with the company. Apps with sign-in can read this company's files, but not in the browser until Google or Microsoft has a DPA (your AI's useAppAsFounder still works).";
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
