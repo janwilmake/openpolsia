@@ -251,10 +251,11 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   assert.equal((html.match(/class="cta"/g) || []).length, 1);
   assert.ok(html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('<button class="cta" type="submit">GO<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>'));
   const join = html.match(/<form class="join"[\s\S]*?<\/form>/)![0];
-  assert.ok(join.includes('name="url"') && !join.includes('type="email"') && html.includes('placeholder="Your website or best social media URL"'), "no email field: the sign-in page asks");
+  assert.ok(join.includes('name="url"') && !join.includes('type="email"') && html.includes('<label class="vh" for="w-url">Your website or best social media URL</label>') && join.includes('placeholder="rosebakery.com" data-ph="rosebakery.com|instagram.com/yourname|linkedin.com/in/yourname"'), "no email field: the sign-in page asks");
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
+  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Paste your Instagram or LinkedIn. You'll shape your idea with your AI after signing in.</p>"));
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard">Sign in</a>'));
@@ -319,6 +320,7 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   const end = await openLink(b, await emailLink(b, "wl-wendy@example.com", "/waitlist/thanks"));
   assert.equal(end.path, "/waitlist/thanks");
   assert.ok(end.html.includes("You're on the waiting list.") && end.html.includes("We'll onboard people gradually and email you when it's your turn.") && end.html.includes('<a href="/">'));
+  assert.ok(end.html.includes("<p>Got an idea? Once you're in, just tell your AI and it builds it.</p>"));
   assert.ok(end.html.includes('name="robots" content="noindex"'));
   const id = userId("wl-wendy@example.com");
   assert.deepEqual(JSON.parse(intro(id).links), ["https://rose-bakery.example.com/"]);
