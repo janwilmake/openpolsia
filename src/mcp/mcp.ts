@@ -48,6 +48,7 @@
 // error, and the instructions and plan answers point to the pricing page.
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
+import { attestRefusal, attestationMissing } from "../platform/customer-data";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { bashSummary } from "./tools/bash";
@@ -815,6 +816,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
             const blocked = await liveRuleBlock(env.DB, target.id, name, callArgs);
             if (blocked) refused = { content: [{ type: "text", text: JSON.stringify({ error: blocked }, null, 1) }], isError: true };
           }
+        }
+        // A company that holds customer data (customer-data.ts): only after
+        // this connection's person confirmed, for this company, that their
+        // AI account is covered by a DPA with it. Every call on it, reads too
+        const gated = companyTool ? target : name === "members" ? (named ?? state.company) : null;
+        if (!refused && gated && !badRef) {
+          const missing = await attestationMissing(env.DB, grant.id, gated.id);
+          if (missing) refused = { content: [{ type: "text", text: JSON.stringify(attestRefusal(issuer, gated, grant.id), null, 1) }], isError: true };
         }
         // An agent trial (mcp-trial.ts): claimLink, and only the trial's
         // tools with the trial's arguments (trial-rules.ts: an allowlist,

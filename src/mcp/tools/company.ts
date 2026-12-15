@@ -43,6 +43,8 @@ import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readContexts, saveContext, sourceOf } from "../../platform/company-context";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
+import { CUSTOMER_DATA_LABEL, attestLink, setCustomerData } from "../../platform/customer-data";
+import { switchedOff } from "../../platform/subprocessors";
 import { invitedFor } from "../../platform/invite-why";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 
@@ -320,6 +322,10 @@ export function companyInfoTools(ctx: ToolContext) {
           .boolean()
           .optional()
           .describe("Owner only, alone: true lets the owner's account secrets reach this company's apps though others are or were in it (all who deploy here can read them); false: undo"),
+        customerData: z
+          .boolean()
+          .optional()
+          .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}": only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; false: off`),
         parent: z
           .string()
           .nullable()
@@ -333,7 +339,28 @@ export function companyInfoTools(ctx: ToolContext) {
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, parent, oneLiner, stage, kpis, source }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, parent, oneLiner, stage, kpis, source }) => {
+        // The switch "This company holds customer data" (customer-data.ts): alone
+        if (customerData !== undefined) {
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give customerData alone." };
+          const role = ctx.mcp?.role ?? "owner";
+          if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins change this." };
+          const out = await setCustomerData(ctx.db, ctx.companyId, customerData, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          if ("error" in out) return out;
+          // Its apps' phone keys come and go with it (phone-keys.ts)
+          ctx.apps?.phoneChanged();
+          return {
+            updated: true,
+            customerData: out.on,
+            ...(out.on
+              ? {
+                  off: switchedOff(),
+                  note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
+                  ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})
+                }
+              : {})
+          };
+        }
         // The company's context (company-context.ts): checked first, saved
         // after the rest went through
         const context = oneLiner !== undefined || stage !== undefined || kpis !== undefined ? contextChange({ oneLiner, stage, kpis }) : null;

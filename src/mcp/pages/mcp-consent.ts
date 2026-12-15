@@ -390,3 +390,24 @@ ${v.lines.map((l) => `<p class="muted">${escapeHtml(l)}</p>`).join("\n")}
 export function oauthErrorPageHTML(message: string): string {
   return page("Can't connect", `<h1>Can't connect</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/dashboard">Dashboard</a></p>`);
 }
+
+/** The attestation page (attest.ts): for a company that holds customer
+ *  data, the sentence with one box, for one connection. A POST to the same
+ *  address. done: the tick was stored. */
+export function attestPageHTML(v: { companyName: string; clientName: string; email: string; text: string; note: string; action?: string; done?: boolean; missing?: boolean }): string {
+  const name = escapeHtml(v.companyName);
+  if (v.done) return page(`${v.companyName}: confirmed`, `<h1>Confirmed</h1><p class="muted">${escapeHtml(v.clientName)} works on ${name} again. Go back to your chat and ask it to try again.</p>`);
+  return page(
+    `${v.companyName} holds customer data`,
+    `<h1>${name} holds customer data</h1>
+<p class="muted">${escapeHtml(v.email)} · ${escapeHtml(v.clientName)}</p>
+<p class="can">Its admins allow AI only from accounts with a data processing agreement. Confirm it once for this connection; it counts 180 days.</p>
+<form method="post" action="${escapeHtml(v.action || "")}">
+<label class="type"><input type="checkbox" name="agree" value="1" required style="display:inline;width:auto;margin:0 8px 0 0"> ${escapeHtml(v.text)}</label>
+${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>` : ""}
+<p class="muted">${escapeHtml(v.note)}</p>
+<div class="actions"><button type="submit" class="primary">Confirm</button></div>
+</form>
+<p class="can">Not covered? Don't tick it: use an AI account that is, or ask an admin.</p>`
+  );
+}

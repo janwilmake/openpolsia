@@ -1,4 +1,5 @@
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
+import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
 import { budgetAlertText, payerAlertText } from "./budget-alert";
 import { COVERED_SQL, payerOf, payersReady } from "../capabilities/payments/payer-of";
@@ -1862,6 +1863,8 @@ export class CompanyDO extends DurableObject<Env> {
       );
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
+      // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts)
+      forgetSwitch();
       this.apps.phoneChanged();
       return Response.json({ ok: true });
     }

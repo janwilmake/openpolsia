@@ -79,6 +79,7 @@
 // app and environment) and is one line in appLogs; each email Resend sends
 // is billed ($1 per 1,000, usage.ts "emails").
 
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -218,6 +219,15 @@ function fail(status: number, name: string, message: string, headers?: Record<st
 // ---------- The request ----------
 
 /** One email as an app asked for it, checked. */
+/** The sign-in helper's email link (app-runtime.ts sendSignInLink, the
+ *  same in every runtime), exactly: a name, the link to this app's
+ *  /auth/email, nothing else. Sent with the switch "This company holds
+ *  customer data" on (customer-data.ts), when other app email isn't. */
+const SIGN_IN_TEXT = /^Sign in to [^\n]{1,200}: https:\/\/[^\s/]+\/auth\/email\?t=[A-Za-z0-9%._~-]+\n\nThe link works once, for \d{1,3} minutes\. If you didn't ask for it, you can ignore this email\.$/;
+const SIGN_IN_HTML = /^<p>Click to sign in to [^<]{1,300}:<\/p><p><a href="https:\/\/[^"\s/]+\/auth\/email\?t=[A-Za-z0-9%._~-]+">Sign in<\/a><\/p><p>The link works once, for \d{1,3} minutes\. If you didn't ask for it, you can ignore this email\.<\/p>$/;
+export const signInLinkMail = (e: Pick<AppEmail, "subject" | "text" | "html"> & { attachments?: unknown[] }): boolean =>
+  /^Your sign-in link for [^\n]{1,200}$/.test(e.subject) && SIGN_IN_TEXT.test(e.text ?? "") && (e.html === undefined || SIGN_IN_HTML.test(e.html)) && !(e.attachments && e.attachments.length);
+
 export interface AppEmail {
   to: string;
   subject: string;
@@ -1340,6 +1350,14 @@ export class CompanyAppMail {
       return a;
     };
     if (appMailOff(this.h.env)) return refuse(fail(503, "application_error", "App email is turned off on OpenPolsia for now. Try again later."));
+    // A company that holds customer data: its apps' email goes through
+    // Resend only with a DPA (subprocessors.ts). The sign-in helper's own
+    // link (signInLinkMail, exactly its text) still goes out: else nobody
+    // signs in to its apps, as Google and Microsoft are off too
+    if (!signInLinkMail(email)) {
+      const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
+      if (noDpa) return refuse(fail(403, "restricted_api_key", noDpa));
+    }
     if (!opts.system && !this.h.enabled(app, env)) {
       return refuse(fail(403, "restricted_api_key", `The ${env} version of the app ${app} doesn't have email: add "email": true to its openpolsia.json and deploy it.`));
     }

@@ -62,6 +62,7 @@
 // domains: createAtResend deletes a same-name domain no row owns.
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
+import { requireDpa } from "../../platform/subprocessors";
 import { escapeHtml, type Env } from "../../platform/types";
 import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS, GATE_SQL } from "../../platform/pricing";
 import { COVERED_SQL, payersReady } from "../payments/payer-of";
@@ -475,6 +476,9 @@ export async function createMailDomain(
   if ("error" in d) return { ok: false, error: d.error, status: 400 };
   const domain = d.domain;
   if (!env.RESEND_API_KEY) return { ok: false, error: UNAVAILABLE, status: 503 };
+  // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
+  const noDpa = await requireDpa(env.DB, companyId, "resend");
+  if (noDpa) return { ok: false, error: noDpa, status: 403 };
   const cap = mailDomainCap(env);
   const busy = () => ({ ok: false, error: `Email on ${domain} is already being set up for this company.`, status: 409 }) as const;
   const full = (n: number) => ({ ok: false, error: `This company has ${n} email domains, the most it can have. Remove one first (setupEmail removeDomain).`, status: 409 }) as const;

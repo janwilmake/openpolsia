@@ -392,6 +392,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     `SELECT c.name AS company, p.limit_cents, p.accepted_at, p.accepted_text, p.ended_at, p.end_reason FROM company_payer p LEFT JOIN "company" c ON c.id = p.company_id WHERE p.user_id = ? ORDER BY p.accepted_at`,
     userId
   );
+  // Their word that their AI account had a DPA with a company (customer-data.ts)
+  const attested = await rows(db, `SELECT c.name AS company, a.at, a.client_name, a.text, a.via FROM ai_attestation a LEFT JOIN "company" c ON c.id = a.company_id WHERE a.user_id = ? ORDER BY a.at`, userId);
   return {
     format: "openpolsia-account-export",
     version: 1,
@@ -454,7 +456,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       `SELECT c.name AS company, m.role, m.created_at FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE m.user_id = ?1 AND c.user_id != ?1`,
       userId
     ),
-    ...(paidFor.length ? { paidForOthers: paidFor } : {})
+    ...(paidFor.length ? { paidForOthers: paidFor } : {}),
+    ...(attested.length ? { aiAttestations: attested } : {})
   };
 }
 
@@ -765,6 +768,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM company_parent WHERE user_id = ?`,
     // What they paid for others' companies stays with those (payer.ts), not who
     `UPDATE company_payer SET user_id = '' WHERE user_id = ?`,
+    // Their word that their AI account had a DPA with a company (customer-data.ts) stays with it, not who
+    `UPDATE ai_attestation SET user_id = '' WHERE user_id = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is
     `UPDATE notice_send SET email = 'deleted account' WHERE user_id = ?`

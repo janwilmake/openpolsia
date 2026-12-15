@@ -30,6 +30,7 @@
 //   again; still empty after PHONE.graceDays, the subaccount is closed
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
@@ -289,6 +290,9 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   // gets a subaccount's auth token back), else the Main key
   const owner = accountsCreds(env);
   if (!main || !owner) return { ok: false, error: "Phone isn't available yet." };
+  // A company that holds customer data: Twilio only with a DPA (subprocessors.ts)
+  const noDpa = await requireDpa(env.DB, companyId, "twilio");
+  if (noDpa) return { ok: false, error: noDpa };
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
@@ -884,6 +888,8 @@ export async function buyNumber(
   o: { number?: unknown; type?: unknown; app?: string | null; routes?: PhoneAppSettings | null; addressSid?: unknown; bundleSid?: unknown; yes?: number },
   now = Date.now()
 ): Promise<{ ok: true; number: PhoneNumberRow } | { ok: false; error: string }> {
+  const noDpa = await requireDpa(env.DB, companyId, "twilio");
+  if (noDpa) return { ok: false, error: noDpa };
   const a = await activeAccount(env, companyId);
   if ("error" in a) return { ok: false, error: a.error };
   const number = cleanNumber(o.number);

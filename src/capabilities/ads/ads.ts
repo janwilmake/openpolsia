@@ -31,6 +31,7 @@
 //   ad balance (one ledger row) and the campaign is removed at the network.
 // The first test campaigns reserved from W's usage wallet (funding
 // "wallet"); theirs goes back there. New ones never touch the wallet.
+import { requireDpa, type SubprocessorId } from "../../platform/subprocessors";
 import { billingState } from "../payments/billing-cycle";
 import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
@@ -341,6 +342,12 @@ export function ownLanding(host: string, slug: string, ownHosts: string[]): bool
 }
 
 /** landing: the company's own hosts (the tools; ownLanding), or null: any https page (the admin's tests). */
+/** Each network's sub-processor (subprocessors.ts) */
+export const AD_PROCESSOR: Record<AdNetworkId, SubprocessorId> = { google: "google-ads", meta: "meta-ads", snapchat: "snap-ads", microsoft: "microsoft-ads", tiktok: "tiktok-ads" };
+/** A company that holds customer data: a network without a DPA takes no new
+ *  or resumed campaign of it (requireDpa). Running ones go on until stopped */
+const adsDpa = (env: AdsEnv, companyId: string, network: AdNetworkId) => requireDpa(env.DB, companyId, AD_PROCESSOR[network]);
+
 export async function draftCampaign(env: AdsEnv, company: { id: string; slug: string }, input: DraftInput, id?: string, now = Date.now(), landing: string[] | null = null): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
   const db = env.DB;
   let before: CampaignRow | null = null;
@@ -355,6 +362,8 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (!(AD_NETWORKS as readonly string[]).includes(network)) return { ok: false, error: `network: one of ${AD_NETWORKS.join(", ")} (adsStatus shows which are available).` };
   const why = NETWORKS[network].unavailable(env) || NETWORKS[network].unavailableFor?.(env, company.id);
   if (why) return { ok: false, error: `${AD_NETWORK_LABEL[network]} isn't available: ${why}` };
+  const noDpa = await adsDpa(env, company.id, network);
+  if (noDpa) return { ok: false, error: noDpa };
   if (pick(input.notRestricted, before ? true : undefined) !== true) {
     return {
       ok: false,
@@ -666,6 +675,8 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   if (!read) return { ok: false, error: "No such campaign of this company." };
   const row = await recoverHold(db, read);
   if (row.status !== "approved") return { ok: false, error: row.status === "draft" || row.status === "proposed" ? "The founder hasn't approved it yet (adCampaign propose gives them the confirm link)." : `It is ${row.status} already.` };
+  const noDpa = await adsDpa(env, companyId, row.network);
+  if (noDpa) return { ok: false, error: noDpa };
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now (nothing launches); try again later." };
   // Ended or frozen: nothing launches, also a launch that already holds its reservation
   const prof = await adProfile(db, companyId);
@@ -864,6 +875,8 @@ export async function pauseCampaign(env: AdsEnv, row: CampaignRow, reason: strin
 /** Switch a paused campaign on again (ads live, no kill switch, the balance not below zero nor frozen). */
 export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.now(), by: "founder" | "admin" = "founder"): Promise<{ ok: true } | { ok: false; error: string }> {
   if (row.status !== "paused") return { ok: false, error: `It is ${row.status}: only a paused campaign resumes.` };
+  const noDpa = await adsDpa(env, row.company_id, row.network);
+  if (noDpa) return { ok: false, error: noDpa };
   if (by === "founder" && row.pause_reason && ADMIN_ONLY_RESUME.has(row.pause_reason)) return { ok: false, error: `It is paused because ${PAUSE_TEXT[row.pause_reason]}; only support resumes it.` };
   // The landing page as approved (read again hourly while paused for it; an admin may accept the new page)
   if (row.pause_reason === "landing") {

@@ -4,6 +4,7 @@
 // platform's callback address and the per-app signing secret. phone.ts
 // tells the company DO when the key changes (/phone/changed), so a new
 // sandbox starts with it.
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { open } from "../../platform/secrets";
 import { companyBrand } from "../../platform/brand";
@@ -60,6 +61,7 @@ export async function phoneAppEnv(
     PHONE_URL: phoneHookBase(origin, companyId, app, appEnv),
     PHONE_SECRET: await appPhoneSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv)
   };
-  if (key) Object.assign(out, { TWILIO_ACCOUNT_SID: key.accountSid, TWILIO_API_KEY: key.keySid, TWILIO_API_SECRET: key.keySecret });
+  // A company that holds customer data: no Twilio key in its apps without a DPA (subprocessors.ts)
+  if (key && !(await requireDpa(env.DB, companyId, "twilio"))) Object.assign(out, { TWILIO_ACCOUNT_SID: key.accountSid, TWILIO_API_KEY: key.keySid, TWILIO_API_SECRET: key.keySecret });
   return out;
 }

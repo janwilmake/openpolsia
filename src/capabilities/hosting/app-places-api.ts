@@ -18,6 +18,7 @@
 // answered (an error costs nothing). The real key is never logged, never
 // in an answer: what comes back from Google has it replaced.
 
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import { capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
@@ -185,6 +186,9 @@ export async function handleAppPlacesApi(request: Request, caller: PlacesCaller,
   const scrub = (s: string) => (key ? s.split(key).join(APP_PLACES_KEY) : s);
   try {
     if (!key) return fail(503, PLACES_OFF);
+    // A company that holds customer data: Google's APIs only with a DPA (subprocessors.ts)
+    const noDpa = await requireDpa(deps.db, caller.companyId, "google-apis");
+    if (noDpa) return fail(403, noDpa);
     const url = new URL(request.url);
     // Our key goes out over https on its own port only
     if (url.protocol !== "https:" || url.port !== "") return fail(403, "Firmkit's Google key goes to https://places.googleapis.com only (https, no port).");

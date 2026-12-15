@@ -47,6 +47,7 @@ import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
+import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
 
 export const ADD_TO_CLAUDE_URL = claudeAddUrl();
 const MCP_ADDRESS = "https://openpolsia.com/mcp";
@@ -151,6 +152,18 @@ const SECRETS_SCRIPT = `function secretsPost(path, body, el) {
 }
 function accountSecrets(btn) {
   secretsPost('account', { on: btn.getAttribute('data-on') === '1' }, btn);
+}`;
+
+// The company page's switch "This company holds customer data" (POST
+// /api/company/<id>/customer-data, worker.ts; customer-data.ts)
+const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
+  var id = document.getElementById('customer-data').getAttribute('data-company');
+  var on = box.checked;
+  box.disabled = true;
+  fetch('/api/company/' + encodeURIComponent(id) + '/customer-data', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) { location.reload(); return; } box.checked = !on; box.disabled = false; alert((d && d.error) || 'Try again.'); })
+    .catch(function() { box.checked = !on; box.disabled = false; });
 }`;
 
 const REVOKE_SCRIPT = `function revoke(btn) {
@@ -705,13 +718,25 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
   return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
 }
 
+/** The switch "This company holds customer data" (customer-data.ts), for
+ *  the owner and admins: on or off, what it turns off, who confirmed their AI. */
+function customerDataCard(companyId: string, v: CustomerDataCardView): string {
+  const off = v.off.length ? `<li><span class="name muted">Off while on: ${escapeHtml(v.off.join("; "))}.</span></li>` : "";
+  const who = v.on
+    ? v.attested.length
+      ? v.attested.map((a) => `<li><span class="name">${escapeHtml(a.email || "someone who left")}</span><span class="end">${escapeHtml(a.client || "AI app")} · ${escapeHtml(a.at.slice(0, 10))}, until ${escapeHtml(a.until.slice(0, 10))}</span></li>`).join("")
+      : `<li><span class="muted">No AI confirmed yet: every AI is refused here until its user confirms.</span></li>`
+    : "";
+  return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div><ul class="rows">${off}${who}</ul></div>`;
+}
+
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -745,10 +770,10 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${
+  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : ""] });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : ""] });
 }
 
 /** The Team card (the owner's, only where someone else may pay:

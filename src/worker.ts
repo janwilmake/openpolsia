@@ -94,6 +94,8 @@ import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
+import { handleAttest } from "./mcp/attest";
+import { ATTEST_PATH, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
@@ -187,7 +189,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -786,6 +788,27 @@ const worker = {
       return auditPage(request, env, url, auth, ctx, Response.json(out, { status: "error" in out ? 400 : 200 }));
     }
 
+    // --- The company page's switch "This company holds customer data"
+    // (customer-data.ts): admins and the owner; in the company's activity.
+    // Same origin only (above) ---
+    const customerDataMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/customer-data$/);
+    if (customerDataMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole(env.DB, customerDataMatch[1], session.user.id, "admin", "c.id");
+      if (!company) return Response.json({ error: "Only the company's owner and admins change this." }, { status: 404 });
+      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
+      if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
+      const out = await setCustomerData(env.DB, customerDataMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      // Its apps' phone keys come and go with it (phone-keys.ts; the DO forgets its copy of the switch)
+      if (!("error" in out)) ctx.waitUntil(env.COMPANY_DO.get(env.COMPANY_DO.idFromName(customerDataMatch[1])).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
+      return Response.json("error" in out ? out : { ok: true, ...out }, { status: "error" in out ? 400 : 200 });
+    }
+    // --- A company that holds customer data: a connection's person confirms
+    // their AI account is covered by a DPA (attest.ts) ---
+    const attestRes = await handleAttest(request, env, url, auth);
+    if (attestRes) return attestRes;
+
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
     if (mailRes) return auditPage(request, env, url, auth, ctx, mailRes);
@@ -1013,7 +1036,9 @@ const worker = {
             };
           } else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
-        return html(companyPageHTML({ ...page, company, secrets, team, pay, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // The switch "This company holds customer data" (customer-data.ts): admins and the owner
+        const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
+        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

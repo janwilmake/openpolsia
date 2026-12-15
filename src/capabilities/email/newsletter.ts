@@ -44,6 +44,7 @@
 // APP_MAIL_OFF or sendToList stop ends a send mid-way (sendToList again
 // sends the rest, after a new approval).
 
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -1191,6 +1192,12 @@ export class CompanyList {
       return this.later(id, again, null);
     }
     const companyId = await this.h.companyId();
+    // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
+    const noDpa = await requireDpa(this.h.env.DB, companyId, "resend");
+    if (noDpa) {
+      await giveBack(picked.length);
+      return this.stop(id, `Stopped: ${noDpa}`, now);
+    }
     const dry = await this.h.evalCompany?.().catch(() => false);
     let outcomes: EmailOutcome[];
     let domain = "";

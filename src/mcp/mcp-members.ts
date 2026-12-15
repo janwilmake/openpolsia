@@ -58,6 +58,7 @@
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
+import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
 import { shownAction, workingTools } from "./tool-surface";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
@@ -350,6 +351,11 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       people: people.map((p) => ({ email: p.email, name: p.name, role: p.role, since: p.since.slice(0, 10), ...whyIn(p.role === "owner" ? undefined : whys.find((w) => w.accepted_by === p.user_id)) })),
       ...(invites.length ? { invites: invites.map((i) => ({ email: i.email, role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString(), ...whyIn(whys.find((w) => w.id === i.id)) })) } : {}),
       ...(transfer ? { transfer: { to: people.find((p) => p.user_id === transfer.to_user)?.email ?? null, expiresAt: new Date(transfer.expires_at).toISOString() } } : {}),
+      // A company that holds customer data (customer-data.ts): for the owner
+      // and admins, who confirmed their AI account is covered by a DPA, and when
+      ...(atLeast(role, "admin") && (await customerDataSince(db, c.id).catch(() => null))
+        ? { customerData: { on: true, aiConfirmed: (await attestations(db, c.id)).map((t) => ({ email: t.email, app: t.client, at: t.at, until: t.until.slice(0, 10) })), note: "Their own word: we can't check an AI account's plan." } }
+        : {}),
       seats: {
         used: people.length - 1 + invites.length,
         max: membersMax(paid),

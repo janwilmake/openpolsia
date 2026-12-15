@@ -32,6 +32,7 @@
 //   Gone from the company (removed, or someone else's now): the property
 //   is deleted from Search Console, the pool's slot freed and its data
 //   deleted on the next tick.
+import { requireDpa } from "../../platform/subprocessors";
 import { getDomain } from "tldts";
 import type { Env } from "../../platform/types";
 import { edgeAccount, edgeCall, zoneOwner } from "../domains/domain-catchall";
@@ -421,6 +422,8 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
     if (adds >= ADD_PER_TICK) break;
     if (have.has(domain) || owners.size !== 1) continue;
     const companyId = [...owners][0];
+    // A company that holds customer data: Google's APIs only with a DPA (subprocessors.ts)
+    if (await requireDpa(db, companyId, "google-apis")) continue;
     const account = pickAccount(accounts, used);
     if (account) used.set(account, (used.get(account) || 0) + 1);
     const row: GscProperty = {
@@ -486,6 +489,7 @@ export async function gscTick(env: Env, now = Date.now()): Promise<TickResult> {
     .sort((a, b) => (a.pulled_at || "").localeCompare(b.pulled_at || ""))
     .slice(0, PULL_PER_TICK);
   for (const p of toPull) {
+    if (await requireDpa(db, p.company_id, "google-apis")) continue;
     const acct = byEmail.get(p.account!)!;
     if (!p.sitemap_at) await sitemap(db, p, acct, now).catch(() => false);
     if (await pull(db, p, acct, now).catch((e) => (console.log("gsc: pull failed", String(e).slice(0, 120)), false))) out.pulled++;

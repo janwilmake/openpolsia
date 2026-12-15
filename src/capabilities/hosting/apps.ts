@@ -112,6 +112,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
+import { requireDpa } from "../../platform/subprocessors";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
@@ -4099,6 +4100,8 @@ export class CompanyApps {
     const doFetch = this.pageSpeedFetch;
     const p = (async () => {
       if (await this.o.evalCompany?.()) return;
+      // A company that holds customer data: Google's APIs only with a DPA (subprocessors.ts)
+      if (await requireDpa(env.DB, await this.o.companyId(), "google-apis")) return;
       const r = await (await late()).runPageSpeed(key, new URL("/", liveUrl).toString(), doFetch);
       if (r) this.sql.exec("INSERT INTO app_pagespeed (app, at, result) VALUES (?, ?, ?) ON CONFLICT(app) DO UPDATE SET at = excluded.at, result = excluded.result", name, r.measured, JSON.stringify(r));
     })().catch((e) => console.error("apps: pagespeed failed", String((e as Error)?.name || "Error")));

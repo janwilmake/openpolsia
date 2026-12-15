@@ -42,6 +42,7 @@
 // Off until META_WA_APP_ID, META_WA_CONFIG_ID, TWILIO_WA_PARTNER_SOLUTION_ID
 // and META_WA_APP_SECRET are set (and phone itself): "Not available yet:
 // WhatsApp onboarding pending".
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
@@ -161,6 +162,9 @@ export async function whatsappHookBase(env: WaEnv, companyId: string): Promise<s
 const sendersUrl = `${TWILIO_HOSTS.messagingV2}/Channels/Senders`;
 
 async function activeCreds(env: WaEnv, companyId: string): Promise<{ row: PhoneAccountRow; creds: TwilioCreds } | { error: string }> {
+  // A company that holds customer data: Twilio and WhatsApp only with a DPA (subprocessors.ts)
+  const noDpa = (await requireDpa(env.DB, companyId, "twilio")) || (await requireDpa(env.DB, companyId, "whatsapp"));
+  if (noDpa) return { error: noDpa };
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "setup") return { error: "WhatsApp runs on the company's phone: turn it on first (setupPhone on)." };
   if (row.status === "closed") return { error: "The company's phone was closed: turn it on again (setupPhone on) and buy a number first." };
@@ -710,6 +714,8 @@ export async function whatsappView(env: WaEnv, companyId: string, now = Date.now
  *  row (its hash; single use, WA_SIGNUP_TTL_MS), the number and display
  *  name chosen. Answers the raw nonce for the page, or an error. */
 export async function startSignup(env: WaEnv, companyId: string, userId: string, number: string, displayName: string, now = Date.now()): Promise<{ state: string } | { error: string }> {
+  const noDpa = (await requireDpa(env.DB, companyId, "twilio")) || (await requireDpa(env.DB, companyId, "whatsapp"));
+  if (noDpa) return { error: noDpa };
   const acc = await phoneAccount(env.DB, companyId);
   if (!acc?.account_sid || acc.status !== "active") return { error: "The company's phone isn't on: ask your AI to turn it on (setupPhone on)." };
   if (!(await ownsNumber(env.DB, companyId, number))) return { error: "Pick one of the company's numbers." };
