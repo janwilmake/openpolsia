@@ -59,6 +59,21 @@ That is the whole login: /auth/login is a ready sign-in page (Google, Microsoft,
 
 The sign-in pages in the company's look: give `brand` too, the line from the "Brand" document (`{ ink, paper, primary, accent, font, logo, fontUrl }`): its colors, font and logo show on /auth/login.
 
+## The company's own data: env.COMPANY
+
+For an admin page on the company itself, as the signed-in team member with their role:
+
+```js
+const co = await env.COMPANY.as(request.headers, request.method); // null: not signed in, or not in the team
+if (!co) return Response.redirect(url.origin + "/auth/login?next=%2F", 302);
+const [me, files, firm, apps] = await Promise.all([co.me(), co.listFiles(""), co.readFile("FIRM.md"), co.apps()]);
+return Response.json({ me, files: files.documents.map((d) => d.path), firm: firm.content, apps });
+```
+
+Also `co.overview()`, `co.fileLink(path)`, `co.domains()`, `co.members()`, `co.usage()`. Writes, files only and only from the app's own pages: `co.writeFile(path, text)`, `co.editFile(path, edits)`, `co.uploadFile(path, bytes, type)`, `co.deleteFile(path)` (7-day trash; the activity names the person and the app). Preview writes change the real files too. No deploys, team, secrets, money or settings.
+
+Sign in with Google or Microsoft to use company data in apps (or `useAppAsFounder`); an email link doesn't open it. It lasts 12 hours. `env.AUTH_SECRET`, a session the app makes, or someone who left the team reach no company file.
+
 ## What the helper does
 
 - /auth/google?next=/path: on to Google and back, then to next. next is a path on the same site only.

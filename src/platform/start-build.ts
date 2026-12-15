@@ -13,6 +13,7 @@
 // Off while JAN_BUILDS_PER_DAY is 0 or BUILDER_EMAIL has no account. There is
 // no table of its own: who waits is in company_member and company_audit
 // (WAITING).
+import { teamShrank } from "./team-shrank";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { actingAs, companyAccess } from "../mcp/mcp-account";
 import type { McpCallAnswer, McpCaller } from "../mcp/mcp-tools";
@@ -217,6 +218,7 @@ export async function removeBuilder(env: Env, owner: { id: string; email: string
   const jan = await builderId(env.DB);
   if (!jan || !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, owner.id).first()) || !(await deleteMember(env.DB, companyId, jan))) return null;
   await recordAudit(env.DB, { companyId, kind: "user", actorId: owner.id, label: owner.email, via: "page", action: "members", detail: JSON.stringify({ action: "remove", email: BUILDER_EMAIL }) });
+  await teamShrank(env, companyId);
   await endBuilderAccess(env, companyId);
   return jan;
 }

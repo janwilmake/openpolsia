@@ -29,10 +29,11 @@
 // FILE_LINK_USES downloads (a retry works; a link that leaks stops soon),
 // counted on the day the link was made; HEAD isn't counted.
 // The token is signed (HMAC with BETTER_AUTH_SECRET), nothing is stored:
-// it names the company, the grant and the path. Each download checks the
-// signature, the time, that the grant is still live and that its user still
-// owns the company, then streams the file as an attachment (files.ts
-// download: never runs as a page).
+// it names the company, the grant (or, made by an app's env.COMPANY for its
+// signed-in team member, that person) and the path. Each download checks the
+// signature, the time, that the grant is still live and that its user (or
+// that person) is still in the company, then streams the file as an
+// attachment (files.ts download: never runs as a page).
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { appFilesSize, fileQuotaBytes, FilesError, ScopedFiles, download, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
@@ -73,8 +74,10 @@ function same(a: string, b: string): boolean {
 interface LinkData {
   /** company id */
   c: string;
-  /** grant id */
-  g: string;
+  /** grant id (an agent's link) */
+  g?: string;
+  /** user id (a link env.COMPANY made for this person: app-company-run.ts) */
+  u?: string;
   /** the path, as in listFiles */
   p: string;
   /** expires (ms) */
@@ -221,8 +224,11 @@ export function mcpFileTools(ctx: ToolContext) {
         if (res.status === 404) return { error: `No file ${p}.` };
         if (!res.ok) return { error: String(((await res.json().catch(() => ({}))) as { error?: string }).error || "Couldn't find the file.") };
         const expires = Date.now() + FILE_LINK_TTL_MS;
-        const url = await makeFileLink(ctx.env.BETTER_AUTH_SECRET, ctx.mcp.origin, { c: ctx.companyId, g: ctx.mcp.grantId, p, e: expires });
-        return { url, path: p, bytes: Number(res.headers.get("content-length")) || undefined, expiresAt: new Date(expires).toISOString(), note: `At most ${FILE_LINK_USES} downloads. The link reads the file only: it is no page, and stops when this connection is revoked.` };
+        // An app's (env.COMPANY): bound to the person it acts for, not to a connection
+        const by = ctx.mcp.app ? { u: String(ctx.mcp.userId || "") } : { g: ctx.mcp.grantId };
+        if (ctx.mcp.app && !by.u) return { error: "Download links aren't available here." };
+        const url = await makeFileLink(ctx.env.BETTER_AUTH_SECRET, ctx.mcp.origin, { c: ctx.companyId, ...by, p, e: expires });
+        return { url, path: p, bytes: Number(res.headers.get("content-length")) || undefined, expiresAt: new Date(expires).toISOString(), note: `At most ${FILE_LINK_USES} downloads. The link reads the file only: it is no page, and stops when ${ctx.mcp.app ? "this person leaves the team" : "this connection is revoked"}.` };
       }
     }),
     copyFile: tool({
@@ -405,10 +411,11 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
     return fail(404, "This link doesn't work.");
   }
   if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (listFiles with its path).");
-  const grant = await liveGrant(env.DB, String(d.g));
-  // Its maker still in the company (any role: members.ts); the plan is the owner's
-  const owner = grant && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), grant.user_id, "member", "c.user_id"));
-  if (!grant || !owner) return fail(404, "This link doesn't work any more.");
+  // Its maker (the grant's user, or the person an app made it for) still in
+  // the company (any role: members.ts); the plan is the owner's
+  const maker = typeof d.g === "string" && d.g ? (await liveGrant(env.DB, d.g))?.user_id : typeof d.u === "string" && d.u ? d.u : null;
+  const owner = maker && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), maker, "member", "c.user_id"));
+  if (!maker || !owner) return fail(404, "This link doesn't work any more.");
   // Downloads are counted per link, on the day it was made (a link that
   // crosses midnight keeps its count); HEAD only answers headers, uncounted
   if (request.method === "GET" && !(await useFileLink(env.DB, m[2], d.e - FILE_LINK_TTL_MS))) return fail(410, "This link was used up: ask for a new one (listFiles with its path).");

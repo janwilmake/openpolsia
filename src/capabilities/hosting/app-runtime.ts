@@ -77,7 +77,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r36";
+export const RUNTIME_VERSION = "r37";
 
 export * from "./runtime-api";
 import {
@@ -3814,6 +3814,10 @@ export async function handleSignup(request, sql) {
  *   same-origin POST signs in (mail scanners open links), once.
  * - POST /auth/logout (this site's own pages): the session cookie removed;
  *   GET shows a Sign out button.
+ * env.COMPANY's pass (since r37): the platform's answer to /verify (Google,
+ * Microsoft) carries a pass signed with a key only the platform has;
+ * startSession keeps it in __Host-op_pass for its time (12 hours); logout
+ * and any other sign-in (an email link too) remove it.
  * The session: __Host-op_session, HttpOnly, Secure, SameSite=Lax, 30 days,
  * the user signed with AUTH_SECRET (no database needed). Apps on the apps
  * domains are same-site to each other, so getUser answers null for a
@@ -3843,6 +3847,9 @@ const AUTH_PREFIX = "/auth";
 const AUTH_SETTINGS = "openpolsia.json (or firmkit.json)";
 const AUTH_COOKIE = "__Host-op_session";
 const AUTH_STATE_COOKIE = "__Host-op_auth_state";
+// env.COMPANY's pass (since r37, app-auth.ts COMPANY_PASS): the platform's,
+// from a Google or Microsoft sign-in; the app can't make one, env.COMPANY reads it
+const PASS_COOKIE = "__Host-op_pass";
 const AUTH_API = "https://auth.openpolsia.internal";
 const SESSION_DAYS = 30;
 const LINK_MINUTES = 15;
@@ -3993,11 +4000,15 @@ export async function signIn(request, env, user, next) {
   if (onUsersDomain(request)) return new Response(NOT_HERE, { status: 403, headers: { "cache-control": "no-store" } });
   return startSession(request, env, user, next, false);
 }
-/** The session cookie; platform: true only from handleAuth's verified flows (Google, Microsoft, a link it emailed). */
-async function startSession(request, env, user, next, platform) {
+/** The session cookie; platform: true only from handleAuth's verified flows (Google, Microsoft, a link it emailed).
+ *  granted: the platform's answer, with env.COMPANY's pass when it gave one (kept as it is, in its own
+ *  cookie, for its time); any other sign-in clears an older pass. */
+async function startSession(request, env, user, next, platform, granted) {
   const exp = Date.now() + SESSION_DAYS * 86400000;
   const value = await seal(env, "session", { user: { id: String(user.id), email: String(user.email).toLowerCase(), name: user.name || null, picture: user.picture || null, via: user.via || null }, exp: exp, src: platform ? "platform" : "app" });
-  return go(localPath(next), 303, [cookieLine(AUTH_COOKIE, value, SESSION_DAYS * 86400), cookieLine(AUTH_STATE_COOKIE, "", 0)]);
+  const pass = platform && granted && typeof granted.pass === "string" && /^[A-Za-z0-9_.-]{20,3000}$/.test(granted.pass) ? granted.pass : null;
+  const passAge = pass ? Math.max(60, Math.min(SESSION_DAYS * 86400, Math.floor(Number(granted.passMs) / 1000) || 3600)) : 0;
+  return go(localPath(next), 303, [cookieLine(AUTH_COOKIE, value, SESSION_DAYS * 86400), cookieLine(AUTH_STATE_COOKIE, "", 0), cookieLine(PASS_COOKIE, pass || "", passAge)]);
 }
 
 /** A link that signs this email address in, once, within 15 minutes: for an
@@ -4096,7 +4107,7 @@ export async function handleAuth(request, env, opts) {
     const via = answer.provider === "microsoft" ? "microsoft" : "google";
     if (answer.user.emailVerified !== true) return msg(403, (via === "microsoft" ? "Microsoft" : "Google") + " hasn't verified this account's email address, so it can't sign in here.", next);
     if (!(await mayUse(opts, String(answer.user.email).toLowerCase()))) return msg(403, answer.user.email + " has no access here.", again, "Use another account");
-    return startSession(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: via }, next, true);
+    return startSession(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: via }, next, true, answer);
   }
   if (route === "/email" && get) {
     const t = url.searchParams.get("t") || "";
@@ -4123,6 +4134,7 @@ export async function handleAuth(request, env, opts) {
       const mailed = link.m === 1;
       if (!(await mayUse(opts, link.email, mailed ? undefined : null))) return reply(403, link.email + " has no access here.", false);
       // The id: the platform's per-company one (it stays when everyone is signed out)
+      // (no company pass from a link: an email link opens no company data, env.COMPANY)
       return startSession(request, env, { id: String(taken.id), email: link.email, name: null, picture: null, via: "email" }, link.next, mailed);
     }
     const email = String(fields.email || "").trim().toLowerCase();
@@ -4139,7 +4151,7 @@ export async function handleAuth(request, env, opts) {
   if (route === "/logout" && get) return page(200, "Sign out", '<form method="post" action="' + AUTH_PREFIX + "/logout?next=" + esc(encodeURIComponent(next)) + '"><button type="submit">Sign out</button></form>');
   if (route === "/logout" && request.method === "POST") {
     if (!fromThisSite(request)) return msg(403, "Please use the Sign out button on this site.", "/");
-    return go(next, 303, [cookieLine(AUTH_COOKIE, "", 0)]);
+    return go(next, 303, [cookieLine(AUTH_COOKIE, "", 0), cookieLine(PASS_COOKIE, "", 0)]);
   }
   return null;
 }

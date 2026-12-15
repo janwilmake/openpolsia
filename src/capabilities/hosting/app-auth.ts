@@ -92,6 +92,8 @@ export const APP_AUTH_PARAM = "op_auth";
 export const APP_AUTH_ERROR_PARAM = "op_auth_error";
 /** The env names an app with "auth" gets */
 export const AUTH_ENV_NAMES = ["AUTH_SECRET", "AUTH_URL"];
+/** env.COMPANY (app-company.ts): only with the one switch "auth": true */
+export const COMPANY_ENV_NAME = "COMPANY";
 
 export const APP_AUTH_LIMITS = {
   /** The token handed to the app: valid this long, and single-use */
@@ -151,11 +153,61 @@ export async function unsign<T extends { exp: number }>(secret: string, purpose:
  *  email sign-in links (the helper, app-runtime.ts). Its own per company,
  *  app and environment, so a preview session never works live, and it
  *  can't sign the broker's tokens (another key). */
-export async function appSessionSecret(secret: string, companyId: string, app: string, env: AppEnv, epoch = 0): Promise<string> {
+export async function appSessionSecret(secret: string, companyId: string, app: string, env: AppEnv, epoch = 0, salt: string | null = null): Promise<string> {
   // The epoch: setAppEnabled signOutUsers raises it, and every session and
-  // email link of that app environment stops working
-  return b64url(await derive(secret, `session|${companyId}|${app}|${env}${epoch > 0 ? `|${epoch}` : ""}`));
+  // email link of that app environment stops working. The salt: the app's
+  // own, made when it was created (apps made before it have none), so an app
+  // deleted and made again under its name never has the old key
+  return b64url(await derive(secret, `session|${companyId}|${app}|${env}${epoch > 0 ? `|${epoch}` : ""}${salt ? `|s:${salt}` : ""}`));
 }
+
+/** What one app environment's keys are derived from besides its company,
+ *  name and environment: its session epoch and its own salt. */
+export interface AuthKeyParts {
+  epoch: number;
+  salt: string | null;
+}
+/** What a company pass is bound to: the app environment's key parts and
+ *  the company's pass epoch (company.pass_epoch, migration 0155) */
+export type PassTarget = { companyId: string; app: string; env: AppEnv; pe: number } & AuthKeyParts;
+
+// ---------- The company pass (env.COMPANY, app-company.ts) ----------
+//
+// env.COMPANY acts for a person only with a pass the app can't make: signed
+// with a key derived from BETTER_AUTH_SECRET for "company-pass" and the
+// company, app, environment, salt and session epoch (AUTH_SECRET is another
+// key, and the app holds that one), and the company's pass epoch. Made by
+// the platform only where it verified the person itself: the broker's token
+// (/verify: Google's or Microsoft's ID token) and callApp (the founder's or
+// a member's own connection). Never from an email sign-in link: the app
+// writes those emails, so a link the app made for someone else's address
+// could be opened by a mail scanner and spent by the app (review, 15 Dec).
+// The helper keeps it in a cookie of its own (COMPANY_PASS.cookie, runtime
+// r37); callApp sends it in COMPANY_PASS.header, which the edge strips
+// from visitors. Short-lived; the app's session epoch (signOutUsers) and
+// the company's pass epoch (company.pass_epoch: someone removed from the
+// team or given a lower role, team-shrank.ts) end it. Customers' sessions
+// stay.
+
+export const COMPANY_PASS = {
+  cookie: "__Host-op_pass",
+  header: "x-openpolsia-pass",
+  /** A pass from a sign-in: the person signs in again after this */
+  sessionMs: 12 * 3600_000,
+  /** callApp's, for one request */
+  agentMs: 60_000
+} as const;
+
+/** What a pass says (short names: it rides in a cookie). */
+export interface CompanyPass {
+  /** the person's email (verified by the platform) */
+  e: string;
+  /** "s": from a sign-in; "a": callApp's, for one request (its method m) */
+  k: "s" | "a";
+  m?: string;
+  exp: number;
+}
+
 
 // ---------- The agent's proof (callApp, app-call.ts) ----------
 //
@@ -199,16 +251,34 @@ export async function sealForApp(appSecret: string, purpose: string, data: objec
   return body + "." + b64url(sig);
 }
 
+/** What sealForApp (or the helper's seal) sealed for this purpose, when
+ *  the seal holds and exp hasn't passed; else null (env.COMPANY reads the
+ *  helper's session cookie and the agent's proof with it: app-company-run.ts). */
+export async function unsealForApp<T extends { exp: number }>(appSecret: string, purpose: string, value: string | null | undefined): Promise<T | null> {
+  if (!appSecret || typeof value !== "string" || value.length > 4096) return null;
+  const i = value.indexOf(".");
+  if (i < 1) return null;
+  try {
+    const key = await crypto.subtle.importKey("raw", enc.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    // crypto.subtle.verify compares in constant time
+    if (!(await crypto.subtle.verify("HMAC", key, fromB64url(value.slice(i + 1)), enc.encode(purpose + "|" + value.slice(0, i))))) return null;
+    const data = JSON.parse(dec.decode(fromB64url(value.slice(0, i))));
+    return data && typeof data === "object" && typeof data.exp === "number" && data.exp > Date.now() ? (data as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The proof for one request, signed with that app environment's AUTH_SECRET. */
 export async function signAgentProof(
   secret: string,
-  target: { companyId: string; app: string; env: AppEnv; epoch: number },
+  target: { companyId: string; app: string; env: AppEnv; epoch: number; salt?: string | null },
   who: { id: string; email: string; name: string | null },
   req: { method: string; url: string; body?: string },
   now = Date.now()
 ): Promise<string> {
   const u = new URL(req.url);
-  const appSecret = await appSessionSecret(secret, target.companyId, target.app, target.env, target.epoch);
+  const appSecret = await appSessionSecret(secret, target.companyId, target.app, target.env, target.epoch, target.salt ?? null);
   const b = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(req.body ?? ""))));
   const proof: AgentProof = { id: who.id, email: who.email, name: who.name, m: req.method.toUpperCase(), p: u.pathname + u.search, b, exp: now + AGENT_PROOF_MS };
   return sealForApp(appSecret, "agent", proof);
@@ -224,9 +294,10 @@ export async function appAuthEnv(
   app: string,
   appEnv: AppEnv,
   epoch = 0,
-  social = true
+  social = true,
+  salt: string | null = null
 ): Promise<Record<string, string>> {
-  const out: Record<string, string> = { AUTH_SECRET: await appSessionSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv, epoch) };
+  const out: Record<string, string> = { AUTH_SECRET: await appSessionSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv, epoch, salt) };
   // An older version's {"google": false} or {}: email links only, no broker
   if (!social) return out;
   // A company that holds customer data, and neither Google nor Microsoft
@@ -234,9 +305,14 @@ export async function appAuthEnv(
   // still sends those). A switch that can't be read throws: no env is
   // built on a guess (subprocessors.ts SwitchUnreadable)
   if (!subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(env.DB, companyId))) return out;
+  return { ...out, AUTH_URL: (await brandSiteOrigin(env, companyId)) + APP_AUTH_START_PATH };
+}
+
+/** The site of the company's brand (BETTER_AUTH_URL's for OpenPolsia,
+ *  localhost in wrangler dev): the broker, and env.COMPANY's file links. */
+export async function brandSiteOrigin(env: Pick<Env, "BETTER_AUTH_URL" | "DB">, companyId: string): Promise<string> {
   const brand = await companyBrand(env.DB, companyId);
-  const origin = brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
-  return { ...out, AUTH_URL: origin + APP_AUTH_START_PATH };
+  return brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
 }
 
 /** What the broker's token says (short names: it rides in a URL). */
@@ -309,6 +385,8 @@ export type AppAuthInfo = { on: boolean; only?: AppAuthProvider[] };
 export interface AppAuthDoor {
   appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<AppAuthInfo | { error: string }>;
   appAuthConsume(jti: string, exp: number): Promise<boolean>;
+  /** env.COMPANY's pass for a person the platform verified (null: no "auth": true there) */
+  appCompanyPass(app: string, env: AppEnv, email: string): Promise<string | null>;
 }
 export function appAuthDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): AppAuthDoor {
   return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as AppAuthDoor;
@@ -357,11 +435,12 @@ export function isAppAuthApiRequest(request: Request): boolean {
 }
 
 /** The helper's calls, for the calling app environment only (p):
- *  - POST /verify {token}: the broker's token, once: the user, the provider and the state hash;
+ *  - POST /verify {token}: the broker's token, once: the user, the provider and the state hash
+ *    (and env.COMPANY's pass, for a verified address);
  *  - POST /link {ip}: may this visitor get an email sign-in link now (the
  *    app's and the visitor's daily throttle);
  *  - POST /consume {jti, exp, email}: an email link's id, once, and the
- *    user id of that address (emailUserId);
+ *    user id of that address (emailUserId); never a company pass;
  *  - POST /team {email}: that address's role in this app's own company
  *    ("owner", "admin", "member" or null), asked live on each request
  *    (members.ts roleByEmail: a verified account of that email); only for
@@ -427,7 +506,11 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(jti) || !(exp > Date.now()) || exp > Date.now() + APP_AUTH_LIMITS.linkMs) return Response.json({ error: "expired" }, { status: 400 });
     const email = typeof j.email === "string" ? j.email.trim().toLowerCase() : "";
     if (!email || email.length > 254 || !email.includes("@")) return Response.json({ error: "no email" }, { status: 400 });
-    return (await takeOnce(`${aud}|link:${jti}`, exp)) || Response.json({ ok: true, id: await emailUserId(env.BETTER_AUTH_SECRET, p.companyId, email) });
+    const used = await takeOnce(`${aud}|link:${jti}`, exp);
+    if (used) return used;
+    // A company pass only for a link the platform saw go to this mailbox (since r37)
+    // (no company pass from an email link: the app writes those emails)
+    return Response.json({ ok: true, id: await emailUserId(env.BETTER_AUTH_SECRET, p.companyId, email) });
   }
 
   const c = await verifyAppAuthToken(env.BETTER_AUTH_SECRET, typeof j.token === "string" ? j.token : "");
@@ -435,7 +518,19 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
   if (!timingSafeEqual(c.aud, aud)) return Response.json({ error: "not for this app" }, { status: 400 });
   const used = await takeOnce(`${aud}|${c.jti}`, c.exp);
   if (used) return used;
-  return Response.json({ user: { id: c.sub, email: c.email, emailVerified: c.ev, name: c.name, picture: c.pic }, provider: c.pv === "microsoft" ? "microsoft" : "google", state: c.st });
+  // The provider verified the address: env.COMPANY's pass (the helper keeps it since r37)
+  const pass = c.ev === true ? await companyPassFor(env, p, c.email) : null;
+  return Response.json({ user: { id: c.sub, email: c.email, emailVerified: c.ev, name: c.name, picture: c.pic }, provider: c.pv === "microsoft" ? "microsoft" : "google", state: c.st, ...(pass ? { pass, passMs: COMPANY_PASS.sessionMs } : {}) });
+}
+
+/** The company DO's pass for this person (no pass when it can't: the sign-in goes on without one). */
+async function companyPassFor(env: Env, p: { companyId: string; app: string; env: AppEnv }, email: string): Promise<string | null> {
+  try {
+    return await appAuthDoor(env, p.companyId).appCompanyPass(p.app, p.env, String(email).trim().toLowerCase());
+  } catch (e) {
+    console.log(JSON.stringify({ app_auth: "pass_failed", error: String((e as Error)?.message || e).slice(0, 120), company: p.companyId, app: p.app }));
+    return null;
+  }
 }
 
 /** Whether an app environment signs in (the company DO's authInfo), kept

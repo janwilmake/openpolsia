@@ -71,6 +71,9 @@ export interface ToolContext {
     role?: Role;
     ownerId?: string;
     actor?: string;
+    /** env.COMPANY: the app that calls for its signed-in team member (actor;
+     *  app-company-run.ts), not an agent */
+    app?: string;
   };
 }
 

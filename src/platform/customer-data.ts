@@ -10,6 +10,9 @@
 //    gives. Asked again after ATTEST_DAYS, and when the switch is turned on
 //    (ticks from before don't count). We can't check the AI's plan: it is
 //    their word, stored with who, when, the sentence and the client.
+// 3. Apps with sign-in still read the company's files for the person signed
+//    in (env.COMPANY, app-company.ts): the team deploys them, and its members
+//    attested through the MCP (decided 15 Dec 2026). The hint says so.
 // Changes and ticks are in the company's activity (audit.ts).
 import { recordAudit, type AuditActorKind } from "./audit";
 import { forgetSwitch } from "./subprocessors";
@@ -20,7 +23,7 @@ export { ATTEST_DAYS, attestValid, attestationMissing };
 
 export const CUSTOMER_DATA_LABEL = "This company holds customer data";
 /** Under the switch, on the company page and in the MCP's answer */
-export const CUSTOMER_DATA_HINT = "Then only providers with a data processing agreement (DPA) get its data, and an AI reaches it only after its user confirms their AI account is covered by a DPA with the company.";
+export const CUSTOMER_DATA_HINT = "Then only providers with a data processing agreement (DPA) get its data, and an AI reaches it only after its user confirms their AI account is covered by a DPA with the company. Apps with sign-in can read this company's files.";
 
 /** The sentence a person ticks, per company (Jan's words) */
 export const attestText = (companyName: string): string =>
