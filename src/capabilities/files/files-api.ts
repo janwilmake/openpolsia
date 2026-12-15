@@ -83,7 +83,7 @@ async function uploadBody(request: Request, path: string): Promise<{ bytes: Uint
 /**
  * The files API, answered in-process for one company (mcp-files.ts calls
  * it in the company DO; the company AI's bash called it with curl):
- *   GET    /api/files/<path>            download
+ *   GET    /api/files/<path>            download (Range: bytes=<first>-<last>: that part, 206)
  *   GET    /api/files/<folder>/         the folder as JSON (?all=1: every file below it)
  *   PUT    /api/files/<path>            upload (the body, or a multipart file)
  *   PUT    /api/files/<path> + X-Copy-From: <path or apps/<app>/<env>/<path>>   copy on the server
@@ -112,8 +112,15 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
           ...(out.cursor ? { cursor: out.cursor, next: `?cursor=${encodeURIComponent(out.cursor)}${all ? "&all=1" : ""}` } : {})
         });
       }
-      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
+      // One part of it (readFile's pages of a text file, file-read.ts): Range: bytes=<first>-<last>
+      const r = method === "GET" ? /^bytes=(\d{1,15})-(\d{1,15})$/.exec(request.headers.get("range") || "") : null;
+      const range = r && Number(r[2]) >= Number(r[1]) ? { offset: Number(r[1]), length: Number(r[2]) - Number(r[1]) + 1 } : null;
+      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path, range ? { range } : {});
       if (!f) return json(404, { error: `No file ${t.path}.` });
+      if (range) {
+        const n = Math.max(0, Math.min(range.length, f.size - range.offset));
+        return new Response("body" in f ? (f.body as ReadableStream) : null, { status: 206, headers: { "Content-Type": f.contentType, "Content-Length": String(n), "Content-Range": `bytes ${range.offset}-${range.offset + n - 1}/${f.size}`, "Cache-Control": "private, no-store" } });
+      }
       return download(f, {});
     }
     if (method === "PUT" || method === "POST") {

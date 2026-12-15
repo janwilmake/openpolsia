@@ -2,7 +2,7 @@
 // them on the dashboard's Files box: listFiles (the company's files and an
 // app's files, with the bytes they use), fileLink (a download link the founder or
 // the agent's shell opens), copyFile and deleteFile. Uploads are
-// uploadLink's (mcp-upload.ts).
+// uploadLink's (mcp-upload.ts). readFile reads a file as text (file-read.ts).
 //
 // Documents by path, next to the files: an upload keeps text and small
 // images as documents (the company DO), larger or binary ones as files, so
@@ -54,7 +54,7 @@ const API = "https://openpolsia.internal/api/files";
 
 /** "reports/q3.pdf" or "apps/shop/production/a.png" as the files API's
  *  path (each segment encoded). */
-const apiPath = (path: string) => "/" + String(path).replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
+export const apiPath = (path: string) => "/" + String(path).replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
 
 async function hmac(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -85,8 +85,8 @@ export async function makeFileLink(secret: string, origin: string, data: LinkDat
   return `${origin}${FILE_LINK_PATH}${payload}.${await hmac(secret, payload)}`;
 }
 
-/** The files API in the company DO, for one MCP call. */
-function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) {
+/** The files API in the company DO, for one MCP call (readFile too: file-read.ts). */
+export function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) {
   const env = ctx.env!;
   return handleFilesApi(
     env,
@@ -164,7 +164,7 @@ export function mcpFileTools(ctx: ToolContext) {
   return {
     listFiles: tool({
       description:
-        "See the company's files and documents in a folder (an app's files: apps/<app>/preview/ or production/), with their paths and sizes, and the storage they use. readFile reads a document.",
+        "See the company's files and documents in a folder (an app's files: apps/<app>/preview/ or production/), with their paths and sizes, and the storage they use. readFile reads a document, or a file as text.",
       inputSchema: z.object({
         folder: z.string().default("").describe('A folder ending in "/" ("" for the top)'),
         cursor: z.string().optional().describe("The last answer's cursor, for the next page")

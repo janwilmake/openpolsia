@@ -1,6 +1,7 @@
 // Documents: readFile, writeFile and editFile. A document an outside
 // agent wrote is marked (doc-store.ts); its earlier version goes to the
-// trash first (editVersion, mcp-upload.ts).
+// trash first (editVersion, mcp-upload.ts). readFile also reads a company
+// file (R2) or a PDF document as text (file-read.ts).
 import { tool } from "ai";
 import { findEntry } from "../../capabilities/hosting/app-entry";
 import { isPrivateFile } from "../../capabilities/hosting/runtime-api";
@@ -10,6 +11,7 @@ import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, M
 import { wrapDocument } from "../../platform/cards";
 import { imageBytes, imageSummary, isBase64Title, isImageTitle } from "../../capabilities/files/images";
 import { editVersion, type KeptVersion } from "../mcp-upload";
+import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
@@ -184,15 +186,27 @@ export function documentTools(ctx: ToolContext) {
   };
   return {
     readFile: tool({
-      description: "Read a document by its id or path (e.g. apps/site/index.html).",
+      description:
+        "Read a document by its id or path (e.g. apps/site/index.html), or a company file by its path as text: PDF, Word, Excel, HTML, CSV, text; an image is described. A long file comes in parts (offset).",
       inputSchema: z.object({
-        id: z.string().describe("The document's id or path")
+        id: z.string().describe("The document's id or path, or a file's path (e.g. reports/q3.pdf)"),
+        offset: z.number().int().min(0).optional().describe("Where to go on in a long file: the offset the last answer's more gives")
       }),
-      execute: async ({ id }) => {
+      execute: async ({ id, offset }) => {
         // An id, else a path (the newest document there, the one a deploy uses)
         const doc = ([...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] ??
           atPath(id)) as any;
-        if (!doc) return { error: `No document with id or path "${oneLine(id, 120)}". listFiles lists them.` };
+        if (!doc) {
+          // A company file (R2) at the path: its text
+          const file = await readCompanyFile(ctx, id, offset);
+          if (file) return file;
+          return { error: `No document or file with id or path "${oneLine(id, 120)}". listFiles lists them.` };
+        }
+        // A PDF kept as a document: its text, with where to find it
+        if (isBase64Title(doc.title) && !isImageTitle(doc.title)) {
+          const text = await readBinaryDocument(ctx, doc, offset);
+          if (text) return { ...imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx)), ...text };
+        }
         // Images, fonts, PDFs, audio: only where to find them, not the
         // base64 content (a font saved as text before: its text)
         if (isImageTitle(doc.title) || (isBase64Title(doc.title) && imageBytes(String(doc.content)))) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
