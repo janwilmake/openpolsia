@@ -52,7 +52,7 @@ import { PROFILE_MAX, passMaterial, passWrite, profilePath } from "../src/platfo
 import { BUILD_TOOLS, buildRefuses } from "../src/mcp/mcp-oauth";
 import { TRIAL_TOOLS, trialArgsProblem } from "../src/mcp/trial-rules";
 import { DOC_REV_SQL, MCP_DOC_SOURCE, documentSource, markMcpDocuments } from "../src/platform/doc-store";
-import { firmMdRename } from "../src/platform/firm-md";
+import { firmMdOnce, firmMdRename } from "../src/platform/firm-md";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -155,6 +155,7 @@ const co = (id: string) => {
   return fakes[id];
 };
 const rowOf = (id: string) => q(`SELECT c.slug, c.name, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`, id)[0] || { slug: "x", name: "X", email: "x@example.com" };
+const fakeKv = new Map<string, unknown>();
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
@@ -173,7 +174,7 @@ const COMPANY_DO = {
       return out;
     },
     // The FIRM.md backfill (firm-md.ts), as company-do.ts runs it
-    firmMdBackfill: async () => firmMdRename(co(id).sql),
+    firmMdBackfill: async () => firmMdOnce({ sql: co(id).sql, get: async (k: string) => fakeKv.get(id + k), put: async (k: string, v: unknown) => void fakeKv.set(id + k, v) }),
     accountExport: async () => ({}),
     forgetPerson: async () => 0,
     fetch: async () => Response.json({ ok: true })
@@ -955,10 +956,10 @@ await test("FIRM.md: the real CompanyDO retitles \"Business Profile\" once (ensu
   assert.equal(docRows(f.sql).length, count, "no copy, nothing deleted");
   assert.equal(f.sql.exec("SELECT rev FROM document_rev WHERE id = ?", id).toArray()[0].rev, rev, "its revision");
   assert.equal(documentSource(f.sql, id), MCP_DOC_SOURCE, "still marked as an outside agent's (readFile keeps it untrusted)");
-  assert.equal(await d.ctx.storage.get("firmMd"), 1, "once: marked done");
+  assert.equal(await d.ctx.storage.get("firmMd"), id, "once: marked done (with the renamed document)");
   // Idempotent: again, nothing changes
   const rows = docRows(f.sql);
-  assert.equal(await d.firmMdBackfill(), "none");
+  assert.deepEqual(await d.firmMdBackfill(), { result: "none", olderCopies: 0 });
   assert.deepEqual(docRows(f.sql), rows);
   // Done once: a later "Business Profile" (a new instance of the object) stays as it is
   const { d: d2, f: f2 } = realDO("fm1b");
@@ -975,25 +976,25 @@ await test("FIRM.md: both exist: both stay as they are; none: nothing made; no t
   const rows = docRows(f.sql);
   await d.ensureInit();
   assert.deepEqual(docRows(f.sql), rows, "both kept, unchanged");
-  assert.equal(await d.firmMdBackfill(), "both");
+  assert.deepEqual(await d.firmMdBackfill(), { result: "both", olderCopies: 0 });
   assert.deepEqual(docRows(f.sql), rows);
   const { d: n, f: nf } = realDO("fm3");
   nf.write("Recipes", "x");
   await n.ensureInit();
   assert.deepEqual(docRows(nf.sql).map((r: any) => r.title), ["Recipes"]);
-  assert.equal(await n.firmMdBackfill(), "none");
+  assert.deepEqual(await n.firmMdBackfill(), { result: "none", olderCopies: 0 });
   // An object that never ran ensureInit in this release, with no tables: nothing made
   const { d: e, f: ef } = realDO("fm4");
   ef.sql.exec("DROP TABLE document");
-  assert.equal(await e.firmMdBackfill(), "empty");
+  assert.deepEqual(await e.firmMdBackfill(), { result: "empty", olderCopies: 0 });
   assert.equal(ef.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'document'").toArray()[0].n, 0);
   assert.equal(await e.ctx.storage.get("firmMd"), undefined);
   // ... with tables but before ensureInit: renamed
   const { d: b, f: bf } = realDO("fm5");
   bf.write("Business Profile", "x");
-  assert.equal(await b.firmMdBackfill(), "renamed");
+  assert.deepEqual(await b.firmMdBackfill(), { result: "renamed", olderCopies: 0 });
   assert.deepEqual(docRows(bf.sql).map((r: any) => r.title), ["FIRM.md"]);
-  assert.equal(await b.ctx.storage.get("firmMd"), 1);
+  assert.equal(await b.ctx.storage.get("firmMd"), docRows(bf.sql)[0].id);
   // Several copies at the old title: the newest becomes FIRM.md, the others stay
   const g = fakeCompany({ companyId: "fm6" });
   g.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('a', 'Business Profile', 'older', '2026-01-01'), ('b', 'Business Profile', 'newer', '2026-02-01')");
@@ -1028,18 +1029,57 @@ await test("FIRM.md: readFile, writeFile and editFile take \"Business Profile\" 
   assert.match(c3.content[0].text, /c3's profile/);
 });
 
+await test("FIRM.md: a \"Business Profile\" restored from the trash becomes FIRM.md (none there); beside a FIRM.md both stay; writeFile to the old title writes FIRM.md", async () => {
+  const run = async (f: ReturnType<typeof fakeCompany>, id: string, name: string, args: unknown) =>
+    JSON.parse(((await mcpRunTool(mcpContext({ sql: f.sql, db: DB, apps: f.apps, companyId: id, companySlug: id, companyName: id } as any, { userId: "u1", grantId: "g", client: "x" }), name, args)) as any).content[0].text);
+  // Deleted before the rename, restored after it: FIRM.md
+  const a = fakeCompany({ companyId: "fmr1" });
+  a.write("Business Profile", "old profile");
+  const docId = String(a.sql.exec("SELECT id FROM document WHERE title = 'Business Profile'").toArray()[0].id);
+  const del = await run(a, "fmr1", "deleteDocuments", { paths: ["Business Profile"] });
+  assert.ok(del.trashed?.[0]?.id, JSON.stringify(del));
+  assert.equal(firmMdRename(a.sql), "none");
+  const back = await run(a, "fmr1", "restoreFromTrash", { id: del.trashed[0].id });
+  assert.equal(back.error, undefined, JSON.stringify(back));
+  assert.match(back.renamed, /is FIRM\.md now/);
+  assert.deepEqual(docRows(a.sql), [{ id: docId, title: "FIRM.md", content: "old profile" }], "the same document, as FIRM.md");
+  // Beside a FIRM.md: both stay; writeFile to the old title writes FIRM.md
+  const b = fakeCompany({ companyId: "fmr2" });
+  b.write("Business Profile", "older");
+  const del2 = await run(b, "fmr2", "deleteDocuments", { paths: ["Business Profile"] });
+  b.write("FIRM.md", "newer");
+  const back2 = await run(b, "fmr2", "restoreFromTrash", { id: del2.trashed[0].id });
+  assert.equal(back2.renamed, undefined);
+  assert.deepEqual(docRows(b.sql).map((r: any) => [r.title, r.content]), [["Business Profile", "older"], ["FIRM.md", "newer"]]);
+  const w2 = await run(b, "fmr2", "writeFile", { title: "Business Profile", content: "newest" });
+  assert.equal(w2.title, "FIRM.md");
+  assert.deepEqual(docRows(b.sql).map((r: any) => [r.title, r.content]), [["Business Profile", "older"], ["FIRM.md", "newest"]], "no second FIRM.md, the old one untouched");
+  // Only a "Business Profile" (put back by an older path): writeFile renames it first, then writes it
+  const c = fakeCompany({ companyId: "fmr3" });
+  c.write("Business Profile", "before");
+  const cId = String(c.sql.exec("SELECT id FROM document").toArray()[0].id);
+  const w3 = await run(c, "fmr3", "writeFile", { title: "Business Profile", content: "after" });
+  assert.equal(w3.error, undefined, JSON.stringify(w3));
+  assert.equal(w3.id, cId, "the same document");
+  assert.match(w3.renamed, /FIRM\.md now/);
+  assert.deepEqual(docRows(c.sql), [{ id: cId, title: "FIRM.md", content: "after" }], "one document");
+});
+
 await test("FIRM.md: the admin backfill renames page by page (renamed, both, failed, next) and is idempotent", async () => {
   co("x1").write("Business Profile", "x1 old");
   co("x1").write("FIRM.md", "x1 new");
+  // c3: an older copy at the old title besides the one renamed
+  co("c3").sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('c3-older', 'Business Profile', 'c3 older copy', '2020-01-01')");
   assert.equal((await admin("POST", "/admin/api/firm-md/backfill", {}, null)).status, 403);
   const p1 = await admin("POST", "/admin/api/firm-md/backfill", { limit: 2 });
   assert.equal(p1.status, 200, JSON.stringify(p1.data));
-  assert.deepEqual(p1.data, { companies: 2, renamed: 0, both: [], failed: [], next: "c2" });
+  assert.deepEqual(p1.data, { companies: 2, renamed: 0, both: [], olderCopies: [], failed: [], next: "c2" });
   const p2 = await admin("POST", "/admin/api/firm-md/backfill", { limit: 2, after: p1.data.next });
-  assert.deepEqual(p2.data, { companies: 2, renamed: 1, both: ["x1"], failed: [], next: "x1" });
+  assert.deepEqual(p2.data, { companies: 2, renamed: 1, both: ["x1"], olderCopies: [{ id: "c3", count: 1 }], failed: [], next: "x1" });
   assert.equal(co("c3").sql.exec("SELECT content FROM document WHERE title = 'FIRM.md'").toArray()[0].content, "c3's profile");
   const all = await admin("POST", "/admin/api/firm-md/backfill", {});
-  assert.deepEqual(all.data, { companies: 4, renamed: 0, both: ["x1"], failed: [], next: null }, "a second run renames nothing");
+  assert.deepEqual(all.data, { companies: 4, renamed: 0, both: ["x1"], olderCopies: [{ id: "c3", count: 1 }], failed: [], next: null }, "a second run renames nothing; c3's older copy isn't a \"both\"");
+  assert.equal(co("c3").sql.exec("SELECT content FROM document WHERE id = 'c3-older'").toArray()[0].content, "c3 older copy", "left as it is");
   assert.deepEqual(co("x1").sql.exec("SELECT content FROM document WHERE title IN ('FIRM.md', 'Business Profile') ORDER BY title").toArray().map((r: any) => r.content), ["x1 old", "x1 new"]);
   assert.ok(q(`SELECT 1 FROM admin_audit WHERE path = '/admin/api/firm-md/backfill'`).length, "audited");
 });

@@ -695,7 +695,9 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // POST {after?, limit?}: each company's document "Business Profile"
   // becomes FIRM.md (firm-md.ts), as its object does once on its own; for
   // the companies nobody opened since. Idempotent. By id; "next" for the
-  // next page. both: a FIRM.md existed too (both kept as they are).
+  // next page. both: a FIRM.md existed too (both kept as they are);
+  // olderCopies: companies with more documents titled "Business Profile"
+  // than the one renamed or kept (left as they are), and how many.
   if (path === "/admin/api/firm-md/backfill" && method === "POST") {
     await audit(env, actor, request);
     const b = jsonObject(await request.text());
@@ -705,19 +707,21 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const ids = (results || []).map((r) => r.id);
     let renamed = 0;
     const both: string[] = [];
+    const olderCopies: { id: string; count: number }[] = [];
     const failed: string[] = [];
     for (const id of ids) {
       try {
-        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { firmMdBackfill(): Promise<string> };
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { firmMdBackfill(): Promise<{ result: string; olderCopies: number }> };
         const out = await stub.firmMdBackfill();
-        if (out === "renamed") renamed++;
-        else if (out === "both") both.push(id);
+        if (out.result === "renamed") renamed++;
+        else if (out.result === "both") both.push(id);
+        if (out.olderCopies > 0) olderCopies.push({ id, count: out.olderCopies });
       } catch (e) {
         failed.push(id);
         console.error("FIRM.md backfill failed", id, String(e).slice(0, 200));
       }
     }
-    return json({ companies: ids.length, renamed, both, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
+    return json({ companies: ids.length, renamed, both, olderCopies, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one

@@ -130,7 +130,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** Admin backfill (admin.ts, POST /admin/api/firm-md/backfill): the
    *  document "Business Profile" becomes FIRM.md (firm-md.ts), as ensureInit
    *  does once. Before ensureInit: an object that never ran gets no tables. */
-  async firmMdBackfill(): Promise<string> {
+  async firmMdBackfill(): Promise<{ result: string; olderCopies: number }> {
     return (await late()).firmMdOnce(this.ctx.storage);
   }
 

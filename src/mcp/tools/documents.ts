@@ -15,7 +15,7 @@ import { editVersion, type KeptVersion } from "../mcp-upload";
 import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
-import { FIRM_MD, firmMdAlias } from "../../platform/firm-md";
+import { FIRM_MD, firmMdAlias, firmMdRename } from "../../platform/firm-md";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
@@ -246,6 +246,9 @@ export function documentTools(ctx: ToolContext) {
       execute: async (input) => {
         const title = firmMdAlias(input.title);
         if (title === input.title) return save(input);
+        // A "Business Profile" without a FIRM.md (one restored from the
+        // trash): it becomes FIRM.md first, so this writes it, no second one
+        firmMdRename(sql);
         const out = await save({ ...input, title });
         return "error" in out ? out : { ...out, ...FIRM_MD_NOTE };
       }

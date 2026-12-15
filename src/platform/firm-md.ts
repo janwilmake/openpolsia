@@ -2,9 +2,10 @@
 // markdown file, like README.md; Jan, 15 Dec 2026). It was titled
 // "Business Profile" before. Each company object retitles that document
 // once (firmMdRename: on its first ensureInit after this release, or the
-// admin backfill, POST /admin/api/firm-md/backfill): same id, content,
-// revision and source mark, no copy; when a FIRM.md already exists both
-// stay as they are. Content is never deleted. In the second part
+// admin backfill, POST /admin/api/firm-md/backfill; and again after a
+// restore from the trash, or a writeFile to the old title, finds one): same
+// id, content, revision and source mark, no copy; when a FIRM.md already
+// exists both stay as they are. Content is never deleted. In the second part
 // (late-part.ts): the first part only asks for it once per company.
 
 /** The document's title */
@@ -43,11 +44,39 @@ export function firmMdRename(sql: Sql): FirmMdRename {
 
 /** The company object's side (company-do.ts: ensureInit while its storage
  *  has no "firmMd", and the admin backfill): the rename, then "firmMd" set
- *  (not for an object with no tables: it makes none) */
-export async function firmMdOnce(storage: { sql: Sql; put(key: string, value: unknown): Promise<void> }): Promise<FirmMdRename> {
-  const out = firmMdRename(storage.sql);
-  if (out !== "empty") await storage.put("firmMd", 1);
-  return out;
+ *  (to the renamed document's id; not for an object with no tables: it
+ *  makes none). olderCopies: the documents still titled "Business Profile"
+ *  besides one kept next to a FIRM.md that was there before (both); next
+ *  to the FIRM.md this rename made, all of them are older copies. */
+export async function firmMdOnce(storage: { sql: Sql; get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void> }): Promise<{ result: FirmMdRename; olderCopies: number }> {
+  const sql = storage.sql;
+  const result = firmMdRename(sql);
+  if (result === "empty") return { result, olderCopies: 0 };
+  const firm = first(sql, "SELECT id FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", FIRM_MD);
+  const old = Number(first(sql, "SELECT COUNT(*) AS n FROM document WHERE title = ?", OLD_PROFILE_TITLE)?.n || 0);
+  const done = await storage.get("firmMd");
+  if (result === "renamed") {
+    await storage.put("firmMd", String(firm?.id));
+    return { result, olderCopies: old };
+  }
+  if (!done) await storage.put("firmMd", 1);
+  if (result === "both" && firm && String(firm.id) === done) return { result: "none", olderCopies: old };
+  return { result, olderCopies: result === "both" ? old - 1 : 0 };
+}
+
+/** A trash handler (trash.ts) whose restore may bring back a document
+ *  titled "Business Profile" (one deleted before the rename): the rename
+ *  runs after it, so it doesn't stay beside a missing FIRM.md. */
+export function firmMdAfterRestore<H extends { restore(row: any): unknown; purge(row: any): unknown }>(h: H, sql: Sql): H {
+  return {
+    ...h,
+    restore: async (row: any) => {
+      const out = (await h.restore(row)) as Record<string, unknown>;
+      if (out && !("error" in out) && firmMdRename(sql) === "renamed") return { ...out, renamed: `The document "Business Profile" it brought back is ${FIRM_MD} now.` };
+      return out;
+    },
+    purge: (row: any) => h.purge(row)
+  } as H;
 }
 
 /** A founder's AI with an older skill or tool list still names the
