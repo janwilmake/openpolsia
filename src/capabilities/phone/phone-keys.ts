@@ -60,6 +60,7 @@ export async function phoneAppEnv(
     PHONE_URL: phoneHookBase(origin, companyId, app, appEnv),
     PHONE_SECRET: await appPhoneSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv)
   };
+  // (A company that holds customer data gets no key here: apps.ts phoneKey)
   if (key) Object.assign(out, { TWILIO_ACCOUNT_SID: key.accountSid, TWILIO_API_KEY: key.keySid, TWILIO_API_SECRET: key.keySecret });
   return out;
 }

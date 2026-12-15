@@ -2,6 +2,7 @@
 // visitor to Google or Microsoft and back to the app. Apart from
 // app-auth.ts, which a company's object needs: these bring our own sign-in
 // (auth.ts).
+import { requireDpa } from "../../platform/subprocessors";
 import { microsoftClaims, microsoftOn, microsoftVerifiedEmail } from "../../platform/auth";
 import { brandOfHost, brandSiteHost, DEFAULT_BRAND, type Brand } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -114,6 +115,10 @@ export async function handleAppAuthStart(request: Request, env: Env, url: URL, r
   if (!STATE_RE.test(state)) return messagePage(400, brand, "This sign-in link isn't valid. Go back to the app and try again.");
   const r = await resolveReturn(env, rawTo, resolve, provider);
   if ("error" in r) return messagePage(400, brand, r.error);
+  // A company that holds customer data: this provider only with a DPA (subprocessors.ts); the email link still works
+  if (await requireDpa(env.DB, r.companyId, provider === "google" ? "google-signin" : "microsoft-signin")) {
+    return messagePage(403, brand, `This app doesn't sign in with ${provider === "microsoft" ? "Microsoft" : "Google"} right now. Go back to the app and use an email link.`);
+  }
   if (provider === "google" && (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET)) return messagePage(503, brand, "Sign-in with Google is unavailable right now.");
   if (provider === "microsoft" && !microsoftOn(env)) return messagePage(503, brand, "Sign-in with Microsoft is unavailable right now. Go back to the app and use Google or an email link.");
 

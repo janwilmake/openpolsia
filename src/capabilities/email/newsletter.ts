@@ -44,6 +44,7 @@
 // APP_MAIL_OFF or sendToList stop ends a send mid-way (sendToList again
 // sends the rest, after a new approval).
 
+import { requireDpa, requireDpaStrict } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -859,6 +860,9 @@ export class CompanyList {
     if (!f) return { error: "The company couldn't be read. Try again in a minute." };
     if (!f.founderEmail) return { error: "The founder's address isn't known." };
     if (!f.postal) return { error: "Every newsletter shows the company's postal address (the law asks for it): set it first with updateCompany postalAddress." };
+    // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
+    const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
+    if (noDpa) return { error: `No test: ${noDpa}` };
     if (!reserveDailyCount(this.sql, "newsletter_test", NEWSLETTER_LIMITS.testsPerDay)) return { error: `At most ${NEWSLETTER_LIMITS.testsPerDay} tests a day. Try again tomorrow.` };
     const r = await this.renderFor(n, f, f.postal, f.founderEmail);
     if (!(await this.h.evalCompany?.().catch(() => false))) {
@@ -1191,6 +1195,19 @@ export class CompanyList {
       return this.later(id, again, null);
     }
     const companyId = await this.h.companyId();
+    // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
+    let noDpa: string | null;
+    try {
+      noDpa = await requireDpaStrict(this.h.env.DB, companyId, "resend");
+    } catch {
+      // Not read: tried again, never stopped on it
+      await giveBack(picked.length);
+      return this.later(id, again, "Waiting: the company's settings couldn't be read; trying again.");
+    }
+    if (noDpa) {
+      await giveBack(picked.length);
+      return this.stop(id, `Stopped: ${noDpa}`, now);
+    }
     const dry = await this.h.evalCompany?.().catch(() => false);
     let outcomes: EmailOutcome[];
     let domain = "";

@@ -22,6 +22,7 @@
 //   account a DM first). Each after the founder's approval of the card
 //   (replySocial), within the inbox's caps and the account's own
 //   (caps.ts UNIPILE_ACCOUNT_DAY). Refusals throw InboxError in our words.
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { UNIPILE_ACCOUNT_DAY, reserveDailyLimit } from "../../platform/caps";
 import { SOCIAL_READS_PER_DAY } from "./inbox-caps";
@@ -132,6 +133,8 @@ export function messageOfComment(row: Pick<UnipileRow, "network" | "account_key"
  *  (LinkedIn, Instagram), for accounts not read within UNIPILE.pollEveryMs. */
 export async function pollUnipileComments(env: Env, companyId: string, network: UnipileNetwork, now = Date.now()): Promise<InboxMessage[]> {
   if (!unipileConfigured(env) || (network !== "linkedin" && network !== "instagram")) return [];
+  // A company that holds customer data: not through Unipile without a DPA (subprocessors.ts)
+  if (await requireDpa(env.DB, companyId, "unipile")) return [];
   const out: InboxMessage[] = [];
   for (const row of await unipileAccounts(env.DB, companyId)) {
     if (row.network !== network || row.status !== "connected" || !row.unipile_id || !row.provider_user_id) continue;

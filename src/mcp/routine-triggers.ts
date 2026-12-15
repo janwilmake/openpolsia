@@ -69,6 +69,7 @@
 //   try fails, or on 429 (until its Retry-After), the events wait again. A
 //   400, 401, 403 or 404, or no answer at all (a session may have started),
 //   drops them; the result shows in listRoutineTriggers.
+import { attestationMissing } from "../platform/attest-check";
 import { reserveDailyLimit } from "../platform/caps";
 import { liveGrant } from "./grants";
 import { atLeast, roleOf } from "../platform/members";
@@ -353,6 +354,16 @@ async function claimAndFire(deps: RoutineDeps, companyId: string, event: Routine
       )
       .bind(companyId, event, iso(now), result, blockedUntil === null ? null : iso(blockedUntil))
       .run();
+
+  // A company that holds customer data (customer-data.ts): a run of this
+  // connection's routine reads it, and the event (a sender's address) goes to
+  // Anthropic: only after its person ticked it for this connection. Until then
+  // the events wait, checked again in an hour
+  const missing = await attestationMissing(db, grant.id, companyId, now);
+  if (missing) {
+    await putBack("unreadable" in missing ? "waiting: the company's settings couldn't be read; trying again" : "waiting: this company holds customer data, and the connection that set this trigger isn't confirmed for it (a refused call gives the link)", now + 3600_000);
+    return;
+  }
 
   // A token that can't be read never will be: the events are dropped
   const token = await open(deps.BETTER_AUTH_SECRET, companyId, sealName(event), claimed.token_enc);

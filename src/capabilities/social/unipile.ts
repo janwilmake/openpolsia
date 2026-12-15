@@ -42,6 +42,7 @@
 // - What comes from Unipile (names, messages) is outside text; our errors
 //   are our own words and an HTTP status, never Unipile's text. The API key
 //   and the webhook secret are never logged or shown.
+import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { UNIPILE_ACCOUNT_DAY, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { CARD_GATE, LIFECYCLE } from "../../platform/pricing";
@@ -312,6 +313,9 @@ export async function acceptUnipile(
   o: { code: string; grantId: string; companyId: string; network: UnipileNetwork; userId: string; origin: string; via: "panel" | "chat" }
 ): Promise<{ url: string; key: string } | { error: string }> {
   if (!unipileAvailable(env, o.network)) return { error: unipileNotAvailable(env, o.network) };
+  // A company that holds customer data: only processors with a DPA (subprocessors.ts)
+  const noDpa = await requireDpa(env.DB, o.companyId, "unipile");
+  if (noDpa) return { error: noDpa };
   const again = "Call connectUnipile again without code for a new one.";
   if (!/^opsc_[A-Za-z0-9_-]{43}$/.test(o.code)) return { error: `That isn't this connection's code. ${again}` };
   const now = Date.now();
@@ -721,6 +725,8 @@ export type Sent = { ref: string; url?: string } | { error: string };
 /** The account if it may send now, or why not. */
 export async function usableUnipile(env: Env, companyId: string, key: string): Promise<UnipileRow | { error: string }> {
   if (!unipileConfigured(env)) return { error: "Not available yet: connecting through Unipile isn't set up." };
+  const noDpa = await requireDpa(env.DB, companyId, "unipile");
+  if (noDpa) return { error: noDpa };
   const row = await unipileAccount(env.DB, companyId, key);
   if (!row || !row.unipile_id) return { error: "No such account through Unipile here (socialMedia accounts)." };
   const label = UNIPILE_LABEL[row.network];

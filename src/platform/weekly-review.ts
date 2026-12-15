@@ -34,6 +34,7 @@
 // List-Unsubscribe-Post). Within the platform cap (caps.ts
 // weekly_nudge_email). Resend itself drops addresses that bounced or
 // complained; OpenPolsia has no bounce or complaint webhook of its own.
+import { requireDpa } from "./subprocessors";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { BUILDER_EMAIL } from "./members";
@@ -167,6 +168,9 @@ export function weeklyUpdateTool(ctx: ToolContext) {
         await recordWeeklyUpdate(ctx.db, ctx.companyId).catch(() => {});
         return { sent: true, dryRun: true, to: owner.email, subject };
       }
+      // A company that holds customer data: the update's text goes through Resend only with a DPA (subprocessors.ts)
+      const noDpa = await requireDpa(ctx.db, ctx.companyId, "resend");
+      if (noDpa) return { error: `Not sent: ${noDpa}` };
       if (!(await reserveDailyLimit(ctx.db, `weekly_update:${ctx.companyId}`, UPDATES_PER_DAY))) {
         return { error: `${UPDATES_PER_DAY} weekly updates went to the founder today already, the most a day (UTC). Try again tomorrow.` };
       }

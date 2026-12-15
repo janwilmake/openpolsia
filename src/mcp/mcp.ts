@@ -48,6 +48,7 @@
 // error, and the instructions and plan answers point to the pricing page.
 import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
+import { attestAnswer, attestationMissing } from "../platform/customer-data";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { bashSummary } from "./tools/bash";
@@ -814,6 +815,38 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
           else if (target.role !== "owner") {
             const blocked = await liveRuleBlock(env.DB, target.id, name, callArgs);
             if (blocked) refused = { content: [{ type: "text", text: JSON.stringify({ error: blocked }, null, 1) }], isError: true };
+          }
+        }
+        // A company that holds customer data (customer-data.ts): only after
+        // this connection's person confirmed, for this company, that their
+        // AI account is covered by a DPA with it. Every call on it, reads too
+        const gated = companyTool ? target : name === "members" ? (named ?? state.company) : null;
+        if (!refused && gated && !badRef) {
+          const missing = await attestationMissing(env.DB, grant.id, gated.id);
+          if (missing) refused = { content: [{ type: "text", text: JSON.stringify(attestAnswer(issuer, gated, grant.id, missing), null, 1) }], isError: true };
+        }
+        // Account tools that name companies (move's from and to, deleteCompany,
+        // activateCompany's company and replace, switchCompany, billing,
+        // domains) and a deleted company's restore: every such company that
+        // holds customer data needs this connection's tick too, else an app,
+        // a repo or a whole company could leave it through another one
+        if (!refused && !companyTool && name !== "members") {
+          const targets: { id: string; name: string }[] = [];
+          for (const k of ["company", "from", "to", "replace"]) {
+            const ref = (args as Record<string, unknown>)[k];
+            const c = typeof ref === "string" && ref ? await namedCompany(env.DB, grant, ref) : null;
+            if (c && !targets.some((t) => t.id === c.id)) targets.push(c);
+          }
+          if (restores) {
+            const row = await env.DB.prepare(`SELECT id, name FROM "company" WHERE id = ?`).bind(String(args.id).slice(COMPANY_TRASH_PREFIX.length)).first<{ id: string; name: string }>().catch(() => null);
+            if (row) targets.push(row);
+          }
+          for (const t of targets) {
+            const missing = await attestationMissing(env.DB, grant.id, t.id);
+            if (missing) {
+              refused = { content: [{ type: "text", text: JSON.stringify(attestAnswer(issuer, t, grant.id, missing), null, 1) }], isError: true };
+              break;
+            }
           }
         }
         // An agent trial (mcp-trial.ts): claimLink, and only the trial's

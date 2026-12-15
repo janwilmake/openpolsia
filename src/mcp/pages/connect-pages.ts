@@ -120,6 +120,11 @@ export interface ConsentView {
   answer?: Onboarding | null;
   /** Back to the questions: where they were, with fields signed for those */
   back?: { hidden: Hidden; ask: Ask } | null;
+  /** Their companies that hold customer data (customer-data.ts): one box
+   *  each, the sentence to tick; unticked, this AI is refused there */
+  attest?: { id: string; text: string }[];
+  /** Under the boxes: it is their word */
+  attestNote?: string;
 }
 
 /** brand: the host's (brand.ts), for the name at the top; the
@@ -142,7 +147,9 @@ ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
 <p>${esc(ACCESS_INTRO)}</p>${list(ACCESS_SHORT)}
 <details><summary>Everything it can do</summary>${list(ACCESS_ITEMS)}</details>
 <p class="note">${ACCESS_NOTE.map(esc).join("<br>")}</p>
-${formHTML({ ...v.hidden, ...answer }, `<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
+${formHTML({ ...v.hidden, ...answer }, `${v.attest?.length ? `<div class="box"><p>Your companies that hold customer data work with this app only if you tick their box (you can do it later):</p>${v.attest
+      .map((t) => `<p><label><input type="checkbox" name="attest" value="${esc(t.id)}"> ${esc(t.text)}</label></p>`)
+      .join("")}<p class="note">${esc(v.attestNote || "")}</p></div>` : ""}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
 <p class="agree">${CONSENT_AGREE_HTML}</p>
 ${v.back ? formHTML({ ...v.back.hidden, ...askFields(v.back.ask) }, `<p class="foot"><button name="step" value="back">${esc(stringsOf(DEFAULT_LANG).start.back)}</button></p>`) : ""}`,
     { still: true, css: CSS, cls: "connect" }

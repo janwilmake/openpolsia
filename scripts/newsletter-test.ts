@@ -35,6 +35,7 @@ import { cardView } from "../src/mcp/mcp-apps";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { fakeCompany, hostControlOf } from "./app-fakes";
+import { forgetSwitch } from "../src/platform/subprocessors";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 
@@ -1096,6 +1097,27 @@ await test("markdown: escaped, only http(s) and mailto links; the footer has the
   assert.match(r.html, /A &amp; B · Main St 1, Town/);
   assert.match(r.html, />Unsubscribe<\/a>/);
   assert.doesNotMatch(r.html.replace(/href="[^"]*"/g, ""), /list\/unsubscribe/, "no raw unsubscribe URL as text in the html");
+});
+
+await test("a company that holds customer data (customer-data.ts): no test and no send through Resend while it has no DPA; the send stops with why", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 5);
+    const { id } = await approved(t);
+    t.db.exec(`ALTER TABLE company ADD COLUMN customer_data_at TEXT`);
+    t.db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
+    forgetSwitch();
+    const d = await t.tool("draftNewsletter", { subject: "Two", markdown: "Hi" });
+    assert.match((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, /^No test: This company holds customer data.*Resend has none yet/);
+    const before = sent.single.length;
+    await t.list.tick();
+    assert.equal(emailsSent(), 0, "nothing went out");
+    assert.equal(sent.single.length, before);
+    assert.equal(t.list.get(id)!.status, "stopped");
+  } finally {
+    forgetSwitch();
+    t.c.cleanup();
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

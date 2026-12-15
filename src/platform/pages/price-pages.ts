@@ -21,7 +21,9 @@
 //   FAQ's JSON-LD strips tags, so a block there would keep both texts);
 // - who an account is with (entity.ts): <!--if:bv-->...<!--/if:bv--> from
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
-//   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days.
+//   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days;
+// - the sub-processors on /security: {{SUBPROCESSORS}}, the table's rows from
+//   subprocessor-list.ts (a new one only from its listedFrom day).
 import type { Env } from "../types";
 import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
@@ -30,6 +32,7 @@ import { usageMarkupOn } from "../usage";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../pricing";
 import { bvSignsUp, entityTexts } from "../entity";
 import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
+import { subprocessorRows } from "../subprocessor-list";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";
@@ -95,6 +98,6 @@ export async function renderPricePage(path: string, html: string, env: Env, now 
   const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)
   const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvSignsUp(env, now));
-  const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env) });
+  const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env), ...(picked.includes("{{SUBPROCESSORS}}") ? { "{{SUBPROCESSORS}}": subprocessorRows(now) } : {}) });
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

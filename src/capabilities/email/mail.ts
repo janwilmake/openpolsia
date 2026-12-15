@@ -41,6 +41,7 @@
 // A reply to a copy of someone's own mailbox (copied-mail.ts) is refused:
 // its recipient and subject answer a received copy, or its card's
 // inReplyToEmailId is a copy.
+import { requireDpa } from "../../platform/subprocessors";
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { sendPlatformMail } from "../../platform/platform-mail";
@@ -465,6 +466,9 @@ export async function sendCompanyEmail(
   opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean; contactedVia?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
+  // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
+  const noDpa = from.db && from.companyId ? await requireDpa(from.db, from.companyId, "resend") : null;
+  if (noDpa) return { error: `Not sent: ${noDpa}` };
   const rows = await verifiedMailDomains(from.db, from.companyId);
   const brand = from.brand || (await companyBrand(from.db, from.companyId));
   let identity = resolveFrom(from.companySlug, rows, mail.from, brand);

@@ -30,6 +30,7 @@
 //   again; still empty after PHONE.graceDays, the subaccount is closed
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
+import { requireDpa, subprocessor } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
@@ -289,6 +290,9 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   // gets a subaccount's auth token back), else the Main key
   const owner = accountsCreds(env);
   if (!main || !owner) return { ok: false, error: "Phone isn't available yet." };
+  // A company that holds customer data: Twilio only with a DPA (subprocessors.ts)
+  const noDpa = await requireDpa(env.DB, companyId, "twilio");
+  if (noDpa) return { ok: false, error: noDpa };
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
@@ -513,6 +517,20 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
     return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
   }
   return { ok: true };
+}
+
+/** The switch "This company holds customer data" was turned on
+ *  (customer-data.ts) and Twilio has no DPA with us yet: the apps' key is
+ *  replaced at Twilio, so one an app kept (a warm sandbox, its own storage)
+ *  stops working; the new one reaches no app while the switch is on
+ *  (apps.ts phoneKey). No phone, or no key: nothing to do. */
+export async function phoneOffForCustomerData(env: PhoneEnv, companyId: string): Promise<{ rotated: boolean; error?: string }> {
+  if (subprocessor("twilio").dpa) return { rotated: false };
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row || row.status !== "active" || !row.key_sid) return { rotated: false };
+  const r = await rotateAppKey(env, companyId);
+  if (!r.ok) console.error("phone: key not rotated for customer data", companyId, r.error.slice(0, 200));
+  return r.ok ? { rotated: true } : { rotated: false, error: r.error };
 }
 
 const triggerUrl = async (env: PhoneEnv, companyId: string) => `${await phoneOrigin(env, companyId)}/api/phone/${encodeURIComponent(companyId)}/_trigger`;
@@ -884,6 +902,8 @@ export async function buyNumber(
   o: { number?: unknown; type?: unknown; app?: string | null; routes?: PhoneAppSettings | null; addressSid?: unknown; bundleSid?: unknown; yes?: number },
   now = Date.now()
 ): Promise<{ ok: true; number: PhoneNumberRow } | { ok: false; error: string }> {
+  const noDpa = await requireDpa(env.DB, companyId, "twilio");
+  if (noDpa) return { ok: false, error: noDpa };
   const a = await activeAccount(env, companyId);
   if ("error" in a) return { ok: false, error: a.error };
   const number = cleanNumber(o.number);

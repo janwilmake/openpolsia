@@ -63,6 +63,7 @@
 // and compares them in code, which is fast enough for a few thousand
 // passages (skills/start-my-business/ai-in-apps.md).
 
+import { requireDpa, type SubprocessorId } from "../../platform/subprocessors";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
@@ -822,6 +823,23 @@ interface AiCall {
   settle(out: unknown): Promise<{ out: unknown; neurons: number; after?: () => Promise<void> }>;
 }
 
+/** Who gets what an app sends to this model (subprocessors.ts): the
+ *  frontier models' makers, Deepgram's models on Workers AI; null: Cloudflare's own. */
+export function aiProcessor(model: string): SubprocessorId | null {
+  const p = frontierModel(model)?.provider;
+  if (p === "anthropic" || p === "openai") return p;
+  if (p === "google") return "google-ai";
+  return /^@cf\/deepgram\//.test(model) ? "deepgram" : null;
+}
+
+/** A company that holds customer data: a model whose maker has no DPA with
+ *  us yet is refused (subprocessors.ts requireDpa) */
+export async function aiDpaCheck(deps: Pick<AiDeps, "db">, companyId: string, model: string): Promise<void> {
+  const who = aiProcessor(model);
+  const no = who && deps.db ? await requireDpa(deps.db, companyId, who) : null;
+  if (no) throw new AiError(no, 403, "dpa_required");
+}
+
 async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: string }, model: string, inputs: unknown, stop?: AbortSignal): Promise<AiCall> {
   const fm = deps.frontier ? frontierModel(model) : undefined;
   if (fm && deps.frontier) {
@@ -932,7 +950,12 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   // Streams, and a frontier model's tools and images (app-ai-api.ts)
   if (isWireCall(deps, model, inputs)) return runWireInputs(deps, caller, model, inputs as Record<string, unknown>);
   const audio = AI_MODELS[model]?.kind === "stt" && Object.prototype.hasOwnProperty.call(AI_MODELS, model);
-  if (!audio) return runChecked(deps, caller, await prepareCall(deps, caller, model, inputs), model);
+  // A company that holds customer data: the model's maker only with a DPA
+  // (subprocessors.ts). Cloudflare's own models: no wait at all, as before
+  if (!audio) {
+    if (aiProcessor(model)) await aiDpaCheck(deps, caller.companyId, model);
+    return runChecked(deps, caller, await prepareCall(deps, caller, model, inputs), model);
+  }
   // At most AI_AUDIO_CONCURRENCY model calls at once per company. A slow
   // upload takes none of them, but isn't begun while they are all taken
   const full = `At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`;
@@ -940,7 +963,11 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   const call = await inAudioPlace(caller.companyId + ":up", AI_AUDIO_UPLOADS, `At most ${AI_AUDIO_UPLOADS} recordings are uploaded at once per company: wait for one to finish.`, (place) =>
     audioStep(place, AI_AUDIO_UPLOAD_MS, "Uploading the audio", (stop) => prepareCall(deps, caller, model, inputs, stop))
   );
-  return inAudioPlace(caller.companyId, AI_AUDIO_CONCURRENCY, full, (place) => runChecked(deps, caller, call, model, place));
+  // (Deepgram's maker checked once it has its place: the places go in the order the calls came)
+  return inAudioPlace(caller.companyId, AI_AUDIO_CONCURRENCY, full, async (place) => {
+    if (aiProcessor(model)) await aiDpaCheck(deps, caller.companyId, model);
+    return runChecked(deps, caller, call, model, place);
+  });
 }
 
 async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, call: AiCall, model: string, place?: AudioPlace): Promise<unknown> {

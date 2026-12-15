@@ -27,7 +27,7 @@
 // Nothing of a prompt or an answer is logged.
 
 import type { Env } from "../../platform/types";
-import { AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AI_MODELS, AiError, REPLACED_MODELS, aiDeps, checkAiInputs, estimateTokens, failureText, isTextModel, logAiFailure, neuronsFor, readAll, reserveAi, type AiDeps, type AppAIProps } from "./app-ai";
+import { AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AI_MODELS, AiError, REPLACED_MODELS, aiDeps, aiDpaCheck, checkAiInputs, estimateTokens, failureText, isTextModel, logAiFailure, neuronsFor, readAll, reserveAi, type AiDeps, type AppAIProps } from "./app-ai";
 import {
   FRONTIER_DEFAULT_MAX_TOKENS,
   FRONTIER_MAX_INPUT_CHARS,
@@ -146,6 +146,8 @@ export type WireAnswer = { stream: ReadableStream<Uint8Array> } | { json: Obj };
 /** One checked call: reserved, run and metered. */
 export async function runWire(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, model: string, call: WireCall, shape: WireShape): Promise<WireAnswer> {
   const provider = providerOf(model);
+  // A company that holds customer data: the model's maker only with a DPA (subprocessors.ts)
+  if (provider !== "workers-ai") await aiDpaCheck(deps, caller.companyId, model);
   const cfg = deps.frontier;
   const doFetch: typeof fetch = deps.fetch || ((...a) => fetch(...a));
   const meta = { companyId: caller.companyId, app: caller.app || "" };

@@ -1,0 +1,149 @@
+// Our sub-processors (Jan, 15 Dec 2026): who gets a company's
+// data, for what, where, and whether we signed a data processing agreement
+// (DPA) with them. Two files, each fact once: here each one's name and
+// dpa (every server loads this: requireDpa at the call sites), and in
+// subprocessor-list.ts the rest (what for, where, the page's rows, what the
+// switch turns off). Three things read them, so they can't drift:
+// - the public list on /security (the {{SUBPROCESSORS}} marker,
+//   price-pages.ts): one row per `row`, only once `listedFrom` has come;
+// - the company switch "This company holds customer data" (customer-data.ts):
+//   with it on, requireDpa refuses every feature of a processor without a
+//   DPA (`off` says which, on the company page);
+// - scripts/subprocessors-test.ts: every processor is on the page, every
+//   requireDpa names one of these.
+// When a DPA is signed: dpa: true here (the switch then lets it through).
+// A new processor: its id, name and dpa here, its row in
+// subprocessor-list.ts (listedFrom null until its notice has run).
+//
+// Not sub-processors (no gate, like Stripe's "stays"): the company's own
+// connected accounts the social inbox reads and answers (Meta Graph DMs and
+// comments, Google Business reviews, YouTube comments, X, Bluesky, Mastodon,
+// Telegram): sent at the company's request under the network's own terms
+// (dpa.html §5, "Not our sub-processors"). Unipile is different: it
+// holds the account's session for us, so it is one (requireDpa).
+import { retryRead } from "./db-retry";
+
+export type SubprocessorId =
+  | "cloudflare"
+  | "cloudflare-registrar"
+  | "stripe"
+  | "resend"
+  | "google-signin"
+  | "twilio"
+  | "anthropic"
+  | "openai"
+  | "google-ai"
+  | "google-ads"
+  | "meta-ads"
+  | "snap-ads"
+  | "microsoft-ads"
+  | "microsoft-signin"
+  | "google-apis"
+  | "unipile"
+  | "deepgram"
+  | "tiktok-ads"
+  | "whatsapp";
+
+/** Each sub-processor's name (as on the page and in a refusal) and whether
+ *  we signed a DPA with it. When one is signed: dpa: true (the switch then
+ *  lets it through). The rest of each: subprocessor-list.ts */
+export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> = {
+  "cloudflare": { name: "Cloudflare", dpa: true },
+  "cloudflare-registrar": { name: "Cloudflare Registrar and the registry", dpa: false },
+  "stripe": { name: "Stripe", dpa: false },
+  "resend": { name: "Resend", dpa: false },
+  "google-signin": { name: "Google", dpa: false },
+  "twilio": { name: "Twilio", dpa: false },
+  "anthropic": { name: "Anthropic", dpa: false },
+  "openai": { name: "OpenAI", dpa: false },
+  "google-ai": { name: "Google", dpa: false },
+  "google-ads": { name: "Google Ads", dpa: false },
+  "meta-ads": { name: "Meta", dpa: false },
+  "snap-ads": { name: "Snap", dpa: false },
+  "microsoft-ads": { name: "Microsoft Advertising", dpa: false },
+  "microsoft-signin": { name: "Microsoft", dpa: false },
+  "google-apis": { name: "Google", dpa: false },
+  "unipile": { name: "Unipile", dpa: false },
+  "deepgram": { name: "Deepgram", dpa: false },
+  "tiktok-ads": { name: "TikTok", dpa: false },
+  "whatsapp": { name: "Meta (WhatsApp)", dpa: false }
+};
+
+export function subprocessor(id: SubprocessorId): { name: string; dpa: boolean } {
+  const s = PROCESSORS[id];
+  if (!s) throw new Error(`Not a sub-processor: ${id}`);
+  return s;
+}
+
+/** The refusal (Jan's words). */
+export const dpaRefusal = (id: SubprocessorId): string =>
+  `This company holds customer data, so it only uses processors with a DPA; ${subprocessor(id).name} has none yet. An admin can change this in the company's settings.`;
+
+/** Why `id` may not get this company's data now, or null: the switch's
+ *  rule, apart from where the switch is read (unit-tested). */
+export function dpaRefuses(customerData: boolean, id: SubprocessorId): string | null {
+  return customerData && !subprocessor(id).dpa ? dpaRefusal(id) : null;
+}
+
+// ---------- The company's switch, read where a processor is called ----------
+
+/** How long a worker keeps a company's switch (a change in another worker
+ *  shows within this; the one that changed it drops its copy at once). */
+export const SWITCH_CACHE_MS = 30_000;
+const cache = new Map<string, { on: boolean; until: number }>();
+
+/** Forget the copies of one company's switch (customer-data.ts, after a change). */
+export const forgetSwitch = (companyId?: string) => (companyId ? cache.delete(companyId) : cache.clear());
+
+/** The switch couldn't be read (D1 failed, after retryRead's tries) */
+export class SwitchUnreadable extends Error {
+  constructor() {
+    super("This company's settings couldn't be read just now. Try again in a minute.");
+  }
+}
+
+/** The company's switch "This company holds customer data" (company.customer_data_at,
+ *  migration 0154). Before the migration (no column or table): off. A read
+ *  that still fails after retryRead's tries throws SwitchUnreadable: never
+ *  decided on a failed read. */
+export async function holdsCustomerData(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+  if (!companyId) return false;
+  const c = cache.get(companyId);
+  if (c && c.until > now) return c.on;
+  let on: boolean;
+  try {
+    const r = await retryRead(() => db.prepare(`SELECT customer_data_at FROM "company" WHERE id = ?`).bind(companyId).first<{ customer_data_at: string | null }>(), `customer_data:${companyId}`);
+    on = !!r?.customer_data_at;
+  } catch (e) {
+    if (!/no such (column|table)/i.test(String((e as Error)?.message ?? e))) {
+      console.error("customer data switch not read", String(e).slice(0, 120));
+      throw new SwitchUnreadable();
+    }
+    on = false;
+  }
+  if (cache.size > 5000) cache.clear();
+  cache.set(companyId, { on, until: now + SWITCH_CACHE_MS });
+  return on;
+}
+
+/** requireDpa for work that is tried again later (a cron, a queue, a
+ *  webhook the sender repeats): a switch that can't be read throws
+ *  SwitchUnreadable, so the caller retries instead of ending it as refused. */
+export async function requireDpaStrict(db: D1Database, companyId: string, id: SubprocessorId): Promise<string | null> {
+  if (subprocessor(id).dpa) return null;
+  return dpaRefuses(await holdsCustomerData(db, companyId), id);
+}
+
+/** The one check before a company's data goes to a sub-processor: null when
+ *  it may, else the refusal to show (dpaRefusal). Every call site of a
+ *  processor without a DPA asks this, with that processor's id. The switch
+ *  not read: refused, with "try again" (never the DPA refusal). */
+export async function requireDpa(db: D1Database, companyId: string, id: SubprocessorId): Promise<string | null> {
+  if (subprocessor(id).dpa) return null;
+  try {
+    return dpaRefuses(await holdsCustomerData(db, companyId), id);
+  } catch (e) {
+    if (e instanceof SwitchUnreadable) return e.message;
+    throw e;
+  }
+}

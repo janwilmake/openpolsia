@@ -54,6 +54,7 @@ import { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 export { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 
 import type { Auth } from "../platform/auth";
+import { ATTEST_NOTE, attestText, recordAttestation, switchedOnCompanies } from "../platform/customer-data";
 import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { b64url, fromB64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
@@ -808,6 +809,25 @@ async function pkceMatches(verifier: string | null, challenge: string): Promise<
   return timingSafeEqual(b64url(await sha256(verifier)), challenge);
 }
 
+/** The boxes ticked on the Allow page, stored for the new grant: each one
+ *  only while its person is still in that company. */
+async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id: string; client_name: string; attest?: string | null }): Promise<void> {
+  if (!row.attest) return;
+  let list: { c?: unknown; t?: unknown }[];
+  try {
+    list = JSON.parse(row.attest);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(list)) return;
+  const email = (await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(row.user_id).first<{ email: string | null }>())?.email ?? null;
+  const theirs = new Set((await switchedOnCompanies(db, row.user_id)).map((c) => c.id));
+  for (const a of list.slice(0, 50)) {
+    if (typeof a?.c !== "string" || typeof a?.t !== "string" || !theirs.has(a.c)) continue;
+    await recordAttestation(db, { companyId: a.c, grantId, userId: row.user_id, email, clientName: row.client_name, text: a.t, via: "consent" });
+  }
+}
+
 /** POST /oauth/token: authorization_code (with PKCE) and refresh_token. */
 async function token(request: Request, env: Env, issuer: string): Promise<Response> {
   const db = env.DB;
@@ -827,7 +847,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     const row = await db
       .prepare(`UPDATE mcp_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL RETURNING *`)
       .bind(Date.now(), codeHash)
-      .first<{ user_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; ref: string | null; expires_at: number }>();
+      .first<{ user_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; ref: string | null; expires_at: number; attest?: string | null }>();
     if (!row) {
       // Used before: whatever it gave stops (RFC 9700 4.4)
       const used = await db.prepare(`SELECT grant_id FROM mcp_code WHERE code_hash = ?`).bind(codeHash).first<{ grant_id: string | null }>();
@@ -858,6 +878,8 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     if (!made && !(await db.prepare(`SELECT 1 AS x FROM "user" WHERE id = ?`).bind(row.user_id).first())) return oauthError("invalid_grant", "This account was deleted.");
     if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp in a browser) first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
+    // The Allow page's ticks (customer-data.ts), now for this grant
+    await storeConsentTicks(db, grantId, row).catch((e) => console.error("attestations not stored", String(e).slice(0, 120)));
     return issueTokens(db, { id: grantId, client_id: row.client_id }, resource);
   }
 
@@ -1015,7 +1037,10 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, o: { error?
       hidden: await signedFields(env, userId, r, "full"),
       error: o.error,
       answer: o.answer,
-      back: o.back ? { hidden: await signedFields(env, userId, r, "ask"), ask: o.back } : null
+      back: o.back ? { hidden: await signedFields(env, userId, r, "ask"), ask: o.back } : null,
+      // Companies that hold customer data (customer-data.ts): one box each
+      attest: (await switchedOnCompanies(env.DB, userId)).map((c) => ({ id: c.id, text: attestText(c.name) })),
+      attestNote: ATTEST_NOTE
     },
     brandOfRequest(r)
   );
@@ -1097,11 +1122,17 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   // (founder-country.ts; the token exchange may come from the client's servers)
   await recordCountry(env.DB, session.user.id, request);
   const code = randomToken("opac_");
+  // The boxes ticked for companies that hold customer data (customer-data.ts),
+  // only theirs with the switch on, with the sentence as shown: stored with
+  // the grant once the code becomes one (token). None ticked: no column
+  // (before migration 0154 too)
+  const ticked = new Set(p.getAll("attest"));
+  const attest = ticked.size ? (await switchedOnCompanies(env.DB, session.user.id)).filter((c) => ticked.has(c.id)).map((c) => ({ c: c.id, t: attestText(c.name) })) : [];
   await env.DB.prepare(
-    `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at)
-     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at${attest.length ? ", attest" : ""})
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?${attest.length ? ", ?" : ""})`
   )
-    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS)
+    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS, ...(attest.length ? [JSON.stringify(attest)] : []))
     .run();
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
