@@ -126,6 +126,7 @@
     .cta:focus-visible, a:focus-visible { outline: 3px solid var(--forest); outline-offset: 3px; }
     .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
     .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .nobiz { margin-top: 10px; max-width: 560px; font-family: var(--sans); font-size: 14px; line-height: 1.45; color: var(--muted); }
     .err { margin-top: 12px; font-family: var(--sans); font-size: 15px; color: #b3261e; }
     @media (prefers-color-scheme: dark) { .err { color: #f2b8b5; } }
     @media (max-width: 420px) { .join input { padding: 14px 18px; font-size: 16px; } .cta { padding: 0 18px; } }
@@ -362,9 +363,10 @@
       <input type="hidden" name="lang" value="{{langCode}}">
       <div class="hp" aria-hidden="true"><label>Leave this empty <input name="op_hp" tabindex="-1" autocomplete="off"></label></div>
       <label class="vh" for="w-url">{{url}}</label>
-      <input id="w-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required maxlength="300" placeholder="{{url}}" value="{{urlValue}}">
+      <input id="w-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required maxlength="300" placeholder="{{ph1}}" data-ph="{{phs}}" value="{{urlValue}}">
       <button class="cta" type="submit">{{cta}}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
     </form>{{error}}
+    <p class="nobiz">{{noBiz}}</p>
     </div>
 
     <div class="demo-col">
@@ -476,6 +478,8 @@
       var modal = document.getElementById("lpm"), mbox = modal.querySelector(".mbox"), mtitle = document.getElementById("lpm-t");
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       var caps = document.querySelectorAll(".cap span");
+      // The URL field's example follows the scene (the label stays; what was typed stays)
+      var field = document.getElementById("w-url"), phs = field ? (field.getAttribute("data-ph") || "").split("|") : [];
       var cur = 0, waiting = null, opener = null;
       // ---- Two clocks: the scene's (stops only for the modal) and the
       // bar's (also stops while someone holds the phone) ----
@@ -576,6 +580,7 @@
         card.classList.remove("scheduled");
         scenes.forEach(function (e, k) { e.hidden = k !== cur; });
         caps.forEach(function (c, k) { c.classList.toggle("on", k === cur); });
+        if (field && phs[cur]) field.placeholder = phs[cur];
         segs.forEach(function (d, k) { d.classList.remove("now"); d.classList.toggle("done", k < cur); d.setAttribute("aria-current", k === cur ? "true" : "false"); d.style.removeProperty("--p"); });
         if (still) { root.scrollTop = root.scrollHeight; return; }
         segs[cur].classList.add("now");

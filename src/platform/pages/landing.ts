@@ -141,6 +141,10 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   const eur = new Intl.NumberFormat(langTag(lang), { style: "currency", currency: "EUR" });
   DEMO_PRICES.forEach((p, i) => (parts[`price${i + 1}`] = esc(eur.format(p))));
   parts.siteLabel = esc(DEMO_SITE.label);
+  // The URL field's example per scene: the demo's site, then a profile on each
+  const phs = [DEMO_SITE.label, `instagram.com/${s.phName}`, `linkedin.com/in/${s.phName}`];
+  parts.ph1 = esc(phs[0]);
+  parts.phs = esc(phs.join("|"));
   // Every other text as it is (the demo site and the newsletter in the modal)
   for (const k of Object.keys(s) as (keyof typeof s)[]) if (!(k in parts)) parts[k] = text(k);
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
@@ -173,6 +177,7 @@ a{color:var(--forest);text-underline-offset:3px}
 <main>
 <h1>${esc(s.thanksTitle)}</h1>
 <p>${esc(s.thanks)}</p>
+<p>${esc(s.thanksIdea)}</p>
 <p><a href="${landingPath(lang)}">${esc(s.home)}</a></p>
 </main>
 </body>
