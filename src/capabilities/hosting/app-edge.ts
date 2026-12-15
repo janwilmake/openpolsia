@@ -14,7 +14,11 @@
 //
 // Apps with a database (`class App`) are answered by their own Durable
 // Object, the AppHost of App "main" (app-host.ts), with the same record,
-// sandbox id, limits and batching.
+// sandbox id, limits and batching. With "entry": "default" in openpolsia.json
+// their default export answers here instead, like a worker without class
+// App, and reaches App "main" through env.OBJECTS.App (the same AppHost, so
+// the same data): what it can answer itself (pages, its Cache API) never
+// leaves the visitor's data centre. Every check above comes first either way.
 //
 // The record (CompanyApps.record in apps.ts; served by app-serve.ts) says
 // everything serving needs: is the app there, is it turned off, the preview
@@ -323,7 +327,7 @@ interface Batch {
 /** How AppFront runs the app on a miss (FRONT_HEADER): from the record the
  *  cache key (AppFrontProps) was made from. */
 interface FrontSpec {
-  v: Pick<RecordVersion, "id" | "loaderId" | "copy" | "database" | "host" | "cpuMs" | "cpuWaits">;
+  v: Pick<RecordVersion, "id" | "loaderId" | "copy" | "database" | "entry" | "host" | "cpuMs" | "cpuWaits">;
   tier: AppRecord["tier"];
   full?: boolean;
 }
@@ -580,8 +584,9 @@ export class AppEdge {
     const { companyId, app } = target;
     const appEnv = target.env;
     const host = v.host;
-    // A class App: its object "main" answers, on its AppHost (app-host.ts)
-    if (v.database) {
+    // A class App: its object "main" answers, on its AppHost (app-host.ts);
+    // with "entry": "default" the default export below (env.OBJECTS.App)
+    if (v.database && v.entry !== "default") {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
       const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), tier: rec.tier, ...cpuPart(v), classes: host.classes, ...(host.stores ? { stores: host.stores } : {}), mode: rec.full ? "full" : "", open: true };
       try {
@@ -685,7 +690,7 @@ export class AppEdge {
 
   private async viaFront(front: Fetcher, rec: AppRecord, request: Request): Promise<Response> {
     const v = rec.version!;
-    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), database: v.database, host: v.host, ...cpuPart(v) }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
+    const spec: FrontSpec = { v: { id: v.id, loaderId: v.loaderId, ...(v.copy ? { copy: v.copy } : {}), database: v.database, ...(v.entry ? { entry: v.entry } : {}), host: v.host, ...cpuPart(v) }, tier: rec.tier, ...(rec.full ? { full: true } : {}) };
     const headers = new Headers(request.headers);
     headers.set(FRONT_HEADER, JSON.stringify(spec));
     const res = await front.fetch(new Request(request.url, { method: request.method, headers, redirect: "manual" }));
@@ -861,7 +866,7 @@ export class AppEdge {
     // without a tail, its wall time to the end of its body, charged at most
     // CPU_CHARGE_MAX_MS (wall time is mostly waiting); anything else (files,
     // a request passed on to an AppHost, this worker's own part) estimated
-    const ran = out.kind === "worker" && !rec.version?.database && !rec.budget && !tracedCpu((ctx as any).exports);
+    const ran = out.kind === "worker" && (!rec.version?.database || rec.version.entry === "default") && !rec.budget && !tracedCpu((ctx as any).exports);
     const cpuMs = ran ? Math.min(Math.max(this.now() - started, 1), CPU_CHARGE_MAX_MS) : EDGE_CPU_MS;
     if (ran && cpuMs < CPU_CHARGE_MAX_MS && response.body && response.status !== 101) {
       const { readable, writable } = new TransformStream();
