@@ -432,7 +432,7 @@ const TOOLS: McpToolDef[] = [
     title: "Posting rule",
     description:
       "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
-      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click turns it on. Only when the founder asks for it. TikTok and a colleague's own account always wait for their own approval.\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click turns it on. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own approval.\n" +
       "[stopPostingRule] Stops it at once: every post waits for the founder again.",
     inputSchema: {
       type: "object",

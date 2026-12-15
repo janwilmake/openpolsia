@@ -6587,12 +6587,16 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
   try {
     // Connected by the owner's own connection (the rule can cover it), and a second X account by an admin's (never)
     main.prepare(`INSERT OR IGNORE INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-owner-x', 'u1', 'c1', 'full', 'x', 'x', ?), ('g-admin-x', 'u2', 'c1', 'full', 'x', 'x', ?)`).run(now, now);
-    assert.ok("key" in (await saveAccount(env, "c1", "x", { profile: { id: "333", handle: "acme_co" }, tokens: { access: "xat", refresh: "xrt", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x" })));
-    const adminX = await saveAccount(env, "c1", "x", { profile: { id: "444", handle: "admin_own" }, tokens: { access: "xat2", refresh: "xrt2", expiresAt: Date.now() + 3600_000 }, grantId: "g-admin-x", add: true });
+    assert.ok("key" in (await saveAccount(env, "c1", "x", { profile: { id: "333", handle: "acme_co" }, tokens: { access: "xat", refresh: "xrt", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x", connectedBy: "u1" })));
+    const adminX = await saveAccount(env, "c1", "x", { profile: { id: "444", handle: "admin_own" }, tokens: { access: "xat2", refresh: "xrt2", expiresAt: Date.now() + 3600_000 }, grantId: "g-admin-x", add: true, connectedBy: "u2" });
     assert.ok("key" in adminX);
+    // A freelancer's, through the owner's social link: the owner's grant, but not the owner's sign-in
+    const linkX = await saveAccount(env, "c1", "x", { profile: { id: "555", handle: "freelancer" }, tokens: { access: "xat3", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x", add: true });
+    assert.ok("key" in linkX);
     const covered = await ruleChannels(DB, "c1", "u1");
     assert.ok(covered.includes("x"), JSON.stringify(covered));
     assert.ok(!covered.includes(`x:${(adminX as any).key}`), "not the admin's own account");
+    assert.ok(!covered.includes(`x:${(linkX as any).key}`), "not one a social link's contributor connected");
     const propose = async (text: string) => toolJson(await callTool(T, "proposeCard", { kind: "post", title: text, payload: { text, channels: ["x"] } })).card.id as string;
     const id = await propose("We launched");
     const listed = await tool("pendingApprovals");

@@ -35,7 +35,7 @@ import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
 import { postDueScheduled } from "../src/platform/cards";
-import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
+import { forgetSocialAccounts, saveAccount as storeAccount, socialPublisher } from "../src/capabilities/social/social";
 import { claimInviteNetwork, colleagueCards, colleagueDecide, colleaguePost, personHash, releaseInviteNetwork, signLink, APPROVE_PATH } from "../src/capabilities/social/social-team";
 import { seal } from "../src/platform/secrets";
 
@@ -87,9 +87,9 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
 // The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
 // approval would (TikTok and a colleague's own account aside: their confirm link, founderApproves)
-main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
-main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+/** An account stored without its sign-in page: the founder's own were connected by u1 (post-rule.ts ruleChannels) */
+const saveAccount: typeof storeAccount = (e, c, n, a) => storeAccount(e, c, n, { ...(a.owner ? {} : { connectedBy: "u1" }), ...a });
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u2', 'Beta', 'beta', 'describe', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g2', 'u2', 'c2', 'full', 'cl2', 'Claude', ?)`).run(now);
@@ -106,6 +106,10 @@ main
   .run(oldToken, oldRefresh, Date.now() + 3600_000, now, now);
 main.prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at) VALUES ('h-old', 'g1', 'c1', 'x', ?, ?)`).run(now, Date.now() + 60_000);
 migrate("0060_social_team");
+// The posting rule (post-rule.ts) after it, as in production; the old account was the founder's own sign-in
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+main.prepare(`UPDATE social_account SET connected_by = 'u1' WHERE account_id = '111'`).run();
 
 await test("migration 0060: the old rows stay (the founder's, a key each), a network may have several accounts, the same account once", async () => {
   const rows = q("SELECT * FROM social_account");

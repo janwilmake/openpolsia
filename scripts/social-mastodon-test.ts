@@ -37,7 +37,7 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
-import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
+import { forgetSocialAccounts, saveAccount as storeAccount, socialPublisher } from "../src/capabilities/social/social";
 import { mastodonHost, mastodonLength, mastodonTiming, multipartFile } from "../src/capabilities/social/social-mastodon";
 
 // workerd's FixedLengthStream, as the upload uses it there: it fails when
@@ -110,6 +110,8 @@ main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at
 // approval would (TikTok and a colleague's own account aside: the founder's confirm link only)
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+/** An account stored without its sign-in page: the founder's own were connected by u1 (post-rule.ts ruleChannels) */
+const saveAccount: typeof storeAccount = (e, c, n, a) => storeAccount(e, c, n, { ...(a.owner ? {} : { connectedBy: "u1" }), ...a });
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";

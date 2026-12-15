@@ -38,7 +38,7 @@ import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
 import { nextScheduledPostAt, postDueScheduled, postParts } from "../src/platform/cards";
-import { replyModeOf, saveAccount, socialPublisher, tiktokTiming } from "../src/capabilities/social/social";
+import { replyModeOf, saveAccount as storeAccount, socialPublisher, tiktokTiming } from "../src/capabilities/social/social";
 import { META_SCOPES } from "../src/capabilities/social/social-meta";
 import { parseScheduledAt, scheduleLabel, shortTime, validTimeZone } from "../src/capabilities/social/post-schedule";
 import { STATS_FETCHES_PER_DAY, compactNumber, networkSummary } from "../src/capabilities/social/social-posts";
@@ -123,6 +123,8 @@ main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+/** An account stored without its sign-in page: the founder's own were connected by u1 (post-rule.ts ruleChannels) */
+const saveAccount: typeof storeAccount = (e, c, n, a) => storeAccount(e, c, n, { ...(a.owner ? {} : { connectedBy: "u1" }), ...a });
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";

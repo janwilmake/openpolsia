@@ -114,16 +114,17 @@ export async function forgetPostRule(db: D1Database, companyId: string): Promise
 }
 
 /** The channels the rule can cover: accounts the rule's owner connected
- *  themselves (the MCP connection that made the connect link was theirs),
+ *  themselves (connected_by, and the MCP connection that made the link),
  *  and a network's bare channel when its default account is one of them.
  *  Never an account someone else in the team connected (an admin's own
- *  profile), a colleague's (connectSocial invite) or any through Unipile
+ *  profile), a colleague's (connectSocial invite), one a freelancer
+ *  connected by a social link (stored with the owner's grant) or any through Unipile
  *  (its login is a person's own: unipile_account isn't read here). */
 export async function ruleChannels(db: D1Database, companyId: string, ownerId: string): Promise<string[]> {
   try {
     const { results } = await db
       .prepare(
-        `SELECT a.network, a.account_key, a.owner_kind, g.user_id AS by_user FROM social_account a LEFT JOIN mcp_grant g ON g.id = a.grant_id
+        `SELECT a.network, a.account_key, a.owner_kind, CASE WHEN a.connected_by = g.user_id THEN g.user_id END AS by_user FROM social_account a LEFT JOIN mcp_grant g ON g.id = a.grant_id
           WHERE a.company_id = ? ORDER BY a.owner_kind = 'colleague', a.network, a.rowid`
       )
       .bind(companyId)
@@ -149,7 +150,7 @@ export async function ruleChannels(db: D1Database, companyId: string, ownerId: s
 export function ruleGap(r: PostRule, postsTo: string[], covered: string[]): string | null {
   const nets: string[] = networksOf(postsTo);
   if (nets.includes("tiktok")) return "a post on TikTok always needs the founder's own approval (TikTok asks for it on each post)";
-  if (postsTo.some((ch) => !covered.includes(ch))) return "it posts on an account the owner didn't connect themselves (someone else's in the team, a colleague's, or one through Unipile), which only the owner or that person approves";
+  if (postsTo.some((ch) => !covered.includes(ch))) return "it posts on an account the owner didn't connect themselves (someone else's in the team, a colleague's, one connected by a social link or through Unipile, or one from before posting rules: the owner can connect it again), so the founder approves it";
   const out = r.networks.length ? nets.filter((n) => !r.networks.includes(n)) : [];
   if (out.length) return `the founder's posting rule doesn't cover ${names(out)}`;
   return null;

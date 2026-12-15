@@ -577,7 +577,7 @@ export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean }
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean; /** The user who signed in themselves (not an invite's or a social link's contributor) */ connectedBy?: string }
 ): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
@@ -659,6 +659,12 @@ export async function saveAccount(
     }
     key = done.account_key;
   }
+  // For the posting rule (post-rule.ts ruleChannels, which needs this and the
+  // grant, so a write that fails never brings an account under the rule)
+  await env.DB.prepare(`UPDATE social_account SET connected_by = ? WHERE company_id = ? AND account_key = ? AND grant_id = ? AND updated_at = ?`)
+    .bind(a.connectedBy ?? null, companyId, key, a.grantId, now)
+    .run()
+    .catch(() => {});
   // TikTok's revoke ends the whole authorization of our app by that
   // account, the tokens just stored too: the same account connected again
   // keeps it (its old token simply runs out)

@@ -12,3 +12,10 @@ CREATE TABLE IF NOT EXISTS post_rule (
   user_id TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- Who signed in at the network themselves when the account was connected
+-- (social.ts saveAccount), for the rule: it covers only accounts its owner
+-- connected. NULL: someone else did (a colleague's invite, a social link's
+-- contributor), or it was connected before this; the owner connects it once
+-- more to bring it under a rule.
+ALTER TABLE social_account ADD COLUMN connected_by TEXT;
