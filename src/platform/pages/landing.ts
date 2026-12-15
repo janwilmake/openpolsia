@@ -61,22 +61,42 @@ export interface LandingForm {
 /** An app as on a phone's home screen (its icon, a rounded square), inside
  *  the line under the headline: it works from the phone */
 const app = (si: string, name: string, bg: string) => `<span class="app"><span class="ic" style="background:${bg}">${logo({ si, hex: "#ffffff" }, "")}</span>${name}</span>`;
-/** The demo's icon tiles (Cloudflare, Stripe, the networks): one size, and
- *  each logo drawn in its own tight box (BOXES) so its longest side is the
- *  same for all (a wide cloud by its width, a square mark by its height) */
+/** The demo's icon tiles (Cloudflare, Stripe, mail, the networks): one
+ *  tile size, and each logo drawn in its own tight box (BOXES) at the same
+ *  area (LOGO_AREA), so a wide cloud and a tall S weigh the same. The cloud
+ *  goes nearly the tile's width: a plain mark next to Stripe's full tile */
 interface TileIcon { si: string; name: string; hex?: string; cls?: string }
-/** Each mark's box inside Simple Icons' 24x24 (measured with getBBox) */
-const BOXES: Record<string, string> = {
-  cloudflare: "0 6.573 24 10.854",
-  stripe: "3.434 0 17.133 24",
-  instagram: "0 0 24 24",
-  tiktok: "1.574 0 20.851 24",
-  snapchat: "0 0.792 24 22.416",
-  linkedin: "0 0 24 24",
-  x: "0.258 0 23.484 24",
-  threads: "1.168 0 21.665 24"
+/** Each mark's box inside its 24x24 (Simple Icons; measured with getBBox) */
+const BOXES: Record<string, [number, number, number, number]> = {
+  cloudflare: [0, 6.573, 24, 10.854],
+  stripe: [3.434, 0, 17.133, 24],
+  instagram: [0, 0, 24, 24],
+  tiktok: [1.574, 0, 20.851, 24],
+  snapchat: [0, 0.792, 24, 22.416],
+  linkedin: [0, 0, 24, 24],
+  x: [0.258, 0, 23.484, 24],
+  threads: [1.168, 0, 21.665, 24],
+  mail: [2, 5, 20, 14]
 };
-const tileIcon = (t: TileIcon) => `<span class="ti${t.cls ? " " + t.cls : ""}">${logo({ si: t.si, ...(t.hex ? { hex: t.hex } : {}) }, t.name).replace('viewBox="0 0 24 24"', `viewBox="${BOXES[t.si]}"`)}</span>`;
+/** px² at 1x: a square mark is 14 by 14 */
+const LOGO_AREA = 196;
+/** Width as drawn (px), where area alone isn't enough */
+const LOGO_WIDTH: Record<string, number> = { cloudflare: 24 };
+/** A mark's size (px): its box at LOGO_AREA, or at LOGO_WIDTH */
+export function tileLogoSize(si: string): { w: number; h: number } {
+  const [, , bw, bh] = BOXES[si];
+  const a = bw / bh;
+  const h = LOGO_WIDTH[si] ? LOGO_WIDTH[si] / a : Math.sqrt(LOGO_AREA / a);
+  return { w: +(a * h).toFixed(2), h: +h.toFixed(2) };
+}
+const sized = (si: string, svg: string) => {
+  const { w, h } = tileLogoSize(si);
+  return svg.replace('viewBox="0 0 24 24"', `viewBox="${BOXES[si].join(" ")}"`).replace(/^<svg class="logo"/, `<svg class="logo" width="${w}" height="${h}"`).replace(' style="', ` style="width:${w}px;height:${h}px;`);
+};
+const tileIcon = (t: TileIcon) => `<span class="ti${t.cls ? " " + t.cls : ""}">${sized(t.si, logo({ si: t.si, ...(t.hex ? { hex: t.hex } : {}) }, t.name))}</span>`;
+/** A plain mail app: a white envelope on blue (no one's brand) */
+const mailTile = (name: string) =>
+  `<span class="ti mail">${sized("mail", `<svg class="logo" viewBox="0 0 24 24" role="img" aria-label="${esc(name)}" style=""><rect x="2" y="5" width="20" height="14" rx="2.5" fill="#fff"/><path d="M3.2 6.6 12 13l8.8-6.4" fill="none" stroke="#2b7de9" stroke-width="1.8" stroke-linejoin="round"/></svg>`)}</span>`;
 /** The networks in the demo's "Scheduled" step */
 const NETS: TileIcon[] = [
   { si: "instagram", name: "Instagram" },
@@ -106,6 +126,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     // Where the site runs and how it's paid, in the same tiles
     cloudflare: tileIcon({ si: "cloudflare", name: "Cloudflare" }),
     stripe: tileIcon({ si: "stripe", name: "Stripe", hex: "#ffffff", cls: "stripe" }),
+    mail: mailTile("Email"),
     nets: NETS.map(tileIcon).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again

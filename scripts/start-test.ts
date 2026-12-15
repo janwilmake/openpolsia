@@ -262,7 +262,7 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   const line = "Website, email, payments and customers, from the AI you already use.";
   assert.ok(html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
   // The chat: Claude, the ask, the brand, the steps, networks it really posts to
-  assert.ok(html.includes("Using OpenPolsia") && html.includes("Live on rosebakery.com") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
+  assert.ok(html.includes("Using OpenPolsia") && html.includes("Live on rosebakery.com") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Email", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
   assert.ok(html.includes("prefers-reduced-motion"));
   assert.doesNotMatch(html, /\{\{|\{brand\}|\{grok\}|\{claude\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();

@@ -188,10 +188,11 @@
     .scene li i svg { width: 11px; height: 11px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .nets { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
     .nets.one { grid-column: 3; margin: 0; }
-    /* Every icon tile in the demo: one size; each logo's longest side 14px */
+    /* Every icon tile in the demo: one size; each logo at one area (landing.ts tileLogoSize) */
     .ti { box-sizing: border-box; display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--cl-line); background: var(--cl-bg); }
-    .ti .logo { width: 14px; height: 14px; overflow: visible; }
+    .ti .logo { overflow: visible; }
     .ti.stripe { background: #635BFF; border-color: #635BFF; }
+    .ti.mail { background: #2b7de9; border-color: #2b7de9; }
     .ti.snap path { stroke: #111; stroke-width: 1.1; paint-order: stroke; }
     .play .seq { transition: opacity 0.3s ease; }
     .play .you.seq:not(.on):not(.now), .play .bot.seq:not(.on):not(.now) { opacity: 0; }
@@ -274,7 +275,7 @@
           <section class="scene" aria-roledescription="slide" aria-label="{{show2}}" hidden>
             <p class="you callb"><b class="ph"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><span class="wave" aria-hidden="true"><i style="--h:5"></i><i style="--h:9"></i><i style="--h:14"></i><i style="--h:8"></i><i style="--h:12"></i><i style="--h:6"></i><i style="--h:10"></i><i style="--h:13"></i><i style="--h:7"></i><i style="--h:4"></i></span><span>{{d2Call}}</span></p>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
-            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Story}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Sent}}</span></li></ul>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Story}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Sent}}</span><span class="nets one">{{mail}}</span></li></ul>
           </section>
           <section class="scene" aria-roledescription="slide" aria-label="{{show3}}" hidden>
             <div class="you pic"><svg class="photo" viewBox="0 0 120 80" role="img" aria-label="{{d3Photo}}"><rect width="120" height="80" rx="8" fill="#f3dcb4"/><circle cx="98" cy="18" r="9" fill="#f7b955"/><rect y="56" width="120" height="24" fill="#b98a5a"/><ellipse cx="58" cy="54" rx="40" ry="17" fill="#c97a3a"/><ellipse cx="58" cy="50" rx="36" ry="13" fill="#dd9450"/><path d="M36 44l8 10M52 40l8 12M68 40l8 12" stroke="#f3d3a0" stroke-width="3" stroke-linecap="round"/></svg><span>{{d3Ask}}</span></div>
