@@ -1747,6 +1747,8 @@ export interface HostRepoPage {
   commitsMore: boolean;
   /** The files repo: the real repo that mirrors this folder */
   folderRepo?: string;
+  /** The files repo: stored files too many to list (null: how many unknown) */
+  filesMore?: number | null;
 }
 /** One file of a repo. */
 export interface HostBlobPage {

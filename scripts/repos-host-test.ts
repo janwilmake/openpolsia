@@ -258,7 +258,7 @@ const page = async (env: any, path: string, as: keyof typeof PEOPLE | null = nul
 const act = (env: any, repo: string, action: string, body: unknown, as: keyof typeof PEOPLE | null = "owner", headers: Record<string, string> = { "Sec-Fetch-Site": "same-origin" }) =>
   site(env, `/api/repo/acme/${repo}/${action}`, as, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...headers } });
 
-const rawToken = (o: Partial<{ c: string; r: string; u: string; exp: number }> = {}) =>
+const rawToken = (o: Partial<{ c: string; r: string; u: string; exp: number; p: string }> = {}) =>
   signRawToken("test-secret", { c: "c1", r: "secret", u: "u3", exp: Date.now() + 600_000, ...o });
 
 // Upstream Git server (global fetch, as the worker uses it)
@@ -1411,8 +1411,21 @@ await test("files repo: only the company's team; never visitors, share links, Gi
   const raw = (t: string | null, p = "/files/raw/Mission.md") => old(env, p + (t ? `?t=${encodeURIComponent(t)}` : ""));
   assert.equal((await raw(null)).status, 404, "no token");
   assert.equal((await raw(await rawToken({ r: "secret" }))).status, 404, "another repo's token");
-  assert.equal((await raw(await rawToken({ r: "files", u: "u4" }))).status, 404, "someone outside");
-  assert.equal(await (await raw(await rawToken({ r: "files" }))).text(), `Mission ${EVIL}`, "the team's token");
+  assert.equal((await raw(await rawToken({ r: "files", u: "u4", p: "Mission.md" }))).status, 404, "someone outside");
+  assert.equal(await (await raw(await rawToken({ r: "files", p: "Mission.md" }))).text(), `Mission ${EVIL}`, "the team's token for this file");
+  // A token opens its one file: a pasted link opens no other
+  assert.equal((await raw(await rawToken({ r: "files" }))).status, 404, "a files token without a path");
+  assert.equal((await raw(await rawToken({ r: "files", p: "reports/q3.pdf" }))).status, 404, "a token for path A refused on path B");
+  assert.equal((await raw(await rawToken({ r: "files", p: "Mission" }))).status, 404, "not a prefix either");
+  // The site makes one per file, for the team only
+  const loc = String((await site(env, "/repo/acme/files/raw/reports/q3.pdf", "member")).headers.get("location"));
+  const claims = await verifyRawToken("test-secret", new URL(loc).searchParams.get("t"));
+  assert.ok(claims && claims.r === "files" && claims.p === "reports/q3.pdf" && claims.u === "u3", "bound to the path");
+  assert.equal((await old(env, new URL(loc).pathname + new URL(loc).search)).status, 200);
+  assert.equal((await old(env, "/files/raw/Mission.md" + new URL(loc).search)).status, 404, "that link's token on another file");
+  for (const as of [null, "outsider"] as const) assert.equal(new URL(String((await site(env, "/repo/acme/files/raw/Mission.md", as)).headers.get("location"))).search, "", `${as}: no token`);
+  // Normal repos keep a token per repo
+  assert.equal((await old(env, "/secret/raw/README.md?t=" + encodeURIComponent(await rawToken()))).status, 200);
   // No share or clone links, no settings, no Git
   for (const a of ["share-link", "clone-link", "public", "delete"]) assert.equal((await act(env, "files", a, { public: true, confirmName: "files" })).status, 404, a);
   const git = await site(env, "/repo/acme/files.git/info/refs?service=git-upload-pack");
@@ -1427,7 +1440,7 @@ await test("files repo: documents and stored files in one tree, folders first, R
   const names = [...html.matchAll(/<td class="name"><a href="([^"]+)">([^<]+)<\/a>/g)].map((m) => m[2]);
   assert.deepEqual(names, ["apps", "brand", "photos", "reports", "Mission.md", "notes.txt", "README.md"]);
   assert.ok(html.includes(">Our files &quot;&gt;&lt;script&gt;") && !html.includes("<script>alert(1)"), "README rendered, escaped");
-  assert.ok(html.includes(`<img src="${RAW}/files/raw/brand/logo.png?t=`), "an image document in the README, from the raw host");
+  assert.ok(html.includes(`<img src="${SITE}/repo/acme/files/raw/brand/logo.png"`) && !html.includes("?t="), "an image document in the README, through the site's raw (a token per file); no token on the page");
   assert.ok(html.includes("9 files"), "the count: 5 documents, 4 stored files");
   for (const not of ["Commits", "Clone", 'data-act="', "data-api=", "Settings", "Mirrors", "main</span>"]) assert.ok(!html.includes(not), not);
   // A folder a real repo mirrors links to it (in the list and on its page)
@@ -1449,17 +1462,20 @@ await test("files repo: a document's text, images whether document or stored, st
   assert.ok((await page(env, "/repo/acme/files/blob/Mission.md", "member")).includes("Mission &quot;&gt;&lt;script&gt;"));
   for (const p of ["brand/logo.png", "photos/a.png", "apps/shop/preview/hero.png"]) {
     const html = await page(env, "/repo/acme/files/blob/" + p, "member");
-    const src = html.match(/<img src="([^"]+)"/)?.[1].replace(/&amp;/g, "&");
-    assert.ok(src?.startsWith(`${RAW}/files/raw/${p}?t=`), p);
-    const res = await old(env, new URL(src!).pathname + new URL(src!).search);
+    const src = html.match(/<img src="([^"]+)"/)?.[1];
+    assert.equal(src, `${SITE}/repo/acme/files/raw/${p}`, p);
+    const to = new URL(String((await site(env, new URL(src!).pathname, "member")).headers.get("location")));
+    assert.equal(to.origin + to.pathname, `${RAW}/files/raw/${p}`, p);
+    const res = await old(env, to.pathname + to.search);
     assert.equal(res.headers.get("content-type"), "image/png", p);
     assert.deepEqual(new Uint8Array(await res.arrayBuffer()), PNG, p);
   }
   // A large stored file: only its download, through the raw host (an attachment)
   const pdf = await page(env, "/repo/acme/files/blob/reports/q3.pdf", "member");
-  const href = pdf.match(/<a href="([^"]+)">Download<\/a> &middot; 600 KB/)?.[1].replace(/&amp;/g, "&");
-  assert.ok(href?.startsWith(`${RAW}/files/raw/reports/q3.pdf?t=`), "a download link");
-  const dl = await old(env, new URL(href!).pathname + new URL(href!).search);
+  const href = pdf.match(/<a href="([^"]+)">Download<\/a> &middot; 600 KB/)?.[1];
+  assert.equal(href, `${SITE}/repo/acme/files/raw/reports/q3.pdf`, "a download link");
+  const go = new URL(String((await site(env, new URL(href!).pathname, "member")).headers.get("location")));
+  const dl = await old(env, go.pathname + go.search);
   assert.equal(dl.status, 200);
   assert.ok(String(dl.headers.get("content-disposition")).startsWith("attachment"));
   assert.equal(dl.headers.get("content-security-policy"), "sandbox; default-src 'none'");
@@ -1467,7 +1483,7 @@ await test("files repo: a document's text, images whether document or stored, st
   // A small binary one: read, and still only a download
   assert.ok((await page(env, "/repo/acme/files/blob/reports/small.pdf", "member")).includes("Binary file, 7 Bytes."));
   // The Raw button: the raw host, never the site
-  assert.ok(text.includes(`<a class="btn btn-sm" href="${RAW}/files/raw/notes.txt?t=`));
+  assert.ok(text.includes(`<a class="btn btn-sm" href="${SITE}/repo/acme/files/raw/notes.txt">Raw</a>`));
 });
 
 await test("files repo: a large folder shows the first 1000 entries", async () => {
@@ -1476,6 +1492,19 @@ await test("files repo: a large folder shows the first 1000 entries", async () =
   const html = await page(env, "/repo/acme/files/tree/many", "member");
   assert.equal((html.match(/<td class="name"><a href="\/repo\/acme\/files\/blob\//g) || []).length, 1000);
   assert.ok(html.includes("and 2 more</span>") && !html.includes("clone the repository"));
+  assert.ok(!html.includes("more files, not listed"), "all stored files listed: no note");
+});
+
+await test("files repo: stored files past the tree's 10,000 are counted, not dropped silently", async () => {
+  const { env, db } = filesSetup();
+  const ins = db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v', '2026-12-01')");
+  for (let i = 0; i < 10_003; i++) ins.run(`c1/files/bulk/f${String(i).padStart(5, "0")}.bin`);
+  const html = await page(env, "/repo/acme/files", "member");
+  // 4 stored files before, 10,003 more: 10,000 listed, 7 counted
+  assert.ok(html.includes("and 7 more files, not listed here"), "the note");
+  assert.ok(html.includes("10,012 files") || html.includes("10012 files"), "the count has them too");
+  // (the tree lists the first 10,000 by path: reports/ is past them now)
+  assert.ok((await page(env, "/repo/acme/files/tree/brand", "member")).includes("and 7 more files"), "on every folder");
 });
 
 await test("files repo: the name is reserved; an older real repo of that name stays for visitors", async () => {

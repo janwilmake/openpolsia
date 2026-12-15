@@ -618,7 +618,8 @@ export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string 
   const box = !r.last_commit && !v
     ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>Nothing is committed yet.</p></div></div>`
     : `<div class="box">${v ? "" : commitRow(ctx, r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(ctx, r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
-  const main = `<div class="main-col">${toolbar}${box}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
+  const cut = v && page.filesMore !== undefined ? `<p class="note">and ${page.filesMore === null ? "" : esc(page.filesMore.toLocaleString("en")) + " "}more files, not listed here</p>` : "";
+  const main = `<div class="main-col">${toolbar}${box}${cut}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
   const body = top && !v ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;
   const title = top ? `${r.name} · ${ctx.companyName}` : `${r.name}/${page.path} · ${ctx.companyName}`;
   return shell(ctx, title, body, { repo: r, tab: "code", commitCount: commitCount(page.commits, page.commitsMore), attrs: repoAttrs(ctx, r) });

@@ -79,7 +79,7 @@ import { isValidSlug } from "../../platform/slugs";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
 import { encodePath, isRasterImage } from "./pages/repo-markdown";
-import { REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
+import { FILES_REPO, REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
 
 // ---------- Host names and paths ----------
 
@@ -245,6 +245,9 @@ export interface RawClaims {
   u: string;
   /** expiry, ms */
   exp: number;
+  /** The files repo (files-repo.ts): the one path it opens; a pasted link
+   *  opens no other file */
+  p?: string;
 }
 
 /** An HMAC key of its own per purpose, derived (HKDF) from BETTER_AUTH_SECRET. */
@@ -282,10 +285,11 @@ export async function verifyRawToken(secret: string, token: string | null | unde
   }
 }
 
-/** A raw token for this user and repo, valid 15 to 20 minutes. */
-async function rawTokenFor(env: Env, companyId: string, repo: string, userId: string): Promise<string> {
+/** A raw token for this user and repo, valid 15 to 20 minutes; for the
+ *  files repo, for one path. */
+async function rawTokenFor(env: Env, companyId: string, repo: string, userId: string, path?: string): Promise<string> {
   const exp = Math.ceil((Date.now() + RAW_TOKEN_MS) / RAW_TOKEN_STEP_MS) * RAW_TOKEN_STEP_MS;
-  return signRawToken(env.BETTER_AUTH_SECRET, { c: companyId, r: repo, u: userId, exp });
+  return signRawToken(env.BETTER_AUTH_SECRET, { c: companyId, r: repo, u: userId, exp, ...(repo === FILES_REPO && path ? { p: path } : {}) });
 }
 
 // ---------- The read-only clone proxy ----------
@@ -583,7 +587,8 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
     // A private repo's file: a raw token from its page, for this company
     // and repo, of someone still in the company
     const claims = await verifyRawToken(env.BETTER_AUTH_SECRET, url.searchParams.get("t"));
-    const member = !!claims && claims.c === company.id && claims.r === name && !!(await roleOf(env.DB, company.id, claims.u));
+    // (the files repo's token: for exactly this path)
+    const member = !!claims && claims.c === company.id && claims.r === name && (name !== FILES_REPO || (!!path && claims.p === path)) && !!(await roleOf(env.DB, company.id, claims.u));
     // Counted before anything is looked up, so a private file and a missing one answer alike
     if (!member) {
       const ok =
@@ -697,6 +702,9 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
   });
   // A private repo's raw links carry a raw token (members only)
   const rawQuery = async (repo: HostRepo) => (member && viewer && !repo.public ? `?t=${encodeURIComponent(await rawTokenFor(env, company.id, repo.name, viewer.userId))}` : "");
+  // The files repo's raw links and images go through the site's /raw/ (below):
+  // a token per file, made only for someone signed in to the company
+  const pageCtx = async (repo: HostRepo) => (repo.virtual ? { ...ctx(repo.name), api: "", raw: { origin: url.origin + base, query: "" } } : ctx(repo.name, await rawQuery(repo)));
 
   // --- The list ---
   if (!rest) {
@@ -718,7 +726,7 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
   // --- Raw files: never from the site; the raw host decides (private = missing there too) ---
   if (kind === "raw") {
     if (!path) return html(404, reposMessagePageHTML("Not found", "There is no repository at this address."));
-    const t = member && viewer ? `?t=${encodeURIComponent(await rawTokenFor(env, company.id, name, viewer.userId))}` : "";
+    const t = member && viewer ? `?t=${encodeURIComponent(await rawTokenFor(env, company.id, name, viewer.userId, path))}` : "";
     return new Response(null, { status: 302, headers: { Location: `${rawOrigin}/${name}/raw/${encodePath(path)}${t}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   }
 
@@ -735,7 +743,7 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
         const page = (await res.json()) as HostRepoPage | HostRedirect;
         if ("redirect" in page) return moved(to(page.redirect, page.repo));
         if (page.repo.name !== name) return moved(to("tree", page.repo.name));
-        return html(200, repoTreePageHTML(ctx(page.repo.name, await rawQuery(page.repo)), page), nonce, rawOrigin);
+        return html(200, repoTreePageHTML(await pageCtx(page.repo), page), nonce, rawOrigin);
       }
     } else if (kind === "blob") {
       // Images are shown from the raw host; other files come with their content
@@ -744,7 +752,7 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
         const page = (await res.json()) as HostBlobPage | HostRedirect;
         if ("redirect" in page) return moved(to(page.redirect, page.repo));
         if (page.repo.name !== name) return moved(to("blob", page.repo.name));
-        return html(200, repoBlobPageHTML(ctx(page.repo.name, await rawQuery(page.repo)), page, { plain: url.searchParams.get("plain") === "1" }), nonce, rawOrigin);
+        return html(200, repoBlobPageHTML(await pageCtx(page.repo), page, { plain: url.searchParams.get("plain") === "1" }), nonce, rawOrigin);
       }
     } else if (kind === "commits") {
       const res = await callDO("commits?" + q, member);

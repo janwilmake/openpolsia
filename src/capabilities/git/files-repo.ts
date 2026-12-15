@@ -8,14 +8,16 @@
 // 404). No new repo can take the name (repos.ts reserveRow).
 //
 // Folders first, then files (repos.ts folderEntries), MAX_TREE_ENTRIES per
-// folder; a folder's README shows as in a repo; a folder that a real repo
+// folder; stored files past the tree's MAX_TREE_FILES are counted ("and N
+// more files"), not listed; a folder's README shows as in a repo; a folder that a real repo
 // mirrors links to it. Text and images are shown on the page (images, and
 // every Raw link, come from the raw host with the raw token, as a private
-// repo's); a stored file larger than TEXT_VIEW_MAX is only a download.
+// repo's, but a token per file: repos-host.ts); a stored file larger than TEXT_VIEW_MAX is only a download.
 // Whether an image is a document or a stored file makes no difference.
 import type { ToolContext } from "../../mcp/tools/context";
 import { companyTree, documentBytes, type Tree, type TreeEntry } from "../shell/tree";
-import { ScopedFiles, type FileScope } from "../files/files";
+import { ScopedFiles, scopePrefix, type FileScope } from "../files/files";
+import { fileIndex } from "../files/file-index";
 import { decodeText, isRasterImage, looksText } from "./pages/repo-markdown";
 import { FILES_REPO, MAX_TREE_ENTRIES, TEXT_VIEW_MAX, folderEntries, listRepos, pickReadme, type HostBlobPage, type HostReadme, type HostRepo, type HostRepoPage, type RepoCtx } from "./repos";
 
@@ -33,7 +35,22 @@ function treeOf(ctx: RepoCtx): Promise<Tree> {
   return tree;
 }
 
-const filesRepo = (tree: Tree): HostRepo => ({ name: FILES_REPO, folder: "", created_at: "", last_commit: null, last_commit_at: null, last_message: null, public: false, files: tree.entries.length, virtual: true });
+const filesRepo = (tree: Tree, more = 0): HostRepo => ({ name: FILES_REPO, folder: "", created_at: "", last_commit: null, last_commit_at: null, last_message: null, public: false, files: tree.entries.length + more, virtual: true });
+
+/** The stored files the tree cut off (companyTree's MAX_TREE_FILES): their
+ *  scopes' totals in the index less the ones listed; null when unknown */
+async function storedMore(ctx: RepoCtx, tree: Tree): Promise<number | undefined | null> {
+  if (!tree.cut) return undefined;
+  try {
+    const apps = ([...ctx.sql.exec("SELECT name FROM app")] as { name: string }[]).map((a) => String(a.name));
+    const scopes: FileScope[] = [{ kind: "company" }, ...apps.map((app) => ({ kind: "app", app, env: "preview" }) as FileScope)];
+    const index = fileIndex({ DB: ctx.db!, COMPANY_DO: ctx.env?.COMPANY_DO }, ctx.companyId);
+    const totals = await Promise.all(scopes.map((s) => scopePrefix(ctx.companyId, s)).map((p) => index.rangeTotal(p, p.slice(0, -1) + "0")));
+    return Math.max(0, totals.reduce((n, t) => n + t.files, 0) - tree.entries.filter((e) => e.at.kind === "file").length);
+  } catch {
+    return null;
+  }
+}
 
 /** Changes with every write: the README cache's key (repo-markdown.ts) */
 const shaOf = (e: TreeEntry) => (e.at.kind === "document" ? `doc:${e.at.id}:${e.at.rev}` : `file:${e.at.ver}`);
@@ -93,7 +110,8 @@ export async function filesRepoRoute(ctx: RepoCtx, route: string, path: string, 
       const text = b ? decodeText(b) : null;
       readme = { path: re.path, sha: shaOf(re), size: re.size, text, ...(text === null ? { problem: b ? ("binary" as const) : re.size > TEXT_VIEW_MAX ? ("large" as const) : ("unavailable" as const) } : {}) };
     }
-    const page: HostRepoPage = { repo: filesRepo(tree), path, entries, entryTotal: all.length, readme, commits: [], commitsMore: false, ...(repoAt.has(path) ? { folderRepo: repoAt.get(path) } : {}) };
+    const more = await storedMore(ctx, tree);
+    const page: HostRepoPage = { repo: filesRepo(tree, more || 0), path, entries, entryTotal: all.length, readme, commits: [], commitsMore: false, ...(repoAt.has(path) ? { folderRepo: repoAt.get(path) } : {}), ...(more !== undefined ? { filesMore: more } : {}) };
     return Response.json(page);
   }
   if (!e) return path && folderEntries(byPath, path) && route === "blob" ? Response.json({ redirect: "tree", repo: FILES_REPO }) : notFound();
