@@ -36,6 +36,7 @@ import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageH
 import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/capabilities/git/pages/repo-markdown";
 import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/capabilities/git/repos-host";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
+import { fileObjects, withFileIndex } from "./file-index-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -1416,15 +1417,18 @@ await test("admin writes: own origin or a bearer without Origin, JSON only", () 
 
 // ---------- The files repo (files-repo.ts): all of the company's files ----------
 
-/** setup() with documents, stored files (R2 and its index in D1) and an app */
+/** setup() with documents, stored files (R2 and its index in the company's
+ *  object, file-index.ts; its totals in D1's file_total) and an app */
 function filesSetup() {
   const s = setup();
   s.sql.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
   s.sql.exec(DOC_REV_SQL);
   s.sql.exec("CREATE TABLE app (name TEXT PRIMARY KEY)");
   s.sql.exec("INSERT INTO app (name) VALUES ('shop')");
-  for (const f of ["0022_files", "0120_file_total"]) s.db.raw.exec(readFileSync(`migrations/${f}.sql`, "utf8"));
+  for (const f of ["0022_files", "0120_file_total", "0153_drop_file_object"]) s.db.raw.exec(readFileSync(`migrations/${f}.sql`, "utf8"));
   s.db.raw.prepare("INSERT INTO file_total VALUES ('c1', 0, 0, '2026-12-01')").run();
+  const files = fileObjects(s.db);
+  s.env.COMPANY_DO = withFileIndex(s.env.COMPANY_DO, files);
   const objects = new Map<string, { bytes: Uint8Array; type: string }>();
   const meta = (key: string, o: { bytes: Uint8Array; type: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.type } });
   const bucket = {
@@ -1446,7 +1450,7 @@ function filesSetup() {
     const app = /^apps\/shop\/preview\/(.+)$/.exec(path);
     const key = app ? `c1/apps/shop/preview/${app[1]}` : `c1/files/${path}`;
     objects.set(key, { bytes, type });
-    s.db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', ?, ?, '2026-12-01')").run(key, bytes.byteLength, "v" + ++n);
+    files.rows("c1").set({ key, size: bytes.byteLength, ver: "v" + ++n, updated_at: "2026-12-01" });
   };
   doc("README.md", `# Our files ${EVIL}\n\n![logo](brand/logo.png)`);
   doc("Mission.md", `Mission ${EVIL}`);
@@ -1459,7 +1463,7 @@ function filesSetup() {
   file("apps/shop/preview/hero.png", PNG, "image/png");
   file("media/talk.mp3", MP3, "audio/mpeg");
   file("media/clip.mp4", MP4, "video/mp4");
-  return { ...s, doc, file, objects, ranges };
+  return { ...s, files, doc, file, objects, ranges };
 }
 
 await test("files repo: only the company's team; never visitors, share links, Git or another repo's raw token", async () => {
@@ -1646,9 +1650,11 @@ await test("files repo: a large folder shows the first 1000 entries", async () =
 });
 
 await test("files repo: stored files past the tree's 10,000 are counted, not dropped silently", async () => {
-  const { env, db } = filesSetup();
-  const ins = db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v', '2026-12-01')");
-  for (let i = 0; i < 10_003; i++) ins.run(`c1/files/bulk/f${String(i).padStart(5, "0")}.bin`);
+  const { env, files } = filesSetup();
+  const rows = files.rows("c1");
+  for (let i = 0; i < 10_003; i++) rows.set({ key: `c1/files/bulk/f${String(i).padStart(5, "0")}.bin`, size: 1, ver: "v", updated_at: "2026-12-01" });
+  // (its totals to D1, as the object writes them)
+  await files.door("c1").fileTotalSync("c1");
   const html = await page(env, "/repo/acme/files", "member");
   // 6 stored files before, 10,003 more: 10,000 listed, 9 counted
   assert.ok(html.includes("and 9 more files, not listed here"), "the note");

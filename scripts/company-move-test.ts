@@ -54,6 +54,7 @@ import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 import { fanOutEvent, handleConnectWebhook, newApiKey, registerKey, resolveKey, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { seal } from "../src/platform/secrets";
 import { oldRuntimeFtsHint } from "../src/capabilities/hosting/runtime-api";
+import { fileObjects, withFileIndex } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 // No wait for the edge's host cache after a domain switch here
@@ -227,10 +228,13 @@ function world() {
   const d1 = fakeD1(db);
   const r2 = memoryR2();
   const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
+  // The companies' file index: in their objects (file-index.ts)
+  const files = fileObjects(d1);
   for (const id of ["c1", "c2"]) {
     const c = fakeCompany({ companyId: id });
     c.workerEnv.DB = d1;
     c.workerEnv.FILES = r2;
+    c.workerEnv.COMPANY_DO = withFileIndex(c.workerEnv.COMPANY_DO, files);
     companies[id] = c;
   }
   const copy = <T>(x: T): T => (x === undefined ? x : structuredClone(x));
@@ -262,6 +266,7 @@ function world() {
   const COMPANY_DO = {
     idFromName: (n: string) => n,
     get: (id: string) => ({
+      ...files.door(id),
       moveStep: async (companyId: string, step: string, a: any) => {
         steps.push(`${id}:${step}`);
         if (companyId !== id) return { error: "This step is for another company." };
@@ -309,7 +314,7 @@ function world() {
   const cleanup = () => {
     for (const c of Object.values(companies)) c.cleanup();
   };
-  return { db, d1, r2, companies, env, move, req, q, notes, steps, failing, asleep, stubs, real, cleanup };
+  return { db, d1, r2, files, companies, env, move, req, q, notes, steps, failing, asleep, stubs, real, cleanup };
 }
 
 /** The notes app in c1: two versions live (one to roll back to), a secret,
@@ -1054,7 +1059,7 @@ await test("a name taken in the target during the move: refused, and what has it
     const theirs = "c2/apps/site/production/photo.jpg";
     const put = async () => {
       await w.r2.put(theirs, "theirs");
-      w.db.prepare("INSERT OR REPLACE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, 'c2', 6, 'v', ?)").run(theirs, new Date().toISOString());
+      w.files.rows("c2").set({ key: theirs, size: 6, ver: "v", updated_at: new Date().toISOString() });
     };
     // Between the check and the copy, beta deploys its own website
     w.stubs.set("outHold", async (_id, a) => {
@@ -1075,7 +1080,7 @@ await test("a name taken in the target during the move: refused, and what has it
     // Files stored under a name no app has
     const name = "c2/apps/album/production/photo.jpg";
     await w.r2.put(name, "theirs");
-    w.db.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, 'c2', 6, 'v', 'x')").run(name);
+    w.files.rows("c2").set({ key: name, size: 6, ver: "v", updated_at: "x" });
     for (const dryRun of [true, false]) assert.match((await w.move({ name: "notes", as: "album", dryRun })).body.error, /already stores 1 file for an app named "album"\. .*give it another name there/);
     assert.ok(w.r2.objects.has(name));
   } finally {

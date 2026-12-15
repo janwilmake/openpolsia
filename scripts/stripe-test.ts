@@ -79,6 +79,7 @@ import { monthTarget, planMonth, rebateMonth, runFeeRebates, feeRebateProblems, 
 import { requestLocalMethods, forgetLocalMethodReads, localMethodsNote, LOCAL_METHODS } from "../src/capabilities/payments/stripe-local-methods";
 import { webhookWarningsHTML } from "../src/platform/pages/admin-metrics";
 import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
+import { fileObjects } from "./file-index-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -4684,7 +4685,7 @@ await test("the downloads recipe, end to end in a preview: the waiver box, Check
   const files = recipeFiles();
   assert.deepEqual(Object.keys(files).sort(), ["index.html", "index.js", "openpolsia.json"], "the skill gives three files");
   const r2 = memoryR2();
-  // The files' usage rows, and the app objects' register (an App class runs in an AppHost)
+  // The files' cleanup queue, and the app objects' register (an App class runs in an AppHost)
   d1db.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
   d1db.exec(readFileSync(join(ROOT, "migrations/0031_usage_reconcile.sql"), "utf8"));
   env.FILES = r2;
@@ -4703,7 +4704,7 @@ await test("the downloads recipe, end to end in a preview: the waiver box, Check
     const dep = await c1.apps.deploy({ name: "dl" }, "acme");
     assert.equal(dep.error, undefined, String(dep.error));
     // The founder's upload: the preview's files
-    await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "dl", env: "preview" } }).put("products/guide.pdf", PDF, { contentType: "application/pdf" });
+    await new ScopedFiles({ bucket: r2 as any, db: DB, companies: fileObjects(DB).ns, companyId: "c1", tier: "paid", scope: { kind: "app", app: "dl", env: "preview" } }).put("products/guide.pdf", PDF, { contentType: "application/pdf" });
     const ORIGIN = "https://dl--preview-t--acme.openpolsia.app";
     const visit = async (path: string, init: RequestInit = {}) => {
       const res = (await c1.apps.serve("dl", "preview", new Request(ORIGIN + path, { redirect: "manual", ...init }))).response;

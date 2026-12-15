@@ -105,7 +105,7 @@ function freshDb() {
     CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, active INTEGER, created_at TEXT, last_used_at TEXT, brand TEXT);
     CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, stripe_customer_id TEXT, subscription_status TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
-    CREATE TABLE file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE file_total (company_id TEXT PRIMARY KEY, files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT NOT NULL);
     CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT, ref TEXT);
     INSERT INTO "user" (id, email, name) VALUES ('u1', 'ada@acme.example', 'Ada'), ('u2', 'bob@other.example', 'Bob');
     INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 1, '2026-01-01'), ('c2', 'u1', 'Beta', 'beta', 1, '2026-01-02'), ('c3', 'u2', 'Other', 'other', 1, '2026-01-03');
@@ -596,7 +596,8 @@ await test("storage end to end: over the budget the stop is in D1 at once, files
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
     const r2 = tinyR2();
-    const files = new ScopedFiles({ bucket: r2 as any, db: d1 as any, companyId: "c1", tier: "paid", scope: { kind: "company" }, onSize: (d) => c.apps.noteFilesDelta(d) });
+    // (the file index: in the company's object, file-index.ts)
+    const files = new ScopedFiles({ bucket: r2 as any, db: d1 as any, companies: c.workerEnv.COMPANY_DO, companyId: "c1", tier: "paid", scope: { kind: "company" }, onSize: (d) => c.apps.noteFilesDelta(d) });
     await files.put("keep.bin", new Uint8Array(1000));
     assert.equal(c.apps.usage.storageBytes("r2", ""), 1000, "a put is billed from its size at once");
     // Over the budget: the stop goes to D1 with the status, and the mirror keeps it

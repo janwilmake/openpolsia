@@ -43,6 +43,7 @@ import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
 import { REPORTS, WINDOW_MS, WritePace } from "../src/platform/write-pace";
 import { budgetAlertText } from "../src/platform/budget-alert";
 import { fakeCompany, sqlShim } from "./app-fakes";
+import { fileObjects } from "./file-index-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -63,7 +64,6 @@ function fakeD1(opts: { failBatch?: () => boolean } = {}) {
   const db = new DatabaseSync(":memory:");
   // npm runs the check from the repository's root
   db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
-  db.exec("CREATE TABLE file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL)");
   const stmt = (q: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(q, a),
     first: async <T>() => ((db.prepare(q).get(...(args as any[])) as T) ?? null),
@@ -404,9 +404,11 @@ await test("mirrorUsage: the DO's numbers written as they are (a repeat writes t
   const u = usage();
   const now = at("2026-12-10T10:00:00Z");
   u.add("shop", { requests: 1e6, rows_written: 2e6, fetches: 1000 }, now);
-  db.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c1/a', 'c1', 1000000000, 'v', 'x')").run();
-  await mirrorUsage(d1, "c1", u, "paid", now);
-  await mirrorUsage(d1, "c1", u, "paid", now);
+  // The company's files: in its object's index (file-index.ts)
+  const files = fileObjects(d1);
+  files.rows("c1").set({ key: "c1/a", size: 1e9, ver: "v", updated_at: "x" });
+  await mirrorUsage(d1, "c1", u, "paid", now, false, {}, files.ns);
+  await mirrorUsage(d1, "c1", u, "paid", now, false, {}, files.ns);
   const byKey = Object.fromEntries(rows().map((r) => [r.app + ":" + r.metric, r.amount]));
   assert.equal(byKey["shop:requests"], 1e6, "set, not added (twice the same)");
   assert.equal(byKey["shop:rows_written"], 2e6);
@@ -414,7 +416,7 @@ await test("mirrorUsage: the DO's numbers written as they are (a repeat writes t
   near(byKey[":cost_usd"], 0.3 + 2 + 1000 * USAGE_PRICES.fetches, "the month's cost");
   assert.equal(byKey[":cap_usd"], 10);
   // An hour later the file storage has grown by an hour of 1 GB
-  await mirrorUsage(d1, "c1", u, "paid", now + 3600_000);
+  await mirrorUsage(d1, "c1", u, "paid", now + 3600_000, false, {}, files.ns);
   near(u.rows("2026-12").find((r) => r.metric === "r2_byte_ms")!.amount, 1e9 * 3600_000, "an hour of 1 GB in R2");
 });
 
@@ -581,8 +583,9 @@ await test("the mirror to D1: not again because the company's DO restarted; afte
   const o = (c.apps as any).o;
   let reads = 0;
   let fails = false;
-  const stmt: any = { bind: () => stmt, first: async () => (reads++, { bytes: 3e9 }), all: async () => ({ results: [] }), run: async () => ({}) };
-  o.env = { ...o.env, DB: { prepare: () => stmt, batch: async () => { if (fails) throw new Error("D1 DB is overloaded"); return []; } } };
+  const stmt: any = { bind: () => stmt, first: async () => null, all: async () => ({ results: [] }), run: async () => ({}) };
+  // (the mirror's writes: one batch per month)
+  o.env = { ...o.env, DB: { prepare: () => stmt, batch: async () => { reads++; if (fails) throw new Error("D1 DB is overloaded"); return []; } } };
   try {
     await again().mirrorUsageNow();
     assert.ok(reads > 0);

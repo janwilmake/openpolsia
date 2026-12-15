@@ -3,7 +3,6 @@
 // the worker's crons and a move use them: they come with the Worker's
 // second part, not with what serves apps.
 
-import { FILE_COMPANIES_SQL, noFileTotal } from "../../platform/file-total";
 import { MAX_LIST, cleanupPrefix, newVer, runFilesCleanup, validCompanyId, type FilesBindings } from "./files";
 import { fileIndex, type FileFix } from "./file-index";
 
@@ -32,17 +31,27 @@ const RECONCILE_PAGE = 2000;
 
 /** Correct the usage rows of a few companies from what R2 really holds
  *  (a put that crashed after its reservation, concurrent replacements):
- *  the companies checked longest ago first. A company with more than
- *  maxObjects files is skipped (and marked checked). Then the company's
- *  total (file_total) is counted again and a difference logged; for those
- *  large ones at most once a day, and one per run. */
-export async function reconcileFileUsage(env: FilesBindings, opts: { companies?: number; maxObjects?: number; now?: number } = {}): Promise<{ company: string; fixed: number }[]> {
+ *  the companies with files (file_total, written by their objects) checked
+ *  longest ago first, or the ones asked for (only: the admin). A company
+ *  with more than maxObjects files is skipped (and marked checked). Then
+ *  the company's kept total is counted again and a difference logged; for
+ *  those large ones at most once a day, and one per run. */
+export async function reconcileFileUsage(
+  env: FilesBindings,
+  opts: { companies?: number; maxObjects?: number; now?: number; only?: string[] } = {}
+): Promise<{ company: string; fixed: number }[]> {
   if (!env.FILES) return [];
   const bucket = env.FILES;
   const now = opts.now ?? Date.now();
-  const { results } = await env.DB.prepare(`SELECT o.company_id FROM (${FILE_COMPANIES_SQL}) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`)
-    .bind(opts.companies ?? 3)
-    .all<{ company_id: string }>();
+  const results = opts.only
+    ? opts.only.map((company_id) => ({ company_id }))
+    : (
+        await env.DB.prepare(
+          `SELECT t.company_id FROM file_total t JOIN "company" c ON c.id = t.company_id LEFT JOIN file_reconcile r ON r.company_id = t.company_id WHERE t.files > 0 ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`
+        )
+          .bind(opts.companies ?? 3)
+          .all<{ company_id: string }>()
+      ).results;
   let large = 0;
   const out: { company: string; fixed: number }[] = [];
   for (const { company_id: companyId } of results || []) {
@@ -97,9 +106,9 @@ export async function reconcileFileUsage(env: FilesBindings, opts: { companies?:
         }
       }
     } catch (e) {
-      // (before migration 0120: no totals.) The files were checked: the
-      // company is done, the next ones still get their turn
-      if (!noFileTotal(e)) console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
+      // The files were checked: the company is done, the next ones still
+      // get their turn
+      console.error("files reconcile: total not counted", companyId, String(e).slice(0, 200));
     }
     await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at").bind(companyId, new Date(now).toISOString()).run();
     if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));

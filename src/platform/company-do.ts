@@ -59,7 +59,7 @@ import type { SecretsCardView } from "./pages/account-pages";
 import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
-import { FileIndexObject, type BackfillAnswer, type BackfillOptions, type FileIndexOp } from "../capabilities/files/file-index";
+import { FileIndexObject, type FileIndexCheck, type FileIndexOp, type FileTotals } from "../capabilities/files/file-index";
 import type { McpCaller, McpCallAnswer, McpDeps, McpToolDef } from "../mcp/mcp-tools";
 import { mcpNote } from "../mcp/mcp-note";
 import { chatNote } from "./chat-note";
@@ -153,8 +153,8 @@ export class CompanyDO extends DurableObject<Env> {
       storedCompanyId: () => this.ctx.storage.get("companyId") as Promise<string | undefined>,
       destroyed: async () => !!(await this.ctx.storage.get(DESTROYED_KEY)),
       background: (p) => this.ctx.waitUntil(p),
-      // (the backfill and the reset: the cron's, with the second part)
-      move: () => late()
+      // (the cold ops: crons, cleanups and tools, with the second part)
+      cold: () => late()
     }));
   }
 
@@ -162,14 +162,14 @@ export class CompanyDO extends DurableObject<Env> {
     return this.fileIndexObject.fileIndex(companyId, op);
   }
 
-  /** The next pages of the backfill (file-index.ts moveFileIndexes). */
-  async fileIndexBackfill(companyId: string, o: BackfillOptions = {}): Promise<BackfillAnswer> {
-    return this.fileIndexObject.fileIndexBackfill(companyId, o);
+  /** Its file count and bytes to D1's file_total now (admin.ts: the backfill). */
+  async fileTotalSync(companyId: string): Promise<FileTotals | null> {
+    return this.fileIndexObject.fileTotalSync(companyId);
   }
 
-  /** Back to "D1 decides" (the rollback: file_index state reset). */
-  async fileIndexReset(companyId: string): Promise<{ ok: boolean; redo: number }> {
-    return this.fileIndexObject.fileIndexReset(companyId);
+  /** Its file totals against D1's (admin.ts: the check). */
+  async fileIndexCheck(companyId: string): Promise<FileIndexCheck | null> {
+    return this.fileIndexObject.fileIndexCheck(companyId);
   }
 
   /** The next base64 documents from before into company files (doc-files.ts moveDocFilesCron). */

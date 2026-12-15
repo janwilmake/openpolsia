@@ -1,33 +1,22 @@
 // The index of a company's files in R2: one row per stored file (key, size,
 // ver, updated_at), what the quota, the bash tree, a move and the billing
-// read. It moves from the shared D1 (table file_object, migration 0022) into
-// each company's own Durable Object (the same table in the DO's SQLite), so
-// the central database stops growing with files (Jan, 14 Dec 2026).
+// read. It lives in each company's own Durable Object (table file_object in
+// the DO's SQLite, its count and bytes kept in file_sum), so the central
+// database doesn't grow with files (Jan, 14 Dec 2026). It moved there from
+// D1's file_object (migration 0022), which goes (0153).
 //
 // Every read and write of a company's rows goes through its company DO
-// (CompanyDO.fileIndex, FileIndexHost below), which is in one of two modes:
+// (CompanyDO.fileIndex, FileIndexHost below), which decides: the quota
+// check is one synchronous step in the DO. When its count or bytes change,
+// the DO writes them to D1's file_total (file-total.ts) in the background,
+// for what reads many companies at once (/dashboard, the repo list); a
+// write that fails is tried again with the next change and when the object
+// wakes (file_total_sent: what D1 has).
 //
-//   "d1"   D1 decides (as before): each write runs on D1 first, then the
-//          rows it touched are read back from D1 and set in the DO the same
-//          (dual write). Reads come from D1. A backfill (fileIndexBackfill,
-//          the cron: moveFileIndexes) copies the company's D1 rows into the
-//          DO page by page, by key, in the same queue as the writes, so no
-//          write falls between a page's read and its copy.
-//   "do"   the backfill went through every row: the DO decides (the quota
-//          check is one synchronous step in the DO), reads come from the DO,
-//          and D1 gets each change after it, in order, in the background
-//          (kept until the follow-up drops D1's table; its file_total
-//          triggers keep counting meanwhile).
-//
-// A key D1 might have changed without the DO hearing of it (a write whose
-// read-back failed) waits in file_index_redo; the backfill sets those first
-// and only switches to "do" when none is left. In "do" mode the same table
-// holds the keys whose copy to D1 failed: the next copy carries them.
-//
-// Without a COMPANY_DO binding (some tests) fileIndex() runs on D1 alone,
-// exactly as before. A deleted company's DO is never woken for it.
+// A deleted company's object (wiped, or being wiped) gets no tables: its
+// index is empty and takes no new files.
 
-import { companyFileBytes, noFileTotal, countCompany, recountCompany } from "../../platform/file-total";
+import { writeFileTotal } from "../../platform/file-total";
 
 export interface FileRow {
   key: string;
@@ -59,17 +48,8 @@ export type FileIndexOp =
   | { op: "fix"; fixes: FileFix[]; at: string }
   | { op: "recount"; at: string; minAgeMs?: number };
 
-/** What answers an op: D1, the DO, or the DO's RPC door */
+/** What answers an op: the DO, or the DO's RPC door */
 export type FileIndexRun = (op: FileIndexOp) => Promise<unknown>;
-
-/** D1 takes at most 100 bound values per statement */
-const IN_PART = 90;
-export const parts = <T>(a: T[], n = IN_PART): T[][] => {
-  const out: T[][] = [];
-  for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n));
-  return out;
-};
-export const marks = (n: number) => Array.from({ length: n }, () => "?").join(", ");
 
 /** The typed face of an index (one company's rows). */
 export class FileIndex {
@@ -138,213 +118,60 @@ export type RecountAnswer = { skipped: true } | { skipped?: false; off: { files:
 /** The company DO's door for this (CompanyDO.fileIndex). */
 export interface FileIndexDoor {
   fileIndex(companyId: string, op: FileIndexOp): Promise<unknown>;
-  fileIndexBackfill(companyId: string, o?: BackfillOptions): Promise<BackfillAnswer>;
-  fileIndexReset(companyId: string): Promise<{ ok: boolean; redo: number }>;
+  fileTotalSync(companyId: string): Promise<FileTotals | null>;
+  fileIndexCheck(companyId: string): Promise<FileIndexCheck | null>;
 }
 export interface FileIndexEnv {
   DB: D1Database;
   COMPANY_DO?: DurableObjectNamespace;
 }
+export type FileTotals = { files: number; bytes: number };
+/** What the admin's check reads of one object (admin.ts) */
+export interface FileIndexCheck extends FileTotals {
+  /** COUNT and SUM over its rows now (files and bytes: the kept ones) */
+  real: FileTotals;
+  /** What it last wrote to D1's file_total */
+  sent: FileTotals | null;
+  /** The move's mode it was left in (d1, copy, do), and the keys it still
+   *  noted then; null: an object made after the move */
+  mode: string | null;
+  redo: number;
+}
 
-/** A company's index: through its company DO, or D1 alone without one. */
+const noDoor: FileIndexRun = async () => {
+  throw new Error("file index: no company object (COMPANY_DO)");
+};
+
+/** A company's index: through its company DO. */
 export function fileIndex(env: FileIndexEnv, companyId: string): FileIndex {
-  if (env.COMPANY_DO) {
-    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as Partial<FileIndexDoor>;
-    // (a test's fake company object may not have the door)
-    if (typeof stub?.fileIndex === "function") return new FileIndex((op) => stub.fileIndex!(companyId, op));
-  }
-  return new FileIndex(d1Run(env.DB, companyId));
+  const stub = env.COMPANY_DO?.get(env.COMPANY_DO.idFromName(companyId)) as unknown as Partial<FileIndexDoor> | undefined;
+  if (typeof stub?.fileIndex === "function") return new FileIndex((op) => stub.fileIndex!(companyId, op));
+  return new FileIndex(noDoor);
 }
 
-/** D1 alone: a company that is deleted (its DO is wiped) and the tests. */
-export const d1FileIndex = (db: D1Database, companyId: string) => new FileIndex(d1Run(db, companyId));
-
-// ---------- D1 (migration 0022; file_total: 0120) ----------
-
-export const ROW_COLS = "key, size, ver, updated_at";
-export const asRow = (r: Record<string, unknown>): FileRow => ({ key: String(r.key), size: Number(r.size) || 0, ver: String(r.ver), updated_at: String(r.updated_at) });
-
-export async function d1Rows(db: D1Database, keys: string[]): Promise<FileRow[]> {
-  if (!keys.length) return [];
-  const out: FileRow[] = [];
-  const res = await db.batch<Record<string, unknown>>(parts([...new Set(keys)]).map((p) => db.prepare(`SELECT ${ROW_COLS} FROM file_object WHERE key IN (${marks(p.length)})`).bind(...p)));
-  for (const r of res) for (const row of r.results || []) out.push(asRow(row));
-  return out;
-}
-
-const was = (o?: { size: number | null; ver: string | null } | null) => (o && o.ver !== null && o.ver !== undefined ? { size: Number(o.size), ver: String(o.ver) } : null);
-
-/** One round trip to D1 when there is no limit, and no sum either way
- *  (file_total): a put costs the same with 10 or 650,000 files. */
-async function d1Reserve(db: D1Database, companyId: string, o: Extract<FileIndexOp, { op: "reserve" }>): Promise<Reservation | null> {
-  const { key, size, quota, ver, at } = o;
-  if (quota === null) {
-    const [old] = await db.batch<{ size: number; ver: string }>([
-      db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key),
-      db
-        .prepare(`INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`)
-        .bind(key, companyId, size, ver, at)
-    ]);
-    return { key, ver, old: was(old.results?.[0]) };
-  }
-  // The company's other files: its total less what this key counts now. A
-  // company not counted yet is counted first; without a total the sum is
-  // NULL and nothing fits
-  let others = "(SELECT bytes FROM file_total WHERE company_id = ?2) - COALESCE((SELECT size FROM file_object WHERE key = ?1 AND company_id = ?2), 0)";
-  let old: { size: number | null; ver: string | null; counted?: number } | null;
-  try {
-    old = await db.prepare(`SELECT o.size, o.ver, EXISTS (SELECT 1 FROM file_total WHERE company_id = ?2) AS counted FROM (SELECT 1) LEFT JOIN file_object o ON o.key = ?1`).bind(key, companyId).first();
-    if (!old?.counted) await countCompany(db, companyId);
-  } catch (e) {
-    if (!noFileTotal(e)) throw e;
-    // Before migration 0120
-    others = "(SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)";
-    old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first();
-  }
-  const row = await db
-    .prepare(
-      `INSERT INTO file_object (key, company_id, size, ver, updated_at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE ?3 <= ?6 - (${others}) OR ?3 <= COALESCE((SELECT size FROM file_object WHERE key = ?1), -1) ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at RETURNING ver`
-    )
-    .bind(key, companyId, size, ver, at, quota)
-    .first<{ ver: string }>();
-  return row ? { key, ver, old: was(old) } : null;
-}
-
-/** The second part's half of the index (file-index-move.ts): the backfill,
- *  the reset, D1's copy in "do" mode and, on the DO's rows, the ops only
- *  crons, cleanups and the tools ask for (range, rangeTotal, forgetPrefix,
- *  fix, recount). Not what serving an app needs. The company DO passes its
- *  loader (late()). */
-export type FileIndexMove = Pick<typeof import("./file-index-move"), "backfillHost" | "resetHost" | "flushD1" | "coldLocal">;
-export type MoveLoader = () => Promise<FileIndexMove>;
-/** The rest of the ops on D1 (D1 alone needs them too: no second part). */
-async function coldD1(db: D1Database, companyId: string, op: FileIndexOp): Promise<unknown> {
-  switch (op.op) {
-    case "range": {
-      const r = await db
-        .prepare(rangeSql(op.from, op.after))
-        .bind(lowerBound(op.from, op.after).key, op.to, op.limit)
-        .all<Record<string, unknown>>();
-      return (r.results || []).map(asRow);
-    }
-    case "rangeTotal": {
-      const row = await db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object WHERE key >= ? AND key < ?").bind(op.from, op.to).first<{ n: number; b: number }>();
-      return { files: Number(row?.n) || 0, bytes: Number(row?.b) || 0 };
-    }
-    case "forgetPrefix":
-      await db.prepare(FORGET_PREFIX_SQL).bind(op.prefix, prefixEnd(op.prefix), companyId, op.until).run();
-      return null;
-    case "fix":
-      for (const f of op.fixes) {
-        if ("add" in f) await db.prepare("INSERT OR IGNORE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, 'reconciled', ?)").bind(f.key, companyId, f.add, op.at).run();
-        else if (f.size === null) await db.prepare("DELETE FROM file_object WHERE key = ? AND updated_at = ?").bind(f.key, f.was).run();
-        else await db.prepare("UPDATE file_object SET size = ?, updated_at = ? WHERE key = ? AND updated_at = ?").bind(f.size, op.at, f.key, f.was).run();
-      }
-      return null;
-    case "recount": {
-      if (op.minAgeMs) {
-        const t = await db.prepare("SELECT counted_at FROM file_total WHERE company_id = ?").bind(companyId).first<{ counted_at: string }>();
-        if (t && Date.parse(op.at) - Date.parse(t.counted_at) < op.minAgeMs) return { skipped: true } satisfies RecountAnswer;
-      }
-      return { off: await recountCompany(db, companyId, Date.parse(op.at)) } satisfies RecountAnswer;
-    }
-    default:
-      throw new Error(`file index: no op ${op.op}`);
-  }
-}
-
-/** The ops on D1, as files.ts ran them before the move. */
-export function d1Run(db: D1Database, companyId: string): FileIndexRun {
-  return async (op) => {
-    switch (op.op) {
-      case "reserve":
-        return d1Reserve(db, companyId, op);
-      case "rollback":
-        if (op.old) await db.prepare("UPDATE file_object SET size = ?, ver = ?, updated_at = ? WHERE key = ? AND ver = ?").bind(op.old.size, op.old.ver, op.at, op.key, op.ver).run();
-        else await db.prepare("DELETE FROM file_object WHERE key = ? AND ver = ?").bind(op.key, op.ver).run();
-        return null;
-      case "forget": {
-        let bytes = 0;
-        for (const p of parts(op.keys)) {
-          const r = await db
-            .prepare(`DELETE FROM file_object WHERE key IN (${marks(p.length)}) RETURNING size`)
-            .bind(...p)
-            .all<{ size: number }>();
-          for (const row of r.results || []) bytes += Number(row.size) || 0;
-        }
-        return bytes;
-      }
-      case "rows":
-        return d1Rows(db, op.keys);
-      case "put": {
-        const stmts = parts(op.rows, 20).map((p) =>
-          db
-            .prepare(
-              `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ${p.map(() => "(?, ?, ?, ?, ?)").join(", ")} ON CONFLICT(key) DO UPDATE SET company_id = excluded.company_id, size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
-            )
-            .bind(...p.flatMap((r) => [r.key, companyId, r.size, r.ver, op.at]))
-        );
-        if (stmts.length) await db.batch(stmts);
-        return null;
-      }
-      case "rename":
-        // Not UPDATE OR REPLACE: the row it replaces would leave without its
-        // trigger (file_total, 0120). What `to` counted goes only when there
-        // is a row to take its place
-        await db.batch([
-          db.prepare("DELETE FROM file_object WHERE key = ?1 AND ?1 != ?2 AND EXISTS (SELECT 1 FROM file_object WHERE key = ?2)").bind(op.to, op.from),
-          db.prepare("UPDATE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(op.to, op.at, op.from)
-        ]);
-        return null;
-      case "total":
-        return companyFileBytes(db, companyId);
-      default:
-        return coldD1(db, companyId, op);
-    }
-  };
-}
-
-/** The ops serving needs (the rest: the second part's, FileIndexMove) */
+/** The ops serving needs (the rest: the second part's, coldLocal) */
 const HOT = new Set<FileIndexOp["op"]>(["reserve", "rollback", "forget", "rows", "put", "rename", "total"]);
-
-/** The keys an op may change (null: none, or a whole prefix). */
-function touched(op: FileIndexOp): string[] | null {
-  switch (op.op) {
-    case "reserve":
-    case "rollback":
-      return [op.key];
-    case "forget":
-      return op.keys;
-    case "put":
-      return op.rows.map((r) => r.key);
-    case "rename":
-      return [op.from, op.to];
-    case "fix":
-      return op.fixes.map((f) => f.key);
-    default:
-      return null;
-  }
-}
+/** The ops that change nothing */
+const READS = new Set<FileIndexOp["op"]>(["rows", "range", "rangeTotal", "total"]);
+/** The second part's half (file-index-cold.ts): the ops only crons,
+ *  cleanups and the tools ask for. The company DO passes its loader. */
+export type ColdLoader = () => Promise<Pick<typeof import("./file-index-cold"), "coldLocal">>;
 
 // ---------- The company DO's own table ----------
 
 /** The part of the DO's SqlStorage used here (also Node's SQLite in tests). */
 export type Sql = { exec: (q: string, ...a: unknown[]) => Iterable<Record<string, unknown>> };
 
-// The tables, one string (also what each column is):
-//   file_object     the rows, as D1's (company_id: this company)
+// The tables, one string:
+//   file_object     the rows (company_id: this company)
 //   file_sum        their count and bytes, kept in step; counted_at: the
 //                   last recount
-//   file_index_state  the mode (d1, copy, do), the copy's cursor and count,
-//                   d1_behind: D1's copies that failed since the last one
-//                   that went through
-//   file_index_redo keys one side may have that the other doesn't (in "d1"
-//                   mode: D1 has a change the DO may lack; in "do" mode: the
-//                   DO has one D1 lacks). Written before the change, cleared
-//                   after both have it, only at the same seq (a newer change
-//                   of the key keeps it): an eviction in between leaves it
-//   file_index_redo_prefix  the same for a cleanup of a prefix (forgetPrefix)
-export const FILE_INDEX_SQL = `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_sum (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT); INSERT OR IGNORE INTO file_sum (id, files, bytes) VALUES (1, 0, 0); CREATE TABLE IF NOT EXISTS file_index_state (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL, cursor TEXT, copied INTEGER NOT NULL DEFAULT 0, d1_behind INTEGER NOT NULL DEFAULT 0, changed_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_index_redo (key TEXT PRIMARY KEY, seq INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS file_index_redo_prefix (prefix TEXT PRIMARY KEY, until TEXT NOT NULL);`;
+//   file_total_sent what D1's file_total last got from here
+// (file_index_state and file_index_redo*: the move's, left in the objects
+// that took part in it; only the admin's check reads them.)
+export const ROW_COLS = "key, size, ver, updated_at";
+export const asRow = (r: Record<string, unknown>): FileRow => ({ key: String(r.key), size: Number(r.size) || 0, ver: String(r.ver), updated_at: String(r.updated_at) });
+export const FILE_INDEX_SQL = `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_sum (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, counted_at TEXT); INSERT OR IGNORE INTO file_sum (id, files, bytes) VALUES (1, 0, 0); CREATE TABLE IF NOT EXISTS file_total_sent (id INTEGER PRIMARY KEY CHECK (id = 1), files INTEGER NOT NULL, bytes INTEGER NOT NULL, at TEXT NOT NULL);`;
 
 export const one = (sql: Sql, q: string, ...a: unknown[]) => ([...sql.exec(q, ...a)][0] as Record<string, unknown> | undefined) ?? null;
 
@@ -390,17 +217,13 @@ export class LocalFileRows {
   range(from: string, to: string, limit: number, after = ""): FileRow[] {
     return [...this.sql.exec(rangeSql(from, after), lowerBound(from, after).key, to, limit)].map(asRow);
   }
-  /** Set these keys as D1 has them (rows: the ones D1 has). */
-  mirror(keys: string[], rows: FileRow[]) {
-    const there = new Map(rows.map((r) => [r.key, r]));
-    for (const k of new Set(keys)) {
-      const r = there.get(k);
-      if (r) this.set(r);
-      else this.drop(k);
-    }
+  /** When it was last counted in full (recount) */
+  countedAt(): string | null {
+    const r = one(this.sql, "SELECT counted_at FROM file_sum WHERE id = 1")?.counted_at;
+    return typeof r === "string" ? r : null;
   }
   /** An op on the DO's rows, the DO deciding (the ones serving needs; the
-   *  rest: coldLocal in file-index-move.ts). */
+   *  rest: coldLocal in file-index-cold.ts). */
   run(op: FileIndexOp): unknown {
     switch (op.op) {
       case "reserve": {
@@ -447,32 +270,9 @@ export class LocalFileRows {
 
 // ---------- The host in the company DO ----------
 
-export type FileIndexMode = "d1" | "copy" | "do";
-export interface BackfillOptions {
-  /** Pages this call copies (each its own turn in the queue) */
-  pages?: number;
-  /** Rows per page, read from D1 by key */
-  pageSize?: number;
-}
-export interface BackfillAnswer {
-  /** gone: a deleted company (its DO is wiped; cleanup deletes the rows) */
-  mode: FileIndexMode | "gone";
-  copied: number;
-  /** Keys still to set from D1 */
-  redo: number;
-  /** Turns this call took (pages and redo batches) */
-  pages: number;
-  files: number;
-  bytes: number;
-}
-/** A turn in the queue that doesn't end lets the next one go after this
- *  (a request that went away never goes on) */
-const TURN_MS = 30_000;
-
 /** One lower bound on key. With both `key >= from` and `key > after`,
  *  SQLite seeks with the first and checks the second row by row: a page
- *  read every row from `from` on (D1: 374,000 rows for a page of 1,000,
- *  560,000 rows into one company, then "overloaded"). */
+ *  read every row from `from` on. */
 export function lowerBound(from: string, after: string | null | undefined): { op: ">" | ">="; key: string } {
   return after && after >= from ? { op: ">", key: after } : { op: ">=", key: from };
 }
@@ -486,214 +286,126 @@ export function rangeSql(from: string, after: string | null | undefined): string
 export function prefixEnd(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 }
-/** A cleanup's rows in D1: by primary key range. `company_id = ? AND
- *  substr(key, ...)` walked file_object_company and read every row of the
- *  company (657,000 for one: D1 answered "overloaded" on each try, and the
- *  backfill stopped there). `+company_id` keeps SQLite off that index. */
-export const FORGET_PREFIX_SQL = "DELETE FROM file_object WHERE key >= ?1 AND key < ?2 AND +company_id = ?3 AND updated_at <= ?4";
 
 export interface FileIndexHostOptions {
   sql: Sql;
   db: D1Database;
   companyId: string;
-  /** ctx.waitUntil: D1's copy of a change in "do" mode */
+  /** ctx.waitUntil: D1's copy of the totals */
   background: (p: Promise<unknown>) => void;
-  /** TURN_MS (the tests) */
-  turnMs?: number;
-  /** The second part's half (file-index-move.ts) */
-  move: MoveLoader;
+  /** The second part's half (file-index-cold.ts) */
+  cold: ColdLoader;
 }
 
-/** One company's index in its DO: the mode, the queue of writes (the
- *  backfill and the reset: file-index-move.ts, loaded with the second part). */
+/** One company's index in its DO, and its totals to D1. */
 export class FileIndexHost {
   readonly rows: LocalFileRows;
-  /** @internal (file-index-move.ts) */ d1: FileIndexRun;
-  private queue: Promise<void> = Promise.resolve();
-  /** @internal (file-index-move.ts) */ d1Queue: Promise<unknown> = Promise.resolve();
+  private sending: Promise<void> | null = null;
+  private again = false;
+  private force = false;
   constructor(readonly o: FileIndexHostOptions) {
     this.rows = new LocalFileRows(o.sql, o.companyId);
-    this.d1 = d1Run(o.db, o.companyId);
-    o.sql.exec("INSERT OR IGNORE INTO file_index_state (id, mode, cursor, copied, changed_at) VALUES (1, 'd1', NULL, 0, ?)", new Date().toISOString());
-    // Woken after an eviction with changes D1 hasn't got yet: they go now
-    if (this.state().mode === "do" && this.redoCount()) this.toD1();
+    // Woken with totals D1 hasn't got (a write that failed, an eviction
+    // before it, or an object from before file_total_sent): they go now
+    if (!this.sentIsCurrent()) this.background();
   }
 
   get companyId() {
     return this.o.companyId;
   }
-  state(): { mode: FileIndexMode; cursor: string | null; copied: number; d1Behind: number } {
-    const r = one(this.o.sql, "SELECT mode, cursor, copied, d1_behind FROM file_index_state WHERE id = 1");
-    return { mode: (r?.mode as FileIndexMode) || "d1", cursor: (r?.cursor as string | null) ?? null, copied: Number(r?.copied) || 0, d1Behind: Number(r?.d1_behind) || 0 };
-  }
-  /** @internal (file-index-move.ts) */ setState(s: { mode?: FileIndexMode; cursor?: string | null; copied?: number }) {
-    const now = this.state();
-    this.o.sql.exec(
-      "UPDATE file_index_state SET mode = ?, cursor = ?, copied = ?, changed_at = ? WHERE id = 1",
-      s.mode ?? now.mode,
-      s.cursor === undefined ? now.cursor : s.cursor,
-      s.copied ?? now.copied,
-      new Date().toISOString()
-    );
-  }
-  /** Start the copy over: D1 decides, nothing copied */
-  /** @internal (file-index-move.ts) */ restart() {
-    this.setState({ mode: "d1", cursor: null, copied: 0 });
-  }
-  /** Keys and prefixes waiting in redo */
-  redoCount(): number {
-    return (Number(one(this.o.sql, "SELECT COUNT(*) AS n FROM file_index_redo")?.n) || 0) + (Number(one(this.o.sql, "SELECT COUNT(*) AS n FROM file_index_redo_prefix")?.n) || 0);
-  }
-
-  /** Written down before a change (see file_index_redo): the seq each key has now. */
-  /** @internal (file-index-move.ts) */ mark(keys: string[]): Map<string, number> {
-    for (const k of new Set(keys)) {
-      this.o.sql.exec("INSERT INTO file_index_redo (key, seq) VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM file_index_redo)) ON CONFLICT(key) DO UPDATE SET seq = excluded.seq", k);
-    }
-    return this.seqs(keys);
-  }
-  /** @internal (file-index-move.ts) */ seqs(keys: string[]): Map<string, number> {
-    const out = new Map<string, number>();
-    for (const k of new Set(keys)) {
-      const r = one(this.o.sql, "SELECT seq FROM file_index_redo WHERE key = ?", k);
-      if (r) out.set(k, Number(r.seq));
-    }
-    return out;
-  }
-  /** Both sides have them: cleared, unless a newer change came meanwhile. */
-  /** @internal (file-index-move.ts) */ clear(seqs: Map<string, number>) {
-    for (const [k, seq] of seqs) this.o.sql.exec("DELETE FROM file_index_redo WHERE key = ? AND seq = ?", k, seq);
-  }
-
-  /** Turns that outlived TURN_MS and haven't ended: no switch to "do"
-   *  while one may still change D1 */
-  /** @internal (file-index-move.ts) */ stuck = 0;
-
-  /** One turn after the other. Its time (TURN_MS) counts from when it
-   *  starts, not from when it joined the queue. A turn that hangs: the next
-   *  goes after TURN_MS, and when the late one ends after all, the copy
-   *  starts over (what it did to D1 may have come after a page that copied
-   *  its keys). */
-  /** @internal (file-index-move.ts) */ turn<T>(fn: (late: () => boolean) => Promise<T>): Promise<T> {
-    let late = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => (release = resolve));
-    const run = this.queue.then(() => {
-      timer = setTimeout(() => {
-        late = true;
-        this.stuck++;
-        release();
-      }, this.o.turnMs ?? TURN_MS);
-      return fn(() => late);
-    });
-    run
-      .catch(() => {})
-      .then(() => {
-        clearTimeout(timer);
-        release();
-        if (!late) return;
-        this.stuck--;
-        if (this.state().mode !== "do") this.restart();
-        console.error(JSON.stringify({ file_index_turn_late: this.o.companyId }));
-      });
-    this.queue = next;
-    return run;
-  }
-
-  /** Stopped by hand (file_index: the row '*' held, or this company's row
-   *  reset or held: the rollback, file-index-move.ts). Before migration
-   *  0148, or D1 not answering: not stopped. */
-  async stopped(): Promise<boolean> {
-    try {
-      const rows = await this.o.db.prepare("SELECT company_id, state FROM file_index WHERE company_id IN (?, '*')").bind(this.o.companyId).all<{ company_id: string; state: string }>();
-      return (rows.results || []).some((r) => (r.company_id === "*" ? r.state === "held" : r.state === "reset" || r.state === "held"));
-    } catch {
-      return false;
-    }
-  }
-
-  /** Once per wake in "do" mode: stopped by hand meanwhile (also a code
-   *  revert and back, PR runbook)? Then back to "D1 decides" before this
-   *  object decides anything again. */
-  private woke?: Promise<void>;
-  private wakeCheck(): Promise<void> {
-    return (this.woke ??= (async () => {
-      if (this.state().mode !== "do" || !(await this.stopped())) return;
-      const r = await (await this.o.move()).resetHost(this);
-      if (!r.ok) {
-        this.woke = undefined;
-        throw new Error("The file index is being reset and D1 can't take its changes now. Try again.");
-      }
-    })());
-  }
 
   async run(op: FileIndexOp): Promise<unknown> {
-    if (this.state().mode === "do") await this.wakeCheck();
-    const keys = touched(op);
-    const writes = keys !== null || op.op === "forgetPrefix";
-    const cold = !HOT.has(op.op);
-    if (!writes) {
-      // Reads: from whoever decides now
-      if (this.state().mode !== "do") return this.d1(op);
-      return cold ? (await this.o.move()).coldLocal(this.rows, op) : this.rows.run(op);
-    }
-    // (loaded before the turn: the change and its note then go in one step)
-    const move = cold ? await this.o.move() : null;
-    return this.turn(async (late) => {
-      if (this.state().mode === "do") {
-        // The change and its note for D1 in one synchronous step (one
-        // write of the object's storage): an eviction keeps both or neither
-        const out = move ? move.coldLocal(this.rows, op) : this.rows.run(op);
-        if (keys) this.mark(keys);
-        else if (op.op === "forgetPrefix") this.markPrefix(op);
-        this.toD1();
-        return out;
-      }
-      // D1 decides: the keys noted first (an eviction while D1 works
-      // leaves them for the backfill), then D1, then the DO set from what
-      // D1 has now, and the note cleared
-      if (op.op === "forgetPrefix") {
-        this.markPrefix(op);
-        const out = await this.d1(op);
-        if (late()) return out;
-        move!.coldLocal(this.rows, op);
-        this.o.sql.exec("DELETE FROM file_index_redo_prefix WHERE prefix = ? AND until = ?", op.prefix, op.until);
-        return out;
-      }
-      const seqs = this.mark(keys!);
-      const out = await this.d1(op);
-      // Late: others went on meanwhile; the backfill sets these keys
-      if (late()) return out;
+    // (each op is one synchronous step on the object's SQLite)
+    const out = HOT.has(op.op) ? this.rows.run(op) : (await this.o.cold()).coldLocal(this.rows, op);
+    // (a write on its way: one more after it, whatever D1 had before)
+    if (!READS.has(op.op) && (this.sending || !this.sentIsCurrent())) this.background();
+    return out;
+  }
+
+  /** What D1's file_total last got from here */
+  sent(): FileTotals | null {
+    const r = one(this.o.sql, "SELECT files, bytes FROM file_total_sent WHERE id = 1");
+    return r ? { files: Number(r.files) || 0, bytes: Number(r.bytes) || 0 } : null;
+  }
+  private sentIsCurrent(): boolean {
+    const s = this.sent();
+    const now = this.rows.sum();
+    return !!s && s.files === now.files && s.bytes === now.bytes;
+  }
+
+  /** The totals to D1: one write at a time, always what the rows hold when
+   *  it goes (a change meanwhile: one more write after it). force: written
+   *  even when D1 has them already (the admin's backfill). Rejects when
+   *  D1's write fails. */
+  sendTotals(force = false): Promise<void> {
+    if (force) this.force = true;
+    this.again = true;
+    if (this.sending) return this.sending;
+    const run = (async () => {
       try {
-        const got = await d1Rows(this.o.db, keys!);
-        if (late()) return out;
-        this.rows.mirror(keys!, got);
-        this.clear(seqs);
-      } catch (e) {
-        console.error("file index: read-back failed, the backfill sets it", String(e).slice(0, 200));
+        while (this.again) {
+          this.again = false;
+          const forced = this.force;
+          this.force = false;
+          if (!forced && this.sentIsCurrent()) continue;
+          const t = this.rows.sum();
+          await writeFileTotal(this.o.db, this.o.companyId, { ...t, countedAt: this.rows.countedAt() });
+          this.o.sql.exec(
+            "INSERT INTO file_total_sent (id, files, bytes, at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET files = excluded.files, bytes = excluded.bytes, at = excluded.at",
+            t.files,
+            t.bytes,
+            new Date().toISOString()
+          );
+        }
+      } finally {
+        // (synchronously after the last check of `again`: a change that
+        // comes after it starts a new run)
+        this.sending = null;
       }
-      return out;
-    });
+    })();
+    this.sending = run;
+    return run;
+  }
+  private background() {
+    this.o.background(this.sendTotals().catch((e) => console.error(JSON.stringify({ file_total_not_written: this.o.companyId, error: String(e).slice(0, 200) }))));
   }
 
-  /** @internal (file-index-move.ts) */ markPrefix(op: { prefix: string; until: string }) {
-    this.o.sql.exec("INSERT INTO file_index_redo_prefix (prefix, until) VALUES (?, ?) ON CONFLICT(prefix) DO UPDATE SET until = MAX(until, excluded.until)", op.prefix, op.until);
-  }
-
-  /** "do" mode: D1 gets what waits in redo (the keys as the DO has them
-   *  when D1's turn comes, and the cleanups), after the DO, in order, in
-   *  the background (flushD1, file-index-move.ts). A copy that fails leaves
-   *  them for the next one; the cron's call (backfill) flushes too, also
-   *  after an eviction. */
-  /** @internal (file-index-move.ts) */ toD1(): Promise<unknown> {
-    this.d1Queue = this.d1Queue.then(async () => (await this.o.move()).flushD1(this)).catch((e) => console.error("file index: D1's copy not run", String(e).slice(0, 200)));
-    this.o.background(this.d1Queue);
-    return this.d1Queue;
+  /** The admin's check (admin.ts): the kept totals, a full count, what D1
+   *  got, and what the move left. */
+  check(): FileIndexCheck {
+    const r = one(this.o.sql, "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object");
+    const tables = new Set([...this.o.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('file_index_state', 'file_index_redo', 'file_index_redo_prefix')")].map((t) => String(t.name)));
+    const mode = tables.has("file_index_state") ? ((one(this.o.sql, "SELECT mode FROM file_index_state WHERE id = 1")?.mode as string | undefined) ?? null) : null;
+    let redo = 0;
+    for (const t of ["file_index_redo", "file_index_redo_prefix"]) if (tables.has(t)) redo += Number(one(this.o.sql, `SELECT COUNT(*) AS n FROM ${t}`)?.n) || 0;
+    return { ...this.rows.sum(), real: { files: Number(r?.n) || 0, bytes: Number(r?.b) || 0 }, sent: this.sent(), mode, redo };
   }
 }
 
 // ---------- The company DO's door (CompanyDO.fileIndex) ----------
+
+/** A deleted company's index (its object wiped or being wiped): empty, and
+ *  it takes no new files. */
+function goneRun(op: FileIndexOp): unknown {
+  switch (op.op) {
+    case "rows":
+    case "range":
+      return [];
+    case "rangeTotal":
+      return { files: 0, bytes: 0 };
+    case "total":
+    case "forget":
+      return 0;
+    case "recount":
+      return { off: null } satisfies RecountAnswer;
+    case "reserve":
+    case "put":
+    case "rename":
+      throw new Error("file index: this company was deleted");
+    default:
+      return null;
+  }
+}
 
 /** What the door needs of its object. */
 export interface FileIndexDoorOptions {
@@ -705,38 +417,46 @@ export interface FileIndexDoorOptions {
   /** Deleted, its storage being wiped */
   destroyed: () => Promise<boolean>;
   background: (p: Promise<unknown>) => void;
-  turnMs?: number;
-  /** The backfill and the reset (file-index-move.ts): only the cron and a
-   *  rollback need them, so they come with the Worker's second part */
-  move: MoveLoader;
+  /** The cold ops (file-index-cold.ts): the crons, cleanups and tools
+   *  need them, so they come with the Worker's second part */
+  cold: ColdLoader;
 }
 
-/** The door in the company DO: its host, or D1 alone for a deleted company
- *  (wiped, or being wiped) and an object that never was a company: those
- *  get no tables. */
+/** The door in the company DO: its host, or none for a deleted company
+ *  (wiped, or being wiped): those get no tables. An object that doesn't
+ *  know its company (no /init) is the company it is named for, if D1 has
+ *  that company (also in the trash). */
 export class FileIndexObject implements FileIndexDoor {
   private host?: FileIndexHost;
   constructor(private o: FileIndexDoorOptions) {}
   private async hostFor(companyId: string): Promise<FileIndexHost | null> {
     const [stored, destroyed] = await Promise.all([this.o.storedCompanyId(), this.o.destroyed()]);
-    if (destroyed || !stored) {
+    if (destroyed) {
       this.host = undefined;
       return null;
     }
-    if (stored !== companyId) throw new Error("file index: not this company's object");
-    return (this.host ??= new FileIndexHost({ sql: this.o.sql, db: this.o.db, companyId, background: this.o.background, turnMs: this.o.turnMs, move: this.o.move }));
+    if (stored && stored !== companyId) throw new Error("file index: not this company's object");
+    if (this.host?.companyId === companyId) return this.host;
+    if (!stored) {
+      const known = await this.o.db.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?1 UNION ALL SELECT 1 FROM company_trash WHERE company_id = ?1`).bind(companyId).first();
+      if (!known) return null;
+    }
+    return (this.host = new FileIndexHost({ sql: this.o.sql, db: this.o.db, companyId, background: this.o.background, cold: this.o.cold }));
   }
   async fileIndex(companyId: string, op: FileIndexOp): Promise<unknown> {
     const host = await this.hostFor(String(companyId));
-    return host ? host.run(op) : d1Run(this.o.db, String(companyId))(op);
+    return host ? host.run(op) : goneRun(op);
   }
-  async fileIndexBackfill(companyId: string, o: BackfillOptions = {}): Promise<BackfillAnswer> {
+  /** Its totals to D1's file_total now (the admin's backfill); null: no
+   *  such company here. */
+  async fileTotalSync(companyId: string): Promise<FileTotals | null> {
     const host = await this.hostFor(String(companyId));
-    if (!host) return { mode: "gone", copied: 0, redo: 0, pages: 0, files: 0, bytes: 0 };
-    return (await this.o.move()).backfillHost(host, o);
+    if (!host) return null;
+    await host.sendTotals(true);
+    return host.rows.sum();
   }
-  async fileIndexReset(companyId: string): Promise<{ ok: boolean; redo: number }> {
+  async fileIndexCheck(companyId: string): Promise<FileIndexCheck | null> {
     const host = await this.hostFor(String(companyId));
-    return host ? (await this.o.move()).resetHost(host) : { ok: true, redo: 0 };
+    return host ? host.check() : null;
   }
 }

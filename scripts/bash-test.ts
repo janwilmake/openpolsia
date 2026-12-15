@@ -51,7 +51,7 @@ async function undone(c: Company, command: string, check: (a: any) => unknown) {
   const a = ok(await c.bashWrite(command));
   await check(a);
   const after = c.all();
-  assert.deepEqual(c.counted(), c.stored(), "D1 counts what is stored");
+  assert.deepEqual(c.counted(), c.stored(), "the index counts what is stored");
   assert.equal(a.trashed?.length, 1, JSON.stringify(a));
   const back = ok(await c.undo(a.trashed[0].id));
   assert.deepEqual(c.all(), before, `undo of ${command}`);
@@ -258,7 +258,7 @@ await test("an image written into an app's folder is a company file at its path,
   ok(await c.bashWrite("mkdir apps/shop/img; mv apps/shop/hero.png apps/shop/img/h.png"));
   assert.ok(isFile("apps/shop/img/h.png") && !isFile("apps/shop/hero.png"), JSON.stringify(c.stored()));
   assert.equal(c.all()["apps/shop/img/h.png"], PNG64);
-  assert.deepEqual(c.counted(), c.stored(), "D1 counts what is stored");
+  assert.deepEqual(c.counted(), c.stored(), "the index counts what is stored");
 });
 
 await test("mv of a folder, then into an existing one", async () => {
@@ -695,8 +695,11 @@ await test("a stored file deleted by an app while a command moves files: nothing
             c.r2.objects.delete(k);
             if (kept) {
               c.r2.objects.set(`${c.id}/trash/other`, o);
-              c.db.raw.prepare("UPDATE file_object SET key = ? WHERE key = ?").run(`${c.id}/trash/other`, k);
-            } else c.db.raw.prepare("DELETE FROM file_object WHERE key = ?").run(k);
+              const rows = c.files.rows(c.id);
+              const row = rows.get(k);
+              rows.drop(k);
+              if (row) rows.set({ ...row, key: `${c.id}/trash/other` });
+            } else c.files.rows(c.id).drop(k);
           };
           await c.bashWrite(command);
           c.r2.on = null;
@@ -705,7 +708,7 @@ await test("a stored file deleted by an app while a command moves files: nothing
         }
 });
 
-await test("commands, undos and deletes at random times: D1 counts what is stored", async () => {
+await test("commands, undos and deletes at random times: the index counts what is stored", async () => {
   let seed = 7;
   const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
   for (let round = 0; round < 60; round++) {

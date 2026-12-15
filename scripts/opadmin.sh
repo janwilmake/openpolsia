@@ -45,6 +45,12 @@
 #       takes a founder's DNS move; an orphaned one keeps its DNS editing
 #       (still pending at Cloudflare: a pending move of that company again)
 #   scripts/opadmin.sh catchalls                         every catch-all and granted zone
+#   scripts/opadmin.sh file-totals backfill              every company's object writes its
+#       file count and bytes to D1's file_total now (file-index.ts)
+#   scripts/opadmin.sh file-totals check                 each object's totals against
+#       file_total, nothing written: prints the differences, exits 1 if any
+#   scripts/opadmin.sh file-totals reconcile <id> ...    those companies' file index checked
+#       against R2 and counted again (at most 10)
 #
 # <company> is a company id or slug. The token lasts 30 days (or until its email
 # leaves ADMIN_EMAILS, or logout) and is kept in
@@ -129,6 +135,41 @@ case "${1:-}" in
     out=$(api GET "/admin/api/company/$(enc "$company")/apps/$(enc "$app")/logs?env=$env&limit=$(enc "$limit")")
     if [ $raw = 1 ]; then echo "$out"; else
       echo "$out" | jq -r 'if .error then "Error: \(.error)" elif (.lines | length) == 0 then "No log lines" else .lines[] | [.at, .level, (.status // "" | tostring), .text] | map(tostring) | map(select(. != "")) | join("  ") end' 2>/dev/null || echo "$out"
+    fi ;;
+  file-totals)
+    what="${2:-}"
+    case "$what" in
+      backfill|check) ;;
+      reconcile)
+        shift 2
+        [ $# -ge 1 ] || { echo "Usage: $0 file-totals reconcile <company id> ..." >&2; exit 1; }
+        api POST /admin/api/file-total/reconcile "$(jq -cn '{companies: $ARGS.positional}' --args "$@")" | jq .
+        exit 0 ;;
+      *) echo "Usage: $0 file-totals backfill|check|reconcile" >&2; exit 1 ;;
+    esac
+    after=""; companies=0; bad=0; failed=0; same=0
+    while :; do
+      page=$(api POST "/admin/api/file-total/$what" "$(jq -cn --arg a "$after" '{after: $a, limit: 90}')")
+      echo "$page" | jq -e .companies >/dev/null 2>&1 || { echo "Error: $page" >&2; exit 1; }
+      companies=$((companies + $(echo "$page" | jq .companies)))
+      failed=$((failed + $(echo "$page" | jq '.failed | length')))
+      echo "$page" | jq -r '.failed[] | "not reached: \(.)"'
+      if [ "$what" = check ]; then
+        same=$((same + $(echo "$page" | jq .same)))
+        bad=$((bad + $(echo "$page" | jq '(.mismatches | length) + (.countOff | length) + (.notMoved | length)')))
+        echo "$page" | jq -r '.mismatches[] | "differs: \(.company)  object \(.object.files) files \(.object.bytes) B, file_total \(if .d1 then "\(.d1.files) files \(.d1.bytes) B" else "none" end)\(if .mode then "  (mode \(.mode))" else "" end)"'
+        echo "$page" | jq -r '.countOff[] | "kept count off: \(.company)  kept \(.kept.files)/\(.kept.bytes), rows \(.real.files)/\(.real.bytes)"'
+        echo "$page" | jq -r '.notMoved[] | "not in do mode: \(.company)  mode \(.mode), redo \(.redo)"'
+      fi
+      after=$(echo "$page" | jq -r '.next // empty')
+      [ -n "$after" ] || break
+    done
+    if [ "$what" = check ]; then
+      echo "$companies companies: $same the same, $bad to look at, $failed not reached"
+      [ "$bad" = 0 ] && [ "$failed" = 0 ] || exit 1
+    else
+      echo "$companies companies written, $failed not reached"
+      [ "$failed" = 0 ] || exit 1
     fi ;;
   runtimes)
     kept=$(api GET /admin/api/runtimes)

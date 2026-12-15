@@ -978,7 +978,6 @@ await test("importAppData move-kit R2 and #377's storage: the copied bytes are b
 
 /** The kit's requests by op */
 const ops = (w: { calls: { op: string }[] }, op: string) => w.calls.filter((c) => c.op === op);
-const rowsOf = async (t: any, q: string) => ((await t.c.workerEnv.DB.prepare(q).bind().all()) as any).results as any[];
 
 await test("move-kit R2 by runners: pages copied by several runners at once, many objects per kit answer (getMany); one failing now is retried (a 429 for the whole answer doesn't count), one that keeps failing is kept as failed; billed at once; the token never kept; a second job finds everything here (the same etag) and copies nothing", async () => {
   const { saveSecret } = await import("../src/platform/secrets");
@@ -1025,7 +1024,8 @@ await test("move-kit R2 by runners: pages copied by several runners at once, man
     const bytes = Object.entries(r2).filter(([k]) => k !== "bad.txt").reduce((n, [, v]) => n + v.body.length, 0);
     assert.equal(t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP) - before, bytes);
     assert.equal(job.bytes, bytes);
-    assert.equal(Number((await rowsOf(t, "SELECT COUNT(*) AS n FROM file_object"))[0].n), 952);
+    // (the file index: in the company's object, file-index.ts)
+    assert.equal(Number(([...t.c.sql.exec("SELECT COUNT(*) AS n FROM file_object")][0] as any).n), 952);
     assert.equal(Number(([...t.c.sql.exec("SELECT COUNT(*) AS n FROM app_import_page")][0] as any).n), 0, "no pages left");
     const kept = JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]) + JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_failed")]);
     assert.ok(!kept.includes(KIT_TOKEN) && !JSON.stringify(job).includes(KIT_TOKEN), "the token is read at each claim, never kept or answered");
@@ -1161,7 +1161,7 @@ await test("move-kit R2 by runners: a kit answer that leaves a key out, or sends
     assert.deepEqual(job.failures.map((f: any) => f.item).sort(), ["dropped.txt", "huge.txt"]);
     assert.match(job.failures.find((f: any) => f.item === "dropped.txt").error, /not in the old worker's answer \(3 times\)/);
     assert.match(job.failures.find((f: any) => f.item === "huge.txt").error, /answer was cut\. \(3 times\)/);
-    assert.equal((await rowsOf(t, "SELECT key FROM file_object WHERE key LIKE '%huge.txt'")).length, 0, "never stored");
+    assert.equal([...t.c.sql.exec("SELECT key FROM file_object WHERE key LIKE '%huge.txt'")].length, 0, "never stored");
     assert.equal((await t.req("/k29")).text, "v29");
     assert.ok(asked.length && asked.every((n) => n === IMPORT_JOB_LIMITS.manyBytes), JSON.stringify(asked));
   } finally {

@@ -47,7 +47,7 @@
 
 import { reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, payLifts } from "../../platform/paid-limits";
-import { d1FileIndex, fileIndex, type FileIndex, type Reservation } from "./file-index";
+import { fileIndex, type FileIndex, type Reservation } from "./file-index";
 import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import { isBase64Path } from "./image-types";
 
@@ -131,7 +131,7 @@ export type FileScope = { kind: "company" } | { kind: "app"; app: string; env: F
 
 /** What the bindings give us (R2Bucket and D1Database, or fakes in the
  *  tests). COMPANY_DO: the companies' objects, which hold the index of their
- *  files (file-index.ts); without it the index is D1's alone. */
+ *  files (file-index.ts). */
 export interface FilesBindings {
   FILES?: R2Bucket;
   DB: D1Database;
@@ -266,8 +266,8 @@ export function contentTypeFor(path: string, given: unknown, strict: boolean): s
 // ---------- Usage (the company's index, file-index.ts) ----------
 
 // One row per stored file: the quota is the sum of a company's rows (kept as
-// a total), checked and written in one step (one INSERT on D1, one
-// synchronous step in the company DO), so concurrent puts and deletes can't
+// a total), checked and written in one step (one synchronous step in the
+// company DO), so concurrent puts and deletes can't
 // over- or under-count: a delete removes the row (whoever deletes first), a
 // replacement overwrites it. A row is written before the R2 put (the
 // reservation) and put back if the put fails; a crash in between is
@@ -299,7 +299,7 @@ export async function forgetObjects(index: FileIndex, keys: string[]): Promise<n
 }
 
 /** The company's bytes (0 when the index can't be read). companies: the
- *  companies' objects (the index); without, D1 alone. */
+ *  companies' objects (the index). */
 export async function usedBytes(db: D1Database, companyId: string, companies?: DurableObjectNamespace): Promise<number> {
   return fileIndex({ DB: db, COMPANY_DO: companies }, companyId)
     .total()
@@ -391,7 +391,7 @@ export interface ScopedFilesOptions {
   bucket: R2Bucket;
   db: D1Database;
   /** The companies' objects (env.COMPANY_DO): the index of the files is in
-   *  the company's (file-index.ts). Without it (and without index), D1's */
+   *  the company's (file-index.ts). */
   companies?: DurableObjectNamespace;
   /** The index itself (the tests) */
   index?: FileIndex;
@@ -573,8 +573,8 @@ export class ScopedFiles {
 
   /** Many files at once (bulk imports, app-import-runner.ts), with the
    *  checks of put but its bookkeeping once for all of them: the storage
-   *  guard read once, what the paths held read in one D1 batch, the bodies
-   *  put `concurrency` at a time, then their rows written in one D1 batch
+   *  guard read once, what the paths held read in one call to the index, the
+   *  bodies put `concurrency` at a time, then their rows written in one call
    *  (after the puts: a put that failed leaves its row as it was; a crash
    *  between a put and the rows is corrected by reconcileFileUsage), and
    *  one size change for the billing. The daily write count: lifted for a
@@ -679,9 +679,9 @@ export class ScopedFiles {
   }
 
   /** Which of these paths hold a file of the size given (bulk imports:
-   *  what is here already): their rows in one D1 batch, then R2's head of
+   *  what is here already): their rows in one call to the index, then R2's head of
    *  each row of that size (its etag; a row without its file isn't held).
-   *  heads: R2 calls made. Throws when D1 fails. */
+   *  heads: R2 calls made. Throws when the index fails. */
   async held(items: { path: string; size: number }[], concurrency = 6): Promise<{ files: Map<string, { size: number; etag?: string }>; heads: number }> {
     const files = new Map<string, { size: number; etag?: string }>();
     const byKey = new Map<string, { path: string; size: number }>();
@@ -909,11 +909,11 @@ export function cleanupPrefix(companyId: string, app?: string): string {
 const CLEANUP_PREFIX = /^[A-Za-z0-9_-]{1,80}\/(apps\/[a-z0-9-]{2,30}\/)?$/;
 
 /** The index a cleanup works on: an app's, its company's (in the company's
- *  object); a whole company's prefix only goes once the company is deleted,
- *  its object wiped: D1's then. */
-const cleanupIndex = (env: FilesBindings, prefix: string): FileIndex => {
+ *  object); none for a whole company's prefix: that only goes once the
+ *  company is deleted, its object wiped with its index. */
+const cleanupIndex = (env: FilesBindings, prefix: string): FileIndex | null => {
   const companyId = companyOfKey(prefix);
-  return prefix === `${companyId}/` ? d1FileIndex(env.DB, companyId) : fileIndex(env, companyId);
+  return prefix === `${companyId}/` ? null : fileIndex(env, companyId);
 };
 
 /** Delete everything under a prefix, in batches of 1000 (safe to repeat
@@ -931,7 +931,7 @@ export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts:
     if (keys.length) {
       await env.FILES.delete(keys);
       deleted += keys.length;
-      await forgetObjects(index, keys);
+      if (index) await forgetObjects(index, keys);
     }
     if (!r.truncated) return { deleted, done: true };
     startAfter = r.objects.at(-1)?.key;
@@ -1003,9 +1003,12 @@ export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: 
     await env.DB.prepare("DELETE FROM file_cleanup WHERE prefix = ?").bind(prefix).run().catch(() => {});
     // Rows of keys R2 no longer lists (a put that was still running)
     await cleanupIndex(env, prefix)
-      .forgetPrefix(prefix, until === undefined ? "9" : new Date(until).toISOString())
+      ?.forgetPrefix(prefix, until === undefined ? "9" : new Date(until).toISOString())
       .catch(() => {});
-    if (prefix === `${companyId}/`) await env.DB.prepare("DELETE FROM file_reconcile WHERE company_id = ?").bind(companyId).run().catch(() => {});
+    // A whole company: its rows in D1 go too (its object wrote file_total)
+    if (prefix === `${companyId}/`) {
+      await env.DB.batch([env.DB.prepare("DELETE FROM file_reconcile WHERE company_id = ?").bind(companyId), env.DB.prepare("DELETE FROM file_total WHERE company_id = ?").bind(companyId)]).catch(() => {});
+    }
   }
   return out;
 }

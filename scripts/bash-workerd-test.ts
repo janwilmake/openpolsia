@@ -34,12 +34,8 @@ export class CompanyDO extends DurableObject {
   // The index of the files, as CompanyDO has it (file-index.ts): the tool,
   // running in this object, reaches it through its own stub
   fileIndex(companyId, op) {
-    this.files ??= new FileIndexObject({ sql: this.ctx.storage.sql, db: this.env.DB, storedCompanyId: async () => "c1", destroyed: async () => false, background: (p) => this.ctx.waitUntil(p), move: () => import("./src/capabilities/files/file-index-move") });
+    this.files ??= new FileIndexObject({ sql: this.ctx.storage.sql, db: this.env.DB, storedCompanyId: async () => "c1", destroyed: async () => false, background: (p) => this.ctx.waitUntil(p), cold: () => import("./src/capabilities/files/file-index-cold") });
     return this.files.fileIndex(companyId, op);
-  }
-  fileIndexBackfill(companyId, o) {
-    this.fileIndex(companyId, { op: "total" });
-    return this.files.fileIndexBackfill(companyId, o);
   }
   deps() {
     const storage = this.ctx.storage;
@@ -124,7 +120,8 @@ const ok = (a: any) => (assert.equal(a.error, undefined, JSON.stringify(a)), a);
 let failed = false;
 try {
   const db = (await mf.getD1Database("DB")) as any;
-  for (const f of ["0013_daily_caps", "0022_files", "0120_file_total"]) {
+  // (0153: D1's own file index and its triggers gone, file_total kept)
+  for (const f of ["0013_daily_caps", "0022_files", "0120_file_total", "0153_drop_file_object"]) {
     // Statement by statement (a trigger holds semicolons)
     const sql = readFileSync(`migrations/${f}.sql`, "utf8").replace(/^\s*--.*$/gm, "");
     for (const s of sql.match(/\s*CREATE TRIGGER[\s\S]*?END;|[^;]+;/g) || []) if (s.trim()) await db.prepare(s.trim()).run();
@@ -146,23 +143,22 @@ try {
   assert.deepEqual(Object.fromEntries(Object.entries(await call("all")).filter(([k]) => !k.includes("/trash/"))), before);
   console.log("ok   a command on documents, an image and R2 files, saved and undone, in the object's own transaction");
 
-  // The files' index moved into the object (file-index.ts): the same again,
-  // the object deciding; D1 gets each change after it
-  const movedIndex = await call("fileIndexBackfill", "c1", { pages: 5 });
-  assert.equal(movedIndex.mode, "do", JSON.stringify(movedIndex));
+  // The files' index is in the object (file-index.ts), reached through its
+  // own stub; it writes its count and bytes to D1's file_total
   const b = ok(await bash("cp brand/film.bin d.bin; rm brand/a.md"));
   assert.deepEqual([b.created, b.deleted], [["d.bin"], ["brand/a.md"]], JSON.stringify(b));
   ok(await call("tool", "restoreFromTrash", { id: b.trashed[0].id }));
   assert.deepEqual(Object.fromEntries(Object.entries(await call("all")).filter(([k]) => !k.includes("/trash/"))), before);
-  const inObject = await call("fileIndex", "c1", { op: "range", from: "c1/", to: "c10", limit: 100 });
-  let inD1: unknown[] = [];
+  const inObject = (await call("fileIndex", "c1", { op: "range", from: "c1/", to: "c10", limit: 100 })) as { size: number }[];
+  const want = { files: inObject.length, bytes: inObject.reduce((n, r) => n + r.size, 0) };
+  let inD1: unknown = null;
   for (let i = 0; i < 50; i++) {
-    inD1 = (await db.prepare("SELECT key, size, ver, updated_at FROM file_object WHERE company_id = 'c1' ORDER BY key").all()).results;
-    if (JSON.stringify(inD1) === JSON.stringify(inObject)) break;
+    inD1 = await db.prepare("SELECT files, bytes FROM file_total WHERE company_id = 'c1'").first();
+    if (JSON.stringify(inD1) === JSON.stringify(want)) break;
     await new Promise((r) => setTimeout(r, 50));
   }
-  assert.deepEqual(inD1, inObject);
-  console.log("ok   with the files' index in the object (reached through its own stub): the same, and D1 gets each change after it");
+  assert.deepEqual(inD1, want);
+  console.log("ok   the files' index in the object (reached through its own stub): its count and bytes in D1's file_total, without D1's file_object");
 
   // bash on the same files: not saved
   const now = await call("all");
