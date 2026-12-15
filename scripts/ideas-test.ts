@@ -45,6 +45,7 @@ import { ideasFunnelSection } from "../src/platform/pages/admin-metrics";
 import { newText } from "../src/platform/ideas/replies";
 import { isStop } from "../src/platform/ideas/stop-words";
 import { htmlToText } from "../src/capabilities/email/inbound-mail";
+import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -132,9 +133,12 @@ const traffic = (companyId: string, at: number, visitors: number, signups: numbe
 
 let overview: (id: string) => Promise<any> = async () => ({ apps: [{ name: "site", main: true, state: "live", address: "https://x.example", errors: 0 }], mailWaiting: 0, cards: 0 });
 let promoteFails = false;
+// The companies' file index: in their objects (file-index.ts)
+const fileIdx = fileObjects(DB);
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    ...fileIdx.door(id),
     mcpAppData: async () => overview(id),
     accountExport: async () => ({}),
     teamNote: async () => {},

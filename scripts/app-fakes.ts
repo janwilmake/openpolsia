@@ -25,6 +25,8 @@ registerHooks({
   }
 });
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
+import { FileIndexObject } from "../src/capabilities/files/file-index";
+import * as fileIndexCold from "../src/capabilities/files/file-index-cold";
 import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
 import { AppCronRunner } from "../src/capabilities/hosting/app-cron-runner";
@@ -468,9 +470,32 @@ export function edgeControlOf(apps: CompanyApps): EdgeControl {
 
 /** The company DO's RPC door for AppHosts (CompanyDO.appHost*,
  *  appObject*, appEdgeReport), straight to CompanyApps, copied as RPC does. */
+/** The company DO's file index (file-index.ts) in the fake company's own
+ *  SQLite, as CompanyDO keeps it; D1 (its file_total) read when used */
+const fileDoors = new WeakMap<CompanyApps, FileIndexObject>();
+function fileDoorOf(apps: CompanyApps): FileIndexObject {
+  let door = fileDoors.get(apps);
+  if (!door) {
+    const o = (apps as any).o;
+    door = new FileIndexObject({
+      sql: o.sql,
+      db: { prepare: (q: string) => o.env.DB.prepare(q), batch: (s: any[]) => o.env.DB.batch(s) } as any,
+      storedCompanyId: () => o.companyId(),
+      destroyed: async () => false,
+      background: () => {},
+      cold: async () => fileIndexCold
+    });
+    fileDoors.set(apps, door);
+  }
+  return door;
+}
+
 export function hostControlOf(apps: CompanyApps) {
   const copy = <T>(x: T): T => (x === undefined || x === null ? x : JSON.parse(JSON.stringify(x)));
   return {
+    fileIndex: async (companyId: string, op: any) => copy(await fileDoorOf(apps).fileIndex(companyId, copy(op))),
+    fileTotalSync: async (companyId: string) => copy(await fileDoorOf(apps).fileTotalSync(companyId)),
+    fileIndexCheck: async (companyId: string) => copy(await fileDoorOf(apps).fileIndexCheck(companyId)),
     appHostCode: async (app: string, env: any, versionId: string) => copy(await apps.edgeCode(app, env, versionId)),
     appNearCode: async (app: string, env: any, versionId: string) => copy(await apps.nearCode(app, env, versionId)),
     appHostSpec: async (app: string, env: any, cls: string, name: string, incarnation: string) => copy(await apps.hostSpec(app, env, cls, name, incarnation)),

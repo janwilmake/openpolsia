@@ -15,6 +15,7 @@ import { mcpContext, mcpRunTool, type McpCaller, type McpDeps } from "../src/mcp
 import { isBase64Title } from "../src/capabilities/files/images";
 import { documentBytes } from "../src/capabilities/shell/tree";
 import { sqlShim } from "./app-fakes";
+import { fileObjects } from "./file-index-fakes";
 
 export const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
 /** Every byte, so no text: 600 of them */
@@ -94,12 +95,15 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
   for (const s of [DOC_REV_SQL, TRASH_SQL, CARD_TABLE_SQL, "CREATE TABLE app (name TEXT PRIMARY KEY)", CHAT_MESSAGE]) sql.exec(s);
   for (const a of apps) sql.exec("INSERT INTO app (name) VALUES (?)", a);
   const db = d1();
+  // The company's file index: in its object (file-index.ts)
+  const files = fileObjects(db);
   const r2 = new R2();
   const changed: string[] = [];
   const c = {
     id,
     sql,
     db,
+    files,
     r2,
     changed,
     apps,
@@ -115,7 +119,7 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
     after: () => c.after?.(),
     timeMs: () => c.timeMs
   });
-  const env = { DB: db, FILES: r2, LOADER: loader } as any;
+  const env = { DB: db, FILES: r2, LOADER: loader, COMPANY_DO: files.ns } as any;
   const deps: McpDeps = {
     sql,
     db,
@@ -166,7 +170,7 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
     async file(path: string, content: string | Uint8Array) {
       const b = bytesOf(content);
       await r2.put(key(path), b, { httpMetadata: { contentType: "application/octet-stream" } });
-      db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver").run(key(path), id, b.byteLength, crypto.randomUUID(), new Date().toISOString());
+      files.rows(id).set({ key: key(path), size: b.byteLength, ver: crypto.randomUUID(), updated_at: new Date().toISOString() });
     },
     idOf: (title: string) => (sql.exec("SELECT id FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC", title)[0] as any)?.id as string | undefined,
     sourceOf: (docId: string) => (sql.exec("SELECT host FROM document_source WHERE id = ?", docId)[0] as any)?.host ?? null,
@@ -190,10 +194,10 @@ export function company(o: { apps?: string[]; paid?: boolean } = {}) {
       }
       return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
     },
-    /** What the trash keeps in storage, and that D1 counts exactly the stored files */
+    /** What the trash keeps in storage, and that the index counts exactly the stored files */
     trashKeys: () => [...r2.objects.keys()].filter((k) => k.startsWith(`${id}/trash/`)),
     trashRows: () => [...sql.exec("SELECT id, kind, name FROM trash")] as any[],
-    counted: () => (db.raw.prepare("SELECT key, size FROM file_object ORDER BY key").all() as any[]).map((r) => `${r.key} ${r.size}`),
+    counted: () => files.list(id).map((r) => `${r.key} ${r.size}`),
     stored: () => [...r2.objects].map(([k, v]) => `${k} ${v.bytes.byteLength}`).sort()
   });
 }

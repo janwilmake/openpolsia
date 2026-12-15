@@ -10,6 +10,8 @@
 
 import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
 import { forgetAudit } from "./audit";
+import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
+import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import { handleDomainsAdmin } from "../capabilities/domains/domain-admin";
@@ -722,6 +724,36 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       }
     }
     return json({ companies: ids.length, renamed, both, olderCopies, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
+  }
+  // The files' totals in D1 (file_total, file-total.ts), from each
+  // company's object (file-index.ts). POST {after?, limit?}, by company id,
+  // "next" for the next page. backfill: each object writes its totals now.
+  // check: each object's totals against D1's row, nothing written:
+  // mismatches (a missing row counts as 0 files), objects whose kept count
+  // isn't their rows' (countOff), objects the move left in another mode
+  // than "do" (notMoved), companies whose object has no index (noObject).
+  if ((path === "/admin/api/file-total/backfill" || path === "/admin/api/file-total/check") && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const after = typeof b?.after === "string" ? b.after : "";
+    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 90);
+    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
+    const ids = (results || []).map((r) => r.id);
+    const next = ids.length === limit ? ids[ids.length - 1] : null;
+    if (path.endsWith("/backfill")) return json({ companies: ids.length, ...(await fileTotalsBackfill(env, ids)), next });
+    return json({ companies: ids.length, ...(await fileTotalsCheck(env, ids)), next });
+  }
+  // POST {company, after?, pages?}: one company's file index checked
+  // against R2 and fixed (files-cron.ts reconcileFilesPages), whatever its
+  // size: pages of 1000 keys (at most 50 a call), "next" to go on; when
+  // done (next null), its kept total is counted again ("off": how far).
+  if (path === "/admin/api/file-total/reconcile" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
+    if (!company) return json({ error: "company: a company id" }, 400);
+    const pages = Math.min(Math.max(Math.floor(Number(b?.pages)) || 20, 1), 50);
+    return json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one

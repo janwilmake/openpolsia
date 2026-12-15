@@ -21,6 +21,7 @@ import { receiveUpload } from "../src/mcp/mcp-upload";
 import { MCP_UPLOAD_BYTES_PER_DAY } from "../src/platform/caps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 import { isBase64Path } from "../src/capabilities/files/image-types";
+import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -217,12 +218,15 @@ function companyOf(id: string) {
 const depsOf = (id: string) => {
   const row = q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as { slug: string; name: string };
   const co = companyOf(id);
-  return { sql: co.sql, db: DB, env: { DB, FILES: r2, IMAGES: images }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: false, mailDryRun: true } as any;
+  return { sql: co.sql, db: DB, env: { DB, FILES: r2, IMAGES: images, COMPANY_DO: fileIdx.ns }, apps: co.apps, companyId: id, companySlug: row.slug, companyName: row.name, paid: false, mailDryRun: true } as any;
 };
 let saves = 0;
+// The companies' file index: in their objects (file-index.ts)
+const fileIdx = fileObjects(DB);
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    ...fileIdx.door(id),
     mcpCall: async (caller: McpCaller, name: string, args: unknown) => mcpRunTool(mcpContext(depsOf(id), caller), name, args),
     mcpTools: async (caller: McpCaller) => mcpToolList(mcpContext(depsOf(id), caller)),
     mcpAccountNote: async () => {},

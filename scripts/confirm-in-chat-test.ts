@@ -26,6 +26,7 @@ import { BUILD_CLIENT_ID, EVAL_CLIENT_ID } from "../src/mcp/mcp-oauth";
 import { TRIAL_CLIENT_ID } from "../src/mcp/trial-rules";
 import { receiveSecret } from "../src/mcp/mcp-secret";
 import { fakeCompany } from "./app-fakes";
+import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -134,9 +135,12 @@ const doFetches: { company: string; path: string; body: any }[] = [];
 const callers: { name: string; caller: McpCaller; args: any }[] = [];
 /** A tool answered by the check itself (its world isn't faked here) */
 const canned: Record<string, (caller: McpCaller, args: any) => unknown> = {};
+// The companies' file index: in their objects (file-index.ts)
+const fileIdx = fileObjects(DB);
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    ...fileIdx.door(id),
     mcpTools: async () => [],
     mcpCall: async (caller: McpCaller, name: string, args: any) => {
       callers.push({ name, caller, args });

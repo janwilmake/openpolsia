@@ -28,6 +28,7 @@ import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL, listCards } from "../src/platform/cards";
 import { cardView } from "../src/mcp/mcp-apps";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
+import { fileObjects } from "./file-index-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -499,8 +500,10 @@ function hookSetup() {
   let failReports = 0;
   const seenReports = new Set<string>();
   const waits: Promise<unknown>[] = [];
+  // The companies' file index: in their objects (file-index.ts)
+  const files = fileObjects(base.db);
   const deps: MeetEventDeps = {
-    env: { DB: base.db, FILES: base.r2, AI: ai } as any,
+    env: { DB: base.db, FILES: base.r2, AI: ai, COMPANY_DO: files.ns } as any,
     rtk: base.rtk.call,
     company: (id) => ({
       // Like the company DO: a report id counts once
@@ -530,7 +533,7 @@ function hookSetup() {
     await Promise.all(waits.splice(0));
     return res;
   };
-  return { ...base, deps, reports, delivered, notes, post, setDeliver: (a: any) => (deliverAnswer = a), failReports: (n: number) => (failReports = n) };
+  return { ...base, files, deps, reports, delivered, notes, post, setDeliver: (a: any) => (deliverAnswer = a), failReports: (n: number) => (failReports = n) };
 }
 
 const meetingOf = (id: string, sessionId = "sess-1") => ({ id, sessionId, title: "Weekly", status: "LIVE", startedAt: new Date(clock).toISOString() });
@@ -653,7 +656,7 @@ await test("recordings: metered once when uploaded (RealtimeKit's duration); vid
   assert.ok(files.files[0].deletedAfter);
   assert.equal(await new Response(((await h.proxy().file(m.id, "sess-1/recording-rec-1.mp4")) as any).body).text(), "MP4DATA");
   assert.equal(await h.proxy("c2").file(m.id, "sess-1/recording-rec-1.mp4").catch((e) => e.status), 404);
-  assert.ok(h.db.raw.prepare("SELECT 1 FROM file_object WHERE key = ?").get(key), "counted in the company's file storage");
+  assert.ok(h.files.rows("c1").get(key), "counted in the company's file storage");
   clock += 31 * 86400_000;
   assert.equal(await deleteExpiredFiles(h.deps), 2);
   assert.equal(h.r2.text(key), null);

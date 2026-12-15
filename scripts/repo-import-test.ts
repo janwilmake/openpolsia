@@ -23,6 +23,7 @@ import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { TRASH_SQL, DOCUMENT_TRASH, CompanyTrash, trashRow } from "../src/platform/trash";
 import { withDocFiles } from "../src/capabilities/files/doc-files";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
+import { fileObjects } from "./file-index-fakes";
 
 /** The DO's sql.exec on Node's SQLite (rows, iterable) */
 function sqlShim(db: DatabaseSync) {
@@ -260,7 +261,7 @@ function fakeBucket() {
     list: async (o: { prefix?: string } = {}) => ({ objects: [...objects.keys()].filter((k) => k.startsWith(o.prefix || "")).sort().map(meta), truncated: false })
   };
 }
-/** D1 with what the daily limits and the files' index use */
+/** D1 with what the daily limits and the files use */
 function fakeD1() {
   const raw = new DatabaseSync(":memory:");
   raw.exec("CREATE TABLE daily_cap (day TEXT, kind TEXT, n INTEGER, PRIMARY KEY (day, kind))");
@@ -281,7 +282,10 @@ function company(paid = true) {
   for (const s of [DOC_REV_SQL, TRASH_SQL, CARD_TABLE_SQL, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, MAIL_QUOTA_TABLE_SQL]) sql.exec(s);
   const bucket = fakeBucket();
   const companyId = "co" + ++companyN;
-  const ctx: RepoCtx = { sql, db: fakeD1(), artifacts: ART.artifacts, companyId, companySlug: "acme" + companyN, companyName: "Acme", paidSubscriber: paid, env: { FILES: bucket as unknown as R2Bucket } };
+  const db = fakeD1();
+  // The company's file index: in its object (file-index.ts)
+  const files = fileObjects(db);
+  const ctx: RepoCtx = { sql, db, artifacts: ART.artifacts, companyId, companySlug: "acme" + companyN, companyName: "Acme", paidSubscriber: paid, env: { FILES: bucket as unknown as R2Bucket, COMPANY_DO: files.ns } as any };
   return { ctx, sql, bucket, companyId };
 }
 const rowOf = (sql: any, name: string) => [...sql.exec("SELECT * FROM repo WHERE name = ?", name)][0] as any;

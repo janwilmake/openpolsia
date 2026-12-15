@@ -20,6 +20,7 @@ import { FOUNDER_TOOLS, INTRO_QUESTION } from "../src/mcp/mcp-founder-intro";
 import { buildExport } from "../src/platform/account";
 import { forgetQuiet, introLink, introOf, isRunCall } from "../src/platform/founder-intro";
 import { VIEW_CALL } from "../src/mcp/mcp";
+import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -136,9 +137,12 @@ function connect(userId: string, client = "cl"): { token: string; grant: string 
 const destroyed: string[] = [];
 const notes: { company: string; text: string }[] = [];
 const forgotten: { company: string; email: string }[] = [];
+// The companies' file index: in their objects (file-index.ts)
+const fileIdx = fileObjects(DB);
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    ...fileIdx.door(id),
     accountExport: async (budget: number) => ({
       documents: [{ id: "d1", title: "Plan", chars: 5, created_at: nowIso, content: budget > 0 ? "hello" : null }],
       emails: [{ id: "e1", subject: "Hi", from_addr: "a@example.com", to_addr: "acme@openpolsia.app", origin: "external", created_at: nowIso }],

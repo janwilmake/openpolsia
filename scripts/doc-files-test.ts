@@ -42,6 +42,7 @@ import { DOC_REV_SQL, MAX_IMAGE_BYTES } from "../src/platform/doc-store";
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { sqlShim } from "./app-fakes";
+import { fileObjects } from "./file-index-fakes";
 
 let failures = 0;
 function ok(cond: unknown, msg: string, detail?: unknown) {
@@ -146,7 +147,9 @@ const same = (a: Uint8Array | null | undefined, b: Uint8Array) => !!a && Buffer.
 
 const r2 = new FakeR2();
 const db = d1();
-const env = { FILES: r2 as any, DB: db } as any;
+// The companies' file index: in their objects (file-index.ts)
+const fobj = fileObjects(db);
+const env = { FILES: r2 as any, DB: db, COMPANY_DO: fobj.ns } as any;
 const cap = (kind: string) => Number((db.raw.prepare("SELECT SUM(n) AS n FROM daily_cap WHERE kind = ?").get(kind) as any)?.n || 0);
 
 // ---------- Paths ----------
@@ -162,7 +165,7 @@ ok(!("error" in tB) && tB.scope.kind === "company" && tB.folder, "the files API:
 const tC = parseFilesTarget("/apps/site/preview/a.png");
 ok(!("error" in tC) && tC.scope.kind === "app", "... apps/<app>/preview/ stays the app's own files", tC);
 ok("error" in parseFilesTarget("/apps/site/notes.txt") && "error" in parseFilesTarget("/apps/site/staging/x"), "a text or other file under apps/<app>/ isn't a company file");
-const company = new ScopedFiles({ bucket: r2 as any, db, companyId: "c2", tier: "free", scope: { kind: "company" } });
+const company = new ScopedFiles({ bucket: r2 as any, db, companies: fobj.ns, companyId: "c2", tier: "free", scope: { kind: "company" } });
 await company.put("apps/site/images/a.png", PNG);
 ok(same(r2.objects.get("c2/files/apps/site/images/a.png")?.bytes, PNG), "a company file under apps/<app>/ (an image) is stored at <company>/files/<path>");
 await throws(() => company.put("apps/site/x.zip", "x"), /apps\//, "... a zip there is refused");
@@ -192,7 +195,7 @@ console.log("listing and deploy");
   sql.exec(CARD_TABLE_SQL);
   ensureAppTables(sql);
   doc(sql, "i", "apps/site/index.html", '<img src="/img/hero.png">');
-  const apps = new CompanyApps({ sql, state: { exports: {} } as any, env: { FILES: r2, DB: db } as any, companyId: async () => "c1", isPaid: async () => true });
+  const apps = new CompanyApps({ sql, state: { exports: {} } as any, env: { FILES: r2, DB: db, COMPANY_DO: fobj.ns } as any, companyId: async () => "c1", isPaid: async () => true });
   const dep = await apps.deploy({ name: "site" }, "acme");
   ok(!dep.error, "deployApp with the folder's images in R2", dep);
   const files = new Map((sql.exec("SELECT path, content FROM app_file").toArray() as any[]).map((r) => [String(r.path), String(r.content)]));
@@ -225,7 +228,7 @@ console.log("the move");
   // A file there already with other bytes: it wins, the document is an older version
   await docFiles(env, "c2").put("brand/mark.png", PNG2);
   doc(sql, "shadowed", "brand/mark.png", b64(PNG));
-  const used0 = await usedBytes(db, "c2");
+  const used0 = await usedBytes(db, "c2", fobj.ns);
   const first = await moveDocFilesHere(d, { max: 2 });
   ok(first.left > 0 && first.moved + first.same + first.older <= 2, "a run takes at most max documents; the rest is left", first);
   const second = await moveDocFilesHere(d, { max: 100 });
@@ -236,7 +239,7 @@ console.log("the move");
   ok(same(r2.objects.get("c2/files/brand/logo.png")?.bytes, PNG) && same(r2.objects.get("c2/files/brand/mark.png")?.bytes, PNG2), "the newest copy is the file; a file there already stays");
   const trashed = sql.exec("SELECT t.name, d.id FROM trash t JOIN trash_document d ON d.trash_id = t.id ORDER BY d.id").toArray() as any[];
   ok(trashed.map((r) => r.id).join() === "dupOld,shadowed" && trashed.every((r) => /older version/.test(r.name)), "an older copy with other bytes, and a document a newer file shadows, go to the trash", trashed);
-  const used1 = await usedBytes(db, "c2");
+  const used1 = await usedBytes(db, "c2", fobj.ns);
   ok(used1 - used0 === PNG.byteLength * 2 + JPG.byteLength && sizes.reduce((n, x) => n + x, 0) === used1 - used0, "the files count in the company's storage (index rows) and billing (onSize)", { used0, used1, sizes });
   const again = await moveDocFilesHere(d, { max: 100 });
   ok(again.moved === 0 && again.left === 0 && again.same === 0, "run again: nothing more to do", again);
@@ -278,7 +281,7 @@ console.log("the cron");
   const called: string[] = [];
   const ns = {
     idFromName: (n: string) => n,
-    get: (id: string) => ({ docFilesMove: async (companyId: string, o: any) => (called.push(companyId), companyId === id ? moveDocFilesHere({ sql: sqls.get(id), env, companyId }, o) : { error: "not this company" }) })
+    get: (id: string) => ({ ...fobj.door(id), docFilesMove: async (companyId: string, o: any) => (called.push(companyId), companyId === id ? moveDocFilesHere({ sql: sqls.get(id), env, companyId }, o) : { error: "not this company" }) })
   } as any;
   const cronEnv = { DB: db, COMPANY_DO: ns };
   ok((await moveDocFilesCron(cronEnv)).length === 0 && !called.length, "before migration 0152: nothing");
@@ -307,12 +310,12 @@ console.log("the trash");
   await docFiles(env, "c1").put("apps/old/img/a.png", PNG);
   await docFiles(env, "c1").put("apps/old/img/b.png", JPG);
   doc(sql, "h", "apps/old/index.html", "<h1>old</h1>");
-  const used0 = await usedBytes(db, "c1");
+  const used0 = await usedBytes(db, "c1", fobj.ns);
   const t = await trashFolder({ sql, env, companyId: "c1" }, "apps/old", { by: "ai", name: "apps/old/" });
   ok(t && !("error" in t) && t.documents === 1 && t.files.length === 2, "a folder's documents and files go to the trash as one entry", t);
   const id = (t as any).id;
   ok(!titles(sql).length && !r2.keys("c1/files/apps/old/").length && r2.keys(`c1/trash/${id}/`).length === 2, "the files wait under the entry's own prefix");
-  ok((await usedBytes(db, "c1")) === used0, "still counted (and billed) while in the trash");
+  ok((await usedBytes(db, "c1", fobj.ns)) === used0, "still counted (and billed) while in the trash");
   // Meanwhile a new file at one of the paths: it steps aside on restore
   await docFiles(env, "c1").put("apps/old/img/a.png", PNG2);
   const back = await trash.restore(id);
@@ -320,9 +323,9 @@ console.log("the trash");
   const asideId = String((back as any).filesNote || "").match(/id: "([^"]+)"/)?.[1];
   ok(!!asideId && r2.keys(`c1/trash/${asideId}/`).length === 1 && !r2.keys(`c1/trash/${id}/`).length, "the newer file at the path is in a trash entry of its own (nothing lost)", back);
   // Purge: gone for good, uncounted
-  const used1 = await usedBytes(db, "c1");
+  const used1 = await usedBytes(db, "c1", fobj.ns);
   await trash.purge(asideId!);
-  ok(!r2.keys(`c1/trash/${asideId}/`).length && (await usedBytes(db, "c1")) === used1 - PNG2.byteLength && billed.includes(-PNG2.byteLength), "purged: the files are deleted, no longer counted, and the billing told", billed);
+  ok(!r2.keys(`c1/trash/${asideId}/`).length && (await usedBytes(db, "c1", fobj.ns)) === used1 - PNG2.byteLength && billed.includes(-PNG2.byteLength), "purged: the files are deleted, no longer counted, and the billing told", billed);
   // deleteDocuments with a file's path: an entry with the file only
   const del = await trashDocumentsAndFiles({ sql, env, companyId: "c1" }, { paths: ["apps/old/img/b.png"] }, "ai");
   ok(!("error" in del) && del.files?.join() === "apps/old/img/b.png" && !r2.objects.has("c1/files/apps/old/img/b.png"), "deleteDocuments takes a file's path too", del);

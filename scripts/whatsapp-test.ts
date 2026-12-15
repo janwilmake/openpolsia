@@ -47,6 +47,7 @@ import { INBOX_PROVIDERS } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
 import { DAILY_CAPS } from "../src/platform/caps";
 import { USE_KINDS } from "../src/capabilities/payments/finances";
+import { fileObjects } from "./file-index-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -129,6 +130,8 @@ const inboxRows = () => doSql.exec(`SELECT * FROM social_message ORDER BY rowid`
 
 const WA_ENV = { META_WA_APP_ID: "1234567890", META_WA_CONFIG_ID: "998877665544", TWILIO_WA_PARTNER_SOLUTION_ID: "5544332211", META_WA_APP_SECRET: META_SECRET };
 function envOf(d1: D1Database, wa = true): any {
+  // The companies' file index: in their objects (file-index.ts)
+  const files = fileObjects(d1);
   return {
     DB: d1,
     BETTER_AUTH_SECRET: AUTH,
@@ -140,7 +143,7 @@ function envOf(d1: D1Database, wa = true): any {
     TWILIO_AUTH_TOKEN: "main-auth-token-value",
     COMPANY_DO: {
       idFromName: (n: string) => n,
-      get: () => ({ fetch: async () => Response.json({ status: 200, contentType: "text/xml", body: "<Response/>" }), socialInboxIngest: async (msgs: any[]) => storeInboxMessages(doSql, msgs) })
+      get: (id: string) => ({ ...files.door(id), fetch: async () => Response.json({ status: 200, contentType: "text/xml", body: "<Response/>" }), socialInboxIngest: async (msgs: any[]) => storeInboxMessages(doSql, msgs) })
     },
     ...(wa ? WA_ENV : {})
   };

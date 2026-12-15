@@ -38,6 +38,7 @@ import { sqlShim, fakeCompany } from "./app-fakes";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
 import { forgetPaidAccounts, PAID_CEILING } from "../src/platform/paid-limits";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { fileObjects } from "./file-index-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -83,7 +84,10 @@ function d1(setup = "") {
     all: async () => ({ results: raw.prepare(q).all(...args) })
   });
   const batch = async (stmts: any[]) => Promise.all(stmts.map((s) => s.all()));
-  return { raw, prepare: (q: string) => stmt(q), batch } as any;
+  const db = { raw, prepare: (q: string) => stmt(q), batch } as any;
+  // The companies' file index: in their objects (file-index.ts)
+  db.files = fileObjects(db);
+  return db;
 }
 
 /** An in-memory R2 bucket (the parts files.ts uses). */
@@ -726,7 +730,7 @@ await test("a deploy and a delete of the same app at the same time: exactly one 
 /** A company's files API in its DO, as mcp-files.ts calls it */
 function filesCompany(companyId: string, r2: FakeR2, db: any) {
   const sql = doSql();
-  const env = { FILES: r2 as any, DB: db, BETTER_AUTH_SECRET: "test" } as any;
+  const env = { FILES: r2 as any, DB: db, COMPANY_DO: db.files.ns, BETTER_AUTH_SECRET: "test" } as any;
   const trashed: Trashed[] = [];
   const api = async (method: string, path: string, body?: string) => {
     const res = await handleFilesApi(
@@ -757,7 +761,7 @@ await test("files: DELETE on the files API moves a company file and an app file 
   await a.api("PUT", "/reports/q3.pdf", "quarterly");
   await a.api("PUT", "/apps/shop/production/img/a.png", "quarterly");
   assert.equal(r2.text("c1/files/reports/q3.pdf"), "quarterly");
-  const used = () => Number(db.raw.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = 'c1'").get().n);
+  const used = () => db.files.list("c1").reduce((n: number, r: { size: number }) => n + r.size, 0);
   assert.equal(used(), 18);
   let r = await a.api("DELETE", "/reports/q3.pdf");
   const j = r.json;
