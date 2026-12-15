@@ -23,7 +23,7 @@
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days;
 // - the sub-processors on /security: {{SUBPROCESSORS}}, the table's rows from
-//   subprocessors.ts (a new one only from its listedFrom day).
+//   subprocessor-list.ts (a new one only from its listedFrom day).
 import type { Env } from "../types";
 import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
@@ -32,7 +32,7 @@ import { usageMarkupOn } from "../usage";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../pricing";
 import { bvSignsUp, entityTexts } from "../entity";
 import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
-import { subprocessorRows } from "../subprocessors";
+import { subprocessorRows } from "../subprocessor-list";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";

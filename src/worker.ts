@@ -110,7 +110,7 @@ import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { handleWhatsAppSignup } from "./capabilities/phone/whatsapp-signup";
 import { WHATSAPP_PATH, whatsappTick } from "./capabilities/phone/whatsapp";
-import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
+import { meterPhoneUsage, phoneConfigured, phoneOffForCustomerData, phoneTick } from "./capabilities/phone/phone";
 import { adsTick, reportMonth } from "./capabilities/ads/ads";
 import { handleNotice, NOTICE_PATH } from "./capabilities/ads/ads-notice";
 import { selfFetch } from "./platform/self-fetch";
@@ -800,8 +800,13 @@ const worker = {
       const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
       const out = await setCustomerData(env.DB, customerDataMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
-      // Its apps' phone keys come and go with it (phone-keys.ts; the DO forgets its copy of the switch)
-      if (!("error" in out)) ctx.waitUntil(env.COMPANY_DO.get(env.COMPANY_DO.idFromName(customerDataMatch[1])).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
+      // Its apps' phone key: replaced at Twilio when it goes on (phone.ts;
+      // that tells the DO), else the DO is told (it forgets its copy of the
+      // switch and builds its apps' env again: apps.ts phoneKey)
+      if (!("error" in out)) {
+        const rotated = out.on ? await phoneOffForCustomerData(env, customerDataMatch[1]).catch(() => ({ rotated: false })) : { rotated: false };
+        if (!rotated.rotated) ctx.waitUntil(env.COMPANY_DO.get(env.COMPANY_DO.idFromName(customerDataMatch[1])).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {}));
+      }
       return Response.json("error" in out ? out : { ok: true, ...out }, { status: "error" in out ? 400 : 200 });
     }
     // --- A company that holds customer data: a connection's person confirms

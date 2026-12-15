@@ -41,6 +41,11 @@ import { turnOnUrl } from "../pages/routines-button";
 import { figureProblem, fillNumbers, ideasAddress, ideasEmail, NUMBERS, oneLine, type EmailIdea } from "./email";
 import { IDEA_PATH, ideasStopUrl } from "./links";
 import { contextShown, readContexts } from "../company-context";
+import { attestAnswer, attestationMissing } from "../customer-data";
+import { requireDpa } from "../subprocessors";
+
+/** Why a company is left out of the ideas (companiesSplit) */
+const LEFT_OUT = "These hold customer data: they stay out of the ideas and their email (no DPA with the email provider yet), whatever this connection may do there.";
 import type { LogEntry } from "../company-log";
 
 const DAY = 86400_000;
@@ -206,7 +211,26 @@ const ownerOf = (db: D1Database, userId: string) => db.prepare(`SELECT email, em
 /** The founder's own companies, with the last change in each: one made by a
  *  person or their AI, never a read (this routine's own reads would make
  *  every company look active) */
-async function companiesOf(db: D1Database, userId: string): Promise<Company[]> {
+async function companiesOf(db: D1Database, userId: string, grantId: string): Promise<Company[]> {
+  return (await companiesSplit(db, userId, grantId)).in;
+}
+
+/** The founder's companies the ideas may use, and the ones left out: a
+ *  company that holds customer data (customer-data.ts) only after this
+ *  connection's tick, and never in the ideas email while Resend has no DPA
+ *  (subprocessors.ts). */
+async function companiesSplit(db: D1Database, userId: string, grantId: string): Promise<{ in: Company[]; out: Company[] }> {
+  const all = await allCompaniesOf(db, userId);
+  const out: Company[] = [];
+  const kept: Company[] = [];
+  for (const c of all) {
+    const closed = !!(await requireDpa(db, c.id, "resend")) || !!(await attestationMissing(db, grantId, c.id));
+    (closed ? out : kept).push(c);
+  }
+  return { in: kept, out };
+}
+
+async function allCompaniesOf(db: D1Database, userId: string): Promise<Company[]> {
   const { results } = await db
     .prepare(
       `SELECT c.id, c.name, c.slug, c.description, c.created_at,
@@ -298,8 +322,13 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
     if (!back?.x) return answer({ pausedUntil: state.skip_until, why: state.skip_reason, means: "An earlier run chose a pause until then." });
   }
 
-  const companies = await companiesOf(db, userId);
-  if (!companies.length) return answer({ companies: [], means: "The founder has no company yet, so there is nothing to have ideas about." });
+  const { in: companies, out: leftOut } = await companiesSplit(db, userId, who.grant.id);
+  if (!companies.length)
+    return answer(
+      leftOut.length
+        ? { companies: [], leftOut: leftOut.map((c) => c.name), leftOutWhy: LEFT_OUT, means: "No company of the founder's is left for ideas: skip today (sendIdeas skip)." }
+        : { companies: [], means: "The founder has no company yet, so there is nothing to have ideas about." }
+    );
   const ids = companies.map((c) => c.id);
   const [done, numbers] = await Promise.all([doneIn(db, ids, since, iso(now)), numbersOf(db, ids, now)]);
   const n = (id: string) => numbers.get(id) ?? noNumbers();
@@ -338,6 +367,7 @@ async function dailyIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>
 
   return answer({
     today,
+    ...(leftOut.length ? { leftOut: leftOut.map((c) => c.name), leftOutWhy: LEFT_OUT } : {}),
     ...(stopped ?? {}),
     ...(emailed ? { emailedRecently: true } : {}),
     ...(state?.lang ? { lastLanguage: state.lang } : {}),
@@ -482,7 +512,7 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
     // A longer pause that was chosen earlier stays as it is
     const longer = !!state?.skip_until && state.skip_until > until;
     await saveState(db, userId, longer ? { learned, skipUntil: state.skip_until, skipAt: state.skip_at, reason: state.skip_reason } : { learned, skipUntil: until, skipAt: iso(now), reason: skip });
-    await recordRun(db, who, (await companiesOf(db, userId)).map((c) => c.id), asked, now);
+    await recordRun(db, who, (await companiesOf(db, userId, who.grant.id)).map((c) => c.id), asked, now);
     const last = await lastEmailOf(db, userId, now);
     return answer({ skipped: true, nextEmailFrom: [longer ? state.skip_until! : until, last ? iso(Date.parse(last) + EVERY_MS) : ""].sort()[1] });
   }
@@ -491,7 +521,7 @@ async function sendIdeas(env: Env, who: IdeasCaller, a: Record<string, unknown>,
   const ideas = Array.isArray(a.ideas) ? (a.ideas as Record<string, unknown>[]) : [];
   if (!ideas.length || ideas.length > IDEAS_MAX) return fail(`ideas: 1 to ${IDEAS_MAX}, or skip with days.`);
   const lang: Lang = isLang(a.lang) ? a.lang : isLang(state?.lang) ? state.lang : "en";
-  const [user, companies] = await Promise.all([ownerOf(db, userId), companiesOf(db, userId)]);
+  const [user, companies] = await Promise.all([ownerOf(db, userId), companiesOf(db, userId, who.grant.id)]);
   const own = new Map(companies.flatMap((c) => [[c.id, c], [c.slug, c]] as [string, Company][]));
   const problems: string[] = [];
   const text = (where: string, v: unknown, max: number, o: { min?: number; names?: string[] } = {}): string => {
@@ -688,7 +718,7 @@ export async function sendTastes(env: Env, now = Date.now()): Promise<number> {
   let sent = 0;
   for (const r of results ?? []) {
     const d = JSON.parse(r.draft) as Draft;
-    const own = new Map((await companiesOf(db, r.user_id)).map((c) => [c.id, c]));
+    const own = new Map((await companiesOf(db, r.user_id, r.grant_id)).map((c) => [c.id, c]));
     const picked = d.ideas.flatMap((i): Picked[] => (own.has(i.company) ? [{ ...i, company: own.get(i.company)! }] : []));
     const ok =
       r.email && r.verified && picked.length && (await mayTaste(db, r.user_id, now))
@@ -733,6 +763,12 @@ async function startIdea(env: Env, who: IdeasCaller, a: Record<string, unknown>,
         .first<{ id: string; kind: string; title: string; pitch: string; prompt: string; sent_at: string; started_at: string | null; company_id: string; name: string; slug: string }>()
     : null;
   if (!i) return fail("This founder has no idea with that code: ideas are kept for six months, and go with their company.");
+  // A company that holds customer data: its numbers and facts only after this connection's tick (customer-data.ts)
+  const missing = await attestationMissing(db, who.grant.id, i.company_id, now);
+  if (missing) {
+    const { error, ...rest } = attestAnswer(who.origin, { id: i.company_id, name: i.name }, who.grant.id, missing);
+    return fail(error, rest);
+  }
   if (!i.started_at) {
     await db.prepare(`UPDATE idea SET started_at = ?, started_grant = ? WHERE id = ? AND started_at IS NULL`).bind(iso(now), who.grant.id, i.id).run();
   }

@@ -63,6 +63,7 @@
 // when something fails before it's stored, the claim is given back and the
 // webhook answers 5xx, so Resend tries again.
 
+import { requireDpa } from "../../platform/subprocessors";
 import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
@@ -457,6 +458,8 @@ export async function forwardInbound(
 ): Promise<{ forwarded: true; id: string } | { forwarded: false; why: string }> {
   const sender = addressIn(mail.from) || mail.envelopeFrom || "";
   if (!sender) return { forwarded: false, why: "no sender" };
+  // A company that holds customer data: not out again through Resend without a DPA (subprocessors.ts); it stays in the inbox
+  if (await requireDpa(env.DB, company.id, "resend")) return { forwarded: false, why: "no DPA" };
   if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? sender, await ownAddresses(env.DB, company), mail.subject)) return { forwarded: false, why: "automated" };
   const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
   const domains = await listMailDomains(env.DB, company.id).catch(() => []);

@@ -112,7 +112,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
-import { requireDpa } from "../../platform/subprocessors";
+import { holdsCustomerData, requireDpa, subprocessor } from "../../platform/subprocessors";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
@@ -1944,7 +1944,19 @@ export class CompanyApps {
       log: (app, env, level, text) => void this.recordLogs(app, env, [{ at: Date.now(), level, text, status: null }]),
       bill: (app, n) => this.usage.add(app, { emails: n }),
       onPaused: (reason, ownerKnows) => this.o.onAppMailPaused?.(reason, ownerKnows),
-      waitUntil: (p) => this.o.state?.waitUntil?.(p)
+      waitUntil: (p) => this.o.state?.waitUntil?.(p),
+      // Its sign-in links, the one app email a company that holds customer data still sends (app-mail.ts signInLinkMail)
+      signInLink: async (app, env) => {
+        const a = this.app(app);
+        const v = a ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+        if (!a || !v || !this.authOn(v) || !o.env?.BETTER_AUTH_SECRET) return null;
+        const own = await this.ownDomains().catch(() => null);
+        return {
+          secret: await appSessionSecret(o.env.BETTER_AUTH_SECRET, await o.companyId(), app, env, this.authEpoch(app, env)),
+          previewToken: a.preview_token,
+          ownHost: own?.[app]?.[env] ?? null
+        };
+      }
     });
     this.newsletter = new CompanyList({
       sql: o.sql,
@@ -5876,7 +5888,18 @@ export class CompanyApps {
   private phoneKeyCache: { key: PhoneKey | null; at: number } | null = null;
   async phoneKey(): Promise<PhoneKey | null> {
     if (this.phoneKeyCache && Date.now() - this.phoneKeyCache.at < 60_000) return this.phoneKeyCache.key;
-    const key = this.o.env?.DB ? await loadPhoneKey(this.o.env, await this.o.companyId()).catch(() => null) : null;
+    // A company that holds customer data, and Twilio has no DPA with us yet
+    // (subprocessors.ts): no key in its apps. That changes the sandbox id
+    // (phoneTag), so warm sandboxes with the old key aren't used again (and
+    // turning the switch on rotates the key at Twilio: phoneOffForCustomerData).
+    // A switch that can't be read throws (SwitchUnreadable): the env isn't
+    // built, rather than built without the key or with it
+    const companyId = await this.o.companyId();
+    if (this.o.env?.DB && !subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) {
+      this.phoneKeyCache = { key: null, at: Date.now() };
+      return null;
+    }
+    const key = this.o.env?.DB ? await loadPhoneKey(this.o.env, companyId).catch(() => null) : null;
     this.phoneKeyCache = { key, at: Date.now() };
     return key;
   }

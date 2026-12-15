@@ -12,7 +12,11 @@
 //    their word, stored with who, when, the sentence and the client.
 // Changes and ticks are in the company's activity (audit.ts).
 import { recordAudit, type AuditActorKind } from "./audit";
-import { forgetSwitch, switchedOff } from "./subprocessors";
+import { forgetSwitch } from "./subprocessors";
+import { switchedOff } from "./subprocessor-list";
+import { ATTEST_DAYS, attestValid, attestationMissing } from "./attest-check";
+
+export { ATTEST_DAYS, attestValid, attestationMissing };
 
 export const CUSTOMER_DATA_LABEL = "This company holds customer data";
 /** Under the switch, on the company page and in the MCP's answer */
@@ -24,8 +28,6 @@ export const attestText = (companyName: string): string =>
 /** Next to the box: what the tick is, plainly */
 export const ATTEST_NOTE = "We can't check which plan your AI account is on: this is your word. It is recorded with your name, the time and the app, and the company's admins see it.";
 
-/** A tick counts this long */
-export const ATTEST_DAYS = 180;
 export const ATTEST_PATH = "/attest";
 
 /** The audit actions */
@@ -69,29 +71,6 @@ export async function setCustomerData(
   return { on, since: on ? at : null };
 }
 
-/** Does this tick still count: after the switch was turned on, within ATTEST_DAYS */
-export const attestValid = (attestedAt: string | null | undefined, since: string | null, now = Date.now()): boolean =>
-  !!attestedAt && (!since || attestedAt >= since) && Date.parse(attestedAt) > now - ATTEST_DAYS * 86400_000;
-
-/** Why this connection may not work on the company now, or null: the
- *  switch is off, or its person ticked the sentence in time. One query.
- *  Before migration 0154: null. Anything else failing: refused (closed). */
-export async function attestationMissing(db: D1Database, grantId: string, companyId: string, now = Date.now()): Promise<{ since: string } | null> {
-  let r: { since: string | null; at: string | null } | null;
-  try {
-    r = await db
-      .prepare(`SELECT c.customer_data_at AS since, (SELECT MAX(a.at) FROM ai_attestation a WHERE a.grant_id = ?1 AND a.company_id = c.id) AS at FROM "company" c WHERE c.id = ?2`)
-      .bind(grantId, companyId)
-      .first<{ since: string | null; at: string | null }>();
-  } catch (e) {
-    if (isMissing(e)) return null;
-    console.error("attestation not read", String(e).slice(0, 120));
-    return { since: new Date(now).toISOString() };
-  }
-  if (!r?.since) return null;
-  return attestValid(r.at, r.since, now) ? null : { since: r.since };
-}
-
 /** The link that asks the person (signed in) to tick it for this connection */
 export const attestLink = (origin: string, companyId: string, grantId: string) =>
   `${origin}${ATTEST_PATH}/${encodeURIComponent(companyId)}?grant=${encodeURIComponent(grantId)}`;
@@ -102,6 +81,12 @@ export function attestRefusal(origin: string, company: { id: string; name: strin
     error: `${company.name} holds customer data: it works only with AI accounts covered by a data processing agreement with it. The person whose connection this is confirms that once for this company, at attestUrl (signed in), then this call works. Nothing was done.`,
     attestUrl: attestLink(origin, company.id, grantId)
   };
+}
+
+/** What a call that attestationMissing stopped answers (mcp.ts and the
+ *  other places that check it): the link, or "try again". */
+export function attestAnswer(origin: string, company: { id: string; name: string }, grantId: string, missing: { since: string } | { unreadable: true }): { error: string; attestUrl?: string } {
+  return "unreadable" in missing ? { error: "This company's settings couldn't be read just now. Nothing was done. Try again in a minute." } : attestRefusal(origin, company, grantId);
 }
 
 /** Store one tick, and put it in the company's activity. */

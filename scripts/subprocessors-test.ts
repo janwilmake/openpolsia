@@ -13,6 +13,10 @@
 // its person ticks the sentence on the link (theirs only, in the team,
 // signed in), other companies untouched, 180 days, again after the switch
 // is turned on anew; the Allow page's boxes; who confirmed, for admins.
+// The review of #654: account tools naming such a company (move, delete,
+// activate, switch, restore), daily ideas and startIdea, routine triggers,
+// inbound forwarding, the phone key, the sign-in link checked against the
+// app's own secret and hosts, and reads that fail (never a guess).
 // The real worker (src/worker.ts) with D1 on Node's SQLite and a fake
 // company DO.
 import assert from "node:assert/strict";
@@ -22,8 +26,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
-import { SUBPROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, subprocessorRows, switchedOff, type SubprocessorId } from "../src/platform/subprocessors";
-import { ATTEST_DAYS, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
+import { SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
+import { ATTEST_DAYS, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { SwitchUnreadable } from "../src/platform/subprocessors";
+import { forgetTrouble } from "../src/platform/db-retry";
+import { routineEvent } from "../src/mcp/routine-triggers";
+import { forwardInbound } from "../src/capabilities/email/inbound-mail";
+import { phoneOffForCustomerData } from "../src/capabilities/phone/phone";
 import { renderPricePage } from "../src/platform/pages/price-pages";
 import { signInLinkMail } from "../src/capabilities/email/app-mail";
 import { aiDpaCheck, aiProcessor } from "../src/capabilities/hosting/app-ai";
@@ -180,6 +190,7 @@ const jsonPost = (cookie: string, body: unknown) => ({ method: "POST", headers: 
 await test("the list: unique ids, each row's text and region once, Cloudflare the one DPA for now", () => {
   const ids = SUBPROCESSORS.map((s) => s.id);
   assert.equal(new Set(ids).size, ids.length);
+  assert.deepEqual([...ids].sort(), Object.keys(PROCESSORS).sort(), "subprocessor-list.ts has a row for each of subprocessors.ts, and only those");
   const firsts = new Map<string, string>();
   for (const s of SUBPROCESSORS) {
     if (!firsts.has(s.row)) {
@@ -221,6 +232,8 @@ await test("every requireDpa names a listed processor; every processor the switc
     const src = readFileSync(join(ROOT, f), "utf8");
     for (const m of src.matchAll(/requireDpa\([^()]*?"([a-z-]+)"\)/g)) named.add(m[1]);
     for (const m of src.matchAll(/requireDpa\([^()]*?\? "([a-z-]+)" : "([a-z-]+)"\)/g)) (named.add(m[1]), named.add(m[2]));
+    // (where a failed read must throw, not refuse: apps.ts phoneKey, app-auth.ts appAuthEnv)
+    for (const m of src.matchAll(/subprocessor\("([a-z-]+)"\)\.dpa/g)) named.add(m[1]);
   }
   for (const id of Object.values(AD_PROCESSOR)) named.add(id);
   for (const m of [...Object.keys(FRONTIER_MODELS), "@cf/deepgram/nova-3"]) {
@@ -237,22 +250,47 @@ await test("the AI models' makers; Cloudflare's own models need none", () => {
   assert.equal(aiProcessor("@cf/openai/whisper"), null);
 });
 
-await test("the sign-in link app email still sends: the helper's text exactly; anything else is app email", () => {
-  // As app-runtime.ts sendSignInLink writes it
-  const link = "https://shop.example.com/auth/email?t=" + encodeURIComponent("v1.abc_DEF-123.xyz");
-  const name = "Shop & Co";
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const mail = {
-    subject: "Your sign-in link for " + name,
-    html: "<p>Click to sign in to " + esc(name) + ":</p><p><a href=\"" + esc(link) + "\">Sign in</a></p><p>The link works once, for 15 minutes. If you didn't ask for it, you can ignore this email.</p>",
-    text: "Sign in to " + name + ": " + link + "\n\nThe link works once, for 15 minutes. If you didn't ask for it, you can ignore this email."
+await test("the sign-in link app email still sends: the helper's own email exactly, its own host, a token sealed with its secret for this recipient; nothing else", async () => {
+  const SECRET_A = "app-auth-secret-of-this-app";
+  const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
+  // As app-runtime.ts seal and linkFor make it
+  const seal = async (data: unknown, secret = SECRET_A) => {
+    const body = b64u(new TextEncoder().encode(JSON.stringify(data)));
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return body + "." + b64u(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("link|" + body))));
   };
-  assert.ok(signInLinkMail(mail));
-  assert.ok(!signInLinkMail({ ...mail, text: mail.text + "\nOur sale starts Monday!" }));
-  assert.ok(!signInLinkMail({ ...mail, html: mail.html + "<p>Sale</p>" }));
-  assert.ok(!signInLinkMail({ ...mail, subject: "Your order" }));
-  assert.ok(!signInLinkMail({ ...mail, text: mail.text.replace("/auth/email", "/promo") }));
-  assert.ok(!signInLinkMail({ ...mail, attachments: [{}] }));
+  const to = "visitor@example.com";
+  const payload = { email: to, next: "/account", jti: b64u(crypto.getRandomValues(new Uint8Array(16))), exp: Date.now() + 15 * 60_000, m: 1 };
+  const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const mailOf = async (o: { host?: string; name?: string; data?: unknown; secret?: string } = {}) => {
+    const host = o.host ?? "shop--acme.openpolsia.app";
+    const name = o.name ?? host;
+    const link = `https://${host}/auth/email?t=` + encodeURIComponent(await seal(o.data ?? payload, o.secret));
+    return {
+      to,
+      subject: "Your sign-in link for " + name,
+      html: "<p>Click to sign in to " + esc(name) + ":</p><p><a href=\"" + esc(link) + "\">Sign in</a></p><p>The link works once, for 15 minutes. If you didn't ask for it, you can ignore this email.</p>",
+      text: "Sign in to " + name + ": " + link + "\n\nThe link works once, for 15 minutes. If you didn't ask for it, you can ignore this email."
+    };
+  };
+  const check = { secret: SECRET_A, hosts: ["shop--acme.openpolsia.app", "shop.acme-care.example"], names: ["shop", "Acme Care"] };
+  const mail = await mailOf();
+  assert.ok(await signInLinkMail(mail, check));
+  assert.ok(await signInLinkMail(await mailOf({ name: "Acme Care" }), check), "the company's name");
+  assert.ok(await signInLinkMail(await mailOf({ host: "shop.acme-care.example" }), check), "its own domain");
+  assert.ok(!(await signInLinkMail(mail, null)), "no sign-in for this app");
+  assert.ok(!(await signInLinkMail(await mailOf({ host: "x7sk3j9d2-data-in-the-host.evil.example" }), check)), "another host");
+  assert.ok(!(await signInLinkMail(await mailOf({ name: "Our sale starts Monday, 50% off everything" }), check)), "a name the app isn't");
+  assert.ok(!(await signInLinkMail(await mailOf({ secret: "another-secret" }), check)), "not sealed with its secret");
+  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, email: "other@example.com" } }), check)), "for another recipient");
+  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, m: 0 } }), check)), "not an emailed link");
+  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, exp: Date.now() + 86400_000 } }), check)), "longer than the link's minutes");
+  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, next: "/" + "x".repeat(500) } }), check)), "data in next");
+  assert.ok(!(await signInLinkMail(await mailOf({ data: { ...payload, extra: "customer list" } }), check)), "data in the token");
+  assert.ok(!(await signInLinkMail({ ...mail, text: mail.text + "\nOur sale starts Monday!" }, check)));
+  assert.ok(!(await signInLinkMail({ ...mail, html: mail.html + "<p>Sale</p>" }, check)));
+  assert.ok(!(await signInLinkMail({ ...mail, subject: "Your order" }, check)));
+  assert.ok(!(await signInLinkMail({ ...mail, attachments: [{}] }, check)));
 });
 
 // ---------- Before migration 0154 ----------
@@ -444,6 +482,85 @@ await test("the Allow page: one box per company of theirs that holds customer da
   assert.ok(html.includes("this is your word"));
   const none = consentPageHTML({ clientName: "Claude", redirectHost: "claude.ai", hidden: {} }, DEFAULT_BRAND);
   assert.ok(!none.includes('name="attest"'));
+});
+
+// ---------- The review's holes (#654) ----------
+
+const late = connect("u1", "Cursor");
+
+await test("account tools: every company they name (move's from and to, deleteCompany, activateCompany's replace, switchCompany, a company's restore) needs the tick", async () => {
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
+  const refused = async (name: string, args: Record<string, unknown>) => {
+    const r = await tool(late.token, name, args);
+    assert.equal(r.isError, true, `${name} ${JSON.stringify(args)}: ${JSON.stringify(r.data)}`);
+    assert.equal(r.data.attestUrl, `${ORIGIN}/attest/c1?grant=${late.grant}`, name);
+  };
+  await refused("move", { kind: "app", name: "site", from: "acme", to: "beta", dryRun: true });
+  await refused("move", { kind: "repo", name: "x", from: "beta", to: "acme", dryRun: true });
+  await refused("deleteCompany", { company: "acme" });
+  await refused("activateCompany", { company: "beta", replace: "acme" });
+  await refused("switchCompany", { company: "acme" });
+  await refused("restoreFromTrash", { id: "company:c1" });
+  const beta = await tool(late.token, "switchCompany", { company: "beta" });
+  assert.ok(!beta.data.attestUrl, "Beta needs nothing");
+});
+
+await test("daily ideas: a company that holds customer data stays out (its name only), for an unconfirmed connection and while Resend has no DPA; startIdea on it is refused", async () => {
+  const r = await tool(late.token, "dailyIdeas", { founderAsks: true });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  assert.deepEqual(r.data.leftOut, ["Acme Care"]);
+  const rest = JSON.stringify({ ...r.data, leftOut: undefined });
+  assert.ok(!rest.includes("Acme Care") && !rest.includes('"c1"'), "nothing else of it");
+  assert.ok(rest.includes("Beta"));
+  // Confirmed, but the ideas email goes through Resend: still out
+  await recordAttestation(DB, { companyId: "c1", grantId: late.grant, userId: "u1", clientName: "Cursor", text: attestText("Acme Care"), via: "link" });
+  assert.deepEqual((await tool(late.token, "dailyIdeas", { founderAsks: true })).data.leftOut, ["Acme Care"]);
+  main.prepare(`DELETE FROM ai_attestation WHERE grant_id = ?`).run(late.grant);
+  main.prepare(
+    `INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, lang, kind, title, pitch, prompt, sent_at) VALUES ('i1', 'u1', 'c1', 'e1', 'K7F2', 'h1', 'en', 'fix', 'T', 'P', 'Brief', ?)`
+  ).run(nowIso);
+  const start = await tool(late.token, "startIdea", { code: "K7F2" });
+  assert.equal(start.isError, true);
+  assert.equal(start.data.attestUrl, `${ORIGIN}/attest/c1?grant=${late.grant}`);
+  assert.ok(!JSON.stringify(start.data).includes("Brief"));
+});
+
+await test("routine triggers: an event of that company waits, unfired, while the trigger's connection isn't confirmed", async () => {
+  main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', 'email', 'trig_12345678', 'x', ?, ?, ?)`).run(late.grant, nowIso, nowIso);
+  let fired = 0;
+  await routineEvent({ DB, BETTER_AUTH_SECRET: SECRET, fetch: (async () => (fired++, Response.json({}))) as typeof fetch }, "c1", "email", { line: "A new email", from: "ann@example.com" });
+  assert.equal(fired, 0, "nothing to Anthropic");
+  const row = q(`SELECT pending, pending_from, last_result, blocked_until FROM routine_trigger WHERE company_id = 'c1'`)[0];
+  assert.equal(row.pending, 1, "the event waits");
+  assert.match(row.last_result, /holds customer data/);
+  assert.ok(row.blocked_until > nowIso);
+});
+
+await test("inbound mail forwarding: not out again through Resend; it stays in the inbox", async () => {
+  const fw = await forwardInbound(env, { id: "c1", slug: "acme" }, { from: "Ann <ann@example.com>", fromHeaders: ["Ann <ann@example.com>"], envelopeFrom: "ann@example.com", to: "acme@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1");
+  assert.deepEqual(fw, { forwarded: false, why: "no DPA" });
+});
+
+await test("the phone: turning the switch on replaces the apps' key (none here: nothing to do)", async () => {
+  assert.deepEqual(await phoneOffForCustomerData(env, "c1"), { rotated: false });
+});
+
+await test("a switch or a tick that can't be read: never a guess; refused with 'try again', not the attestation; an app's env isn't built", async () => {
+  const broken = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 DB is overloaded. Requests queued for too long."); } }) }) } as unknown as D1Database;
+  forgetSwitch();
+  forgetTrouble();
+  await assert.rejects(holdsCustomerData(broken, "c9"), SwitchUnreadable);
+  forgetTrouble();
+  assert.match((await requireDpa(broken, "c9", "unipile"))!, /couldn't be read just now\. Try again/);
+  forgetTrouble();
+  const missing = await attestationMissing(broken, "g", "c9");
+  assert.deepEqual(missing, { unreadable: true });
+  const a = attestAnswer(ORIGIN, { id: "c9", name: "X" }, "g", missing!);
+  assert.ok(!a.attestUrl && /Try again/.test(a.error));
+  forgetTrouble();
+  await assert.rejects(appAuthEnv({ ...env, DB: broken }, "c9", "site", "production"), SwitchUnreadable);
+  forgetTrouble();
+  await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

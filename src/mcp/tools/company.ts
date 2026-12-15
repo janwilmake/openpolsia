@@ -44,7 +44,8 @@ import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readConte
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, attestLink, setCustomerData } from "../../platform/customer-data";
-import { switchedOff } from "../../platform/subprocessors";
+import { switchedOff } from "../../platform/subprocessor-list";
+import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 
@@ -347,7 +348,9 @@ export function companyInfoTools(ctx: ToolContext) {
           if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins change this." };
           const out = await setCustomerData(ctx.db, ctx.companyId, customerData, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
           if ("error" in out) return out;
-          // Its apps' phone keys come and go with it (phone-keys.ts)
+          // Its apps' phone key: replaced at Twilio when it goes on, and
+          // given to its apps again only when it is off (apps.ts phoneKey)
+          const phone = out.on && ctx.env ? await phoneOffForCustomerData(ctx.env, ctx.companyId).catch((e) => ({ rotated: false, error: String(e).slice(0, 200) })) : null;
           ctx.apps?.phoneChanged();
           return {
             updated: true,
@@ -355,6 +358,7 @@ export function companyInfoTools(ctx: ToolContext) {
             ...(out.on
               ? {
                   off: switchedOff(),
+                  ...(phone?.error ? { phoneKeyNotReplaced: "The apps' phone key couldn't be replaced at Twilio just now: they don't get it anymore, but one an app kept still works. Turn this off and on again to retry." } : {}),
                   note: "Every AI connection, this one too, now needs its user to confirm once for this company that their AI account is covered by a DPA with it. Give the founder attestUrl (signed in), then go on.",
                   ...(ctx.mcp?.grantId ? { attestUrl: attestLink(platformOrigin(ctx), ctx.companyId, ctx.mcp.grantId) } : {})
                 }

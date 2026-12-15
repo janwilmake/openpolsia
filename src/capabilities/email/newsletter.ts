@@ -860,6 +860,9 @@ export class CompanyList {
     if (!f) return { error: "The company couldn't be read. Try again in a minute." };
     if (!f.founderEmail) return { error: "The founder's address isn't known." };
     if (!f.postal) return { error: "Every newsletter shows the company's postal address (the law asks for it): set it first with updateCompany postalAddress." };
+    // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
+    const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
+    if (noDpa) return { error: `No test: ${noDpa}` };
     if (!reserveDailyCount(this.sql, "newsletter_test", NEWSLETTER_LIMITS.testsPerDay)) return { error: `At most ${NEWSLETTER_LIMITS.testsPerDay} tests a day. Try again tomorrow.` };
     const r = await this.renderFor(n, f, f.postal, f.founderEmail);
     if (!(await this.h.evalCompany?.().catch(() => false))) {

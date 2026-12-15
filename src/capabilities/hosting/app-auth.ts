@@ -60,7 +60,7 @@
 // it, the name and (Google only) the profile picture. We keep none of it: only the token's single-use id until it
 // expires, and the daily count per app.
 
-import { requireDpa } from "../../platform/subprocessors";
+import { holdsCustomerData, subprocessor } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { companyBrand, DEFAULT_BRAND } from "../../platform/brand";
@@ -231,8 +231,9 @@ export async function appAuthEnv(
   if (!social) return out;
   // A company that holds customer data, and neither Google nor Microsoft
   // has a DPA with us yet (subprocessors.ts): email links only (app-mail.ts
-  // still sends those)
-  if ((await requireDpa(env.DB, companyId, "google-signin")) && (await requireDpa(env.DB, companyId, "microsoft-signin"))) return out;
+  // still sends those). A switch that can't be read throws: no env is
+  // built on a guess (subprocessors.ts SwitchUnreadable)
+  if (!subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(env.DB, companyId))) return out;
   const brand = await companyBrand(env.DB, companyId);
   const origin = brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
   return { ...out, AUTH_URL: origin + APP_AUTH_START_PATH };
