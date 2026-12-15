@@ -151,7 +151,7 @@
     .island { position: absolute; top: 10px; left: 50%; width: 84px; height: 24px; margin-left: -42px; border-radius: 14px; background: #0d0d0c; }
     .top { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 14px 16px 10px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--cl-line); }
     .top .logo { width: 17px; height: 17px; }
-    .scenes { flex: 1; padding: 16px 14px 0; overflow: hidden; touch-action: pan-y; }
+    .scenes { flex: 1; padding: 16px 14px 8px; overflow: hidden; touch-action: pan-y; }
     .scene[hidden] { display: none; }
     .you + .bot, .chat-gap { margin-top: 14px; }
     ul + .you { margin-top: 14px; }
@@ -163,17 +163,35 @@
     .wave i:nth-child(2n) { animation-delay: -0.4s; } .wave i:nth-child(3n) { animation-delay: -0.7s; }
     @keyframes wave { to { transform: scaleY(0.45); } }
     .pic { padding: 5px 5px 9px; }
-    .pic .photo { display: block; width: 150px; height: 100px; border-radius: 13px; }
+    .pic .photo { display: block; width: 132px; height: 132px; border-radius: 13px; object-fit: cover; }
+    /* The newsletter as a draft, before it goes out */
+    .mailc { margin: 12px 0 0 34px; padding: 10px; border-radius: 14px; border: 1px solid var(--cl-line); font-size: 12px; }
+    .mailc .mh { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    .mailc .mh b { font-weight: 600; line-height: 1.3; }
+    .mailc .mh span { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--cl-you); color: var(--cl-muted); font-size: 10.5px; }
+    .mailc .strip { height: 30px; margin: 8px 0; border-radius: 7px; background: linear-gradient(90deg, #e9b98a, #c97a3a 60%, #8a4f22); }
+    .mailc > i { display: block; height: 5px; margin-top: 5px; border-radius: 3px; background: var(--cl-line); }
+    .mailc > i.s { width: 60%; }
+    .mailc .to { margin-top: 8px; color: var(--cl-muted); font-size: 11px; }
+    .mailc .btns { display: flex; gap: 6px; margin-top: 8px; }
+    .mailc .btns span { padding: 5px 12px; border-radius: 999px; font-weight: 600; transition: transform 0.12s ease, filter 0.12s ease; }
+    .mailc .b1 { background: #D97757; color: #fff; }
+    .mailc .b2 { border: 1px solid var(--cl-line); }
+    .mailc .b1.tap { transform: scale(0.92); filter: brightness(0.85); }
+    .site { color: #2b7de9; text-decoration: none; }
+    .site:hover { text-decoration: underline; }
+    @media (prefers-color-scheme: dark) { .site { color: #74a9ff; } }
     .pic span { display: block; padding: 7px 6px 0; }
-    .nav { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 0 0; }
-    .nav button { font: inherit; cursor: pointer; border: 0; background: none; color: var(--cl-muted); padding: 0; }
-    .nav .prev, .nav .next { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--cl-line); }
-    .nav .prev svg, .nav .next svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-    .nav button:hover { color: var(--cl-ink); }
-    .nav button:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; }
-    .dots { display: inline-flex; gap: 6px; }
-    .dots button { width: 7px; height: 7px; border-radius: 50%; background: var(--cl-line); }
-    .dots button[aria-current="true"] { width: 18px; border-radius: 4px; background: var(--cl-muted); }
+    /* Which scene: three bars, the current one filling for the scene's time */
+    .nav { display: flex; gap: 5px; padding: 8px 16px 0; }
+    .seg { flex: 1; height: 14px; padding: 5px 0; border: 0; background: none; cursor: pointer; }
+    .seg i { display: block; height: 3px; border-radius: 2px; background: var(--cl-line); overflow: hidden; }
+    .seg i::before { content: ""; display: block; height: 100%; width: 0; background: var(--cl-muted); }
+    .seg.done i::before, .seg[aria-current="true"] i::before { width: 100%; }
+    .play .seg.now i::before { width: 0; animation: fill 9s linear forwards; }
+    .held .seg.now i::before { animation-play-state: paused; }
+    @keyframes fill { to { width: 100%; } }
+    .seg:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; border-radius: 3px; }
     .you { margin-left: auto; max-width: 88%; width: fit-content; padding: 10px 13px; border-radius: 18px; background: var(--cl-you); font-size: 13.5px; line-height: 1.45; }
     .bot { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
     .bot .av { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--cl-line); }
@@ -194,16 +212,21 @@
     .ti.stripe { background: #635BFF; border-color: #635BFF; }
     .ti.mail { background: #2b7de9; border-color: #2b7de9; }
     .ti.snap path { stroke: #111; stroke-width: 1.1; paint-order: stroke; }
-    .play .seq { transition: opacity 0.3s ease; }
-    .play .you.seq:not(.on):not(.now), .play .bot.seq:not(.on):not(.now) { opacity: 0; }
-    .play li.seq:not(.on) { opacity: 0.32; }
-    .play li.seq:not(.on) i { background: none; border: 1.5px solid var(--cl-line); }
-    .play li.seq:not(.on) i svg { display: none; }
-    .play li.seq.now { opacity: 1; }
-    .play li.seq.now i { border: 2px solid var(--cl-line); border-top-color: var(--cl-muted); animation: spin 0.8s linear infinite; }
+    /* Played: what hasn't happened yet isn't there; the current step spins */
+    .play .seq:not(.on):not(.now) { display: none; }
+    .play .seq.on, .play .seq.now { animation: pop 0.3s ease-out; }
+    @keyframes pop { from { opacity: 0; transform: translateY(5px); } }
+    .play li.seq.now i { background: none; border: 2px solid var(--cl-line); border-top-color: var(--cl-muted); animation: spin 0.8s linear infinite; }
+    .play li.seq.now i svg { display: none; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .reply { margin: 10px 10px 22px; padding: 8px 8px 8px 14px; border-radius: 22px; border: 1px solid var(--cl-line); font-size: 13.5px; color: var(--cl-muted); display: flex; align-items: center; gap: 6px; }
-    .reply span { flex: 1; }
+    .compose { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+    .compose .typed { overflow: hidden; white-space: nowrap; color: var(--cl-ink); }
+    .compose .typed::after { content: ""; display: inline-block; width: 1.5px; height: 1.05em; margin-left: 1px; vertical-align: -0.15em; background: #D97757; animation: blink 1s steps(1) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+    .compose .thumb { flex: none; width: 24px; height: 24px; border-radius: 5px; object-fit: cover; }
+    .reply .send.pulse { animation: pulse 0.35s ease-out; }
+    @keyframes pulse { 50% { transform: scale(1.22); } }
     .reply b { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
     .reply svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .reply .call { color: var(--cl-ink); border: 1px solid var(--cl-line); }
@@ -266,29 +289,29 @@
         <div class="top" aria-hidden="true">{{claudeLogo}}Claude</div>
         <div class="scenes" id="demo" aria-roledescription="carousel" aria-live="polite">
           <section class="scene on" aria-roledescription="slide" aria-label="{{show1}}">
-            <p class="you">{{d1Ask}}</p>
+            <p class="you seq">{{d1Ask}}</p>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
             <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Code}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Live}}</span><span class="nets one">{{cloudflare}}</span></li></ul>
             <p class="you seq">{{d1Ask2}}</p>
             <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Form}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Pay}}</span><span class="nets one">{{stripe}}</span></li></ul>
           </section>
           <section class="scene" aria-roledescription="slide" aria-label="{{show2}}" hidden>
-            <p class="you callb"><b class="ph"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><span class="wave" aria-hidden="true"><i style="--h:5"></i><i style="--h:9"></i><i style="--h:14"></i><i style="--h:8"></i><i style="--h:12"></i><i style="--h:6"></i><i style="--h:10"></i><i style="--h:13"></i><i style="--h:7"></i><i style="--h:4"></i></span><span>{{d2Call}}</span></p>
+            <p class="you callb seq"><b class="ph"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><span class="wave" aria-hidden="true"><i style="--h:5"></i><i style="--h:9"></i><i style="--h:14"></i><i style="--h:8"></i><i style="--h:12"></i><i style="--h:6"></i><i style="--h:10"></i><i style="--h:13"></i><i style="--h:7"></i><i style="--h:4"></i></span><span>{{d2Call}}</span></p>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
-            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Story}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Sent}}</span><span class="nets one">{{mail}}</span></li></ul>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Story}}</span></li></ul>
+            <div class="mailc seq"><div class="mh"><b>{{d2Subject}}</b><span>{{d2Draft}}</span></div><div class="strip"></div><i></i><i></i><i class="s"></i><div class="to">{{d2To}}</div><div class="btns"><span class="b1">{{d2Send}}</span><span class="b2">{{d2Schedule}}</span></div></div>
+            <ul><li class="seq" data-tap=".b1"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Sent}}</span><span class="nets one">{{mail}}</span></li></ul>
           </section>
           <section class="scene" aria-roledescription="slide" aria-label="{{show3}}" hidden>
-            <div class="you pic"><svg class="photo" viewBox="0 0 120 80" role="img" aria-label="{{d3Photo}}"><rect width="120" height="80" rx="8" fill="#f3dcb4"/><circle cx="98" cy="18" r="9" fill="#f7b955"/><rect y="56" width="120" height="24" fill="#b98a5a"/><ellipse cx="58" cy="54" rx="40" ry="17" fill="#c97a3a"/><ellipse cx="58" cy="50" rx="36" ry="13" fill="#dd9450"/><path d="M36 44l8 10M52 40l8 12M68 40l8 12" stroke="#f3d3a0" stroke-width="3" stroke-linecap="round"/></svg><span>{{d3Ask}}</span></div>
+            <div class="you pic seq"><img class="photo" src="/landing/bread.webp" width="320" height="320" alt="{{d3Photo}}"><span>{{d3Ask}}</span></div>
             <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
             <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoPosts}}</span><span class="nets">{{nets}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoReplies}}</span></li></ul>
           </section>
         </div>
         <div class="nav">
-          <button type="button" class="prev" aria-label="{{demoPrev}}" aria-controls="demo"><svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
-          <span class="dots"><button type="button" aria-label="{{show1}}" aria-current="true"></button><button type="button" aria-label="{{show2}}"></button><button type="button" aria-label="{{show3}}"></button></span>
-          <button type="button" class="next" aria-label="{{demoNext}}" aria-controls="demo"><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
+          <button type="button" class="seg" aria-label="{{show1}}" aria-current="true" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show2}}" aria-controls="demo"><i></i></button><button type="button" class="seg" aria-label="{{show3}}" aria-controls="demo"><i></i></button>
         </div>
-        <div class="reply" aria-hidden="true"><span>{{demoReply}}</span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
+        <div class="reply" aria-hidden="true"><span class="compose"><span class="hint">{{demoReply}}</span></span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
       </div>
     </div>
   </main>
@@ -310,44 +333,87 @@
     </footer>
   </div>
   <script>
-    // The demo: three scenes, each its own chat. Their steps tick on one by
-    // one; every 7 seconds the next scene (not while someone points at it,
-    // touches or focuses it). Arrows, dots, swipe and the arrow keys switch.
-    // With reduced motion: each scene as it ends, nothing moves by itself.
-    // Without script: the first scene as it ends.
+    // The demo: three scenes, each its own chat played in order: a prompt is
+    // typed in the compose bar and sent, then the steps, one at a time (the
+    // current one spins; what comes later isn't there yet). A scene lasts as
+    // long as its bar fills (9 s, the CSS), then the next; pointing at it,
+    // touching or focusing it pauses the bar. A bar, a swipe or the arrow
+    // keys switch and start that scene again. Reduced motion, or no script:
+    // each scene as it ends, nothing moves by itself.
     (function () {
       var root = document.getElementById("demo");
       if (!root) return;
-      var device = root.closest(".device"), scenes = root.querySelectorAll(".scene"), dots = device.querySelectorAll(".dots button");
+      var device = root.closest(".device"), scenes = root.querySelectorAll(".scene"), segs = device.querySelectorAll(".seg");
+      var compose = device.querySelector(".compose"), hint = compose.querySelector(".hint"), send = device.querySelector(".send");
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      var cur = 0, n = 0, since = Date.now(), held = false;
-      function steps() { return scenes[cur].querySelectorAll(".seq"); }
-      function paint() { steps().forEach(function (e, k) { e.classList.toggle("on", still || k < n); e.classList.toggle("now", !still && k === n); }); }
-      function show(i) {
-        cur = (i + scenes.length) % scenes.length; n = 0; since = Date.now();
-        scenes.forEach(function (e, k) { e.hidden = k !== cur; });
-        dots.forEach(function (d, k) { d.setAttribute("aria-current", k === cur ? "true" : "false"); });
-        paint();
+      var cur = 0, timers = [];
+      function later(ms, f) { timers.push(setTimeout(f, ms)); }
+      function bottom() { root.scrollTop = root.scrollHeight; }
+      function clear() { compose.querySelectorAll(".typed, .thumb").forEach(function (e) { e.remove(); }); hint.hidden = false; }
+      // The prompt: typed, sent, then in the chat
+      function type(el, done) {
+        var text = (el.classList.contains("pic") ? el.querySelector("span") : el).textContent.trim();
+        var pic = el.querySelector(".photo"), t = document.createElement("span"), i = 0;
+        hint.hidden = true;
+        t.className = "typed";
+        if (pic) { var th = pic.cloneNode(true); th.setAttribute("class", "thumb"); th.alt = ""; compose.appendChild(th); }
+        compose.appendChild(t);
+        later(pic ? 500 : 200, function tick() {
+          t.textContent = text.slice(0, ++i);
+          t.scrollLeft = t.scrollWidth;
+          if (i < text.length) return later(35, tick);
+          later(300, function () {
+            send.classList.remove("pulse"); void send.offsetWidth; send.classList.add("pulse");
+            clear(); el.classList.add("on"); bottom();
+            later(450, done);
+          });
+        });
       }
-      if (!still) root.classList.add("play");
+      function play(scene) {
+        var items = scene.querySelectorAll(".seq"), k = 0;
+        function next() {
+          scene.querySelectorAll(".seq.now").forEach(function (e) { e.classList.remove("now"); e.classList.add("on"); });
+          if (k >= items.length) return;
+          var el = items[k++];
+          if (el.classList.contains("you") && !el.classList.contains("callb")) return type(el, next);
+          // A button pressed first (the draft's Send), then this step
+          var tap = el.getAttribute("data-tap") && scene.querySelector(el.getAttribute("data-tap"));
+          if (tap && !el.tapped) { el.tapped = true; k--; tap.classList.add("tap"); return later(600, function () { tap.classList.remove("tap"); next(); }); }
+          el.classList.add(el.tagName === "LI" ? "now" : "on");
+          bottom();
+          later(el.tagName === "LI" ? 750 : el.classList.contains("mailc") ? 900 : 400, next);
+        }
+        later(200, next);
+      }
+      function show(i) {
+        cur = (i + scenes.length) % scenes.length;
+        timers.forEach(clearTimeout); timers = []; clear();
+        scenes.forEach(function (e, k) { e.hidden = k !== cur; });
+        segs.forEach(function (d, k) { d.classList.remove("now"); d.classList.toggle("done", k < cur); d.setAttribute("aria-current", k === cur ? "true" : "false"); });
+        if (!still) { void segs[cur].offsetWidth; segs[cur].classList.add("now"); }
+        if (still) { root.scrollTop = root.scrollHeight; return; }
+        scenes[cur].querySelectorAll(".seq").forEach(function (e) { e.classList.remove("on", "now"); e.tapped = false; });
+        root.scrollTop = 0;
+        play(scenes[cur]);
+      }
+      // The demo site's link goes nowhere until there is one (landing.ts DEMO_SITE)
+      root.addEventListener("click", function (e) { var a = e.target.closest && e.target.closest('a.site[href="#"]'); if (a) e.preventDefault(); });
+      if (!still) device.classList.add("play");
       show(0);
-      device.querySelector(".prev").addEventListener("click", function () { show(cur - 1); });
-      device.querySelector(".next").addEventListener("click", function () { show(cur + 1); });
-      dots.forEach(function (d, k) { d.addEventListener("click", function () { show(k); }); });
+      segs.forEach(function (d, k) {
+        d.addEventListener("click", function () { show(k); });
+        d.addEventListener("animationend", function () { if (k === cur) show(cur + 1); });
+      });
       device.addEventListener("keydown", function (e) { if (e.key === "ArrowLeft") show(cur - 1); else if (e.key === "ArrowRight") show(cur + 1); });
       var x = null;
-      root.addEventListener("pointerdown", function (e) { x = e.clientX; held = true; });
-      root.addEventListener("pointerup", function (e) { if (x !== null && Math.abs(e.clientX - x) > 40) show(cur + (e.clientX < x ? 1 : -1)); x = null; held = false; since = Date.now(); });
-      root.addEventListener("pointercancel", function () { x = null; held = false; });
-      device.addEventListener("mouseenter", function () { held = true; });
-      device.addEventListener("mouseleave", function () { held = false; since = Date.now(); });
-      device.addEventListener("focusin", function () { held = true; });
-      device.addEventListener("focusout", function () { held = false; since = Date.now(); });
-      if (still) return;
-      setInterval(function () {
-        if (n < steps().length) { n++; paint(); }
-        if (!held && Date.now() - since >= 7000) show(cur + 1);
-      }, 900);
+      function hold(on) { device.classList.toggle("held", on); }
+      root.addEventListener("pointerdown", function (e) { x = e.clientX; hold(true); });
+      root.addEventListener("pointerup", function (e) { if (x !== null && Math.abs(e.clientX - x) > 40) show(cur + (e.clientX < x ? 1 : -1)); x = null; hold(false); });
+      root.addEventListener("pointercancel", function () { x = null; hold(false); });
+      device.addEventListener("mouseenter", function () { hold(true); });
+      device.addEventListener("mouseleave", function () { hold(false); });
+      device.addEventListener("focusin", function () { hold(true); });
+      device.addEventListener("focusout", function () { hold(false); });
     })();
   </script>
 </body>

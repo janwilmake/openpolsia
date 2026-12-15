@@ -129,7 +129,7 @@ const bundle = await build({
   target: "es2022",
   logLevel: "error",
   external: ["cloudflare:*", "node:*"],
-  loader: { ".html": "text", ".md": "text", ".png": "binary" }
+  loader: { ".html": "text", ".md": "text", ".png": "binary", ".webp": "binary" }
 });
 const mf = new Miniflare({
   workers: [

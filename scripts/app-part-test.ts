@@ -29,7 +29,7 @@ const options = {
   external: ["cloudflare:*"],
   // As production: without app-runtime.ts, only the frozen runtimes
   define: JSON.parse(readFileSync("wrangler.json", "utf8")).env.prod.define as Record<string, string>,
-  loader: { ".md": "text", ".html": "text", ".png": "binary" },
+  loader: { ".md": "text", ".html": "text", ".png": "binary", ".webp": "binary" },
   logLevel: "error"
 } as const;
 const frozen = (path: string) => /\/runtimes\/r\d+\.js$/.test(path);

@@ -7,16 +7,21 @@ import logo512 from "../../public/logo-512.png";
 import logo1024 from "../../public/logo-1024.png";
 // The photo in the byline of Jan's posts (blog.ts, author_photo)
 import janWilmake from "../../public/jan-wilmake.png";
+// The photo in the home page's demo (public/mcp.html, scene 3): a sourdough
+// loaf by Ben Stein on Unsplash (unsplash.com/photos/NPYmhef4kX4, Unsplash
+// License), cropped square, 320 px, WebP
+import bread from "../../public/landing/bread.webp";
 
 const LOGOS: Record<string, ArrayBuffer> = {
+  "/landing/bread.webp": bread,
   "/logo-512.png": logo512,
   "/logo-1024.png": logo1024,
   "/apple-touch-icon.png": logo512,
   "/jan-wilmake.png": janWilmake
 };
 
-/** The PNG at this path, or null. */
+/** The image at this path, or null. */
 export function logoResponse(pathname: string): Response | null {
   if (!Object.prototype.hasOwnProperty.call(LOGOS, pathname)) return null;
-  return new Response(LOGOS[pathname], { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" } });
+  return new Response(LOGOS[pathname], { headers: { "Content-Type": pathname.endsWith(".webp") ? "image/webp" : "image/png", "Cache-Control": "public, max-age=86400" } });
 }

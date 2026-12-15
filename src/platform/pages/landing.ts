@@ -108,8 +108,11 @@ const NETS: TileIcon[] = [
   { si: "x", name: "X" },
   { si: "threads", name: "Threads" }
 ];
-/** The demo's example website, on the bakery's own domain */
-const DEMO_SITE = "rosebakery.com";
+/** The demo's example website, a link in scene 1. rosebakery.com is
+ *  someone else's (parked): href "#" (goes nowhere) until there is a demo
+ *  bakery of ours to point at */
+const DEMO_SITE = { label: "rosebakery.com", href: "#" };
+const siteLink = () => `<a class="site" href="${esc(DEMO_SITE.href)}"${DEMO_SITE.href === "#" ? "" : ' target="_blank" rel="noopener"'}>${esc(DEMO_SITE.label)}</a>`;
 
 export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm): string {
   const s = stringsOf(lang).landing;
@@ -119,9 +122,9 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     url: text("url"), cta: text("cta"), signIn: text("signIn"),
     urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
     claudeLogo: logo({ si: "claude" }, ""), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
-    d1Ask: text("d1Ask"), d1Code: text("d1Code"), d1Live: text("d1Live", { site: DEMO_SITE }), d1Ask2: text("d1Ask2"), d1Form: text("d1Form"), d1Pay: text("d1Pay"),
-    d2Call: text("d2Call"), d2Story: text("d2Story"), d2Sent: text("d2Sent"), d3Ask: text("d3Ask"), d3Photo: text("d3Photo"),
-    demoPrev: text("demoPrev"), demoNext: text("demoNext"), show1: text("demoShow", { n: "1" }), show2: text("demoShow", { n: "2" }), show3: text("demoShow", { n: "3" }),
+    d1Ask: text("d1Ask"), d1Code: text("d1Code"), d1Live: text("d1Live", { site: "\u0000" }).replace("\u0000", siteLink()), d1Ask2: text("d1Ask2"), d1Form: text("d1Form"), d1Pay: text("d1Pay"),
+    d2Call: text("d2Call"), d2Story: text("d2Story"), d2Sent: text("d2Sent"), d2Subject: text("d2Subject"), d2Draft: text("d2Draft"), d2To: text("d2To"), d2Send: text("d2Send"), d2Schedule: text("d2Schedule"), d3Ask: text("d3Ask"), d3Photo: text("d3Photo"),
+    show1: text("demoShow", { n: "1" }), show2: text("demoShow", { n: "2" }), show3: text("demoShow", { n: "3" }),
     // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
     // Where the site runs and how it's paid, in the same tiles
     cloudflare: tileIcon({ si: "cloudflare", name: "Cloudflare" }),

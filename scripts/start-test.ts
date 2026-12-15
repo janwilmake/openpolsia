@@ -262,7 +262,7 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   const line = "Website, email, payments and customers, from the AI you already use.";
   assert.ok(html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
   // The chat: Claude, the ask, the brand, the steps, networks it really posts to
-  assert.ok(html.includes("Using OpenPolsia") && html.includes("Live on rosebakery.com") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Email", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
+  assert.ok(html.includes("Using OpenPolsia") && html.includes("rosebakery.com</a>") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Email", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
   assert.ok(html.includes("prefers-reduced-motion"));
   assert.doesNotMatch(html, /\{\{|\{brand\}|\{grok\}|\{claude\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
@@ -271,8 +271,14 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   // Three scenes, a carousel: only the first shown without script; arrows and dots with names
   assert.equal((html.match(/<section class="scene/g) || []).length, 3);
   assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 3">') && (html.match(/aria-label="Example [23] of 3"[^>]*hidden>/g) || []).length === 2);
-  assert.ok(html.includes('aria-live="polite"') && html.includes('aria-label="Previous example"') && html.includes('aria-label="Next example"') && html.includes('aria-label="Example 2 of 3"></button>'));
-  assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('aria-label="A photo of fresh bread"'));
+  assert.ok(html.includes('aria-live="polite"') && (html.match(/<button type="button" class="seg" aria-label="Example [123] of 3"/g) || []).length === 3 && !html.includes('class="prev"'));
+  assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
+  // The newsletter's draft, and the demo site's link that goes nowhere yet
+  assert.ok(html.includes('<div class="mailc seq">') && html.includes("To: 5,233 subscribers") && html.includes('data-tap=".b1"') && html.includes('Live on <a class="site" href="#">rosebakery.com</a>'));
+  const photo = await new Browser().get("/landing/bread.webp");
+  assert.equal(photo.status, 200);
+  assert.equal(photo.headers.get("content-type"), "image/webp");
+  assert.ok((await photo.arrayBuffer()).byteLength < 20_000);
   assert.doesNotMatch(withoutSeoTags(fk).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
   // Its canonical on openpolsia.com, like every host's (site-seo.ts)
   assert.ok(fk.includes('<link rel="canonical" href="https://openpolsia.com/" />') && fk.includes('<meta property="og:url" content="https://openpolsia.com/" />'));

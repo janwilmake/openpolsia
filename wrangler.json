@@ -8,7 +8,7 @@
   "upload_source_maps": true,
   "rules": [
     { "type": "Text", "globs": ["**/*.md"], "fallthrough": true },
-    { "type": "Data", "globs": ["**/*.png"], "fallthrough": true }
+    { "type": "Data", "globs": ["**/*.png", "**/*.webp"], "fallthrough": true }
   ],
   "vars": { "LOCAL_DEV": "1", "APP_NEAR": "" },
   "durable_objects": {
