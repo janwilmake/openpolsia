@@ -88,8 +88,8 @@ const NETS: TileIcon[] = [
   { si: "x", name: "X" },
   { si: "threads", name: "Threads" }
 ];
-/** The demo's example website, on the apps domain (brandText names the brand's) */
-const DEMO_SITE = "rosebakery.openpolsia.app";
+/** The demo's example website, on the bakery's own domain */
+const DEMO_SITE = "rosebakery.com";
 
 export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm): string {
   const s = stringsOf(lang).landing;
@@ -98,7 +98,10 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     sub: text("sub").replace("{grokBot}", app("grok-bot", "Grok Bot", "#000")).replace("{claude}", app("claude", "Claude", "#D97757")),
     url: text("url"), cta: text("cta"), signIn: text("signIn"),
     urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
-    claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoPay: text("demoPay"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
+    claudeLogo: logo({ si: "claude" }, ""), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
+    d1Ask: text("d1Ask"), d1Code: text("d1Code"), d1Live: text("d1Live", { site: DEMO_SITE }), d1Ask2: text("d1Ask2"), d1Form: text("d1Form"), d1Pay: text("d1Pay"),
+    d2Call: text("d2Call"), d2Story: text("d2Story"), d2Sent: text("d2Sent"), d3Ask: text("d3Ask"), d3Photo: text("d3Photo"),
+    demoPrev: text("demoPrev"), demoNext: text("demoNext"), show1: text("demoShow", { n: "1" }), show2: text("demoShow", { n: "2" }), show3: text("demoShow", { n: "3" }),
     // Where the posts go (capabilities.ts NETWORK_STATUS; Snapchat as Jan asked)
     // Where the site runs and how it's paid, in the same tiles
     cloudflare: tileIcon({ si: "cloudflare", name: "Cloudflare" }),

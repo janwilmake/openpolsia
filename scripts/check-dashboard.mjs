@@ -1039,7 +1039,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("landing page footer: /alternatives and llms.txt; no Docs, Agents or vs DIY", ['<a href="/alternatives">', '<a href="/llms.txt">llms.txt</a>'].every((a) => landing.includes(a)) && !['href="/docs"', 'href="/agents"', 'href="/vs/diy"'].some((a) => landing.includes(a)));
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
-  check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="phone" aria-hidden="true">'));
+  check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="device">'));
   check("landing page: one button, GO (the waiting list)", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<form class="join" method="post" action="/waitlist">') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
   const also = m.alsoWorksIn();
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);

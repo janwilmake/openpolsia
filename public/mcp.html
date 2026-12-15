@@ -131,7 +131,7 @@
     @media (max-width: 420px) { .join input { padding: 14px 18px; font-size: 16px; } .cta { padding: 0 18px; } }
 
     /* The Claude app on a phone */
-    .phone {
+    .device {
       --cl-bg: #faf9f5; --cl-ink: #141413; --cl-muted: #73726c; --cl-you: #f0eee6; --cl-line: rgba(20, 19, 15, 0.1);
       justify-self: center;
       width: 300px;
@@ -143,7 +143,7 @@
       font-family: var(--sans);
     }
     @media (prefers-color-scheme: dark) {
-      .phone { --cl-bg: #262624; --cl-ink: #f5f4ef; --cl-muted: #a3a29b; --cl-you: #141413; --cl-line: rgba(245, 244, 239, 0.1); box-shadow: 0 0 0 1.5px #4a4a46, 0 30px 60px rgba(0, 0, 0, 0.5); }
+      .device { --cl-bg: #262624; --cl-ink: #f5f4ef; --cl-muted: #a3a29b; --cl-you: #141413; --cl-line: rgba(245, 244, 239, 0.1); box-shadow: 0 0 0 1.5px #4a4a46, 0 30px 60px rgba(0, 0, 0, 0.5); }
     }
     .screen { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 38px; background: var(--cl-bg); color: var(--cl-ink); }
     .status { display: flex; justify-content: space-between; align-items: center; padding: 14px 26px 0; font-size: 13px; font-weight: 600; }
@@ -151,7 +151,29 @@
     .island { position: absolute; top: 10px; left: 50%; width: 84px; height: 24px; margin-left: -42px; border-radius: 14px; background: #0d0d0c; }
     .top { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 14px 16px 10px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--cl-line); }
     .top .logo { width: 17px; height: 17px; }
-    .chat { flex: 1; padding: 16px 14px 0; overflow: hidden; }
+    .scenes { flex: 1; padding: 16px 14px 0; overflow: hidden; touch-action: pan-y; }
+    .scene[hidden] { display: none; }
+    .you + .bot, .chat-gap { margin-top: 14px; }
+    ul + .you { margin-top: 14px; }
+    .callb { display: flex; align-items: center; gap: 8px; }
+    .callb .ph { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #3aa37a; color: #fff; }
+    .callb .ph svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .wave { display: inline-flex; align-items: center; gap: 2px; height: 16px; }
+    .wave i { width: 2.5px; height: calc(var(--h) * 1px); border-radius: 2px; background: var(--cl-muted); animation: wave 1s ease-in-out infinite alternate; }
+    .wave i:nth-child(2n) { animation-delay: -0.4s; } .wave i:nth-child(3n) { animation-delay: -0.7s; }
+    @keyframes wave { to { transform: scaleY(0.45); } }
+    .pic { padding: 5px 5px 9px; }
+    .pic .photo { display: block; width: 150px; height: 100px; border-radius: 13px; }
+    .pic span { display: block; padding: 7px 6px 0; }
+    .nav { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 0 0; }
+    .nav button { font: inherit; cursor: pointer; border: 0; background: none; color: var(--cl-muted); padding: 0; }
+    .nav .prev, .nav .next { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--cl-line); }
+    .nav .prev svg, .nav .next svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .nav button:hover { color: var(--cl-ink); }
+    .nav button:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; }
+    .dots { display: inline-flex; gap: 6px; }
+    .dots button { width: 7px; height: 7px; border-radius: 50%; background: var(--cl-line); }
+    .dots button[aria-current="true"] { width: 18px; border-radius: 4px; background: var(--cl-muted); }
     .you { margin-left: auto; max-width: 88%; width: fit-content; padding: 10px 13px; border-radius: 18px; background: var(--cl-you); font-size: 13.5px; line-height: 1.45; }
     .bot { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
     .bot .av { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--cl-line); }
@@ -160,10 +182,10 @@
     .using { color: var(--cl-ink); font-weight: 600; }
     .using b { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 22%; background: #2f5d46; color: #fff; }
     .using b svg { width: 12px; height: 12px; }
-    .chat ul { list-style: none; margin: 12px 0 0 4px; display: grid; gap: 11px; font-size: 13.5px; line-height: 1.35; }
-    .chat li { display: grid; grid-template-columns: 18px 1fr auto; column-gap: 12px; align-items: center; transition: opacity 0.3s ease; }
-    .chat i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #3aa37a; color: #fff; font-style: normal; font-size: 10px; font-weight: 700; }
-    .chat i svg { width: 11px; height: 11px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .scene ul { list-style: none; margin: 12px 0 0 4px; display: grid; gap: 11px; font-size: 13.5px; line-height: 1.35; }
+    .scene li { display: grid; grid-template-columns: 18px 1fr auto; column-gap: 12px; align-items: center; transition: opacity 0.3s ease; }
+    .scene li i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #3aa37a; color: #fff; font-style: normal; font-size: 10px; font-weight: 700; }
+    .scene li i svg { width: 11px; height: 11px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .nets { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
     .nets.one { grid-column: 3; margin: 0; }
     /* Every icon tile in the demo: one size; each logo's longest side 14px */
@@ -171,11 +193,13 @@
     .ti .logo { width: 14px; height: 14px; overflow: visible; }
     .ti.stripe { background: #635BFF; border-color: #635BFF; }
     .ti.snap path { stroke: #111; stroke-width: 1.1; paint-order: stroke; }
-    .play li:not(.on) { opacity: 0.32; }
-    .play li:not(.on) i { background: none; border: 1.5px solid var(--cl-line); }
-    .play li:not(.on) i svg { display: none; }
-    .play li.now { opacity: 1; }
-    .play li.now i { border: 2px solid var(--cl-line); border-top-color: var(--cl-muted); animation: spin 0.8s linear infinite; }
+    .play .seq { transition: opacity 0.3s ease; }
+    .play .you.seq:not(.on):not(.now), .play .bot.seq:not(.on):not(.now) { opacity: 0; }
+    .play li.seq:not(.on) { opacity: 0.32; }
+    .play li.seq:not(.on) i { background: none; border: 1.5px solid var(--cl-line); }
+    .play li.seq:not(.on) i svg { display: none; }
+    .play li.seq.now { opacity: 1; }
+    .play li.seq.now i { border: 2px solid var(--cl-line); border-top-color: var(--cl-muted); animation: spin 0.8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .reply { margin: 10px 10px 22px; padding: 8px 8px 8px 14px; border-radius: 22px; border: 1px solid var(--cl-line); font-size: 13.5px; color: var(--cl-muted); display: flex; align-items: center; gap: 6px; }
     .reply span { flex: 1; }
@@ -183,7 +207,7 @@
     .reply svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .reply .call { color: var(--cl-ink); border: 1px solid var(--cl-line); }
     .reply .send { background: #D97757; color: #fff; }
-    @media (max-width: 420px) { .phone { width: 280px; height: 540px; } }
+    @media (max-width: 420px) { .device { width: 280px; height: 540px; } }
 
     footer {
       font-family: var(--sans);
@@ -205,8 +229,8 @@
       .links { gap: 14px; font-size: 14px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .chat li { transition: none; }
-      .play li.now i { animation: none; }
+      .scene li { transition: none; }
+      .play li.seq.now i { animation: none; }
     }
     {{logosCss}}
     {{langCss}}
@@ -234,22 +258,36 @@
     </form>{{error}}
     </div>
 
-    <div class="phone" aria-hidden="true">
+    <div class="device">
       <div class="screen">
-        <span class="island"></span>
-        <div class="status">9:41</div>
-        <div class="top">{{claudeLogo}}Claude</div>
-        <div class="chat" id="demo">
-          <p class="you">{{demoAsk}}</p>
-          <div class="bot"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
-          <ul>
-            <li><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoSite}}</span><span class="nets one">{{cloudflare}}</span></li>
-            <li><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoPay}}</span><span class="nets one">{{stripe}}</span></li>
-            <li><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoPosts}}</span><span class="nets">{{nets}}</span></li>
-            <li><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoReplies}}</span></li>
-          </ul>
+        <span class="island" aria-hidden="true"></span>
+        <div class="status" aria-hidden="true">9:41</div>
+        <div class="top" aria-hidden="true">{{claudeLogo}}Claude</div>
+        <div class="scenes" id="demo" aria-roledescription="carousel" aria-live="polite">
+          <section class="scene on" aria-roledescription="slide" aria-label="{{show1}}">
+            <p class="you">{{d1Ask}}</p>
+            <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Code}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Live}}</span><span class="nets one">{{cloudflare}}</span></li></ul>
+            <p class="you seq">{{d1Ask2}}</p>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Form}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d1Pay}}</span><span class="nets one">{{stripe}}</span></li></ul>
+          </section>
+          <section class="scene" aria-roledescription="slide" aria-label="{{show2}}" hidden>
+            <p class="you callb"><b class="ph"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><span class="wave" aria-hidden="true"><i style="--h:5"></i><i style="--h:9"></i><i style="--h:14"></i><i style="--h:8"></i><i style="--h:12"></i><i style="--h:6"></i><i style="--h:10"></i><i style="--h:13"></i><i style="--h:7"></i><i style="--h:4"></i></span><span>{{d2Call}}</span></p>
+            <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Story}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{d2Sent}}</span></li></ul>
+          </section>
+          <section class="scene" aria-roledescription="slide" aria-label="{{show3}}" hidden>
+            <div class="you pic"><svg class="photo" viewBox="0 0 120 80" role="img" aria-label="{{d3Photo}}"><rect width="120" height="80" rx="8" fill="#f3dcb4"/><circle cx="98" cy="18" r="9" fill="#f7b955"/><rect y="56" width="120" height="24" fill="#b98a5a"/><ellipse cx="58" cy="54" rx="40" ry="17" fill="#c97a3a"/><ellipse cx="58" cy="50" rx="36" ry="13" fill="#dd9450"/><path d="M36 44l8 10M52 40l8 12M68 40l8 12" stroke="#f3d3a0" stroke-width="3" stroke-linecap="round"/></svg><span>{{d3Ask}}</span></div>
+            <div class="bot seq"><span class="av">{{claudeLogo}}</span><span class="using"><b><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></b>{{demoUsing}}</span></div>
+            <ul><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoPosts}}</span><span class="nets">{{nets}}</span></li><li class="seq"><i><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6 9.4 3.6"/></svg></i><span>{{demoReplies}}</span></li></ul>
+          </section>
         </div>
-        <div class="reply"><span>{{demoReply}}</span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
+        <div class="nav">
+          <button type="button" class="prev" aria-label="{{demoPrev}}" aria-controls="demo"><svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
+          <span class="dots"><button type="button" aria-label="{{show1}}" aria-current="true"></button><button type="button" aria-label="{{show2}}"></button><button type="button" aria-label="{{show3}}"></button></span>
+          <button type="button" class="next" aria-label="{{demoNext}}" aria-controls="demo"><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
+        </div>
+        <div class="reply" aria-hidden="true"><span>{{demoReply}}</span><b class="call"><svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></b><b class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></b></div>
       </div>
     </div>
   </main>
@@ -271,16 +309,44 @@
     </footer>
   </div>
   <script>
-    // The steps tick on one by one, again and again; all shown without
-    // script or with reduced motion
+    // The demo: three scenes, each its own chat. Their steps tick on one by
+    // one; every 7 seconds the next scene (not while someone points at it,
+    // touches or focuses it). Arrows, dots, swipe and the arrow keys switch.
+    // With reduced motion: each scene as it ends, nothing moves by itself.
+    // Without script: the first scene as it ends.
     (function () {
-      var c = document.getElementById("demo");
-      if (!c || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-      var s = c.querySelectorAll("li"), n = 0;
-      c.classList.add("play");
-      function show() { s.forEach(function (e, k) { e.className = k < n ? "on" : k === n ? "now" : ""; }); }
-      show();
-      setInterval(function () { n = n > s.length + 2 ? 0 : n + 1; show(); }, 1100);
+      var root = document.getElementById("demo");
+      if (!root) return;
+      var device = root.closest(".device"), scenes = root.querySelectorAll(".scene"), dots = device.querySelectorAll(".dots button");
+      var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var cur = 0, n = 0, since = Date.now(), held = false;
+      function steps() { return scenes[cur].querySelectorAll(".seq"); }
+      function paint() { steps().forEach(function (e, k) { e.classList.toggle("on", still || k < n); e.classList.toggle("now", !still && k === n); }); }
+      function show(i) {
+        cur = (i + scenes.length) % scenes.length; n = 0; since = Date.now();
+        scenes.forEach(function (e, k) { e.hidden = k !== cur; });
+        dots.forEach(function (d, k) { d.setAttribute("aria-current", k === cur ? "true" : "false"); });
+        paint();
+      }
+      if (!still) root.classList.add("play");
+      show(0);
+      device.querySelector(".prev").addEventListener("click", function () { show(cur - 1); });
+      device.querySelector(".next").addEventListener("click", function () { show(cur + 1); });
+      dots.forEach(function (d, k) { d.addEventListener("click", function () { show(k); }); });
+      device.addEventListener("keydown", function (e) { if (e.key === "ArrowLeft") show(cur - 1); else if (e.key === "ArrowRight") show(cur + 1); });
+      var x = null;
+      root.addEventListener("pointerdown", function (e) { x = e.clientX; held = true; });
+      root.addEventListener("pointerup", function (e) { if (x !== null && Math.abs(e.clientX - x) > 40) show(cur + (e.clientX < x ? 1 : -1)); x = null; held = false; since = Date.now(); });
+      root.addEventListener("pointercancel", function () { x = null; held = false; });
+      device.addEventListener("mouseenter", function () { held = true; });
+      device.addEventListener("mouseleave", function () { held = false; since = Date.now(); });
+      device.addEventListener("focusin", function () { held = true; });
+      device.addEventListener("focusout", function () { held = false; since = Date.now(); });
+      if (still) return;
+      setInterval(function () {
+        if (n < steps().length) { n++; paint(); }
+        if (!held && Date.now() - since >= 7000) show(cur + 1);
+      }, 900);
     })();
   </script>
 </body>

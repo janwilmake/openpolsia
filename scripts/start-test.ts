@@ -251,7 +251,7 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   assert.equal((html.match(/class="cta"/g) || []).length, 1);
   assert.ok(html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('<button class="cta" type="submit">GO<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>'));
   assert.ok(html.includes('name="url"') && !html.includes('type="email"') && html.includes('placeholder="Your website or best social media URL"'), "no email field: the sign-in page asks");
-  assert.ok(!html.includes("Free to start") && html.includes('<div class="phone" aria-hidden="true">') && html.includes("Reply to Claude"), "the Claude app on a phone");
+  assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
   // The two apps as on a phone: their icons
@@ -262,12 +262,17 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   const line = "Website, email, payments and customers, from the AI you already use.";
   assert.ok(html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
   // The chat: Claude, the ask, the brand, the steps, networks it really posts to
-  assert.ok(html.includes("Using OpenPolsia") && html.includes("Website live: rosebakery.openpolsia.app") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
+  assert.ok(html.includes("Using OpenPolsia") && html.includes("Live on rosebakery.com") && html.includes("Scheduled Friday 9:00") && ["Cloudflare", "Stripe", "Instagram", "TikTok", "Snapchat", "LinkedIn", "X", "Threads"].every((n) => html.includes(`aria-label="${n}"`)) && html.includes('class="call"'));
   assert.ok(html.includes("prefers-reduced-motion"));
   assert.doesNotMatch(html, /\{\{|\{brand\}|\{grok\}|\{claude\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
   assert.doesNotMatch(fk, /\{\{|\{brand\}/);
-  assert.ok(fk.includes("Using Firmkit") && fk.includes("rosebakery.firmkit.cloud"));
+  assert.ok(fk.includes("Using Firmkit") && !fk.includes("Using OpenPolsia"));
+  // Three scenes, a carousel: only the first shown without script; arrows and dots with names
+  assert.equal((html.match(/<section class="scene/g) || []).length, 3);
+  assert.ok(html.includes('<section class="scene on" aria-roledescription="slide" aria-label="Example 1 of 3">') && (html.match(/aria-label="Example [23] of 3"[^>]*hidden>/g) || []).length === 2);
+  assert.ok(html.includes('aria-live="polite"') && html.includes('aria-label="Previous example"') && html.includes('aria-label="Next example"') && html.includes('aria-label="Example 2 of 3"></button>'));
+  assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('aria-label="A photo of fresh bread"'));
   assert.doesNotMatch(withoutSeoTags(fk).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
   // Its canonical on openpolsia.com, like every host's (site-seo.ts)
   assert.ok(fk.includes('<link rel="canonical" href="https://openpolsia.com/" />') && fk.includes('<meta property="og:url" content="https://openpolsia.com/" />'));
