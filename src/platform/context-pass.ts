@@ -5,7 +5,7 @@
 //   GET  /admin/api/context/company/<id>       the material to write it from (reads only)
 //   POST /admin/api/context/company/<id>       {oneLiner?, stage?, kpis?, profileMarkdown?}
 // A write sets the central fields with source "pass", adds the document
-// "Business Profile" only when the company has no document like it (a
+// FIRM.md (firm-md.ts; "Business Profile" before 15 Dec 2026) only when the company has no document like it (a
 // profile, plan, concept, context, About, mission or vision under any
 // name: Bedrijfsprofiel, Plano de Negócio, 00-contexto.md, ...; research,
 // logs or a strategy don't count; a founder's is never overwritten or
@@ -17,11 +17,12 @@ import { CONTEXT_COLUMNS, contextChange, contextOf, saveContext, type ContextCha
 import { addEntry, ensureLog, listEntries, type LogEntry } from "./company-log";
 import { blocksProfile, candidateTitles, contextDocs, profileTier } from "./context-docs";
 import { recordAudit } from "./audit";
+import { FIRM_MD, OLD_PROFILE_TITLE } from "./firm-md";
 
 /** Who the pass's log entries name */
 export const PASS_WHO = "OpenPolsia";
 /** The pass writes this document, and only when none like it exists */
-export const PROFILE_TITLE = "Business Profile";
+export const PROFILE_TITLE = FIRM_MD;
 export const PROFILE_MAX = 20_000;
 /** What one answer carries of a document or a page */
 const DOC_TEXT_MAX = 12_000;
@@ -42,12 +43,12 @@ const rows = (sql: Sql, q: string, ...a: unknown[]): Record<string, unknown>[] =
 // ---------- In the company's object ----------
 
 /** The company's own profile document, by its path, or null: the pass's
- *  own "Business Profile" (however old), else one named like a business
+ *  own FIRM.md (or its old title, "Business Profile"; however old), else one named like a business
  *  profile, else the most relevant that is one under another name
  *  (blocksProfile: a plan, About, mission, a .pdf or .docx, ...; not
  *  research or logs). A light read: no table made, nothing else run. */
 export function profilePath(sql: Sql): string | null {
-  const own = rows(sql, "SELECT title FROM document WHERE lower(title) IN (?, ?) LIMIT 1", PROFILE_TITLE.toLowerCase(), PROFILE_TITLE.toLowerCase() + ".md")[0];
+  const own = rows(sql, "SELECT title FROM document WHERE lower(title) IN (?, ?, ?) ORDER BY lower(title) = ? DESC LIMIT 1", PROFILE_TITLE.toLowerCase(), OLD_PROFILE_TITLE.toLowerCase(), OLD_PROFILE_TITLE.toLowerCase() + ".md", PROFILE_TITLE.toLowerCase())[0];
   if (own) return String(own.title);
   const docs = candidateTitles(sql).filter(blocksProfile);
   return docs.map((title) => ({ title, tier: profileTier(title) })).sort((a, b) => a.tier - b.tier)[0]?.title ?? null;
@@ -104,7 +105,7 @@ export function passMaterial(sql: Sql, apps: { name: string; kind?: string | nul
   };
 }
 
-/** The pass's write in the object: the Business Profile when there is
+/** The pass's write in the object: the FIRM.md when there is
  *  none, and one log entry by the engine. conflict: the existing one's path. */
 export function passWrite(
   sql: Sql,
@@ -150,7 +151,7 @@ export function passBody(b: Record<string, unknown> | null): { change: ContextCh
   return { change, ...(profileMarkdown ? { profileMarkdown } : {}) };
 }
 
-/** One page of the companies, by id; with each one's Business Profile
+/** One page of the companies, by id; with each one's FIRM.md
  *  from its object (null: none; "unknown": it didn't answer in time) */
 export async function passCompanies(
   db: D1Database,
@@ -234,7 +235,7 @@ export async function teamOf(db: D1Database, companyId: string): Promise<{ owner
 }
 
 /** POST: the fields, then the object's part, then the activity. 409 when a
- *  Business Profile exists and one was sent: nothing is written then. */
+ *  FIRM.md exists and one was sent: nothing is written then. */
 export async function runPass(
   db: D1Database,
   stub: PassStub,

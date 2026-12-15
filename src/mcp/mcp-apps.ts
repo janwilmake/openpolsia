@@ -458,7 +458,7 @@ export interface DoOverview {
   tier: "paid" | "free" | null;
   /** The latest log entries, newest first (company-log.ts) */
   log?: LogEntry[];
-  /** Document titles that look like the company's context (the Business Profile, ...) */
+  /** Document titles that look like the company's context (FIRM.md, ...) */
   contextDocs?: string[];
 }
 

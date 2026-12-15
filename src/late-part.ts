@@ -31,6 +31,8 @@ export { companyFunnelFacts } from "./platform/source-funnel";
 // The company log's and the one-time pass's work in the company's object (company-log.ts, context-pass.ts)
 export { forgetLogPerson, logExport, pushMomentum } from "./platform/company-log";
 export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
+// The document "Business Profile" becomes FIRM.md, once per company (firm-md.ts)
+export { firmMdOnce } from "./platform/firm-md";
 
 // The app builder (apps.ts): a deploy, and an app's scripts
 export { badImports, buildApp, missingImports, moduleGraph, scriptSource } from "./capabilities/hosting/app-build";

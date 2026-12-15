@@ -470,7 +470,7 @@ await test("Jan's build writes no code: nothing it saves runs at the founder's n
   const c = fakeCompany();
   const write = (title: string, content: string, id?: string) => callTool(c, "writeFile", { title, content, ...(id ? { id } : {}) }, jan);
   for (const [t, x] of [["index.html", "<h1>Hi</h1>"], ["main.js", "document.title = 'x'"], ["scripts/menu.js", "console.log(1)"], ["css/a.css", "b{}"], ["data.json", "{}"]]) assert.equal((await write("apps/site/" + t, x)).error, undefined, t);
-  assert.equal((await write("Business Profile", "Tea")).error, undefined);
+  assert.equal((await write("FIRM.md", "Tea")).error, undefined);
   const page = (await callTool(c, "readFile", { id: "apps/site/index.html" })).id;
   const bad: [string, string][] = [
     ["apps/site/index.js", evil],

@@ -19,7 +19,7 @@ Rules:
 
 ## 1. Read the setup
 
-1. `whoami` (the company, its documents) and `listApps`. `readFile` the Business Profile and any document this skill wrote before: update that one, keep what the founder filled in.
+1. `whoami` (the company, its documents) and `listApps`. `readFile` the company's FIRM.md and any document this skill wrote before: update that one, keep what the founder filled in.
 2. Each app: `listFiles`, then `readFile` its openpolsia.json. The features say which providers are used: "ai", "auth", "email", "meet", "phone", "stripe". Then its pages and code: every form field, every script, font, map, video or pixel from another domain, every request to an outside service, every cookie. For "ai": which model, what goes in, who sees the answer.
 3. Each app with a database: `queryAppDb` (production) for the tables and columns (SELECT name, sql FROM sqlite_master WHERE type = 'table'), and the oldest row's date of each table about people. That shows how long data is really kept.
 4. `stripeStatus` (payments on?), `team` (how many people have access), `socialMedia accounts` and `listSecrets` (names of outside services; never values).

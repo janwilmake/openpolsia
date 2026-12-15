@@ -24,7 +24,7 @@ Rules:
 
 ## 1. The offer
 
-Agree on one concrete offer with the founder, in three lines: what the buyer gets, when, for how much (a pre-order is fine: say clearly when it ships or starts). Ask what happens if it doesn't happen (a refund is the honest default; only promise it with the founder's yes). Save it in the "Business Profile" document (`readFile`, `writeFile`).
+Agree on one concrete offer with the founder, in three lines: what the buyer gets, when, for how much (a pre-order is fine: say clearly when it ships or starts). Ask what happens if it doesn't happen (a refund is the honest default; only promise it with the founder's yes). Save it in the company's FIRM.md (`readFile`, `writeFile`).
 
 ## 2. Build it in test mode
 

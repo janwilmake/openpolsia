@@ -9,7 +9,7 @@
 //
 // Folders first, then files (repos.ts folderEntries), MAX_TREE_ENTRIES per
 // folder; stored files past the tree's MAX_TREE_FILES are counted ("and N
-// more files"), not listed; a folder's README shows as in a repo; a folder that a real repo
+// more files"), not listed; a folder's README shows as in a repo (at the root, FIRM.md when there is no README); a folder that a real repo
 // mirrors links to it. Text and images are shown on the page (images, and
 // every Raw link, come from the raw host with the raw token, as a private
 // repo's, but a token per file: repos-host.ts); PDFs, audio and video too
@@ -107,7 +107,8 @@ export async function filesRepoRoute(ctx: RepoCtx, route: string, path: string, 
     const at = (name: string) => (path ? `${path}/${name}` : name);
     const entries = all.slice(0, MAX_TREE_ENTRIES).map((x) => (x.dir && repoAt.has(at(x.name)) ? { ...x, repo: repoAt.get(at(x.name)) } : x));
     let readme: HostReadme | null = null;
-    const rn = pickReadme(all);
+    // At the root without a README: the company's FIRM.md (firm-md.ts) in its place
+    const rn = pickReadme(all) ?? (path ? null : (all.find((x) => !x.dir && x.name === "FIRM.md")?.name ?? null));
     const re = rn ? byPath.get(at(rn)) : undefined;
     if (re) {
       const b = await bytesOf(ctx, re, TEXT_VIEW_MAX);

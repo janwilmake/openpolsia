@@ -4,6 +4,7 @@
 import type { Env } from "../../platform/types";
 import type { Role } from "../../platform/members";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
+import { firmMdAfterRestore } from "../../platform/firm-md";
 import { withDocFiles } from "../../capabilities/files/doc-files";
 import { fileTrashHandler } from "../../capabilities/files/files-api";
 import { commandTrashHandler } from "../../capabilities/shell/save";
@@ -80,7 +81,8 @@ export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?:
   const sql = o.sql;
   return new CompanyTrash(sql, {
     // (with the images, fonts, PDFs and audio an entry holds: doc-files.ts)
-    document: withDocFiles(DOCUMENT_TRASH(sql), sql, o.env, o.companyId, (d) => o.apps?.noteFilesDelta(d)),
+    // (a "Business Profile" that comes back becomes FIRM.md: firm-md.ts)
+    document: firmMdAfterRestore(withDocFiles(DOCUMENT_TRASH(sql), sql, o.env, o.companyId, (d) => o.apps?.noteFilesDelta(d)), sql),
     ...(o.apps ? { app: o.apps.trashHandler(o.slug) } : {}),
     ...(o.env ? { file: fileTrashHandler(o.env, o.companyId, (name) => !!o.apps?.hasApp(name) || (!!inTrash(sql, "app", name) && "trashed")) } : {}),
     repo: repoTrashHandler(o.repo),

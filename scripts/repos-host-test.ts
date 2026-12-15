@@ -1539,6 +1539,20 @@ await test("files repo: documents and stored files in one tree, folders first, R
   for (const p of ["/tree/nope", "/blob/nope.txt", "/commits"]) assert.equal((await site(env, "/repo/acme/files" + p, "member")).status, 404, p);
 });
 
+await test("files repo: at the root without a README, FIRM.md shows as the readme; README.md wins; not in a folder", async () => {
+  const readme = (html: string) => /<section class="box readme"[\s\S]*?<\/section>/.exec(html)?.[0] || "";
+  const both = filesSetup();
+  both.doc("FIRM.md", "# Acme\n\nWebsites for bakers.");
+  assert.ok(readme(await page(both.env, "/repo/acme/files", "member")).includes("Our files"), "README.md wins");
+  const { env, sql, doc } = filesSetup();
+  sql.exec("DELETE FROM document WHERE title = 'README.md'");
+  doc("FIRM.md", "# Acme\n\nWebsites for bakers.");
+  doc("notes/FIRM.md", "# Not this one");
+  const root = readme(await page(env, "/repo/acme/files", "member"));
+  assert.ok(root.includes('class="readme-name">FIRM.md</a>') && root.includes('<h1 id="md-acme">Acme</h1>'), "FIRM.md rendered as a README: " + root.slice(300, 900));
+  assert.equal(readme(await page(env, "/repo/acme/files/tree/notes", "member")), "", "a folder's FIRM.md isn't its readme");
+});
+
 await test("files repo: a document's text, images whether document or stored, stored files as a download", async () => {
   const { env } = filesSetup();
   const text = await page(env, "/repo/acme/files/blob/notes.txt", "member");
