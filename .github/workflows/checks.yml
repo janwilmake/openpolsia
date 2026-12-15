@@ -68,7 +68,7 @@ jobs:
           - group: apps-1
             sets: file-transfer app-mail app-cache secret-levels app-near app-rows files file-index app-ai-api app-places repo-public app-part
           - group: apps-2
-            sets: app-wrangler app-edge app-host app-scripts app-runtimes app-cpu sites app-platform d1-workerd do-import-workerd
+            sets: app-wrangler app-edge app-host app-entry app-scripts app-runtimes app-cpu sites app-platform d1-workerd do-import-workerd
           - group: apps-3
             sets: delete-company app-crons app-gateway move-company trash app-logs host-lookup repos firmkit-move app-auth app-build app-stores
           - group: two-files

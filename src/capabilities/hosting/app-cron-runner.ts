@@ -99,8 +99,10 @@ export interface CronJob {
   /** The deadline of the run (ms) */
   timeoutMs: number;
   dispatchedAt: number;
-  /** Where it runs: App "main" (a class App), or the app's sandbox */
-  target: { host: HostSpec } | { sandbox: { versionId: string; loaderId: string; tier: Tier; objects?: ObjectsProps } & SandboxCpu };
+  /** Where it runs: App "main" (a class App), or the app's sandbox; main:
+   *  "entry": "default", App "main" runs it when the default export has no
+   *  scheduled handler */
+  target: { host: HostSpec } | { sandbox: { versionId: string; loaderId: string; tier: Tier; objects?: ObjectsProps; main?: HostSpec } & SandboxCpu };
 }
 
 /** A run's result, to the company DO (CompanyDO.appCronDone). */
@@ -320,19 +322,28 @@ export class AppCronRunner extends DurableObject<Env> {
     const left = CRON_RUNNER.alarmWallMs - (Date.now() - alarmStart);
     const deadline = Math.max(1, Math.min(Number(job.timeoutMs), left - CRON_RUNNER.alarmMarginMs));
     const stopAt = Math.max(deadline, Math.min(deadline + grace, left - CRON_RUNNER.endMarginMs));
-    const request = new Request("https://openpolsia.internal/__openpolsia/scheduled", {
-      method: "POST",
-      headers: { [OP_HEADER]: SCHEDULED_OP, "Content-Type": "application/json" },
-      body: JSON.stringify({ name: job.name, cron: job.cron, scheduledTime: Math.round(Number(job.scheduledTime)), timeoutMs: deadline })
-    });
+    const made = () =>
+      new Request("https://openpolsia.internal/__openpolsia/scheduled", {
+        method: "POST",
+        headers: { [OP_HEADER]: SCHEDULED_OP, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: job.name, cron: job.cron, scheduledTime: Math.round(Number(job.scheduledTime)), timeoutMs: deadline })
+      });
+    const request = made();
     const lines: CapturedLog[] = [];
     const started = Date.now();
-    const facet = "host" in job.target;
+    const t = job.target;
+    let facet = "host" in t;
     const stop = new AbortController();
+    const result = async (res: Response) => (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
     const settled = (async (): Promise<Record<string, any>> => {
       try {
-        const res = await runCaptured(() => this.call(job, request, stop.signal), request, lines);
-        return (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
+        const data = await result(await runCaptured(() => this.call(job, request, stop.signal), request, lines));
+        // "entry": "default" and scheduled() only in class App: App "main" runs it
+        const main = "sandbox" in t ? t.sandbox.main : undefined;
+        if (!data.noHandler || !main) return data;
+        facet = true;
+        const again = made();
+        return await result(await runCaptured(() => hostOp(hostStub(this.bindings, main, main.cls, main.name), main, again), again, lines));
       } catch (e) {
         return { ok: false, error: String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 2000) };
       }
