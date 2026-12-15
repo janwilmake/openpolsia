@@ -173,7 +173,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug, transact: ctx.transact }),
       sql,
       ctx.onDataChange,
-      () => {}
+      () => {},
+      { env: ctx.env, companyId: ctx.companyId }
     ),
     ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
   };

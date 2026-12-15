@@ -2,12 +2,15 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { MAX_TRASH_DOCUMENTS, TRASH_DAYS, trashDocuments, type CompanyTrash } from "./trash";
+import { trashDocumentsAndFiles, type DocFilesEnv } from "../capabilities/files/doc-files";
 
 export function trashTools(
   trash: () => CompanyTrash,
   sql: any,
   onChange?: (type: string) => void,
-  docChanged?: (...titles: string[]) => void
+  docChanged?: (...titles: string[]) => void,
+  /** The binary files of the documents (images, fonts, PDFs, audio: doc-files.ts) go with them */
+  files?: { env?: DocFilesEnv; companyId: string }
 ) {
   return {
     deleteDocuments: tool({
@@ -19,8 +22,9 @@ export function trashTools(
         folder: z.string().optional().describe("Every document in this folder, e.g. apps/old-app")
       }),
       execute: async ({ paths, ids, folder }) => {
-        const out = trashDocuments(sql, { ids, folder, paths }, "ai");
+        const out = files ? await trashDocumentsAndFiles({ sql, ...files }, { ids, folder, paths }, "ai") : trashDocuments(sql, { ids, folder, paths }, "ai");
         if ("error" in out) return out;
+        if ((out as { files?: string[] }).files?.length) onChange?.("files");
         docChanged?.(...out.deleted);
         onChange?.("document");
         onChange?.("trash");

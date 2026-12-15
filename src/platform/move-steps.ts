@@ -6,6 +6,7 @@ import type { CompanyApps } from "../capabilities/hosting/apps";
 import { repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, type RepoCtx } from "../capabilities/git/repos";
 import { appFilesSize, cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { copyAppFilesPage } from "../capabilities/files/files-cron";
+import { copyDocFilesPage, deleteDocFilesUnder } from "../capabilities/files/doc-files";
 import { MoveInSteps, MoveOutSteps } from "../capabilities/hosting/app-move-steps";
 import { controlMoveJob, freezeSome, intoError, keepCopy, moveJobStatus, objectWatch, pruneFilesPage, restartCopy, signupsMax, startMoveJob, thawSome, undoSwitch } from "../capabilities/hosting/app-move-job";
 
@@ -139,6 +140,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "outHas":
       return read({ here: apps.moveOut.has(s(a.name), s(a.incarnation)) });
     case "inAbort": {
+      const folder = inn.p.app(s(a.name))?.folder;
       const out = inn.abort(s(a.name), {
         incarnation: a.incarnation ? s(a.incarnation) : undefined,
         documents: Array.isArray(a.documents) ? a.documents.map(s) : [],
@@ -146,23 +148,34 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       });
       // The files copied so far go too (queued: the cron finishes it)
       if (a.files && out.removed) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
+      // ... and its folder's images, fonts, PDFs and audio (the folder had none: inCheck)
+      if (a.files && out.removed && folder) await deleteDocFilesUnder(d.env, d.companyId, folder).catch((e) => console.error("move abort: doc files not deleted", String(e).slice(0, 200)));
       return wrote(out);
     }
     // The app's files (R2): its size, one page copied here from the old company (there it is fromApp)
     case "filesSize":
       return read(await appFilesSize(d.env, d.companyId, s(a.name)));
-    case "filesPage":
-      return read(
-        await copyAppFilesPage(d.env, {
-          from: s(a.from),
-          fromApp: s(a.fromApp || a.name),
-          to: d.companyId,
-          app: s(a.name),
-          cursor: a.cursor ? s(a.cursor) : null,
-          onlyChanged: a.onlyChanged === true,
-          ...(Number(a.limit) > 0 ? { limit: Number(a.limit) } : {})
-        })
-      );
+    // (then the folder's images, fonts, PDFs and audio: company files at
+    // their paths, doc-files.ts; a cursor "docs:..." pages those)
+    case "filesPage": {
+      const cursor = a.cursor ? s(a.cursor) : null;
+      const limit = Number(a.limit) > 0 ? { limit: Number(a.limit) } : {};
+      if (!cursor?.startsWith("docs:")) {
+        const r = await copyAppFilesPage(d.env, { from: s(a.from), fromApp: s(a.fromApp || a.name), to: d.companyId, app: s(a.name), cursor, onlyChanged: a.onlyChanged === true, ...limit });
+        return read(r.cursor ? r : { ...r, cursor: "docs:" });
+      }
+      const folder = inn.p.app(s(a.name))?.folder || `apps/${s(a.name)}`;
+      const r = await copyDocFilesPage(d.env, {
+        from: s(a.from),
+        fromFolder: a.fromFolder ? s(a.fromFolder) : `apps/${s(a.fromApp || a.name)}`,
+        to: d.companyId,
+        folder,
+        cursor: cursor.slice(5) || null,
+        onlyChanged: a.onlyChanged === true,
+        ...limit
+      });
+      return read({ ...r, cursor: r.cursor ? "docs:" + r.cursor : null });
+    }
     // The apps here and what they serve (a domain's move checks its target app)
     case "appsState":
       return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));

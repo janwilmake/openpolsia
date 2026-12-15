@@ -1021,7 +1021,8 @@ await test("env.FILES: at most 100 operations per request in a stateless app, an
   ] as const) {
     const c = fakeCompany();
     try {
-      c.workerEnv.FILES = {};
+      // (a bucket: the deploy lists the folder's images in it, doc-files.ts)
+      c.workerEnv.FILES = { list: async () => ({ objects: [], truncated: false }) };
       (c.hosts.exports as any).AppFiles = () => files;
       c.write("apps/fl/index.js", code);
       assert.ok(!(await c.apps.deploy({ name: "fl", goLive: true }, "acme")).error);

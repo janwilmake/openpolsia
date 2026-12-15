@@ -46,6 +46,8 @@ import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject } from "./git-pack";
 import { IMPORT_LIMITS, ImportError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
 import { isBase64Title } from "../files/images";
+import { docFilePathError, docFiles, filesPrefix, listDocFiles, noteEntryFiles, trashDocFilesInto } from "../files/doc-files";
+import { base64TypeOf } from "../files/image-types";
 import { FilesError, ScopedFiles } from "../files/files";
 import { MAX_SAVED_DOC_BYTES, strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
@@ -258,11 +260,73 @@ function bytesToBase64(bytes: Uint8Array): string {
 const MAX_BASE64_DOC_BYTES = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
 
 /** Why a file from git can't be a document, or null: binary (not text, and
- *  not a kind kept as base64), or a base64 kind too large for one */
-function gitDocProblem(title: string, bytes: Uint8Array): "binary" | "large" | null {
+ *  not an image, font, PDF or audio file: those are company files at their
+ *  path, doc-files.ts), a path such a file can't have, or one larger than a
+ *  document held before (an app's folder: a deploy keeps it as base64) */
+function gitDocProblem(title: string, bytes: Uint8Array): "binary" | "large" | "path" | null {
   if (!isBase64Title(title)) return strictUtf8(bytes) === null ? "binary" : null;
+  if (docFilePathError(title)) return "path";
   return bytes.length > MAX_BASE64_DOC_BYTES ? "large" : null;
 }
+
+/** The company files that hold a repo folder's binary files (images,
+ *  fonts, PDFs, audio: doc-files.ts); null without R2 (then they are
+ *  base64 documents, as before) */
+const binaryStore = (ctx: RepoCtx) => (ctx.env?.FILES && ctx.db ? { FILES: ctx.env.FILES, DB: ctx.db, COMPANY_DO: ctx.env.COMPANY_DO } : null);
+
+/** The folder's binary files in R2 by path in the folder: title, size and
+ *  etag. Only those of a size a document held before (as base64): a larger
+ *  one was a company file then too, never in a repo, and a restore leaves
+ *  it alone */
+async function folderBinaries(ctx: RepoCtx, folder: string): Promise<Map<string, { title: string; size: number; etag: string }>> {
+  const out = new Map<string, { title: string; size: number; etag: string }>();
+  const env = binaryStore(ctx);
+  if (!env) return out;
+  for (const f of (await listDocFiles(env.FILES, ctx.companyId, folder, 5000)).files) {
+    if (f.size <= MAX_BASE64_DOC_BYTES) out.set(folder ? f.path.slice(folder.length + 1) : f.path, { title: f.path, size: f.size, etag: f.etag });
+  }
+  return out;
+}
+
+/** folderFiles with the folder's binary files (a file wins over a document
+ *  from before at its path) */
+async function folderFilesAll(ctx: RepoCtx, folder: string): Promise<ReturnType<typeof folderFiles>> {
+  const bins = await folderBinaries(ctx, folder);
+  const loaded = folderFiles(ctx.sql, folder, bins);
+  if ("error" in loaded || !bins.size) return loaded;
+  const env = binaryStore(ctx)!;
+  for (const [path, b] of bins) {
+    if (!isValidGitPath(path)) {
+      loaded.skipped.push(b.title);
+      continue;
+    }
+    const o = await env.FILES.get(filesPrefix(ctx.companyId) + b.title);
+    if (o) loaded.files.set(path, { title: b.title, bytes: new Uint8Array(await new Response(o.body).arrayBuffer()) });
+  }
+  const prefixes = folderPrefixes(loaded.files.keys());
+  for (const path of [...loaded.files.keys()]) {
+    if (prefixes.has(path)) {
+      loaded.skipped.push(loaded.files.get(path)!.title);
+      loaded.files.delete(path);
+    }
+  }
+  return loaded;
+}
+
+/** folderTitles with the folder's binary files */
+async function folderTitlesAll(ctx: RepoCtx, folder: string): Promise<Map<string, string>> {
+  const out = folderTitles(ctx.sql, folder);
+  for (const [path, b] of await folderBinaries(ctx, folder)) out.set(path, b.title);
+  return out;
+}
+
+/** The folder's binary files' etags, to see later whether they changed */
+async function binariesState(ctx: RepoCtx, folder: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const [path, b] of await folderBinaries(ctx, folder)) out.set(path, b.etag);
+  return out;
+}
+const binariesChanged = (before: Map<string, string>, now: Map<string, string>) => [...new Set([...before.keys(), ...now.keys()])].filter((p) => before.get(p) !== now.get(p));
 
 function docBytes(title: string, content: string): Uint8Array {
   if (isBase64Title(title)) {
@@ -293,12 +357,19 @@ function folderPrefixes(paths: Iterable<string>): Set<string> {
  *  both a file and a folder, are skipped. */
 function folderFiles(
   sql: any,
-  folder: string
+  folder: string,
+  /** The folder's binary files in R2 (folderBinaries): counted too, and a
+   *  document from before at one of their paths is left out */
+  bins?: Map<string, { size: number }>
 ): { files: Map<string, { title: string; bytes: Uint8Array }>; skipped: string[] } | Err {
   const f = inFolder(folder);
   const stats = [...sql.exec(`SELECT COUNT(*) AS n, SUM(length(CAST(content AS BLOB))) AS bytes FROM document WHERE ${f.where}`, ...f.args)][0] as any;
-  const n = Number(stats?.n || 0);
-  const size = Number(stats?.bytes || 0);
+  let n = Number(stats?.n || 0);
+  let size = Number(stats?.bytes || 0);
+  for (const b of bins?.values() ?? []) {
+    n++;
+    size += b.size;
+  }
   if (n > MAX_COMMIT_FILES) return fail(`Too many files for one commit (${n}, at most ${MAX_COMMIT_FILES}).`);
   if (size > MAX_COMMIT_BYTES) {
     return fail(`The folder is too large for one commit (${Math.ceil(size / 1048576)} MB, at most ${MAX_COMMIT_BYTES / 1048576} MB).`);
@@ -308,7 +379,7 @@ function folderFiles(
   for (const r of sql.exec(`SELECT title, content FROM document WHERE ${f.where} ORDER BY created_at DESC`, ...f.args) as Iterable<any>) {
     const title = String(r.title);
     const path = folder ? title.slice(folder.length + 1) : title;
-    if (files.has(path)) continue;
+    if (files.has(path) || bins?.has(path)) continue;
     if (!isValidGitPath(path)) {
       skipped.push(title);
       continue;
@@ -632,7 +703,7 @@ export async function copyRepoFrom(
 async function adoptDocsCommit(ctx: RepoCtx, name: string, docsCommit: string): Promise<void> {
   const row = getRow(ctx.sql, name);
   if (!row || !ctx.artifacts || row.docs_commit !== "" || !/^[0-9a-f]{40}$/.test(docsCommit)) return;
-  const loaded = folderFiles(ctx.sql, row.folder);
+  const loaded = await folderFilesAll(ctx, row.folder);
   if ("error" in loaded || !loaded.files.size) return;
   const shaByPath = new Map<string, string>();
   for (const [path, f] of loaded.files) shaByPath.set(path, await blobSha(f.bytes));
@@ -960,11 +1031,13 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   const base = docsCommitOf(row);
   if (!head || head === base) return fail("The branch moved during the commit. Try commitFolder again.");
   if (!base) return outOfSyncError(row, head, "it isn't known which of its commits the documents are based on (they came by an import or a move)");
-  const loaded = folderFiles(ctx.sql, row.folder);
+  const loaded = await folderFilesAll(ctx, row.folder);
   if ("error" in loaded) return loaded;
+  const binsBefore = await binariesState(ctx, row.folder);
+  const titlesBefore = await folderTitlesAll(ctx, row.folder);
   // No documents at all, based on a commit: emptied since (deleted, moved
   // away), not a choice to delete every file from git
-  if (!folderTitles(ctx.sql, row.folder).size && base !== EMPTY_BASE) {
+  if (!titlesBefore.size && base !== EMPTY_BASE) {
     return outOfSyncError(row, head, `${row.folder || "the company"} has no documents, so it isn't clear the documents should delete every file of ${base.slice(0, 7)}`);
   }
   // Same step as the read: what the documents were, to check before writing
@@ -972,7 +1045,7 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   const ours = new Map<string, string>();
   // Documents a commit leaves out (a title that is also a folder, or not a
   // Git path) are the founder's all the same: any change git makes there clashes
-  for (const path of folderTitles(ctx.sql, row.folder).keys()) ours.set(path, SKIPPED_DOC);
+  for (const path of titlesBefore.keys()) ours.set(path, SKIPPED_DOC);
   for (const [path, f] of loaded.files) ours.set(path, await blobSha(f.bytes));
 
   const contents = new Map<string, Uint8Array>();
@@ -1034,6 +1107,7 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
         const why = gitDocProblem(titleFor(row.folder, path), bytes);
         if (why === "binary") binary.push(path);
         else if (why === "large") large.push(path);
+        else if (why === "path") invalid.push(path);
         contents.set(path, bytes);
       }
     });
@@ -1049,12 +1123,15 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   if (binary.length) return outOfSyncError(row, head, `these files from git can't be documents (binary): ${list(binary)}`, false);
   if (large.length) return outOfSyncError(row, head, `these files from git are too large to be documents (at most ${Math.round(MAX_BASE64_DOC_BYTES / 1024)} KB each): ${list(large)}`, false);
 
-  // No await from this check to the last write: a document edited while
-  // the repo was read is never replaced
-  const changed = changedSince(ctx.sql, row.folder, before, [...take.keys(), ...remove]);
+  // (the binary files: read again just before; then no await from the
+  // documents' check to their last write: one edited while the repo was
+  // read is never replaced)
+  const titlesNow = await folderTitlesAll(ctx, row.folder);
+  const binsMoved = binariesChanged(binsBefore, await binariesState(ctx, row.folder));
+  const changed = [...new Set([...binsMoved, ...changedSince(ctx.sql, row.folder, before, [...take.keys(), ...remove])])];
   if (changed.length) return fail(`The documents changed while commitFolder read the repo (${list(changed)}). Nothing was written or committed: try commitFolder again.`);
   const short = head.slice(0, 7);
-  const w = writeFolder(ctx, row, contents, remove, `bringing ${short} of ${row.name} into the documents`);
+  const w = await writeFolder(ctx, row, contents, remove, `bringing ${short} of ${row.name} into the documents`, titlesNow);
   if ("error" in w) return outOfSyncError(row, head, w.error);
   ctx.sql.exec("UPDATE repo SET docs_commit = ? WHERE name = ? AND last_commit = ?", head, row.name, head);
   return {
@@ -1077,7 +1154,7 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
   if (!ctx.artifacts) return fail(NO_BINDING);
   const row = getRow(ctx.sql, name);
   if (!row) return fail(`No repo named "${name}".`);
-  const loaded = folderFiles(ctx.sql, row.folder);
+  const loaded = await folderFilesAll(ctx, row.folder);
   if ("error" in loaded) return loaded;
   const { files, skipped } = loaded;
   if (!files.size) {
@@ -1437,11 +1514,12 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
   // when the branch has commits the documents don't have (an import, a git
   // push): a commit of the documents would undo those; the documents this
   // restore replaces still go to the trash (step 3).
-  const loaded = folderFiles(sql, row.folder);
+  const loaded = await folderFilesAll(ctx, row.folder);
   if ("error" in loaded) return fail(`Didn't restore: ${loaded.error}`);
   const current = loaded.files;
   // What the documents were (same step), to check before writing
   const state = folderState(sql, row.folder);
+  const binsBefore = await binariesState(ctx, row.folder);
   let before: string | undefined;
   if (current.size && docsCommitOf(row) === (row.last_commit || "")) {
     const saved = await commitRow(ctx, row.name, `Before restoring to ${short}`);
@@ -1457,8 +1535,10 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
   // Files a document can't hold as they are (binary, not an image): written
   // back as text they would break, and the restore's commit with them
   const binary: string[] = [];
-  // Images, fonts, PDFs, audio larger than a document holds as base64
+  // Images, fonts, PDFs, audio too large for an app's folder
   const large: string[] = [];
+  // ... or at a path a file can't have
+  const badPath: string[] = [];
   try {
     await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
       const commit = await repo.readCommit(hash);
@@ -1481,11 +1561,15 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
         const why = gitDocProblem(titleFor(row.folder, path), bytes);
         if (why === "binary") binary.push(path);
         else if (why === "large") large.push(path);
+        else if (why === "path") badPath.push(path);
         contents.set(path, bytes);
       }
     });
   } catch (e) {
     return fail("Restore failed: " + errText(e));
+  }
+  if (badPath.length) {
+    return fail(`Didn't restore: ${badPath.length} file${badPath.length === 1 ? "" : "s"} in that commit can't be a company file at that path (letters, digits, spaces and . _ - ( ) + , = @ ~ only): ${badPath.slice(0, 5).join(", ")}${badPath.length > 5 ? ", …" : ""}. Work on this repo with git instead (repoPushLink).`);
   }
   if (special.length) {
     return fail(
@@ -1511,10 +1595,12 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
   // whose restore undoes this (not every one of them is in the commit made
   // in step 1: a file Git can't hold, a change made meanwhile).
   // A document edited while the repo was read isn't in the commit of step 1
-  const moved = changedSince(sql, row.folder, state);
+  const titlesNow = await folderTitlesAll(ctx, row.folder);
+  const binsMoved = binariesChanged(binsBefore, await binariesState(ctx, row.folder));
+  const moved = [...new Set([...binsMoved, ...changedSince(sql, row.folder, state)])];
   if (moved.length) return fail(`Didn't restore: the documents changed meanwhile (${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ", …" : ""}). Try again.`);
-  const remove = new Set([...folderTitles(sql, row.folder).keys()].filter((path) => !wanted.has(path)));
-  const w = writeFolder(ctx, row, contents, remove, `restoring ${row.name} to ${short}`);
+  const remove = new Set([...titlesNow.keys()].filter((path) => !wanted.has(path)));
+  const w = await writeFolder(ctx, row, contents, remove, `restoring ${row.name} to ${short}`, titlesNow);
   if ("error" in w) return fail(`Didn't restore: ${w.error}`);
   const { written, removed, trashed } = w;
   // Same step as the writes: the documents are the restore, on top of the
@@ -1537,23 +1623,29 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
  *  documents at `remove` (paths). What it replaces or removes goes to the
  *  trash first, as one entry whose restore undoes this (also when it only
  *  adds: the entry then holds no documents, its restore removes the added
- *  ones). No await: one atomic step. */
-function writeFolder(
+ *  ones). The documents in one atomic step, before any await; then the
+ *  binary files (images, fonts, PDFs, audio: company files at their paths,
+ *  doc-files.ts), what they replace or remove into the same entry.
+ *  titlesNow: folderTitlesAll, read before the caller's check. */
+async function writeFolder(
   ctx: RepoCtx,
   row: RepoRow,
   contents: Map<string, Uint8Array>,
   remove: Set<string>,
-  why: string
-): { written: number; removed: number; ids: string[]; trashed?: Trashed[] } | Err {
+  why: string,
+  titlesNow: Map<string, string>
+): Promise<{ written: number; removed: number; ids: string[]; trashed?: Trashed[] } | Err> {
   const sql = ctx.sql;
   const dec = new TextDecoder();
   const now = new Date().toISOString();
-  const titlesNow = folderTitles(sql, row.folder);
+  const env = binaryStore(ctx);
   const writes: { id: string; title: string; content: string }[] = [];
+  const fileWrites: { title: string; bytes: Uint8Array }[] = [];
   const replaced = new Set<string>();
   for (const [path, bytes] of contents) {
     const title = titleFor(row.folder, path);
-    writes.push({ id: crypto.randomUUID(), title, content: isBase64Title(title) ? bytesToBase64(bytes) : dec.decode(bytes) });
+    if (env && isBase64Title(title)) fileWrites.push({ title, bytes });
+    else writes.push({ id: crypto.randomUUID(), title, content: isBase64Title(title) ? bytesToBase64(bytes) : dec.decode(bytes) });
     if (titlesNow.has(path)) replaced.add(title);
   }
   let removed = 0;
@@ -1578,9 +1670,29 @@ function writeFolder(
     const t = trashReplaced(sql, { moved: [], versions: [], added: writes.map((w) => w.id) }, "ai", why);
     if ("error" in t) return fail(t.error);
     trashed = t.trashed;
+  } else if (fileWrites.length || replaced.size) {
+    const e = addTrash(sql, { kind: "document", name: `files replaced by ${why}`, data: { count: 0, titles: [], replace: true, added: [] }, by: "ai" });
+    trashed = [{ id: e.id, line: e.line }];
   }
   for (const w of writes) sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.title, w.content, now);
-  return { written: writes.length, removed, ids: writes.map((w) => w.id), ...(trashed ? { trashed } : {}) };
+  if (env && trashed) {
+    // The binary files it replaces or removes, then its own
+    const entryId = trashed[0].id;
+    const aside = await trashDocFilesInto(env, ctx.companyId, entryId, [...replaced].filter((t) => isBase64Title(t)));
+    const files = docFiles(env, ctx.companyId, { tier: ctx.paidSubscriber ? "paid" : "free" });
+    const put: string[] = [];
+    for (const f of fileWrites) {
+      try {
+        await files.put(f.title, f.bytes, { contentType: base64TypeOf(f.title) });
+        put.push(f.title);
+      } catch (e) {
+        noteEntryFiles(sql, entryId, { files: aside.length, addedFiles: put });
+        return fail(`${f.title} couldn't be stored (${e instanceof FilesError ? e.message : errText(e)}); what was written before it stays, and restoreFromTrash {id: "${entryId}"} undoes it.`);
+      }
+    }
+    noteEntryFiles(sql, entryId, { files: aside.length, addedFiles: put });
+  }
+  return { written: writes.length + fileWrites.length, removed, ids: writes.map((w) => w.id), ...(trashed ? { trashed } : {}) };
 }
 
 // ---------- Clone links ----------

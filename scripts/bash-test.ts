@@ -231,18 +231,34 @@ await test("older copies that go with a changed path are told, as writeFile does
 
 await test("mv of each kind: the same document and file, elsewhere", async () => {
   const c = await mixed();
-  const ids = [c.idOf("notes.md"), c.idOf("brand/logo.png")];
+  const ids = [c.idOf("notes.md")];
   await undone(c, "mkdir docs; mv notes.md docs/; mv brand/logo.png docs/l.png; mv brand/film.bin docs/f.bin; mv apps/shop/preview/book.bin apps/shop/preview/b2.bin", (a) => {
     assert.equal(a.moved.length, 4);
     assert.equal(a.created, undefined);
     assert.equal(a.deleted, undefined);
-    assert.deepEqual([c.idOf("docs/notes.md"), c.idOf("docs/l.png")], ids);
+    assert.deepEqual([c.idOf("docs/notes.md")], ids);
+    // An image document from before, moved: its file now (binary is a file, doc-files.ts)
+    assert.equal(c.idOf("docs/l.png"), undefined);
+    assert.ok(c.stored().some((k: string) => k.split(" ")[0].endsWith("/files/docs/l.png")), JSON.stringify(c.stored()));
     const all = c.all();
     assert.equal(all["docs/l.png"], PNG64);
     assert.equal(all["docs/f.bin"], BIN64);
     assert.equal(all["apps/shop/preview/b2.bin"], BIN64);
     assert.ok(!("notes.md" in all) && !("brand/film.bin" in all));
   });
+});
+
+await test("an image written into an app's folder is a company file at its path, never a base64 document; mv keeps it a file", async () => {
+  const c = await mixed();
+  const isFile = (path: string) => c.stored().some((k: string) => k.split(" ")[0].endsWith("/files/" + path));
+  ok(await c.bashWrite("cp brand/logo.png apps/shop/hero.png"));
+  assert.equal(c.idOf("apps/shop/hero.png"), undefined, "no document");
+  assert.ok(isFile("apps/shop/hero.png"), JSON.stringify(c.stored()));
+  assert.equal(c.all()["apps/shop/hero.png"], PNG64);
+  ok(await c.bashWrite("mkdir apps/shop/img; mv apps/shop/hero.png apps/shop/img/h.png"));
+  assert.ok(isFile("apps/shop/img/h.png") && !isFile("apps/shop/hero.png"), JSON.stringify(c.stored()));
+  assert.equal(c.all()["apps/shop/img/h.png"], PNG64);
+  assert.deepEqual(c.counted(), c.stored(), "D1 counts what is stored");
 });
 
 await test("mv of a folder, then into an existing one", async () => {

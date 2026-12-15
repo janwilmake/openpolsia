@@ -55,6 +55,7 @@ import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
 import { moveFileIndexes } from "./capabilities/files/file-index-move";
+import { moveDocFilesCron } from "./capabilities/files/doc-files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
   STRIPE_API_HOST,
@@ -469,6 +470,8 @@ const worker = {
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
       // ... and the next companies' file rows from D1 into their own objects (file-index.ts; after migration 0148)
       ctx.waitUntil(moveFileIndexes(env).then((r) => r.length && console.log("file index move", JSON.stringify(r.filter((x) => x.mode !== "copy")).slice(0, 300))).catch((e) => console.log("file index move failed", String(e).slice(0, 120))));
+      // ... and the documents' images, fonts, PDFs and audio from before into R2 (doc-files.ts; off until doc_file_move's row '*' says 'run')
+      ctx.waitUntil(moveDocFilesCron(env).then((r) => r.length && console.log("doc file move", JSON.stringify(r).slice(0, 300))).catch((e) => console.log("doc file move failed", String(e).slice(0, 120))));
       // Ads (ads.ts): campaigns' numbers from the networks, caps and end dates, the kill switch, closes
       ctx.waitUntil(adsTick({ ...env, adsPageFetch: selfFetch(env, ctx) } as any).then((r) => r.failed && console.log("ads tick", r.checked, "checked", r.failed, "failed")).catch((e) => console.log("ads tick failed", String(e).slice(0, 120))));
       // Calls (meet-events.ts): events apps didn't take yet, files to copy

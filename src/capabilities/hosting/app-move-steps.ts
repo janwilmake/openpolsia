@@ -9,7 +9,8 @@ import { MAIN_CLASS, MAIN_OBJECT, type AppEnv } from "./app-serve";
 import { hostOp } from "./app-host";
 import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER, oldRuntimeFtsHint } from "./runtime-api";
 import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS } from "../../platform/secrets";
-import { TRASH_DAYS, addTrash, inTrash, trashDocuments } from "../../platform/trash";
+import { TRASH_DAYS, addTrash, inTrash } from "../../platform/trash";
+import { listDocFiles, trashFolder } from "../files/doc-files";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
 import { MOVE_LIMITS, err, type Err, type MoveAppRow, type MoveAs, type MoveIn, type MoveObject, type MoveOut, type MoveOutPlan, type MovePort, type MoveSecret, type MoveVersionRow } from "./app-move";
@@ -331,9 +332,10 @@ export class MoveOutSteps {
     this.o.release(name);
     if (!frozenAlready) await this.refreeze(a);
     let documentsTrashId: string | undefined;
-    if (!("error" in plan) && plan.documents && !plan.folderShared) {
-      const d = trashDocuments(this.p.sql, { folder: a.folder }, "move", { name: `${a.folder}/ (moved to ${to.name})` });
-      if (!("error" in d)) documentsTrashId = d.trashed[0]?.id;
+    if (!("error" in plan) && !plan.folderShared) {
+      // (with its images, fonts, PDFs and audio: company files, doc-files.ts)
+      const d = await trashFolder({ sql: this.p.sql, env: this.p.env, companyId: await this.p.companyId() }, a.folder, { by: "move", name: `${a.folder}/ (moved to ${to.name})` }).catch(() => null);
+      if (d && !("error" in d)) documentsTrashId = d.id;
     }
     return { trashId: item.id, ...(documentsTrashId ? { documentsTrashId } : {}), lateRows: JSON.stringify({ rows: late.length ? [{ table: "static_signup", rows: late }] : [] }) };
   }
@@ -395,6 +397,9 @@ export class MoveInSteps {
     const prefix = plan.folder + "/";
     const docs = there ? 0 : Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
     if (docs) return { ...err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`), taken: true };
+    // ... nor its images, fonts, PDFs and audio (company files at their paths: doc-files.ts)
+    const bins = there ? 0 : (await listDocFiles(this.p.env?.FILES, await this.p.companyId(), plan.folder, 1)).files.length;
+    if (bins) return { ...err(`The target company already has images, fonts, PDFs or audio files in ${plan.folder}/. Moves never mix folders: move or delete those there first.`), taken: true };
     // A move that fails clears the name's files again
     const files = there ? 0 : await this.p.filesOf(name);
     if (files) return { ...err(`The target company already stores ${files} file${files === 1 ? "" : "s"} for an app named "${name}". Moves never mix files: delete those there first.`), taken: true };

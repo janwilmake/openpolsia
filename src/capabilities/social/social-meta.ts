@@ -659,7 +659,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
         const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
         return new Response(request.method === "HEAD" ? null : bytes, { headers: headers(doc.contentType, bytes.byteLength) });
       }
-      if (d.k === "doc") return fail(404);
+      // (an image document from before may be a company file at its path now: doc-files.ts)
     }
     const t = parseFilesTarget(apiPath(d.p));
     if ("error" in t || t.folder || !env.FILES) return fail(404);

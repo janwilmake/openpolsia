@@ -152,7 +152,8 @@ function setup(o: { near?: string } = {}) {
   };
   env.APP_COPIES = kv;
   env.APP_NEAR = o.near ?? "c1";
-  env.FILES = {};
+  // (a bucket: the deploy lists the folder's images in it, doc-files.ts)
+  env.FILES = { list: async () => ({ objects: [], truncated: false }) };
   const loaders: ReturnType<typeof fakeLoader>[] = [];
   const ctx: any = { waitUntil: hold, exports: { AppGateway: (x: any) => ({ gateway: x.props }), AppFiles: (x: any) => ({ files: x.props }), AppObjects: (x: any) => Object.assign(new (AppObjects as any)(), { ctx: { props: x.props }, env }) } };
   const settle = async () => {

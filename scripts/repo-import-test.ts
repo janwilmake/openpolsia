@@ -20,7 +20,8 @@ import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dro
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
-import { TRASH_SQL, DOCUMENT_TRASH, trashRow } from "../src/platform/trash";
+import { TRASH_SQL, DOCUMENT_TRASH, CompanyTrash, trashRow } from "../src/platform/trash";
+import { withDocFiles } from "../src/capabilities/files/doc-files";
 import { DOC_REV_SQL } from "../src/platform/doc-store";
 
 /** The DO's sql.exec on Node's SQLite (rows, iterable) */
@@ -237,29 +238,40 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
   return new Response("not found", { status: 404 });
 }) as typeof fetch;
 
-/** An R2 bucket in memory (what ScopedFiles.get reads) */
+/** An R2 bucket in memory (what ScopedFiles reads, and the documents'
+ *  binary files are written to: doc-files.ts) */
 function fakeBucket() {
   const objects = new Map<string, Uint8Array>();
+  const meta = (key: string) => ({ key, size: objects.get(key)!.byteLength, uploaded: new Date(), etag: `e${objects.get(key)!.byteLength}`, httpEtag: `"e${objects.get(key)!.byteLength}"`, httpMetadata: {} });
   return {
     objects,
     get: async (key: string) => {
       const b = objects.get(key);
-      return b ? { key, size: b.byteLength, uploaded: new Date(), httpMetadata: {}, body: new Blob([b]).stream() } : null;
+      return b ? { ...meta(key), body: new Blob([b]).stream(), arrayBuffer: async () => b.slice().buffer } : null;
     },
-    head: async (key: string) => (objects.has(key) ? { key, size: objects.get(key)!.byteLength, uploaded: new Date(), httpMetadata: {} } : null)
+    head: async (key: string) => (objects.has(key) ? meta(key) : null),
+    put: async (key: string, value: any) => {
+      objects.set(key, value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer()));
+      return meta(key);
+    },
+    delete: async (keys: string | string[]) => {
+      for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
+    },
+    list: async (o: { prefix?: string } = {}) => ({ objects: [...objects.keys()].filter((k) => k.startsWith(o.prefix || "")).sort().map(meta), truncated: false })
   };
 }
-/** D1 with what the daily limits use */
+/** D1 with what the daily limits and the files' index use */
 function fakeD1() {
   const raw = new DatabaseSync(":memory:");
   raw.exec("CREATE TABLE daily_cap (day TEXT, kind TEXT, n INTEGER, PRIMARY KEY (day, kind))");
+  raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async () => (raw.prepare(q).get(...args) as any) ?? null,
     run: async () => (raw.prepare(q).run(...args), { success: true }),
     all: async () => ({ results: raw.prepare(q).all(...args) })
   });
-  return { prepare: (q: string) => stmt(q) } as any;
+  return { prepare: (q: string) => stmt(q), batch: async (stmts: any[]) => { const out = []; for (const x of stmts) out.push(await x.all()); return out; } } as any;
 }
 
 let companyN = 0;
@@ -463,8 +475,8 @@ await test("commitFolder won't build on what came in by git after an import into
   assert.match(out(textDir, ["ls-tree", "main", "run.sh"]), /^100755 /, "run.sh stays executable");
 });
 
-await test("restoreFromRepo: a small PDF from git becomes a base64 document; an audio file larger than a document holds is refused before anything is written", async () => {
-  const { ctx, sql } = company();
+await test("restoreFromRepo: a small PDF from git becomes a company file at its path (not a base64 document); an audio file too large for an app's folder is refused before anything is written; a commit of the folder takes the file", async () => {
+  const { ctx, sql, bucket, companyId } = company();
   const dir = join(ROOT, "src-media");
   mkdirSync(dir, { recursive: true });
   git(dir, ["init", "-q", "-b", "main"]);
@@ -484,8 +496,22 @@ await test("restoreFromRepo: a small PDF from git becomes a base64 document; an 
   assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/media/%'")].length, 0, "nothing was written");
   const ok = await restoreFromRepo(ctx, { repo: "media", commit: small });
   assert.ok(!isErr(ok), JSON.stringify(ok));
-  const doc = [...sql.exec("SELECT content FROM document WHERE title = 'apps/media/guide.pdf'")][0] as { content: string } | undefined;
-  assert.equal(doc?.content, pdf.toString("base64"));
+  assert.equal([...sql.exec("SELECT content FROM document WHERE title = 'apps/media/guide.pdf'")].length, 0, "no base64 document");
+  assert.deepEqual(Buffer.from(bucket.objects.get(`${companyId}/files/apps/media/guide.pdf`)!), pdf, "the file, byte for byte");
+  assert.equal([...sql.exec("SELECT content FROM document WHERE title = 'apps/media/index.html'")].length, 1, "text stays a document");
+  // The folder's commit has the file as it is (and nothing changed: no new commit needed)
+  const head = rowOf(sql, "media").last_commit;
+  const again = await commitFolder(ctx, { repo: "media", message: "again" });
+  assert.ok(!isErr(again), JSON.stringify(again));
+  assert.equal(rowOf(sql, "media").last_commit, head, "the restored folder is the commit: nothing to commit");
+  // The restore's undo takes the file away again
+  const t = (ok as any).trashed?.[0]?.id;
+  assert.ok(t, JSON.stringify(ok));
+  const trash = new CompanyTrash(sql, { document: withDocFiles(DOCUMENT_TRASH(sql), sql, { FILES: bucket as any, DB: ctx.db! }, companyId) });
+  const undone = await trash.restore(t);
+  assert.ok(!("error" in undone), JSON.stringify(undone));
+  assert.ok(!bucket.objects.has(`${companyId}/files/apps/media/guide.pdf`), "the undo takes the restored file away (into a trash entry of its own)");
+  assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/media/%'")].length, 0, "and the restored documents");
 });
 
 await test("restoreFromRepo refuses a commit with a symlink (documents can't hold one)", async () => {

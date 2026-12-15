@@ -1,6 +1,8 @@
-// The image types a company's documents hold (as base64) and its apps serve
-// as bytes: one list, used by uploads (doc-store.ts), the documents
-// (images.ts), serving (app-serve.ts, app-assets.ts) and git (repos.ts).
+// The image types a company's apps serve as bytes (company files at their
+// document paths since Dec 2026, doc-files.ts; base64 documents before, and
+// base64 in a deployed version): one list, used by uploads (doc-store.ts),
+// the documents (images.ts), serving (app-serve.ts, app-assets.ts) and git
+// (repos.ts).
 // Kept free of imports so the platform's lowest modules can use it.
 //
 // .ico is here for favicon.ico: browsers ask every site for /favicon.ico,
@@ -8,7 +10,7 @@
 // (many favicon tools write that), so both pass the check.
 //
 // Other binary files an app serves (fonts, PDFs, audio: BINARY_TYPES) are
-// base64 documents too, in an app folder, up to a document's size.
+// kept the same way, in an app folder, up to what a version's file holds.
 
 /** Extension (lower case, no dot) → content type */
 export const IMAGE_TYPES: Record<string, string> = {
