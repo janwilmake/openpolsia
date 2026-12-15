@@ -112,6 +112,8 @@ const NETS: TileIcon[] = [
  *  someone else's (parked): href "#" (goes nowhere) until there is a demo
  *  bakery of ours to point at */
 const DEMO_SITE = { label: "rosebakery.com", href: "#" };
+/** Its products' prices (EUR): sourdough loaf, croissant, cinnamon roll, cardamom bun */
+const DEMO_PRICES = [6.5, 2.4, 3.2, 3];
 const siteLink = () => `<a class="site" href="${esc(DEMO_SITE.href)}"${DEMO_SITE.href === "#" ? "" : ' target="_blank" rel="noopener"'}>${esc(DEMO_SITE.label)}</a>`;
 
 export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm): string {
@@ -135,6 +137,12 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
     english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
+  // The demo bakery's prices, in the page's language
+  const eur = new Intl.NumberFormat(langTag(lang), { style: "currency", currency: "EUR" });
+  DEMO_PRICES.forEach((p, i) => (parts[`price${i + 1}`] = esc(eur.format(p))));
+  parts.siteLabel = esc(DEMO_SITE.label);
+  // Every other text as it is (the demo site and the newsletter in the modal)
+  for (const k of Object.keys(s) as (keyof typeof s)[]) if (!(k in parts)) parts[k] = text(k);
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
 }
 

@@ -250,7 +250,8 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   const html = await (await new Browser().get("/")).text();
   assert.equal((html.match(/class="cta"/g) || []).length, 1);
   assert.ok(html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('<button class="cta" type="submit">GO<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>'));
-  assert.ok(html.includes('name="url"') && !html.includes('type="email"') && html.includes('placeholder="Your website or best social media URL"'), "no email field: the sign-in page asks");
+  const join = html.match(/<form class="join"[\s\S]*?<\/form>/)![0];
+  assert.ok(join.includes('name="url"') && !join.includes('type="email"') && html.includes('placeholder="Your website or best social media URL"'), "no email field: the sign-in page asks");
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
@@ -274,7 +275,17 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   assert.ok(html.includes('aria-live="polite"') && (html.match(/<button type="button" class="seg" aria-label="Example [123] of 3"/g) || []).length === 3 && !html.includes('class="prev"'));
   assert.ok(html.includes("Put my bakery online") && html.includes("Add payments for orders") && html.includes("Call · 2:14") && html.includes("Emailed to 5,233 people") && html.includes("Schedule this") && html.includes('<img class="photo" src="/landing/bread.webp" width="320" height="320" alt="A photo of fresh bread">'));
   // The newsletter's draft, and the demo site's link that goes nowhere yet
-  assert.ok(html.includes('<div class="mailc seq">') && html.includes("To: 5,233 subscribers") && html.includes('data-tap=".b1"') && html.includes('Live on <a class="site" href="#">rosebakery.com</a>'));
+  assert.ok(html.includes('<div class="mailc seq">') && html.includes("To: 5,233 subscribers") && html.includes('data-wait=".b1"') && html.includes('Live on <a class="site" href="#">rosebakery.com</a>'));
+  // The modal: the demo site and the newsletter, their photos only inside templates (fetched when it opens)
+  assert.ok(html.includes('<div class="modal" id="lpm" role="dialog" aria-modal="true" aria-labelledby="lpm-t" hidden>') && html.includes('<template id="t-site"') && html.includes('<template id="t-mail"'));
+  const outside = html.replace(/<template[\s\S]*?<\/template>/g, "");
+  assert.deepEqual([...outside.matchAll(/<img[^>]+src="([^"]+)"/g)].map((m) => m[1]), ["/landing/bread.webp"], "the page loads one photo");
+  assert.ok(html.includes("€6.50") && html.includes("Pre-order for Saturday") && html.includes('data-thanks="Thanks! See you in your inbox."'));
+  for (const f of ["site-hero", "croissant", "cinnamon", "buns", "mail-hero"]) {
+    const r = await new Browser().get(`/landing/${f}.webp`);
+    assert.equal(r.headers.get("content-type"), "image/webp", f);
+    assert.ok((await r.arrayBuffer()).byteLength < 40_000, f);
+  }
   const photo = await new Browser().get("/landing/bread.webp");
   assert.equal(photo.status, 200);
   assert.equal(photo.headers.get("content-type"), "image/webp");
