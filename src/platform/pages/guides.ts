@@ -47,9 +47,8 @@ import {
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
 import { cloudflarePage } from "./cloudflare";
-import { forSmbPage } from "./for-smb";
-import { forAgenciesPage } from "./for-agencies";
-import { doorPages } from "./for-doors";
+import { forAiAgenciesPage } from "./for-ai-agencies";
+import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
@@ -58,8 +57,11 @@ import { SEO_HOME } from "../site-seo";
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
 
+/** The footer's AIs: the ones we want people to use (the rest: /agents,
+ *  which links every client page) */
+const FOOTER_AIS = ["/claude", "/grok-bot"];
 export const FOOTER: FooterLinks = {
-  clients: CLIENTS.map((c) => ({ path: c.path, name: c.name })),
+  clients: FOOTER_AIS.map((p) => CLIENTS.find((c) => c.path === p)!).map((c) => ({ path: c.path, name: c.name })),
   capabilities: CAPABILITIES.map((c) => ({ path: c.path, name: c.name }))
 };
 
@@ -405,12 +407,14 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/capabilities": capabilitiesPage(FOOTER),
   // Moving Workers from your own Cloudflare account: comparison and steps (cloudflare.ts)
   "/cloudflare": cloudflarePage(FOOTER),
-  // For small businesses: AI-native first, then what replacing their tools saves (for-smb.ts)
-  "/for/smb": forSmbPage(FOOTER),
-  // For agencies and builders: a company per client, the handover, the builder share (for-agencies.ts)
-  "/for/agencies": forAgenciesPage(FOOTER),
+  // For local businesses: what they'd rather not do themselves, a card per page (for-doors.ts smbPage)
+  "/for/smb": smbPage(FOOTER),
+  // For AI agencies: host what they build for clients, the handover, the builder share (for-ai-agencies.ts)
+  "/for/ai-agencies": forAiAgenciesPage(FOOTER),
   // One page per job a local business comes to us for: socials, Google, a website (for-doors.ts)
   ...doorPages(FOOTER, INBOX_NETWORKS.map(([n]) => n)),
+  // For businesses that need to hire: people found and approached for them (for-doors.ts)
+  "/for/hiring": hiringPage(FOOTER),
   // Jan looks for a co-founder for distribution, sales and marketing (cofounder.ts)
   "/cofounder": cofounderPage(FOOTER)
 };
@@ -423,7 +427,9 @@ export const GUIDE_REDIRECTS: Record<string, string> = {
   // "vs doing it yourself": taken down (15 Dec 2026); the alternatives say it better
   "/vs/diy": "/alternatives",
   // The Dutch page for MKB teams; /for/smb says it in English, for everyone
-  "/mkb": "/for/smb"
+  "/mkb": "/for/smb",
+  // For AI agencies now (15 Dec 2026): the page moved with its audience
+  "/for/agencies": "/for/ai-agencies"
 };
 
 /** Every page of the brand sites for search engines: the static pages in

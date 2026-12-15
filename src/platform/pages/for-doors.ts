@@ -2,7 +2,10 @@
 // (/for/social-media, /for/google, /for/website), written like an agency's
 // page: what the owner gets, not how it works. Each sells one job, then
 // "Also included" links the other two, then the plans (pricingBlock, only
-// here: the home page shows no prices). The CTA is the home page's
+// here: the home page shows no prices). /for/hiring (hiringPage) is built
+// the same way for businesses that need to hire; not a door: no "Also
+// included" either way, linked from the footer. /for/smb (smbPage) is the
+// overview: the four, a card each, and the form. The CTA is the home page's
 // waiting-list form, the same fields (joinForm; POST /waitlist, waitlist.ts
 // keeps the logic). English only, like /for/smb.
 //
@@ -32,26 +35,45 @@ function joinForm(placeholder: string): string {
 }
 
 /** The agency's plans (EUR a month, excl. VAT), as the founder set them;
- *  Pro is "from", on request */
+ *  the top one is "from", on request. The same prices for marketing and
+ *  for hiring */
 export const PLANS = { start: 400, growth: 800, proFrom: 1500 } as const;
 const eur = (n: number) => `€${n.toLocaleString("en-US")}`;
 
+interface Plans {
+  sub: string;
+  /** Start, Growth and the top one: [name, what it gets you, the calls] */
+  tiers: [[string, string, string], [string, string, string], [string, string, string]];
+  small: string;
+  /** The do-it-yourself line (/start) */
+  diy: boolean;
+}
+
+const MARKETING_PLANS: Plans = {
+  sub: "We handle your marketing. You run your business.",
+  tiers: [
+    ["Start", "One area handled for you: your socials, Google or your website.", "A call every month."],
+    ["Growth", "More of your marketing handled, plus ads that bring in customers.", "A call every two weeks."],
+    ["Pro", "For bigger businesses: more locations, bigger ad budgets, more of everything.", "Price on request."]
+  ],
+  small: "Prices excl. VAT. Cancel monthly. Ad budget not included.",
+  diy: true
+};
+
 /** The plans: "Get started" to the page's form (#w-url), "Talk to us" to
- *  /call (Jan's booking page), the small print and the do-it-yourself line */
-function pricingBlock(): string {
+ *  /call (Jan's booking page) for the top one, the small print */
+function pricingBlock(p: Plans): string {
   const join = `<a class="pr-cta" href="#w-url">Get started</a>`;
-  const tier = (name: string, price: string, what: string, call: string, cta: string) =>
-    `<div class="pr-tier"><h3>${name}</h3><p class="pr-price"><b>${price}</b> a month</p><p>${what}</p><p class="pr-call">${call}</p>${cta}</div>`;
+  const prices = [eur(PLANS.start), eur(PLANS.growth), `from ${eur(PLANS.proFrom)}`];
+  const tiers = p.tiers.map(
+    ([name, what, call], i) =>
+      `<div class="pr-tier"><h3>${name}</h3><p class="pr-price"><b>${prices[i]}</b> a month</p><p>${what}</p><p class="pr-call">${call}</p>${i < 2 ? join : `<a class="pr-cta" href="/call">Talk to us</a>`}</div>`
+  );
   return `<section class="pricing" id="pricing">
     <h2>Prices</h2>
-    <p class="pr-sub">We handle your marketing. You run your business.</p>
-    <div class="pr-tiers">${[
-      tier("Start", eur(PLANS.start), "One area handled for you: your socials, Google or your website.", "A call every month.", join),
-      tier("Growth", eur(PLANS.growth), "More of your marketing handled, plus ads that bring in customers.", "A call every two weeks.", join),
-      tier("Pro", `from ${eur(PLANS.proFrom)}`, "For bigger businesses: more locations, bigger ad budgets, more of everything.", "Price on request.", `<a class="pr-cta" href="/call">Talk to us</a>`)
-    ].join("")}</div>
-    <p class="pr-small">Prices excl. VAT. Cancel monthly. Ad budget not included.</p>
-    <p class="pr-diy">Prefer to do it yourself with your own AI? <a href="/start">Free to start, pay only for usage.</a></p>
+    <p class="pr-sub">${p.sub}</p>
+    <div class="pr-tiers">${tiers.join("")}</div>
+    <p class="pr-small">${p.small}</p>${p.diy ? `\n    <p class="pr-diy">Prefer to do it yourself with your own AI? <a href="/start">Free to start, pay only for usage.</a></p>` : ""}
   </section>`;
 }
 
@@ -79,6 +101,12 @@ interface Door {
   /** What we handle */
   gets: string[];
   faq: [string, string][];
+  /** Who it's for, in the chip (default: local businesses) */
+  chip?: string;
+  /** The line under the form */
+  hint?: string;
+  /** How we work (default HOW) */
+  how?: string[];
 }
 
 const HOW: string[] = [
@@ -166,35 +194,131 @@ function doors(inbox: string[]): Door[] {
   ];
 }
 
-function doorPage(d: Door, all: Door[], footer: FooterLinks): string {
-  const others = all.filter((o) => o !== d);
+/** A door's page; others: the "Also included" cards (none: no row) */
+function doorPage(d: Door, others: Door[], plans: Plans, footer: FooterLinks): string {
   const body = `
 ${hero({
   colors: d.colors,
-  chip: `<span class="tile">${icon(d.ic)}</span><span>For local businesses</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
+  chip: `<span class="tile">${icon(d.ic)}</span><span>${d.chip ?? "For local businesses"}</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
   h1: d.h1,
   lead: d.lead,
   bullets: d.bullets,
   ctas: joinForm(d.placeholder),
-  hint: "Paste your website or social page to join the waiting list.",
+  hint: d.hint ?? "Paste your website or social page to join the waiting list.",
   visual: ""
 })}
 ${section({ h2: "What we handle", body: `<ul class="dr-list">${d.gets.map((x) => `<li>${icon("check")}<span>${x}</span></li>`).join("")}</ul>` })}
-${section({ h2: "How we work", body: `<ol class="dr-how">${HOW.map((h) => `<li>${h}</li>`).join("")}</ol>` })}
-${section({
-  h2: "Also included",
-  body: `<div class="dr-also">${others.map((o) => `<a href="${o.path}"><span class="cap-ic">${icon(o.ic)}</span><span><b>${o.name}</b><small>${o.short}</small></span>${icon("arrow")}</a>`).join("")}</div>`
-})}
+${section({ h2: "How we work", body: `<ol class="dr-how">${(d.how ?? HOW).map((h) => `<li>${h}</li>`).join("")}</ol>` })}
+${
+  others.length
+    ? section({
+        h2: "Also included",
+        body: `<div class="dr-also">${others.map((o) => `<a href="${o.path}"><span class="cap-ic">${icon(o.ic)}</span><span><b>${o.name}</b><small>${o.short}</small></span>${icon("arrow")}</a>`).join("")}</div>`
+      })
+    : ""
+}
 ${section({ h2: "Questions", body: faqBlock(d.faq) })}
-<div class="wrap">${pricingBlock()}</div>`;
+<div class="wrap">${pricingBlock(plans)}</div>`;
   return page({ path: d.path, title: d.title, description: d.description, body, footer, css: CSS, ld: [appLd(d.path, d.description), faqLd(d.faq)] });
 }
 
 /** Path → page. inbox: the networks whose comments and DMs get replies */
 export function doorPages(footer: FooterLinks, inbox: string[]): Record<string, string> {
   const all = doors(inbox);
-  return Object.fromEntries(all.map((d) => [d.path, doorPage(d, all, footer)]));
+  return Object.fromEntries(all.map((d) => [d.path, doorPage(d, all.filter((o) => o !== d), MARKETING_PLANS, footer)]));
 }
+
+/** /for/hiring: for businesses that need to hire (not recruiters). We find
+ *  and approach people for their open role, in their name; one monthly
+ *  price by the number of open roles, no fee per hire. */
+const HIRING: Door = {
+  path: "/for/hiring",
+  name: "Hiring",
+  short: "People for your open role",
+  ic: "user",
+  colors: ["#d7c4f7", "#5b3fa0", "#160d2a"],
+  title: "Hire without the agency fee: the right people found and approached for you | OpenPolsia",
+  description: "We find and approach the right people for your open role, in your name, and hand you the ones who want to talk. One monthly price, no fee per hire.",
+  h1: "Hire without the agency fee.",
+  lead: "We find and approach the right people for your open role, in your name, and hand you the ones who want to talk. You pay per month, not a percentage of a salary.",
+  bullets: ["The right people for your role, found for you", "Approached personally, in your name", "The ones who want to talk, straight in your calendar"],
+  placeholder: "yourcompany.com",
+  chip: "For businesses that hire",
+  hint: "Paste your company's website to join the waiting list.",
+  gets: [
+    "We get to know the role and your team: what a CV doesn't show.",
+    "We find the right people, also those who aren't looking.",
+    "Personal messages by email and LinkedIn, in your name.",
+    "The ones who want to talk go straight to your calendar."
+  ],
+  how: ["A call to understand the role and your team.", "We start the week after, faster and more affordable because we use AI.", "A short update every week. Cancel monthly."],
+  faq: [
+    ["Do you charge per hire?", "No. One monthly price, no fee per hire."],
+    ["How fast does it go?", "We start the week after our call. How long a role takes depends on the role; we'll tell you honestly on the call."],
+    ["Which roles?", "Most roles. If we're not the right fit for yours, we'll say so on the call."]
+  ]
+};
+
+const HIRING_PLANS: Plans = {
+  sub: "We find the people. You choose who to hire.",
+  tiers: [
+    ["Start", "One open role.", "A call every month."],
+    ["Growth", "Up to 3 open roles at once.", "A call every two weeks."],
+    ["Team", "4 or more open roles at once.", "Price on request."]
+  ],
+  small: "Prices excl. VAT. Cancel monthly. No fee per hire.",
+  diy: false
+};
+
+export const hiringPage = (footer: FooterLinks): string => doorPage(HIRING, [], HIRING_PLANS, footer);
+
+/** /for/smb's cards: what each page gets the owner */
+const SMB_CARDS: [path: string, ic: string, name: string, what: string][] = [
+  ["/for/social-media", "social", "Social media", "Your business shows up every week, without you thinking about it."],
+  ["/for/google", "chart", "Google", "People nearby find you when they search for what you do."],
+  ["/for/website", "site", "A website", "Customers book and pay online, even after closing time."],
+  ["/for/hiring", "user", "Hiring", "The right people for your open role, found and approached for you. No fee per hire."]
+];
+
+/** /for/smb: for local businesses, what they'd rather not do themselves */
+export function smbPage(footer: FooterLinks): string {
+  const description = "For local businesses: your socials every week, found on Google, a website that sells, and hiring without the agency fee. We handle it; you run your business.";
+  const body = `
+${hero({
+  colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
+  chip: `<span class="tile">${icon("user")}</span><span>For local businesses</span><span class="plus">·</span><span class="us">${MARK}OpenPolsia</span>`,
+  h1: "What do you want off your plate?",
+  lead: "Pick what you'd rather not do yourself. We handle it; you run your business.",
+  bullets: [],
+  ctas: `<a class="btn btn-w" href="#join">Join the waiting list${icon("arrow")}</a>`,
+  visual: ""
+})}
+${section({
+  h2: "Pick one, or all four",
+  body: `<div class="sm-cards">${SMB_CARDS.map(([path, ic, name, what]) => `<a class="sm-card" href="${path}"><span class="cap-ic">${icon(ic)}</span><h3>${name}</h3><p>${what}</p><span class="sm-more">See how${icon("arrow")}</span></a>`).join("")}</div>`
+})}
+${section({
+  id: "join",
+  h2: "Tell us about your business",
+  sub: "Paste your website or social page to join the waiting list. We take on businesses one by one.",
+  body: `<div class="sm-join">${joinForm("yourbusiness.com")}</div>`
+})}`;
+  return page({ path: "/for/smb", title: "For local businesses: what do you want off your plate? | OpenPolsia", description, body, footer, css: CSS + SMB_CSS, ld: [appLd("/for/smb", description)] });
+}
+
+const SMB_CSS = `
+.hero .ticks:empty{display:none}
+.sm-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:22px;max-width:900px}
+.sm-card{display:flex;flex-direction:column;gap:10px;padding:20px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:var(--ink);text-decoration:none}
+.sm-card h3{font-size:20px}
+.sm-card p{color:var(--muted);line-height:1.45;flex:1}
+.sm-more{display:inline-flex;align-items:center;gap:6px;color:var(--forest);font-weight:600;font-family:var(--sans)}
+.sm-more .ico{width:16px;height:16px}
+.sm-join{margin-top:20px}
+.sm-join .join input{border-color:var(--rule)}
+.sm-join .cta{background:var(--ink);color:var(--paper)}
+@media (max-width:680px){.sm-cards{grid-template-columns:1fr}}
+`;
 
 const CSS = `
 .join{display:flex;gap:8px;max-width:560px;font-family:var(--sans)}

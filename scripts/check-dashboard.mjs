@@ -774,7 +774,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/agencies", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/social-media", "/for/google", "/for/website", "/for/hiring", "/cofounder"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -822,7 +822,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     } catch {}
     const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
-    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives") {
+    if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives" && path !== "/for/smb") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
       const shown = (html.match(/<details/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
@@ -842,7 +842,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, found.length > 0 && found.every((r) => r === g.ref), found.join(", "));
     check(`${g.path}: the ref is clean (mcp-oauth.ts cleanRef) and no other page's`, /^[a-z0-9-]{1,32}$/.test(g.ref) && !refs.has(g.ref));
     refs.add(g.ref);
-    check(`${g.path}: links the other clients and the capabilities`, m.CLIENT_GUIDES.every((o) => html.includes(`href="${o.path}"`)) && capPaths.every((p) => html.includes(`href="${p}"`)));
+    check(`${g.path}: links all AIs (/agents) and the capabilities`, html.includes('href="/agents"') && capPaths.every((p) => html.includes(`href="${p}"`)));
     if (g.unproven) {
       check(`${g.path}: no steps, no mock, no claim that it works; what to use until then`, !/class="(mock|card step|card use)|works with it|What works in/.test(html) && html.includes("We can't say yes yet") && html.includes('href="/poke"') && html.includes("not affiliated with or endorsed by"));
       continue;
@@ -914,42 +914,78 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/mkb"')
   );
 
-  // /for/smb (for-smb.ts): AI-native first, then the savings table from SAAS_PRICES with its total; /for/agencies (for-agencies.ts)
+  // /for/smb (for-doors.ts smbPage): what do you want off your plate, a card per page, the form; no prices, no feature lists
   const smb = m.GUIDE_PAGES["/for/smb"];
-  const ag = m.GUIDE_PAGES["/for/agencies"];
-  const saasRows = [...(smb || "").matchAll(/<tr><td><label><input type="checkbox" checked data-usd="([\d.]+)">/g)].map((x) => Number(x[1]));
-  const saasTotal = Math.round(saasRows.reduce((a, b) => a + b, 0));
+  const ag = m.GUIDE_PAGES["/for/ai-agencies"];
   check(
-    "/for/smb: AI-native first (Ask, don't click), then the savings table (a row per tool, 8 or more) and the total line; Add to Claude with ref smb; no monthly plan",
+    "/for/smb: the four cards (social media, Google, website, hiring) to their pages, the waiting-list form at the bottom; no prices, no Add to Claude",
     !!smb &&
-      smb.indexOf("Ask, don't click") < smb.indexOf('id="savings"') &&
-      saasRows.length >= 8 &&
-      smb.includes(`Typical stack: ~$${saasTotal}/month → on OpenPolsia: usually a few dollars of usage.`) &&
-      smb.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dsmb") &&
-      !/monthly plan|a month plan/i.test(smb),
-    `${saasRows.length} rows, $${saasTotal}`
+      smb.includes("<h1>What do you want off your plate?</h1>") &&
+      ["/for/social-media", "/for/google", "/for/website", "/for/hiring"].every((p) => smb.includes(`<a class="sm-card" href="${p}">`)) &&
+      smb.indexOf('<form class="join" method="post" action="/waitlist">') > smb.indexOf('class="sm-card"') &&
+      !/[€$]\d|connectorUrl|class="pricing"/.test(smb.split("<main>")[1].split("</main>")[0])
   );
+  // /for/ai-agencies (for-ai-agencies.ts; /for/agencies is a 301 to it)
   check(
-    "/for/agencies: parent company, handover as owner, payments and domains in the client's name, the builder share as on /pricing, links /for/smb; Add to Claude with ref agencies",
+    "/for/ai-agencies: for AI agencies; parent company, handover as owner, payments and domains in the client's name, the builder share as on /pricing; Add to Claude with ref ai-agencies; /for/agencies a 301 to it",
     !!ag &&
+      ag.includes("<h1>A home for the AI you build for clients.</h1>") &&
       ag.includes("with your agency as its parent") &&
       ag.includes("Invite the client as owner") &&
       ag.includes("in the client's name from day 1") &&
       ag.includes("You get 50% of what we earn from it for 12 months after the handover.") &&
       readFileSync(join(root, "public/pricing.html"), "utf8").includes("You get 50% of what we earn from it for 12 months after the handover.") &&
-      ag.includes('href="/for/smb#savings"') &&
-      ag.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dagencies")
+      ag.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dai-agencies") &&
+      m.GUIDE_REDIRECTS["/for/agencies"] === "/for/ai-agencies" &&
+      !m.SITE_PATHS.includes("/for/agencies") &&
+      Object.values(m.GUIDE_PAGES).every((h) => !h.includes('href="/for/agencies"')) &&
+      !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/for/agencies"')
   );
+  // The footer (site-kit.ts): Who it's for, Your AI (Claude, Grok, Grok Bot, All AIs), What it does, OpenPolsia, in that order; each "For" page once
+  const forLinks = [["/for/smb", "For small businesses"], ["/for/ai-agencies", "For AI agencies"], ["/for/social-media", "For social media"], ["/for/google", "For Google"], ["/for/website", "For websites"], ["/for/hiring", "For hiring"]];
   check(
-    "/for/smb and /for/agencies: in every guide's menu and footer, and in the landing page's footer",
-    Object.values(m.GUIDE_PAGES).every((h) => ["/for/smb", "/for/agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
-      ["/for/smb", "/for/agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
+    "footer: Who it's for (every For page, once), Your AI (Claude, Grok Bot, All AIs to /agents), What it does, OpenPolsia, in that order, on every guide",
+    Object.values(m.GUIDE_PAGES).every((h) => {
+      const foot = h.split('<footer class="foot">')[1] || "";
+      const heads = [...foot.matchAll(/<h4>([^<]+)<\/h4>/g)].map((x) => x[1]);
+      const ais = foot.match(/<h4>Your AI<\/h4><ul>([\s\S]*?)<\/ul>/)?.[1] || "";
+      return (
+        heads.join("|") === "Who it&#39;s for|Your AI|What it does|OpenPolsia".replace("&#39;", "'") &&
+        forLinks.every(([p, n]) => foot.split(`<a href="${p}">${n}</a>`).length === 2 && foot.split(`href="${p}"`).length === 2) &&
+        [...ais.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).join(" ") === "/claude /grok-bot /agents" &&
+        ais.includes("All AIs →")
+      );
+    })
+  );
+  // Every client page keeps a link: /agents lists them all, and they stay in the sitemap
+  check("/agents links every client page; every client page is in the sitemap", clientPaths.every((p) => m.GUIDE_PAGES["/agents"].includes(`href="${p}"`) && m.SITE_PATHS.includes(p)));
+  check(
+    "/for/smb and /for/ai-agencies: in every guide's menu and footer, and in the landing page's footer",
+    Object.values(m.GUIDE_PAGES).every((h) => ["/for/smb", "/for/ai-agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
+      ["/for/smb", "/for/ai-agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a href="${p}">`))
   );
 
   // The door pages (for-doors.ts): the waiting-list form, the other two doors, the plans at the bottom; no tool names; the home page shows no prices
   for (const p of ["/for/social-media", "/for/google", "/for/website"]) {
     const html = m.GUIDE_PAGES[p];
     check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('name="op_hp"') && ["/for/social-media", "/for/google", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
+  }
+  // /for/hiring (for-doors.ts hiringPage): the form, the plans by open roles, no fee per hire; not a door (no "Also included", no door links it there)
+  {
+    const html = m.GUIDE_PAGES["/for/hiring"];
+    check(
+      "/for/hiring: the waiting-list form, the plans by open roles with /call for Team, no fee per hire, no tool names; not one of the doors",
+      !!html &&
+        html.includes('<form class="join" method="post" action="/waitlist">') &&
+        html.includes("<h1>Hire without the agency fee.</h1>") &&
+        ["€400", "€800", "from €1,500", "One open role.", "Up to 3 open roles at once.", "4 or more open roles at once.", "Prices excl. VAT. Cancel monthly. No fee per hire.", '<a class="pr-cta" href="/call">Talk to us</a>'].every((t) => html.includes(t)) &&
+        !html.includes('class="dr-also"') &&
+        !html.includes('href="/start"') &&
+        !/<code>|class="mock |popular|discount|guarantee/i.test(html) &&
+        ["/for/social-media", "/for/google", "/for/website"].every((p) => !(m.GUIDE_PAGES[p].match(/<div class="dr-also">[\s\S]*?<\/div><\/div>/)?.[0] || "").includes("/for/hiring")) &&
+        m.SITE_PATHS.includes("/for/hiring") &&
+        Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/for/hiring">For hiring</a>'))
+    );
   }
   check("home page: no prices", !/€400|€800|class="pricing"/.test(m.landingHTML(readFileSync(join(root, "public/mcp.html"), "utf8"))));
 
@@ -1055,8 +1091,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
   // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
   const docs = m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs", { toc: true });
-  const docLinks = [...clientPaths, "/agents", "/alternatives"];
-  check("docs: links every client page, /agents and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
+  const docLinks = ["/claude", "/grok-bot", "/agents", "/alternatives"];
+  check("docs: links the footer's AIs, all AIs (/agents) and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check("landing page footer: /alternatives and llms.txt; no Docs, Agents or vs DIY", ['<a href="/alternatives">', '<a href="/llms.txt">llms.txt</a>'].every((a) => landing.includes(a)) && !['href="/docs"', 'href="/agents"', 'href="/vs/diy"'].some((a) => landing.includes(a)));
   // The landing page with its shared parts (pages/landing.ts)

@@ -532,19 +532,19 @@ td a{color:var(--forest)}
 .prose a{color:var(--forest)}
 /* footer */
 footer.foot{margin-top:84px;border-top:1px solid var(--rule);padding:48px 0 40px;font-size:14px}
-.foot-grid{display:grid;grid-template-columns:1.3fr repeat(4,1fr);gap:28px}
+.foot-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px}
 .foot-grid h4{font:600 13px var(--sans);color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.06em}
 .foot-grid ul{list-style:none;display:grid;gap:6px}
 .foot-grid a{color:var(--ink);text-decoration:none;opacity:.85}
 .foot-grid a:hover{opacity:1;text-decoration:underline}
+.foot-brand{grid-column:1/-1;padding-top:8px}
 .foot-brand p{color:var(--muted);margin-top:10px;max-width:24em}
 .foot-base{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin-top:36px}
 .foot-base a{color:var(--muted)}
 @media (max-width:1020px){
   .hero-in{grid-template-columns:1fr;gap:28px;padding-top:48px;padding-bottom:60px}
   .visual{max-width:560px;width:100%;margin:0 auto}
-  .foot-grid{grid-template-columns:1fr 1fr 1fr}
-  .foot-brand{grid-column:1/-1}
+  .foot-grid{grid-template-columns:1fr 1fr}
 }
 @media (max-width:680px){
   .wrap{padding-left:20px;padding-right:20px}
@@ -606,6 +606,16 @@ const SCRIPT =
 }).catch(function () { var el = document.getElementById("gh-stars"); if (el) el.remove(); });
 `;
 
+/** The footer's first section: who it's for, every page that says so */
+export const FOR_LINKS: { path: string; name: string }[] = [
+  { path: "/for/smb", name: "For small businesses" },
+  { path: "/for/ai-agencies", name: "For AI agencies" },
+  { path: "/for/social-media", name: "For social media" },
+  { path: "/for/google", name: "For Google" },
+  { path: "/for/website", name: "For websites" },
+  { path: "/for/hiring", name: "For hiring" }
+];
+
 export interface FooterLinks {
   clients: { path: string; name: string }[];
   capabilities: { path: string; name: string }[];
@@ -615,7 +625,6 @@ export function page(o: { path: string; title: string; description: string; body
   const url = `${SITE}${o.path}`;
   const ld = o.ld && o.ld.length ? `\n  <script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": o.ld }).replace(/</g, "\\u003c")}</script>` : "";
   const col = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
-  const half = Math.ceil(o.footer.clients.length / 2);
   return `<!DOCTYPE html>
 <html lang="${o.lang || "en"}">
 <head>
@@ -640,7 +649,7 @@ export function page(o: { path: string; title: string; description: string; body
     <a class="brand" href="/">${MARK}Open Polsia</a>
     <div class="links">
       <a class="hide-s" href="/for/smb">For SMBs</a>
-      <a class="hide-s" href="/for/agencies">For agencies</a>
+      <a class="hide-s" href="/for/ai-agencies">For AI agencies</a>
       <a class="hide-s" href="/agents">Agents</a>
       <a class="hide-s" href="/pricing">Pricing</a>
       <a href="/docs">Docs</a>
@@ -652,9 +661,8 @@ ${o.body}
   </main>
   <footer class="foot"><div class="wrap">
     <div class="foot-grid">
-      <div class="foot-brand"><a class="brand" href="/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div>
-      ${col("Your AI", [{ path: "/agents", name: "All agents" }, ...o.footer.clients.slice(0, half)])}
-      ${col("&nbsp;", o.footer.clients.slice(half))}
+      ${col("Who it's for", FOR_LINKS)}
+      ${col("Your AI", [...o.footer.clients, { path: "/agents", name: "All AIs →" }])}
       ${col("What it does", o.footer.capabilities)}
       ${col("OpenPolsia", [
         { path: "/pricing", name: "Pricing" },
@@ -664,17 +672,13 @@ ${o.body}
         { path: "/capabilities", name: "Compared" },
         { path: "/cloudflare", name: "From Cloudflare" },
         { path: "/works-with", name: "Works with" },
-        { path: "/for/smb", name: "For SMBs" },
-        { path: "/for/agencies", name: "For agencies" },
-        { path: "/for/social-media", name: "Social media" },
-        { path: "/for/google", name: "Found on Google" },
-        { path: "/for/website", name: "A website" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" },
         { path: "/security", name: "Security" },
         { path: "/status", name: "Status" },
         { path: "/report", name: "Report content" }
       ])}
+      <div class="foot-brand"><a class="brand" href="/">${MARK}Open Polsia</a><p>${ONE_LINER}</p></div>
     </div>
     <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>. <a href="/cofounder">We're looking for a co-founder</a>.</span><a href="mailto:support@firmkit.ai">support@firmkit.ai</a></div>
   </div></footer>
