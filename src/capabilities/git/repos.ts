@@ -1823,6 +1823,33 @@ export const TEXT_VIEW_MAX = 512 * 1024;
 /** The raw endpoint serves files up to this size (a document is at most 2 MB) */
 export const RAW_MAX = 2 * 1024 * 1024;
 const BLOB_CACHE_MAX = 8 * 1024 * 1024;
+
+/** A Range header (one range of bytes: a-b, a- or -n) on a file of `size`
+ *  bytes: the bytes it asks for (end included), "unsatisfiable" (416), or
+ *  null for the whole file (none, several ranges, or not understood). */
+export function byteRange(header: string | null | undefined, size: number): { start: number; end: number } | "unsatisfiable" | null {
+  const m = /^bytes=(\d{0,15})-(\d{0,15})$/.exec(String(header || "").trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) {
+    const n = Number(m[2]);
+    if (!n) return "unsatisfiable";
+    return { start: Math.max(0, size - n), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : size - 1;
+  if (m[2] && end < start) return null;
+  if (start >= size) return "unsatisfiable";
+  return { start, end: Math.min(end, size - 1) };
+}
+
+/** The DO's answer to the raw host: the file's size, the range it holds
+ *  (x-raw-range), or 416 */
+export function rawPart(body: Uint8Array | Blob, size: number, range: string | null, headers: Record<string, string>): Response {
+  const r = byteRange(range, size);
+  if (r === "unsatisfiable") return new Response(null, { status: 416, headers: { "x-raw-size": String(size) } });
+  const part = !r ? body : body instanceof Blob ? body.slice(r.start, r.end + 1) : body.subarray(r.start, r.end + 1);
+  return new Response(part as Uint8Array<ArrayBuffer> | Blob, { headers: { ...headers, "Content-Type": "application/octet-stream", "x-raw-size": String(size), ...(r ? { "x-raw-range": `${r.start}-${r.end}` } : {}) } });
+}
 const BLOB_CACHE_ENTRY_MAX = 1024 * 1024;
 
 export interface HostCommit {
@@ -2346,7 +2373,7 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
   }
   const q = (k: string) => url.searchParams.get(k) || "";
   // The company's files (files-repo.ts): only for the company's people
-  if (owner && request.method === "GET" && q("name") === FILES_REPO && /^(repo|blob|raw|commits)$/.test(route)) return filesRepoRoute(ctx, route, q("path"), q("content") === "1");
+  if (owner && request.method === "GET" && q("name") === FILES_REPO && /^(repo|blob|raw|commits)$/.test(route)) return filesRepoRoute(ctx, route, q("path"), q("content") === "1", q("range") || null);
   if (route === "repo" && request.method === "GET") {
     const page = await hostRepoPage(ctx, q("name"), owner, q("path"));
     return page ? Response.json(page) : notFound();
@@ -2358,9 +2385,7 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
   if (route === "raw" && request.method === "GET") {
     const f = await hostRawFile(ctx, q("name"), owner, q("path"));
     if (!f) return notFound();
-    if ("body" in f) {
-      return new Response(f.body as Uint8Array<ArrayBuffer> | Blob, { headers: { "Content-Type": "application/octet-stream", "x-repo": f.repo, "x-raw-text": f.text ? "1" : "0" } });
-    }
+    if ("body" in f) return rawPart(f.body, f.body instanceof Blob ? f.body.size : f.body.byteLength, q("range") || null, { "x-repo": f.repo, "x-raw-text": f.text ? "1" : "0" });
     if ("tooLarge" in f) return Response.json({ error: "Too large", size: f.size }, { status: 413 });
     return Response.json({ error: "Unavailable" }, { status: 503 });
   }

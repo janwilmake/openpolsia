@@ -143,6 +143,9 @@ function blob(content: string | Uint8Array): string {
   return sha;
 }
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+const PDF = new TextEncoder().encode("%PDF-1.4\n%\u00e2\n1 0 obj << >> endobj\n%%EOF\n");
+const MP3 = Uint8Array.from({ length: 64 }, (_, i) => i);
+const MP4 = Uint8Array.from({ length: 100 }, (_, i) => 255 - i);
 const README = [
   "# Booking app",
   "",
@@ -217,6 +220,8 @@ function setup() {
     "long.md": "# Long\n\n" + "word ".repeat(30000)
   });
   BROKEN.add(JSON.parse(String(([...sql.exec("SELECT files FROM repo WHERE name = 'open'")][0] as any).files))["broken.txt"]);
+  add("media", "media", 1, "f".repeat(40), { "guide.pdf": PDF, "talk.mp3": MP3, "clip.mp4": MP4, "notes.txt": "plain" });
+  add("privmedia", "private-media", 0, "f".repeat(40), { "plan.pdf": PDF, "clip.webm": MP4 });
   add("empty", "website", 1, null);
   add("everything", "", 0, "d".repeat(40), { "Mission": "m" });
   const db = d1();
@@ -892,6 +897,61 @@ await test("folders and files: listing, redirects, text with line numbers, image
   assert.ok(!(await page(env, "/repo/acme/open", "member")).includes("?t="), "a public repo's links need none");
 });
 
+await test("PDF, audio and video in a repo: a frame or a player from the raw host; ranges; no change for other files", async () => {
+  const { env } = setup();
+  const pdfRes = await site(env, "/repo/acme/media/blob/guide.pdf");
+  assert.ok(String(pdfRes.headers.get("content-security-policy")).includes(`frame-src ${RAW}`));
+  const pdf = await pdfRes.text();
+  assert.ok(pdf.includes(`<iframe src="${RAW}/media/raw/guide.pdf" title="guide.pdf" referrerpolicy="no-referrer"></iframe>`), "the frame");
+  assert.ok(pdf.includes(`<a href="${RAW}/media/raw/guide.pdf" target="_blank" rel="noopener">Open PDF</a>`));
+  const raw = await old(env, "/media/raw/guide.pdf");
+  assert.equal(raw.headers.get("content-type"), "application/pdf");
+  assert.ok(String(raw.headers.get("content-disposition")).startsWith("inline"));
+  assert.equal(raw.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors https://openpolsia.com https://firmkit.ai");
+  assert.equal(raw.headers.get("x-frame-options"), null);
+  assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), PDF);
+  // Audio and video: players, media-src the raw host
+  const mp3 = await site(env, "/repo/acme/media/blob/talk.mp3");
+  assert.ok(String(mp3.headers.get("content-security-policy")).includes(`media-src ${RAW}`));
+  assert.ok((await mp3.text()).includes(`<audio src="${RAW}/media/raw/talk.mp3" controls preload="metadata"></audio>`));
+  const mp4 = await page(env, "/repo/acme/media/blob/clip.mp4");
+  assert.ok(mp4.includes(`<video src="${RAW}/media/raw/clip.mp4" controls playsinline preload="metadata"></video>`));
+  assert.ok(mp4.includes(`<a href="${RAW}/media/raw/clip.mp4">Download</a> &middot; 100 Bytes`));
+  const part = await old(env, "/media/raw/clip.mp4", { headers: { Range: "bytes=10-" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-type"), "video/mp4");
+  assert.equal(part.headers.get("content-range"), "bytes 10-99/100");
+  assert.equal(part.headers.get("content-security-policy"), "sandbox allow-same-origin; default-src 'none'; media-src 'self'", "no scripts; the browser's player may load it when opened directly");
+  assert.equal(part.headers.get("x-frame-options"), "DENY");
+  assert.deepEqual(new Uint8Array(await part.arrayBuffer()), MP4.subarray(10));
+  assert.equal((await old(env, "/media/raw/talk.mp3", { headers: { Range: "bytes=64-" } })).status, 416);
+  // Other files: no frame or player, the page's CSP as before
+  const txt = await site(env, "/repo/acme/media/blob/notes.txt");
+  const csp = String(txt.headers.get("content-security-policy"));
+  assert.ok(!csp.includes("frame-src") && !csp.includes("media-src"), csp);
+  assert.ok(!/<(iframe|audio|video)/.test(await txt.text()));
+  assert.equal((await old(env, "/media/raw/notes.txt")).headers.get("content-security-policy"), "sandbox; default-src 'none'");
+  // A private repo: the member's frame carries the repo's token and works; a visitor gets the 404
+  const priv = await page(env, "/repo/acme/privmedia/blob/plan.pdf", "member");
+  const src = String(priv.match(/<iframe src="([^"]+)"/)?.[1]).replace(/&amp;/g, "&");
+  assert.ok(src.startsWith(`${RAW}/privmedia/raw/plan.pdf?t=`), src);
+  assert.equal((await old(env, src.slice(RAW.length))).headers.get("content-type"), "application/pdf");
+  const vid = await page(env, "/repo/acme/privmedia/blob/clip.webm", "member");
+  assert.ok(vid.includes(`<video src="${RAW}/privmedia/raw/clip.webm?t=`));
+  for (const as of [null, "outsider"] as const) {
+    const res = await site(env, "/repo/acme/privmedia/blob/plan.pdf", as);
+    assert.equal(res.status, 404);
+    const html = await res.text();
+    assert.ok(!html.includes("<iframe") && !html.includes("?t="), String(as));
+    assert.ok(!String(res.headers.get("content-security-policy")).includes("frame-src"), String(as));
+  }
+  assert.equal((await old(env, "/privmedia/raw/plan.pdf")).status, 404, "no token: missing");
+  // Without the brands' sites (a direct call): a PDF is never framable
+  const bare = rawFileResponse("x.pdf", PDF, false);
+  assert.equal(bare.headers.get("x-frame-options"), "DENY");
+  assert.equal(bare.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+});
+
 await test("raw: never HTML, SVG or script as active content", async () => {
   const { env } = setup();
   const get = (p: string) => old(env, p);
@@ -1369,8 +1429,16 @@ function filesSetup() {
   const meta = (key: string, o: { bytes: Uint8Array; type: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.type } });
   const bucket = {
     head: async (key: string) => (objects.has(key) ? meta(key, objects.get(key)!) : null),
-    get: async (key: string) => (objects.has(key) ? { ...meta(key, objects.get(key)!), body: new Response(objects.get(key)!.bytes as Uint8Array<ArrayBuffer>).body } : null)
+    // R2's range reads: { offset, length? }
+    get: async (key: string, o?: { range?: { offset: number; length?: number } }) => {
+      if (!objects.has(key)) return null;
+      ranges.push(o?.range ? { key, ...o.range } : { key });
+      const b = objects.get(key)!.bytes;
+      const part = o?.range ? b.subarray(o.range.offset, o.range.length === undefined ? undefined : o.range.offset + o.range.length) : b;
+      return { ...meta(key, objects.get(key)!), body: new Response(part as Uint8Array<ArrayBuffer>).body };
+    }
   };
+  const ranges: { key: string; offset?: number; length?: number }[] = [];
   s.ctx.env = { FILES: bucket as any, COMPANY_DO: s.env.COMPANY_DO };
   let n = 0;
   const doc = (title: string, content: string) => s.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", "d" + ++n, title, content, new Date(Date.now() + n).toISOString());
@@ -1389,7 +1457,9 @@ function filesSetup() {
   file("reports/small.pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0, 1, 2]), "application/pdf");
   file("photos/a.png", PNG, "image/png");
   file("apps/shop/preview/hero.png", PNG, "image/png");
-  return { ...s, doc, file, objects };
+  file("media/talk.mp3", MP3, "audio/mpeg");
+  file("media/clip.mp4", MP4, "video/mp4");
+  return { ...s, doc, file, objects, ranges };
 }
 
 await test("files repo: only the company's team; never visitors, share links, Git or another repo's raw token", async () => {
@@ -1430,18 +1500,32 @@ await test("files repo: only the company's team; never visitors, share links, Gi
   for (const a of ["share-link", "clone-link", "public", "delete"]) assert.equal((await act(env, "files", a, { public: true, confirmName: "files" })).status, 404, a);
   const git = await site(env, "/repo/acme/files.git/info/refs?service=git-upload-pack");
   assert.equal(git.status, 404);
-  // Not in the list of repos
-  assert.ok(!(await page(env, "/repo/acme", "owner")).includes('href="/repo/acme/files"'));
+  // The list of repos: a "Files" row first for the team, with the count; nothing for visitors
+  env.DB.raw.exec("CREATE TABLE IF NOT EXISTS company_documents (company_id TEXT PRIMARY KEY, n INTEGER NOT NULL)");
+  env.DB.raw.prepare("INSERT INTO company_documents VALUES ('c1', 5)").run();
+  env.DB.raw.prepare("UPDATE file_total SET files = 6 WHERE company_id = 'c1'").run();
+  for (const as of ["owner", "member"] as const) {
+    const list = await page(env, "/repo/acme", as);
+    assert.ok(list.includes('<ul class="repo-list"><li><div class="repo-title"><a href="/repo/acme/files">Files</a>'), as + ": first");
+    assert.ok(list.includes("All of the company&#39;s files &middot; 11 files"), as + ": the count");
+  }
+  for (const as of [null, "outsider"] as const) {
+    const list = await page(env, "/repo/acme", as);
+    assert.ok(!list.includes('href="/repo/acme/files"') && !list.includes(">Files</a>"), String(as));
+  }
+  // Counts not readable: the row without a count
+  env.DB.raw.exec("DROP TABLE company_documents");
+  assert.ok((await page(env, "/repo/acme", "member")).includes("All of the company&#39;s files</p>"));
 });
 
 await test("files repo: documents and stored files in one tree, folders first, README, repo links, no Git controls", async () => {
   const { env } = filesSetup();
   const html = await page(env, "/repo/acme/files", "member");
   const names = [...html.matchAll(/<td class="name"><a href="([^"]+)">([^<]+)<\/a>/g)].map((m) => m[2]);
-  assert.deepEqual(names, ["apps", "brand", "photos", "reports", "Mission.md", "notes.txt", "README.md"]);
+  assert.deepEqual(names, ["apps", "brand", "media", "photos", "reports", "Mission.md", "notes.txt", "README.md"]);
   assert.ok(html.includes(">Our files &quot;&gt;&lt;script&gt;") && !html.includes("<script>alert(1)"), "README rendered, escaped");
   assert.ok(html.includes(`<img src="${SITE}/repo/acme/files/raw/brand/logo.png"`) && !html.includes("?t="), "an image document in the README, through the site's raw (a token per file); no token on the page");
-  assert.ok(html.includes("9 files"), "the count: 5 documents, 4 stored files");
+  assert.ok(html.includes("11 files"), "the count: 5 documents, 6 stored files");
   for (const not of ["Commits", "Clone", 'data-act="', "data-api=", "Settings", "Mirrors", "main</span>"]) assert.ok(!html.includes(not), not);
   // A folder a real repo mirrors links to it (in the list and on its page)
   const apps = await page(env, "/repo/acme/files/tree/apps", "member");
@@ -1470,20 +1554,72 @@ await test("files repo: a document's text, images whether document or stored, st
     assert.equal(res.headers.get("content-type"), "image/png", p);
     assert.deepEqual(new Uint8Array(await res.arrayBuffer()), PNG, p);
   }
-  // A large stored file: only its download, through the raw host (an attachment)
-  const pdf = await page(env, "/repo/acme/files/blob/reports/q3.pdf", "member");
-  const href = pdf.match(/<a href="([^"]+)">Download<\/a> &middot; 600 KB/)?.[1];
-  assert.equal(href, `${SITE}/repo/acme/files/raw/reports/q3.pdf`, "a download link");
-  const go = new URL(String((await site(env, new URL(href!).pathname, "member")).headers.get("location")));
-  const dl = await old(env, go.pathname + go.search);
+  // A PDF: in a frame straight from the raw host, with this file's token (no hop through the site)
+  const pdfRes = await site(env, "/repo/acme/files/blob/reports/q3.pdf", "member");
+  const csp = String(pdfRes.headers.get("content-security-policy"));
+  assert.ok(csp.includes(`frame-src ${RAW}`) && !csp.includes("media-src"), csp);
+  const pdf = await pdfRes.text();
+  const src = new URL(String(pdf.match(/<iframe src="([^"]+)"/)?.[1]).replace(/&amp;/g, "&"));
+  assert.equal(src.origin + src.pathname, `${RAW}/files/raw/reports/q3.pdf`);
+  const claims = await verifyRawToken("test-secret", src.searchParams.get("t"));
+  assert.ok(claims && claims.r === "files" && claims.p === "reports/q3.pdf" && claims.u === "u3", "a token for this file and this member");
+  assert.ok(pdf.includes(`<a href="${SITE}/repo/acme/files/raw/reports/q3.pdf" target="_blank" rel="noopener">Open PDF</a> &middot; 600 KB`), "Open PDF (phones), through the site");
+  const dl = await old(env, src.pathname + src.search);
   assert.equal(dl.status, 200);
-  assert.ok(String(dl.headers.get("content-disposition")).startsWith("attachment"));
-  assert.equal(dl.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+  assert.equal(dl.headers.get("content-type"), "application/pdf");
+  assert.ok(String(dl.headers.get("content-disposition")).startsWith("inline"));
+  assert.equal(dl.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors https://openpolsia.com https://firmkit.ai", "framed by the brands' sites only, no sandbox (Chrome's viewer)");
+  assert.equal(dl.headers.get("x-frame-options"), null);
+  assert.equal(dl.headers.get("x-content-type-options"), "nosniff");
   assert.equal((await dl.arrayBuffer()).byteLength, 600 * 1024);
-  // A small binary one: read, and still only a download
-  assert.ok((await page(env, "/repo/acme/files/blob/reports/small.pdf", "member")).includes("Binary file, 7 Bytes."));
+  assert.ok((await page(env, "/repo/acme/files/blob/reports/small.pdf", "member")).includes("<iframe src="), "a small one too");
   // The Raw button: the raw host, never the site
   assert.ok(text.includes(`<a class="btn btn-sm" href="${SITE}/repo/acme/files/raw/notes.txt">Raw</a>`));
+});
+
+await test("files repo: audio and video play from the raw host, a range at a time (R2 reads only it)", async () => {
+  const { env, ranges } = filesSetup();
+  for (const [p, tag, type, bytes] of [["media/talk.mp3", "audio", "audio/mpeg", MP3], ["media/clip.mp4", "video", "video/mp4", MP4]] as const) {
+    const res = await site(env, "/repo/acme/files/blob/" + p, "member");
+    const csp = String(res.headers.get("content-security-policy"));
+    assert.ok(csp.includes(`media-src ${RAW}`) && !csp.includes("frame-src"), csp);
+    const html = await res.text();
+    const m = html.match(new RegExp(`<${tag} src="([^"]+)" controls${tag === "video" ? " playsinline" : ""} preload="metadata"></${tag}>`));
+    assert.ok(m, p + ": the player");
+    const src = new URL(m![1].replace(/&amp;/g, "&"));
+    assert.equal(src.origin + src.pathname, `${RAW}/files/raw/${p}`);
+    assert.equal((await verifyRawToken("test-secret", src.searchParams.get("t")))?.p, p);
+    assert.ok(html.includes(`<a href="${SITE}/repo/acme/files/raw/${p}">Download</a>`), p + ": Download");
+    const path = src.pathname + src.search;
+    const whole = await old(env, path);
+    assert.equal(whole.status, 200);
+    assert.equal(whole.headers.get("content-type"), type);
+    assert.equal(whole.headers.get("accept-ranges"), "bytes");
+    assert.ok(String(whole.headers.get("content-disposition")).startsWith("inline"));
+    assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), bytes);
+    ranges.length = 0;
+    const part = await old(env, path, { headers: { Range: "bytes=2-5" } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get("content-range"), `bytes 2-5/${bytes.length}`);
+    assert.equal(part.headers.get("content-length"), "4");
+    assert.equal(part.headers.get("content-type"), type);
+    assert.deepEqual(new Uint8Array(await part.arrayBuffer()), bytes.subarray(2, 6));
+    assert.deepEqual(ranges.map((r) => [r.offset, r.length]), [[2, 4]], "R2 reads the range only");
+    const tail = await old(env, path, { headers: { Range: "bytes=-3" } });
+    assert.equal(tail.headers.get("content-range"), `bytes ${bytes.length - 3}-${bytes.length - 1}/${bytes.length}`);
+    assert.deepEqual(new Uint8Array(await tail.arrayBuffer()), bytes.subarray(bytes.length - 3));
+    const past = await old(env, path, { headers: { Range: "bytes=99999-" } });
+    assert.equal(past.status, 416);
+    assert.equal(past.headers.get("content-range"), `bytes */${bytes.length}`);
+    assert.equal((await old(env, path, { headers: { Range: "bytes=0-1,4-5" } })).status, 200, "several ranges: the whole file");
+    // Without the team's token: nothing, range or not
+    assert.equal((await old(env, `/files/raw/${p}`, { headers: { Range: "bytes=0-1" } })).status, 404);
+  }
+  // A visitor or an outsider gets no page, so no player or token either
+  for (const as of [null, "outsider"] as const) {
+    const html = await page(env, "/repo/acme/files/blob/media/clip.mp4", as);
+    assert.ok(!html.includes("<video") && !html.includes("?t="), String(as));
+  }
 });
 
 await test("files repo: a large folder shows the first 1000 entries", async () => {
@@ -1500,11 +1636,11 @@ await test("files repo: stored files past the tree's 10,000 are counted, not dro
   const ins = db.raw.prepare("INSERT INTO file_object VALUES (?, 'c1', 1, 'v', '2026-12-01')");
   for (let i = 0; i < 10_003; i++) ins.run(`c1/files/bulk/f${String(i).padStart(5, "0")}.bin`);
   const html = await page(env, "/repo/acme/files", "member");
-  // 4 stored files before, 10,003 more: 10,000 listed, 7 counted
-  assert.ok(html.includes("and 7 more files, not listed here"), "the note");
-  assert.ok(html.includes("10,012 files") || html.includes("10012 files"), "the count has them too");
+  // 6 stored files before, 10,003 more: 10,000 listed, 9 counted
+  assert.ok(html.includes("and 9 more files, not listed here"), "the note");
+  assert.ok(html.includes("10,014 files") || html.includes("10014 files"), "the count has them too");
   // (the tree lists the first 10,000 by path: reports/ is past them now)
-  assert.ok((await page(env, "/repo/acme/files/tree/brand", "member")).includes("and 7 more files"), "on every folder");
+  assert.ok((await page(env, "/repo/acme/files/tree/brand", "member")).includes("and 9 more files"), "on every folder");
 });
 
 await test("files repo: the name is reserved; an older real repo of that name stays for visitors", async () => {

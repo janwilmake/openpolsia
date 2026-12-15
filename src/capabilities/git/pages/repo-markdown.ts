@@ -27,6 +27,24 @@ import { escapeHtml } from "../../../platform/types";
 const RASTER = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 export const isRasterImage = (path: string) => RASTER.test(path);
 
+/** Files a file page shows from the raw host as they are: a PDF in a frame,
+ *  audio and video in the browser's player (repos-host.ts rawFileResponse
+ *  serves them inline with this type) */
+export const INLINE_TYPES: Record<string, { type: string; kind: "pdf" | "audio" | "video" }> = {
+  pdf: { type: "application/pdf", kind: "pdf" },
+  mp3: { type: "audio/mpeg", kind: "audio" },
+  wav: { type: "audio/wav", kind: "audio" },
+  ogg: { type: "audio/ogg", kind: "audio" },
+  m4a: { type: "audio/mp4", kind: "audio" },
+  mp4: { type: "video/mp4", kind: "video" },
+  webm: { type: "video/webm", kind: "video" },
+  mov: { type: "video/quicktime", kind: "video" }
+};
+export const inlineFile = (path: string) => {
+  const ext = (path.match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
+  return Object.prototype.hasOwnProperty.call(INLINE_TYPES, ext) ? INLINE_TYPES[ext] : null;
+};
+
 /** Path segments → a URL path, each segment percent-encoded. */
 export const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 

@@ -73,12 +73,12 @@ import type { Env } from "../../platform/types";
 import { atLeast, roleOf, type Role } from "../../platform/members";
 import { recordAudit } from "../../platform/audit";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
-import { brandOf, brandOfHost, faviconResponse } from "../../platform/brand";
+import { ALL_BRANDS, brandOf, brandOfHost, faviconResponse } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
 import { isValidSlug } from "../../platform/slugs";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
-import { encodePath, isRasterImage } from "./pages/repo-markdown";
+import { encodePath, inlineFile, isRasterImage } from "./pages/repo-markdown";
 import { FILES_REPO, REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
 
 // ---------- Host names and paths ----------
@@ -182,12 +182,24 @@ const RAW_IMAGE_TYPES: Record<string, string> = {
  *  is a second line, not the only one. Always: nosniff, a sandbox CSP that
  *  allows nothing, never framed. Loadable from other sites (CORP
  *  cross-origin): the site's pages show images from here.
+ *  Audio and video (INLINE_TYPES) keep their type, inline, for the file
+ *  page's player (and the browser's own when opened directly: media-src
+ *  'self'). A PDF is inline too, in the file page's frame: framed only
+ *  by the brands' sites (`frameAncestors`), and without the sandbox, which
+ *  stops Chrome's PDF viewer (default-src 'none' stays).
  *  The body is passed on as it comes (streamed); `text`: whether the file
- *  looks like text (worked out from its first bytes, see looksText). */
-export function rawFileResponse(path: string, body: Uint8Array | ReadableStream | null, text: boolean): Response {
+ *  looks like text (worked out from its first bytes, see looksText).
+ *  `part`: the file's size and the range the body holds (206). */
+export function rawFileResponse(
+  path: string,
+  body: Uint8Array | ReadableStream | null,
+  text: boolean,
+  opts: { size?: number; range?: { start: number; end: number }; frameAncestors?: string[] } = {}
+): Response {
   const name = path.split("/").pop() || "file";
   const ext = (name.match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
-  let type = RAW_IMAGE_TYPES[ext];
+  const inline = inlineFile(name);
+  let type = RAW_IMAGE_TYPES[ext] || inline?.type;
   let disposition = "inline";
   if (!type) {
     if (text) type = "text/plain; charset=utf-8";
@@ -198,10 +210,22 @@ export function rawFileResponse(path: string, body: Uint8Array | ReadableStream 
   }
   const ascii = name.replace(/[^\x20-\x7e]|["\\;]/g, "_");
   const utf8 = encodeURIComponent(name).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
-  return new Response(body as Uint8Array<ArrayBuffer> | ReadableStream | null, {
-    status: 200,
-    headers: { ...RAW_HEADERS, "Content-Type": type, "Content-Disposition": `${disposition}; filename="${ascii}"; filename*=UTF-8''${utf8}` }
-  });
+  const headers: Record<string, string> = { ...RAW_HEADERS, "Content-Type": type, "Content-Disposition": `${disposition}; filename="${ascii}"; filename*=UTF-8''${utf8}` };
+  if (inline?.kind === "pdf" && opts.frameAncestors?.length) {
+    delete headers["X-Frame-Options"];
+    headers["Content-Security-Policy"] = `default-src 'none'; frame-ancestors ${opts.frameAncestors.join(" ")}`;
+  }
+  // Audio or video opened directly: the browser's player page loads the
+  // file itself, which a plain sandbox (an opaque origin) and media-src
+  // 'none' stop; still no scripts
+  if (inline && inline.kind !== "pdf") headers["Content-Security-Policy"] = "sandbox allow-same-origin; default-src 'none'; media-src 'self'";
+  const r = opts.range;
+  if (opts.size !== undefined) headers["Accept-Ranges"] = "bytes";
+  if (r && opts.size !== undefined) {
+    headers["Content-Range"] = `bytes ${r.start}-${r.end}/${opts.size}`;
+    headers["Content-Length"] = String(r.end - r.start + 1);
+  }
+  return new Response(body as Uint8Array<ArrayBuffer> | ReadableStream | null, { status: r && opts.size !== undefined ? 206 : 200, headers });
 }
 
 /** Headers of every /raw/ answer, errors included. */
@@ -451,13 +475,15 @@ const SECURITY_HEADERS = {
   "Cache-Control": "no-store"
 };
 
-/** A page. `imgSrc`: where its images may come from (the raw host). */
-function html(status: number, body: string, nonce?: string, imgSrc?: string): Response {
+/** A page. `imgSrc`: where its images may come from (the raw host);
+ *  `inline`: a file page's PDF frame or player, from there too. */
+function html(status: number, body: string, nonce?: string, imgSrc?: string, inline?: { kind: "pdf" | "audio" | "video"; src: string }): Response {
   const csp = [
     "default-src 'none'",
     nonce ? `script-src 'nonce-${nonce}'` : "script-src 'none'",
     "style-src 'unsafe-inline'",
     `img-src 'self'${imgSrc ? " " + imgSrc : ""}`,
+    ...(inline ? [`${inline.kind === "pdf" ? "frame-src" : "media-src"} ${inline.src}`] : []),
     "connect-src 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
@@ -597,9 +623,21 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
       if (!ok) return rawError(429, "Today's limit for files is reached. Try again tomorrow, or clone the repository.");
     }
     if (!path) return rawError(404, "Not found.");
-    const res = await companyDO(env, company)(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`, member);
-    if (res.ok) return rawFileResponse(path, res.body, res.headers.get("x-raw-text") === "1");
+    // One range of bytes (players seek, iPhones ask for nothing else): the DO reads only it
+    const range = request.method === "GET" ? (request.headers.get("range") || "").slice(0, 100) : "";
+    const res = await companyDO(env, company)(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}${range ? `&range=${encodeURIComponent(range)}` : ""}`, member);
+    const size = Number(res.headers.get("x-raw-size"));
+    const known = res.headers.has("x-raw-size") && Number.isSafeInteger(size) && size >= 0;
+    if (res.ok) {
+      const part = /^(\d+)-(\d+)$/.exec(res.headers.get("x-raw-range") || "");
+      return rawFileResponse(path, res.body, res.headers.get("x-raw-text") === "1", {
+        ...(known ? { size } : {}),
+        ...(known && part ? { range: { start: Number(part[1]), end: Number(part[2]) } } : {}),
+        frameAncestors: host.local ? [`${url.protocol}//localhost${url.port ? ":" + url.port : ""}`] : ALL_BRANDS.map((b) => `https://${b.siteDomain}`)
+      });
+    }
     await res.body?.cancel().catch(() => {});
+    if (res.status === 416 && known) return new Response(null, { status: 416, headers: { ...RAW_HEADERS, "Content-Range": `bytes */${size}` } });
     if (res.status === 413) return rawError(413, "This file is too large to download here. Clone the repository to get it.");
     if (res.status === 503) return rawError(503, "This file can't be read right now. Please try again in a moment.");
     return rawError(404, "Not found.");
@@ -635,6 +673,18 @@ const ACTIONS = ["public", "clone-link", "share-link", "revoke-links", "delete"]
 type Action = (typeof ACTIONS)[number];
 /** The least role per action (see the top of this file) */
 const ACTION_ROLE: Record<Action, Role> = { "clone-link": "member", "share-link": "admin", public: "admin", "revoke-links": "admin", delete: "admin" };
+
+/** The company's documents and stored files (company_documents, file_total), or null */
+async function fileCount(env: Env, companyId: string): Promise<number | null> {
+  try {
+    const r = await env.DB.prepare(`SELECT COALESCE((SELECT n FROM company_documents WHERE company_id = ?1), 0) + COALESCE((SELECT files FROM file_total WHERE company_id = ?1), 0) AS n`)
+      .bind(companyId)
+      .first<{ n: number }>();
+    return r ? Number(r.n) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The repo pages, their actions and the clone proxy on a brand's site;
  *  null when the path isn't one of them. */
@@ -710,7 +760,9 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
   if (!rest) {
     const res = await callDO("list", member);
     const repos = res.ok ? (((await res.json()) as { repos?: HostRepo[] }).repos || []) : [];
-    return html(200, reposListPageHTML(ctx(), repos), nonce);
+    // The team's row for all files: its count as the dashboard keeps it (overview.ts FILES)
+    const files = member ? { count: await fileCount(env, company.id) } : undefined;
+    return html(200, reposListPageHTML(ctx(), repos, files), nonce);
   }
 
   const seg = rest.match(REPO_SEGMENT);
@@ -746,13 +798,19 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
         return html(200, repoTreePageHTML(await pageCtx(page.repo), page), nonce, rawOrigin);
       }
     } else if (kind === "blob") {
-      // Images are shown from the raw host; other files come with their content
-      const res = await callDO(`blob?${q}&content=${isRasterImage(path) ? "0" : "1"}`, member);
+      // Images, PDFs, audio and video are shown from the raw host; other files come with their content
+      const inline = inlineFile(path);
+      const res = await callDO(`blob?${q}&content=${isRasterImage(path) || inline ? "0" : "1"}`, member);
       if (res.ok) {
         const page = (await res.json()) as HostBlobPage | HostRedirect;
         if ("redirect" in page) return moved(to(page.redirect, page.repo));
         if (page.repo.name !== name) return moved(to("blob", page.repo.name));
-        return html(200, repoBlobPageHTML(await pageCtx(page.repo), page, { plain: url.searchParams.get("plain") === "1" }), nonce, rawOrigin);
+        // The files repo's frame or player: straight from the raw host with
+        // this file's token (no hop through the site per range request);
+        // only the team gets here (the DO answers 404 to anyone else)
+        const embed = inline && page.repo.virtual && member && viewer ? `${rawOrigin}/${FILES_REPO}/raw/${encodePath(path)}?t=${encodeURIComponent(await rawTokenFor(env, company.id, FILES_REPO, viewer.userId, path))}` : undefined;
+        const body = repoBlobPageHTML(await pageCtx(page.repo), page, { plain: url.searchParams.get("plain") === "1", embed });
+        return html(200, body, nonce, rawOrigin, inline ? { kind: inline.kind, src: rawOrigin } : undefined);
       }
     } else if (kind === "commits") {
       const res = await callDO("commits?" + q, member);
