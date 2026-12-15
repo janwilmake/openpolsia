@@ -153,17 +153,24 @@
     .top .logo { width: 17px; height: 17px; }
     .chat { flex: 1; padding: 16px 14px 0; overflow: hidden; }
     .you { margin-left: auto; max-width: 88%; width: fit-content; padding: 10px 13px; border-radius: 18px; background: var(--cl-you); font-size: 13.5px; line-height: 1.45; }
-    .chat ul { list-style: none; margin-top: 16px; display: grid; gap: 10px; font-size: 13.5px; }
-    .chat li { display: flex; align-items: center; gap: 8px; transition: opacity 0.35s ease, transform 0.35s ease; }
-    .chat .using { width: fit-content; padding: 4px 10px 4px 7px; border-radius: 9px; border: 1px solid var(--cl-line); font-size: 12px; font-weight: 600; color: var(--cl-muted); }
-    .chat .using { color: var(--cl-ink); }
-    .chat .using .ic { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 22%; background: #2f5d46; color: #fff; }
-    .chat .using svg { width: 14px; height: 14px; }
-    .chat i { flex: none; display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: #2f5d46; color: #fff; font-style: normal; font-size: 10px; font-weight: 700; }
+    .bot { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+    .bot .av { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--cl-line); }
+    .bot .av .logo { width: 15px; height: 15px; }
+    .using { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px 4px 9px; border-radius: 999px; border: 1px solid var(--cl-line); font-size: 12px; color: var(--cl-muted); }
+    .using b { width: 8px; height: 8px; border-radius: 50%; background: #D97757; box-shadow: 0 0 0 2.5px rgba(217, 119, 87, 0.22); }
+    .chat ul { list-style: none; margin: 12px 0 0 34px; display: grid; gap: 11px; font-size: 13.5px; line-height: 1.35; }
+    .chat li { display: grid; grid-template-columns: 18px 1fr; column-gap: 9px; align-items: center; transition: opacity 0.3s ease; }
+    .chat i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #3aa37a; color: #fff; font-style: normal; font-size: 10px; font-weight: 700; }
     .chat i::before { content: "\2713"; }
-    .nets { display: inline-flex; gap: 4px; }
-    .nets .logo { width: 14px; height: 14px; }
-    .play li:not(.on) { opacity: 0; transform: translateY(5px); }
+    .nets { grid-column: 2; display: flex; gap: 5px; margin-top: 7px; }
+    .nets span { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--cl-line); background: var(--cl-bg); }
+    .nets .logo { width: 13px; height: 13px; }
+    .play li:not(.on) { opacity: 0.32; }
+    .play li:not(.on) i { background: none; border: 1.5px solid var(--cl-line); }
+    .play li:not(.on) i::before { content: ""; }
+    .play li.now { opacity: 1; }
+    .play li.now i { border: 2px solid var(--cl-line); border-top-color: var(--cl-muted); animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     .reply { margin: 10px 10px 22px; padding: 11px 14px; border-radius: 22px; border: 1px solid var(--cl-line); font-size: 13.5px; color: var(--cl-muted); display: flex; justify-content: space-between; align-items: center; }
     .reply::after { content: "\2191"; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #D97757; color: #fff; font-weight: 700; }
     @media (max-width: 420px) { .phone { width: 280px; height: 540px; } }
@@ -189,6 +196,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       .chat li { transition: none; }
+      .play li.now i { animation: none; }
     }
     {{logosCss}}
     {{langCss}}
@@ -223,12 +231,12 @@
         <div class="top">{{claudeLogo}}Claude</div>
         <div class="chat" id="demo">
           <p class="you">{{demoAsk}}</p>
+          <div class="bot"><span class="av">{{claudeLogo}}</span><span class="using"><b></b>{{demoUsing}}</span></div>
           <ul>
-            <li class="using"><span class="ic"><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg></span>{{demoUsing}}</li>
-            <li><i></i>{{demoSite}}</li>
-            <li><i></i>{{demoForm}}</li>
-            <li><i></i>{{demoPosts}}<span class="nets">{{nets}}</span></li>
-            <li><i></i>{{demoReplies}}</li>
+            <li><i></i><span>{{demoSite}}</span></li>
+            <li><i></i><span>{{demoPay}}</span></li>
+            <li><i></i><span>{{demoPosts}}</span><span class="nets">{{nets}}</span></li>
+            <li><i></i><span>{{demoReplies}}</span></li>
           </ul>
         </div>
         <div class="reply">{{demoReply}}</div>
@@ -260,10 +268,9 @@
       if (!c || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       var s = c.querySelectorAll("li"), n = 0;
       c.classList.add("play");
-      setInterval(function () {
-        if (n < s.length) s[n].classList.add("on");
-        if (++n > s.length + 4) { n = 0; s.forEach(function (e) { e.classList.remove("on"); }); }
-      }, 900);
+      function show() { s.forEach(function (e, k) { e.className = k < n ? "on" : k === n ? "now" : ""; }); }
+      show();
+      setInterval(function () { n = n > s.length + 2 ? 0 : n + 1; show(); }, 1100);
     })();
   </script>
 </body>

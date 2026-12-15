@@ -71,9 +71,9 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
     sub: text("sub").replace("{grokBot}", app("grok-bot", "Grok Bot", "#000")).replace("{claude}", app("claude", "Claude", "#D97757")),
     url: text("url"), cta: text("cta"), signIn: text("signIn"),
     urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
-    claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoForm: text("demoForm"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
+    claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoPay: text("demoPay"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     // Networks a post goes to today (capabilities.ts NETWORK_STATUS: live)
-    nets: [NETWORK_LOGOS.linkedin, NETWORK_LOGOS.x].map((n) => logo(n.logo, n.name)).join(""),
+    nets: [NETWORK_LOGOS.linkedin, NETWORK_LOGOS.x, NETWORK_LOGOS.bluesky, NETWORK_LOGOS.threads, NETWORK_LOGOS.mastodon].map((n) => `<span>${logo(n.logo, n.name)}</span>`).join(""),
     logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
