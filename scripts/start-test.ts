@@ -36,6 +36,7 @@ import { createHash } from "node:crypto";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
+import { waitlistUrl } from "../src/platform/waitlist";
 import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
 import { brandOfHost } from "../src/platform/brand";
@@ -245,23 +246,124 @@ const count = (step: string, detail = "") => Number(q(`SELECT COALESCE(SUM(n), 0
 
 // ---------- The landing page ----------
 
-await test("landing: one promise, one button to /start, Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
+await test("landing: one promise, the AIs, the waiting list's form, Sign in; canonical and share tags; no script from elsewhere; both brands", async () => {
   const html = await (await new Browser().get("/")).text();
   assert.equal((html.match(/class="cta"/g) || []).length, 1);
-  assert.ok(html.includes('<a class="cta" href="/start">Get started</a>'));
-  assert.ok(html.includes('<a class="story" href="/blog/we-built-cloudflare-on-top-of-cloudflare">How we built it</a>'), "a quiet link next to it");
+  assert.ok(html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('<button class="cta" type="submit">GO<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>'));
+  assert.ok(html.includes('name="url"') && !html.includes('type="email"') && html.includes('placeholder="Your website or best social media URL"'), "no email field: the sign-in page asks");
+  assert.ok(!html.includes("Free to start") && html.includes('<div class="phone" aria-hidden="true">') && html.includes("Reply to Claude"), "the Claude app on a phone");
+  assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
+  // The two apps as on a phone: their icons
+  assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard">Sign in</a>'));
   assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />') && html.includes('property="og:title"'));
-  // The same line under the headline, in the description and when shared
+  // The longer line in the description and when shared
   const line = "Website, email, payments and customers, from the AI you already use.";
-  assert.ok(html.includes(`<p class="sub">${line}</p>`) && html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
-  assert.doesNotMatch(html, /\{\{|\{brand\}|<script[^>]+src=|<!--lp:/);
+  assert.ok(html.includes(`<meta name="description" content="${line}" />`) && html.includes(`<meta property="og:description" content="${line}" />`));
+  // The chat: Claude, the ask, the brand, the steps, networks it really posts to
+  assert.ok(html.includes("Using OpenPolsia") && html.includes("Website live at rosebakery.openpolsia.app") && html.includes("Posts scheduled Friday 9:00") && html.includes('aria-label="LinkedIn"') && html.includes('aria-label="X"'));
+  assert.ok(html.includes("prefers-reduced-motion"));
+  assert.doesNotMatch(html, /\{\{|\{brand\}|\{grok\}|\{claude\}|<script[^>]+src=|<!--lp:/);
   const fk = await (await new Browser(CHROME, FIRMKIT).get("/")).text();
   assert.doesNotMatch(fk, /\{\{|\{brand\}/);
+  assert.ok(fk.includes("Using Firmkit") && fk.includes("rosebakery.firmkit.cloud"));
   assert.doesNotMatch(withoutSeoTags(fk).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
   // Its canonical on openpolsia.com, like every host's (site-seo.ts)
   assert.ok(fk.includes('<link rel="canonical" href="https://openpolsia.com/" />') && fk.includes('<meta property="og:url" content="https://openpolsia.com/" />'));
+});
+
+// ---------- The waiting list (waitlist.ts) ----------
+
+const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
+main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
+/** GO on the home page: where it goes, and the browser's cookies after */
+const go = (b: Browser, url: string, lang = "en") => b.post("/waitlist", { lang, name: "", url });
+
+await test("waiting list: GO keeps the address in this browser only, then sign-in, then the thank-you page with the link saved; no email, no AI step", async () => {
+  const b = new Browser();
+  await b.get("/?ref=bio");
+  const before = mails.length;
+  const res = await go(b, "  Rose-Bakery.example.com ");
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), "/sign-in?next=%2Fwaitlist%2Fthanks");
+  assert.ok(!res.headers.get("location")!.includes("bakery"), "never in an address");
+  assert.match(res.headers.get("set-cookie")!, /^__Host-op_waitlist=https%3A%2F%2Frose-bakery\.example\.com%2F; Path=\/; Max-Age=86400; HttpOnly; SameSite=Lax; Secure/);
+  assert.equal(mails.length, before, "nothing sent yet");
+  // Signed out, the thank-you page sends them to sign in
+  assert.equal((await b.get("/waitlist/thanks")).headers.get("location"), "/sign-in?next=%2Fwaitlist%2Fthanks");
+  const end = await openLink(b, await emailLink(b, "wl-wendy@example.com", "/waitlist/thanks"));
+  assert.equal(end.path, "/waitlist/thanks");
+  assert.ok(end.html.includes("You're on the waiting list.") && end.html.includes("We'll onboard people gradually and email you when it's your turn.") && end.html.includes('<a href="/">'));
+  assert.ok(end.html.includes('name="robots" content="noindex"'));
+  const id = userId("wl-wendy@example.com");
+  assert.deepEqual(JSON.parse(intro(id).links), ["https://rose-bakery.example.com/"]);
+  assert.equal(intro(id).intro, null);
+  assert.ok(!b.jar.has("__Host-op_waitlist"), "the cookie ends");
+  assert.equal(q(`SELECT ref FROM signup_source WHERE user_id = ?`, id)[0]?.ref, "bio", "where they came from");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM start_flow WHERE user_id = ?`, id)[0].n, 0, "not in the start flow: no AI to connect");
+  assert.equal(mails.length, before + 1, "only the sign-in link: nothing to us");
+  assert.ok(!logs.some((l) => l.includes("rose-bakery")), "the address is never logged");
+  // Again: the same page, the first link stays
+  await go(b, "second.example");
+  assert.equal((await b.go("/waitlist/thanks")).path, "/waitlist/thanks");
+  assert.deepEqual(JSON.parse(intro(id).links), ["https://rose-bakery.example.com/"]);
+  // /start still works for them
+  assert.equal((await b.go("/start")).path, "/start");
+});
+
+await test("waiting list: Firmkit and Dutch; signed in already, straight to the thank-you page; Google too", async () => {
+  const nl = new Browser(CHROME, FIRMKIT, "nl-NL,nl;q=0.9");
+  await signIn(nl, "wl-nina@example.com");
+  const res = await go(nl, "https://www.instagram.com/rosebakery", "nl");
+  assert.equal(res.headers.get("location"), "/waitlist/thanks");
+  const t = await nl.go("/waitlist/thanks");
+  assert.equal(t.path, "/waitlist/thanks");
+  assert.ok(t.html.includes(LANGS.nl.landing.thanksTitle), t.html.slice(0, 600));
+  assert.ok(!/open ?polsia/i.test(t.html), t.html);
+  assert.deepEqual(JSON.parse(intro(userId("wl-nina@example.com")).links), ["https://www.instagram.com/rosebakery"]);
+  // Google: back to the thank-you page
+  const g = new Browser();
+  await go(g, "x.com/wl_gina");
+  const out = await g.post("/sign-in", { via: "google", next: "/waitlist/thanks" });
+  const to = new URL(out.headers.get("location")!);
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  googleIdToken = `${b64({ alg: "RS256" })}.${b64({ iss: "https://accounts.google.com", aud: "google-client", sub: "g-wl-gina", email: "wl-gina@example.com", email_verified: true, name: "Gina", iat: now, exp: now + 3600, nonce: to.searchParams.get("nonce") ?? undefined })}.sig`;
+  const end = await g.followed(await g.get(`/api/auth/callback/google?code=c9&state=${encodeURIComponent(to.searchParams.get("state")!)}`));
+  assert.equal(end.path, "/waitlist/thanks");
+  assert.deepEqual(JSON.parse(intro(userId("wl-gina@example.com")).links), ["https://x.com/wl_gina"]);
+});
+
+await test("waiting list: social profiles and http are taken as https; nonsense and long fields get the form again; bots, other sites and GET change nothing", async () => {
+  for (const [given, want] of [
+    ["x.com/rosebakery", "https://x.com/rosebakery"],
+    ["linkedin.com/in/rose-baker", "https://linkedin.com/in/rose-baker"],
+    ["tiktok.com/@rosebakery", "https://tiktok.com/@rosebakery"],
+    ["http://rosebakery.example", "https://rosebakery.example/"]
+  ] as const) assert.equal(waitlistUrl(given), want, given);
+  for (const url of ["not a url", "@rosebakery", "javascript:alert(1)", "ftp://example.com", "example.com/" + "a".repeat(400), "", "localhost", "https://user:pw@example.com"]) {
+    const res = await go(new Browser(), url);
+    assert.equal(res.status, 400, url);
+    const html = await res.text();
+    assert.ok(html.includes(`<p class="err" role="alert">${en.landing.badUrl}</p>`), url);
+    assert.equal(res.headers.get("set-cookie"), null, url);
+  }
+  // What they typed comes back, escaped
+  const back = await (await go(new Browser(), '"><b>x')).text();
+  assert.ok(back.includes('value="&quot;&gt;&lt;b&gt;x"'));
+  // A bot fills the hidden field: home, nothing kept
+  const bot = await new Browser().post("/waitlist", { name: "Bot", url: "spam.example" });
+  assert.deepEqual([bot.status, bot.headers.get("location"), bot.headers.get("set-cookie")], [303, "/", null]);
+  // Only from our own pages, only POST
+  assert.equal((await new Browser().post("/waitlist", { url: "x.example" }, { "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await new Browser().get("/waitlist")).headers.get("location"), "/");
+  // A cookie made by hand is checked again
+  const h = new Browser();
+  await signIn(h, "wl-hand@example.com");
+  h.jar.set("__Host-op_waitlist", encodeURIComponent("javascript:alert(1)"));
+  assert.equal((await h.go("/waitlist/thanks")).path, "/waitlist/thanks");
+  assert.equal(intro(userId("wl-hand@example.com")), undefined);
 });
 
 // ---------- Before sign-in ----------
@@ -895,12 +997,11 @@ await test("landing: an address per language with canonical and hreflang; the ro
     for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `${lang} > ${l}`);
     assert.ok(html.includes(`hreflang="x-default" href="${ORIGIN}/" />`));
     assert.equal((html.match(/class="cta"/g) || []).length, 1);
-    // The line names no AI: not every plan of each can connect
-    const { sub, description } = LANGS[lang].landing;
-    assert.equal(sub, description, lang);
-    assert.doesNotMatch(sub, /claude|chatgpt/i, lang);
-    assert.equal(html.split(sub).length - 1, 3, lang);
-    assert.ok(html.includes(`<a class="cta" href="/start">${LANGS[lang].landing.cta}</a>`), lang);
+    // The line names the two AIs (chips), the description says what it does
+    const { sub, description, cta } = LANGS[lang].landing;
+    assert.ok(sub.includes("{grokBot}") && sub.includes("{claude}"), lang);
+    assert.equal(html.split(description).length - 1, 2, lang);
+    assert.ok(html.includes(`<button class="cta" type="submit">${cta}<svg`) && html.includes(`name="lang" value="${lang}"`), lang);
     assert.doesNotMatch(html, /\{\{|\{brand\}/);
     assert.match(res.headers.get("cache-control")!, /private/);
     assert.match(res.headers.get("vary")!, /Accept-Language.*Cookie/);

@@ -1,6 +1,7 @@
 // Every text of the landing page and the start flow (/start) in English:
 // one file per language, all with exactly these keys (scripts/start-test.ts).
-// Plain text, no HTML: {brand}, {ai} and {site} are filled in, and *words*
+// Plain text, no HTML: {brand}, {ai} and {site} are filled in, {grokBot} and
+// {claude} (the landing page's sub) become chips with the logo, and *words*
 // are emphasised. Button and menu names inside Claude, ChatGPT and the
 // other apps are written as the visitor sees them there.
 
@@ -9,11 +10,21 @@ export const en = {
     title: "{brand}: AI that runs your company while you sleep",
     description: "Website, email, payments and customers, from the AI you already use.",
     h1: "AI that runs your company *while you sleep*",
-    sub: "Website, email, payments and customers, from the AI you already use.",
-    cta: "Get started",
-    story: "How we built it",
+    sub: "Works with your {grokBot} or {claude}. Ready in minutes.",
+    url: "Your website or best social media URL",
+    cta: "GO",
+    badUrl: "Your website or a social media profile, like example.com or instagram.com/yourname.",
+    thanksTitle: "You're on the waiting list.",
+    thanks: "We'll onboard people gradually and email you when it's your turn.",
+    home: "Back to the home page",
+    demoAsk: "Launch a website for my bakery and post our opening on LinkedIn and X Friday at 9.",
+    demoUsing: "Using {brand}",
+    demoSite: "Website live at {site}",
+    demoForm: "Sign-up form added",
+    demoPosts: "Posts scheduled Friday 9:00",
+    demoReplies: "Replying to comments",
+    demoReply: "Reply to Claude",
     signIn: "Sign in",
-    only: "The only tool you need.",
     language: "Language",
     english: "These pages are in English:"
   },

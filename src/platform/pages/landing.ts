@@ -1,6 +1,9 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
-// promise and one button, Get started (/start, start-flow.ts), and a quiet link
-// to how it was built (the blog). Its texts
+// promise, the AIs it works with, and the waiting list's form: a website or
+// social profile and GO (POST /waitlist, waitlist.ts: sign in, then the
+// thank-you page; no AI to connect yet, Jan onboards people one by one);
+// under it a chat that shows what it does. /start stays for invites,
+// MCP sign-ups and the links people have. Its texts
 // come from strings/, a page per language (/nl, /pt-br, ...; English is /);
 // written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
@@ -9,7 +12,7 @@ import { brandOfHost } from "../brand";
 import { sitePage } from "../site-seo";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
+import { LOGOS_CSS, NETWORK_LOGOS, SITE, esc, logo } from "./site-kit";
 
 /** The clients in the "Also works in" row, in the start flow's order: the
  *  ones that work on a phone, then ChatGPT; no developer tools. The rest are
@@ -49,23 +52,75 @@ const head = (lang: Lang, title: string, description: string) => `<link rel="can
   <meta property="og:image" content="${SITE}/logo-1024.png" />
   <meta name="twitter:card" content="summary" />`;
 
-export function landingHTML(page: string, lang: Lang = DEFAULT_LANG): string {
+/** What a sent form had, shown again with what to fix (waitlist.ts) */
+export interface LandingForm {
+  error: string;
+  url: string;
+}
+
+/** An app as on a phone's home screen (its icon, a rounded square), inside
+ *  the line under the headline: it works from the phone */
+const app = (si: string, name: string, bg: string) => `<span class="app"><span class="ic" style="background:${bg}">${logo({ si, hex: "#ffffff" }, "")}</span>${name}</span>`;
+/** The demo's example website, on the apps domain (brandText names the brand's) */
+const DEMO_SITE = "rosebakery.openpolsia.app";
+
+export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: LandingForm): string {
   const s = stringsOf(lang).landing;
-  const text = (k: keyof typeof s) => esc(fill(s[k], BRAND));
-  const parts: Record<string, string> = { lang: langTag(lang), title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"), sub: text("sub"), cta: text("cta"), story: text("story"), signIn: text("signIn"), only: text("only"),
-    langCss: LANG_MENU_CSS,
+  const text = (k: keyof typeof s, vars: Record<string, string> = BRAND) => esc(fill(s[k], vars));
+  const parts: Record<string, string> = { lang: langTag(lang), langCode: lang, title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"),
+    sub: text("sub").replace("{grokBot}", app("grok-bot", "Grok Bot", "#000")).replace("{claude}", app("claude", "Claude", "#D97757")),
+    url: text("url"), cta: text("cta"), signIn: text("signIn"),
+    urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
+    claudeLogo: logo({ si: "claude" }, ""), demoAsk: text("demoAsk"), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoSite: text("demoSite", { site: DEMO_SITE }), demoForm: text("demoForm"), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
+    // Networks a post goes to today (capabilities.ts NETWORK_STATUS: live)
+    nets: [NETWORK_LOGOS.linkedin, NETWORK_LOGOS.x].map((n) => logo(n.logo, n.name)).join(""),
+    logosCss: LOGOS_CSS, langCss: LANG_MENU_CSS,
     // English is /: its link saves the choice, or a Dutch browser would get Dutch there again
     menu: langMenu(lang, (l) => (l === DEFAULT_LANG ? `/?lang=${l}` : landingPath(l))),
     english: lang === DEFAULT_LANG ? "" : `<span>${text("english")}</span>` };
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
 }
 
+/** After the waiting list's form (waitlist.ts): one line, and home. In the
+ *  landing page's look; written naming OpenPolsia (brandText). */
+export function waitlistThanksHTML(lang: Lang): string {
+  const s = stringsOf(lang).landing;
+  return `<!DOCTYPE html>
+<html lang="${langTag(lang)}">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex" />
+<title>${esc(s.thanksTitle)} · OpenPolsia</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+:root{--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46}
+@media (prefers-color-scheme:dark){:root{--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5}}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font-family:Georgia,'Times New Roman',serif;min-height:100vh;display:grid;place-items:center;padding:28px}
+main{max-width:34em}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.15;letter-spacing:-1px}
+p{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:18px;line-height:1.55;color:var(--muted);margin-top:16px}
+a{color:var(--forest);text-underline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<h1>${esc(s.thanksTitle)}</h1>
+<p>${esc(s.thanks)}</p>
+<p><a href="${landingPath(lang)}">${esc(s.home)}</a></p>
+</main>
+</body>
+</html>`;
+}
+
 /** The landing page as it is served, in the host's brand. One address (/)
  *  can answer in more than one language, so no shared cache keeps it. A
  *  page of one language (/nl) also saves that choice, for /start. */
-export function landingServer(page: string): (request: Request, url: URL, lang: Lang) => Response {
+export function landingServer(page: string): (request: Request, url: URL, lang: Lang, form?: LandingForm) => Response {
   const pages = new Map<Lang, string>();
-  return (request, url, lang) => {
+  return (request, url, lang, form) => {
+    if (form) return new Response(sitePage(landingHTML(page, lang, form), brandOfHost(url.hostname), landingPath(lang)), { status: 400, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store" } });
     if (!pages.has(lang)) pages.set(lang, landingHTML(page, lang));
     const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "private, no-cache", Vary: "Accept, Accept-Language, Cookie" });
     if (lang !== DEFAULT_LANG && url.pathname === landingPath(lang) && chosenLang(request) !== lang) headers.append("Set-Cookie", langCookie(lang, url));
