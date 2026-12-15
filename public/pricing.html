@@ -137,15 +137,6 @@
     .faq dd { font-size: 16px; line-height: 1.65; max-width: 40em; }
     p a, .faq dd a { color: var(--forest); }
 
-    footer {
-      font-size: 13px;
-      color: var(--muted);
-      display: flex;
-      gap: 22px;
-      flex-wrap: wrap;
-      padding: 28px 0 32px;
-    }
-    footer a { color: var(--muted); text-underline-offset: 2px; }
     @media (max-width: 640px) {
       .links { gap: 18px; }
       .gh-word { display: none; }
@@ -269,15 +260,7 @@
     </dl>
   </main>
 
-  <div class="wrap">
-    <footer>
-      <a href="/pricing">Pricing</a>
-      <a href="/docs">Docs</a>
-      <a href="/terms">Terms</a>
-      <a href="/privacy">Privacy</a>
-      <a href="https://github.com/janwilmake/openpolsia">GitHub</a>
-    </footer>
-  </div>
+  <!--site:footer-->
   <script>
     // The repo's star count (the worker asks GitHub at most once an hour)
     fetch("/api/github-stars").then(function (r) { return r.json(); }).then(function (d) {
