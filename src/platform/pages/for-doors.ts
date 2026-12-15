@@ -1,5 +1,5 @@
 // The three doors: one page per job a local business comes to us for
-// (/for/social-media, /for/google, /for/website), written like an agency's
+// (/for/social-media, /for/seo, /for/website), written like an agency's
 // page: what the owner gets, not how it works. Each sells one job, then
 // "Also included" links the other two, then the plans (pricingBlock, only
 // here: the home page shows no prices). /for/hiring (hiringPage) is built
@@ -38,6 +38,10 @@ function joinForm(placeholder: string): string {
  *  the top one is "from", on request. The same prices for marketing and
  *  for hiring */
 export const PLANS = { start: 400, growth: 800, proFrom: 1500 } as const;
+/** The one-off starter before the monthly plans (EUR, excl. VAT); it counts
+ *  toward the first month when they continue within STARTER_CREDIT_DAYS */
+export const STARTER = 1000;
+export const STARTER_CREDIT_DAYS = 30;
 const eur = (n: number) => `€${n.toLocaleString("en-US")}`;
 
 interface Plans {
@@ -52,7 +56,7 @@ interface Plans {
 const MARKETING_PLANS: Plans = {
   sub: "We handle your marketing. You run your business.",
   tiers: [
-    ["Start", "One area handled for you: your socials, Google or your website.", "A call every month."],
+    ["Start", "One area handled for you: your socials, Google and AI answers, or your website.", "A call every month."],
     ["Growth", "More of your marketing handled, plus ads that bring in customers.", "A call every two weeks."],
     ["Pro", "For bigger businesses: more locations, bigger ad budgets, more of everything.", "Price on request."]
   ],
@@ -62,7 +66,7 @@ const MARKETING_PLANS: Plans = {
 
 /** The plans: "Get started" to the page's form (#w-url), "Talk to us" to
  *  /call (Jan's booking page) for the top one, the small print */
-function pricingBlock(p: Plans): string {
+function pricingBlock(p: Plans, starter: string): string {
   const join = `<a class="pr-cta" href="#w-url">Get started</a>`;
   const prices = [eur(PLANS.start), eur(PLANS.growth), `from ${eur(PLANS.proFrom)}`];
   const tiers = p.tiers.map(
@@ -72,6 +76,7 @@ function pricingBlock(p: Plans): string {
   return `<section class="pricing" id="pricing">
     <h2>Prices</h2>
     <p class="pr-sub">${p.sub}</p>
+    <div class="pr-starter"><div><h3>Start with a one-off: <b>${eur(STARTER)}</b></h3><p>${starter}</p><p class="pr-call">If you continue monthly within ${STARTER_CREDIT_DAYS} days, the ${eur(STARTER)} counts toward your first month.</p></div>${join}</div>
     <div class="pr-tiers">${tiers.join("")}</div>
     <p class="pr-small">${p.small}</p>${p.diy ? `\n    <p class="pr-diy">Prefer to do it yourself with your own AI? <a href="/start">Free to start, pay only for usage.</a></p>` : ""}
   </section>`;
@@ -100,6 +105,12 @@ interface Door {
   placeholder: string;
   /** What we handle */
   gets: string[];
+  /** The one-off starter: what it gets them (pricingBlock) */
+  starter: string;
+  /** A section before it: how it starts */
+  start?: { h2: string; items: string[] };
+  /** One line under What we handle */
+  note?: string;
   faq: [string, string][];
   /** Who it's for, in the chip (default: local businesses) */
   chip?: string;
@@ -132,6 +143,7 @@ function doors(inbox: string[]): Door[] {
       lead: "Your business shows up every week, without you thinking about it. We handle it; you run your business.",
       bullets: ["Customers keep seeing you, every week", "Posts about what you really sell, in your voice", "Nothing goes out without your OK"],
       placeholder: "instagram.com/yourbusiness",
+      starter: "A social kickoff: your voice and what to post, worked out from your business; a month of posts ready for your OK; your profiles set up right.",
       gets: [
         "A plan for the week, made for your business.",
         "Posts with your own photos, out at the right times.",
@@ -145,25 +157,39 @@ function doors(inbox: string[]): Door[] {
       ]
     },
     {
-      path: "/for/google",
-      name: "Found on Google",
-      short: "People nearby find you",
+      path: "/for/seo",
+      name: "Found on Google and in AI answers",
+      short: "Customers find you when they search or ask",
       ic: "chart",
       colors: ["#a8c7fa", "#1a56b8", "#08183a"],
-      title: "Get found on Google: local search for your business, done for you | OpenPolsia",
-      description: "We make it easy for people nearby to find you on Google: a website Google understands, and soon a Google listing that stays fresh and every review answered.",
-      h1: "Found on Google.",
-      lead: "We make it easy for people nearby to find you, so you can get on with your business.",
-      bullets: ["A website Google understands, fast on a phone", soon("A Google listing that stays fresh"), soon("Every customer who leaves a review hears back")],
+      title: "SEO and AEO for local businesses: found on Google and in AI answers, done for you | OpenPolsia",
+      description: "Rank on Google and be the clearest answer when people ask ChatGPT, Claude, Gemini or Perplexity who to call. It starts with an audit and a 90-day plan.",
+      h1: "Found on Google and in AI answers.",
+      lead: "People search Google, and more and more ask ChatGPT, Claude, Gemini or Perplexity who to call. We make you the clearest answer in both.",
+      bullets: ["Higher on Google for what you sell", "The clearest answer when people ask AI tools", "Every month you see where you stand"],
       placeholder: "yourbusiness.com",
+      starter: "The audit: the questions your customers ask, tested in ChatGPT, Claude, Gemini, Perplexity and Google; what holds your website back; a plan for the next 90 days.",
+      start: {
+        h2: "It starts with an audit",
+        items: [
+          "We ask ChatGPT, Claude, Gemini and Perplexity the questions your customers ask, like “best bakery in Haarlem”, and see who gets named.",
+          "We find what holds your website back on Google.",
+          "You get a plan for the next 90 days."
+        ]
+      },
       gets: [
-        "Your website set up the way Google likes it: fast, clear, every page found.",
-        soon("Something new on your Google listing every week."),
-        soon("Every review answered in your voice, after your OK.")
+        "The pages and fixes from the plan, live on your website: clear answers, FAQ and comparison pages, the details Google reads behind the scenes, and speed.",
+        "Your name, address and hours right on the listings and directories that matter.",
+        soon("Your Google Business Profile kept fresh, and every review answered."),
+        "Wrong facts about you in AI answers traced to their source and fixed.",
+        "Your customers' questions asked again every month, so you see where you stand."
       ],
+      note: "No one can promise an AI will name you. We make you the clearest answer. No paid backlinks.",
       faq: [
-        ["Do I need a Google Business Profile?", "For your listing and reviews, yes: a verified one. You make it at business.google.com or in Google's app."],
-        ["What does “Soon” mean?", "It's ready on our side and waits for Google's go-ahead. We'll tell you when it's on."],
+        ["What is AEO?", "Answer engine optimization: being the answer when people ask an AI tool like ChatGPT, Claude, Gemini or Perplexity instead of searching Google."],
+        ["Can you promise an AI will name us?", "No one can. We make you the clearest answer, and show you every month where you stand."],
+        ["Do you buy backlinks?", "No. No paid links, ever."],
+        ["What does “Soon” mean?", "The Google Business Profile part is ready on our side and waits for Google's go-ahead. We'll tell you when it's on."],
         AFTER
       ]
     },
@@ -179,6 +205,7 @@ function doors(inbox: string[]): Door[] {
       lead: "Customers find you, book and pay, even after closing time. We build it and keep it up to date.",
       bullets: ["Customers book and pay online", "Looks professional, on your own domain", "Changes when you ask, in plain words"],
       placeholder: "yourbusiness.com",
+      starter: "Your website built and live on your own domain, with booking and payments if you need them.",
       gets: [
         "Online booking: customers pick a time, and pay ahead if you like.",
         "A sign-up form, so you can tell customers about offers.",
@@ -207,7 +234,8 @@ ${hero({
   hint: d.hint ?? "Paste your website or social page to join the waiting list.",
   visual: ""
 })}
-${section({ h2: "What we handle", body: `<ul class="dr-list">${d.gets.map((x) => `<li>${icon("check")}<span>${x}</span></li>`).join("")}</ul>` })}
+${d.start ? section({ h2: d.start.h2, body: `<ol class="dr-how">${d.start.items.map((x) => `<li>${x}</li>`).join("")}</ol>` }) : ""}
+${section({ h2: "What we handle", body: `<ul class="dr-list">${d.gets.map((x) => `<li>${icon("check")}<span>${x}</span></li>`).join("")}</ul>${d.note ? `<p class="dr-note">${d.note}</p>` : ""}` })}
 ${section({ h2: "How we work", body: `<ol class="dr-how">${(d.how ?? HOW).map((h) => `<li>${h}</li>`).join("")}</ol>` })}
 ${
   others.length
@@ -218,7 +246,7 @@ ${
     : ""
 }
 ${section({ h2: "Questions", body: faqBlock(d.faq) })}
-<div class="wrap">${pricingBlock(plans)}</div>`;
+<div class="wrap">${pricingBlock(plans, d.starter)}</div>`;
   return page({ path: d.path, title: d.title, description: d.description, body, footer, css: CSS, ld: [appLd(d.path, d.description), faqLd(d.faq)] });
 }
 
@@ -243,6 +271,7 @@ const HIRING: Door = {
   lead: "We find and approach the right people for your open role, in your name, and hand you the ones who want to talk. You pay per month, not a percentage of a salary.",
   bullets: ["The right people for your role, found for you", "Approached personally, in your name", "The ones who want to talk, straight in your calendar"],
   placeholder: "yourcompany.com",
+  starter: "A role kickoff: the role and your team worked out, the search set up, and the first people approached, in your name.",
   chip: "For businesses that hire",
   hint: "Paste your company's website to join the waiting list.",
   gets: [
@@ -275,14 +304,14 @@ export const hiringPage = (footer: FooterLinks): string => doorPage(HIRING, [], 
 /** /for/smb's cards: what each page gets the owner */
 const SMB_CARDS: [path: string, ic: string, name: string, what: string][] = [
   ["/for/social-media", "social", "Social media", "Your business shows up every week, without you thinking about it."],
-  ["/for/google", "chart", "Google", "People nearby find you when they search for what you do."],
+  ["/for/seo", "chart", "Found on Google and in AI answers", "Customers find you when they search Google or ask an AI tool who to call."],
   ["/for/website", "site", "A website", "Customers book and pay online, even after closing time."],
   ["/for/hiring", "user", "Hiring", "The right people for your open role, found and approached for you. No fee per hire."]
 ];
 
 /** /for/smb: for local businesses, what they'd rather not do themselves */
 export function smbPage(footer: FooterLinks): string {
-  const description = "For local businesses: your socials every week, found on Google, a website that sells, and hiring without the agency fee. We handle it; you run your business.";
+  const description = "For local businesses: your socials every week, found on Google and in AI answers, a website that sells, and hiring without the agency fee. We handle it; you run your business.";
   const body = `
 ${hero({
   colors: ["#9ad3b4", "#2f5d46", "#0b1711"],
@@ -334,7 +363,12 @@ const CSS = `
 .pricing{padding:56px 0 64px;font-family:var(--sans)}
 .pricing h2{font-family:var(--serif);font-size:clamp(28px,3.4vw,40px);letter-spacing:-.5px}
 .pr-sub{color:var(--muted);font-size:18px;margin-top:8px}
-.pr-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:24px}
+.pr-starter{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:24px;padding:20px;border:1px solid var(--forest);border-radius:16px;background:var(--card)}
+.pr-starter h3{font-size:18px}
+.pr-starter h3 b{font-family:var(--serif);font-size:26px}
+.pr-starter p{line-height:1.45;margin-top:8px}
+.pr-starter .pr-cta{flex:none}
+.pr-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:14px}
 .pr-tier{display:flex;flex-direction:column;gap:10px;background:var(--card);border:1px solid var(--rule);border-radius:16px;padding:20px}
 .pr-tier h3{font-size:18px}
 .pr-price{color:var(--muted)}
@@ -345,12 +379,13 @@ const CSS = `
 .pr-small{color:var(--muted);font-size:13px;margin-top:16px}
 .pr-diy{margin-top:8px;font-size:15px}
 .pr-diy a{color:var(--forest)}
-@media (max-width:760px){.pr-tiers{grid-template-columns:1fr}}
+@media (max-width:760px){.pr-tiers{grid-template-columns:1fr}.pr-starter{flex-direction:column;align-items:flex-start}}
 .soon{display:inline-block;vertical-align:2px;margin-left:6px;font:700 11px var(--sans);letter-spacing:.4px;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:var(--leaf);color:var(--forest)}
 .hero .soon{background:rgba(255,255,255,.2);color:#fff}
 .dr-list{list-style:none;margin-top:20px;display:grid;gap:12px;max-width:40em}
 .dr-list li{display:flex;gap:12px;align-items:flex-start;font-size:17px;line-height:1.45}
 .dr-list .ico{width:22px;height:22px;padding:3px;border-radius:50%;background:var(--leaf);color:var(--forest);stroke-width:3;margin-top:1px}
+.dr-note{margin-top:18px;color:var(--muted);font-size:15px;max-width:40em}
 .dr-how{margin:20px 0 0 1.3em;display:grid;gap:10px;font-size:17px;line-height:1.45;max-width:40em}
 .dr-also{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:20px;max-width:760px}
 .dr-also a{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--rule);border-radius:14px;background:var(--card);text-decoration:none;color:var(--ink)}
