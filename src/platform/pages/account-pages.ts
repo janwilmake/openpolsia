@@ -48,6 +48,7 @@ import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
 import { moneyText } from "../../capabilities/payments/money";
 import { CUSTOMER_DATA_HINT, CUSTOMER_DATA_LABEL, type CustomerDataCardView } from "../customer-data";
+import { DPA_LABEL, dpaPath, type DpaAcceptance } from "../company-dpa-text";
 
 export const ADD_TO_CLAUDE_URL = claudeAddUrl();
 const MCP_ADDRESS = "https://openpolsia.com/mcp";
@@ -164,6 +165,23 @@ const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
     .then(function(r) { return r.json(); })
     .then(function(d) { if (d && d.ok) { if (d.phoneKeyNotReplaced) alert(d.phoneKeyNotReplaced); location.reload(); return; } box.checked = !on; box.disabled = false; alert((d && d.error) || 'Try again.'); })
     .catch(function() { box.checked = !on; box.disabled = false; });
+}`;
+
+// The company page's DPA card (POST /api/company/<id>/dpa, worker.ts;
+// company-dpa.ts): the name in the tick follows the legal name
+const DPA_SCRIPT = `function dpaName(i) {
+  document.getElementById('dpa-name').textContent = i.value.trim() || 'the business';
+}
+function dpaAccept(f) {
+  var id = document.getElementById('dpa').getAttribute('data-company');
+  var b = f.querySelector('button');
+  var v = function(n) { return f.elements[n].value; };
+  b.disabled = true;
+  fetch('/api/company/' + encodeURIComponent(id) + '/dpa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ legalName: v('legalName'), regNo: v('regNo'), address: v('address'), contactEmail: v('contactEmail'), accept: f.elements.accept.checked }) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) { location.reload(); return; } b.disabled = false; alert((d && d.error) || 'Try again.'); })
+    .catch(function() { b.disabled = false; });
+  return false;
 }`;
 
 const REVOKE_SCRIPT = `function revoke(btn) {
@@ -318,6 +336,10 @@ ul.rows{list-style:none}
 .about ul{list-style:none;display:grid;gap:2px;font-size:14px}
 .about ul a{color:var(--forest);overflow-wrap:anywhere}
 .about label{display:grid;gap:4px;width:100%;font-size:13px;color:var(--muted)}
+.dpa .url{max-width:420px}
+.dpa label.sw{display:flex;color:var(--ink);font-size:14px}
+.dpa .sw input{appearance:auto;width:auto;height:auto;background:none}
+.dpa .sw input::after{content:none}
 .about textarea{font:15px/1.5 var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:9px 12px;width:100%;resize:vertical}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 .card.danger{border-color:var(--red)}
@@ -730,13 +752,34 @@ function customerDataCard(companyId: string, v: CustomerDataCardView): string {
   return `<div class="card" id="customer-data" data-company="${escapeHtml(companyId)}"><h2>Customer data</h2><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="customer-data-line"${v.on ? " checked" : ""} onchange="customerData(this)">${escapeHtml(CUSTOMER_DATA_LABEL)}</label><span class="hint" id="customer-data-line">${escapeHtml(CUSTOMER_DATA_HINT)}</span></div><ul class="rows">${off}${who}</ul></div>`;
 }
 
+/** The DPA accepted for the company (company-dpa.ts): its state and the
+ *  copy for everyone in the team; the form for the owner and admins. */
+function dpaCard(companyId: string, last: DpaAcceptance | null, old: boolean, admin: boolean, ownerEmail: string | null): string {
+  const esc = escapeHtml;
+  const state = last
+    ? `<li><span class="name">${esc(last.legalName)}</span><span class="end">${esc(last.acceptedAt.slice(0, 10))}${last.acceptedBy ? `, ${esc(last.acceptedBy)}` : ""}${old ? ` <span class="pill off">New version</span>` : ""} <a href="${dpaPath(companyId)}">Copy</a></span></li>`
+    : "";
+  if (!admin) return last ? `<div class="card" id="dpa"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul></div>` : "";
+  const f = (name: string, label: string, value: string, extra = "") =>
+    `<label>${label}<input class="url" name="${name}" value="${esc(value)}"${extra}></label>`;
+  const form = `<form class="about dpa" onsubmit="return dpaAccept(this)">${f("legalName", "Legal name", last?.legalName ?? "", ' required maxlength="200" oninput="dpaName(this)" autocomplete="organization"')}${f("regNo", "Registration number", last?.regNo ?? "", ' required maxlength="60"')}${f(
+    "address",
+    "Address",
+    last?.address ?? "",
+    ' required maxlength="300" autocomplete="street-address"'
+  )}${f("contactEmail", "Privacy contact", last?.contactEmail ?? "", ` type="email" maxlength="254" placeholder="${esc(ownerEmail || "the owner's email")}"`)}<label class="sw"><input type="checkbox" name="accept" required>I accept the <a href="/dpa" target="_blank">DPA</a> on behalf of&nbsp;<span id="dpa-name">${esc(last?.legalName || "the business")}</span></label><button type="submit">Accept</button></form>`;
+  return `<div class="card" id="dpa" data-company="${esc(companyId)}"><h2>${DPA_LABEL}</h2><ul class="rows">${state}</ul>${
+    last && !old ? `<details><summary class="muted">Change</summary>${form}</details>` : form
+  }</div>`;
+}
+
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -770,10 +813,10 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${
+  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : ""] });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""] });
 }
 
 /** The Team card (the owner's, only where someone else may pay:
