@@ -38,12 +38,20 @@ export const MAIN_APP = "site";
 /** Compatibility date of the app sandboxes (not of OpenPolsia itself). */
 export const APP_COMPAT_DATE = "2026-11-01";
 
-/** Per request to a worker app (worker apps run for trial and paid
- *  companies only). The company's monthly budget (usage.ts) is what stops
- *  an app that costs too much; its CPU is charged as Cloudflare measured it
- *  (AppTail, app-tail.ts), and this limit bounds what one request can cost
- *  before that charge arrives. */
+/** Per request to a worker app. The company's monthly budget (usage.ts) is
+ *  what stops an app that costs too much; its CPU is charged as Cloudflare
+ *  measured it (AppTail, app-tail.ts), and this limit bounds what one
+ *  request can cost before that charge arrives. */
 export const APP_LIMITS = { cpuMs: 1_000, subRequests: 1_000 } as const;
+
+/** A worker app without a saved card (Jan, 16 Dec 2026: free companies may
+ *  run small worker apps): its CPU per request, a tenth of the default.
+ *  A landing page with its sign-up form needs a few ms (the file served,
+ *  one INSERT); what is left over is worth nothing to anyone else, with no
+ *  outgoing requests (AppGateway), one database of APP_OBJECT_LIMITS.free
+ *  and APP_DAILY_REQUESTS.free. What else waits for the card:
+ *  freeWorkerNeeds (apps.ts). */
+export const APP_FREE_CPU_MS = 100;
 
 /** The most CPU per request an app's own "limits": {"cpu_ms"} (wrangler.json,
  *  app-config.ts) can ask for, for companies that have paid (paid-limits.ts),
@@ -96,6 +104,7 @@ export function stoppedText(why: "cpu" | "memory", c: SandboxCpu = {}): string {
   const what = `Stopped by the CPU limit: this run used more than ${cpuMs.toLocaleString("en-US")} ms of CPU time. `;
   if (c.cut) return what + `Its own limit is ${c.cpuMs!.toLocaleString("en-US")} ms, for at most ${APP_CPU_RATE_LIMIT.requests} runs in ${APP_CPU_RATE_LIMIT.periodSeconds} seconds: there were more.`;
   if (cpuMs >= APP_CPU_MAX_MS) return what + "That is the most an app can have: do less per request, or split the work (a queue).";
+  if (cpuMs <= APP_FREE_CPU_MS) return what + `That is the limit without a saved card: with one (a monthly top-up or auto-recharge) it is ${APP_LIMITS.cpuMs.toLocaleString("en-US")} ms.`;
   if (c.cpuWaits) return what + `wrangler.json's "limits" asks for more, which isn't on for this company yet.${payLifts()}`;
   return what + `"limits": {"cpu_ms": ${APP_CPU_MAX_MS}} in wrangler.json raises it (that is the most) with the next deploy.`;
 }
@@ -117,8 +126,10 @@ export function plainStop(e: unknown, c?: SandboxCpu): unknown {
  *  app-edge.ts), on the DO path one by one. Outgoing fetches are counted in
  *  D1 (the gateway runs outside the DO). Paid companies have no daily cap:
  *  their monthly budget governs (usage.ts); bursts meet the per-company
- *  rate limit (APP_RATE). */
-export const APP_DAILY_REQUESTS = { free: 2_000, paid: Number.POSITIVE_INFINITY } as const;
+ *  rate limit (APP_RATE). Free: a landing page with a few thousand visits a
+ *  day; past it the website's pages are still served, from its files
+ *  (codePaused), and the rest waits for midnight UTC. */
+export const APP_DAILY_REQUESTS = { free: 5_000, paid: Number.POSITIVE_INFINITY } as const;
 
 /** The per-company burst limit at the edge (the APP_RATE binding in
  *  wrangler.json: requests that run app code, per 10 seconds per company and
@@ -799,6 +810,18 @@ export function isSignupRequest(request: Request): boolean {
   return p === "/signup" || p === "/signup/";
 }
 
+/** A worker version whose code doesn't answer this request: it may not run
+ *  (loaderId null: turned off, or it uses what needs a saved card and the
+ *  owner has none, freeWorkerNeeds in apps.ts), or it is the website read
+ *  past the free daily limit. The website's pages are then served from its
+ *  files (a form and an API pause); another app is paused. */
+export function codePaused(rec: AppRecord, read: boolean): boolean {
+  const v = rec.version;
+  if (!v || v.kind !== "worker") return false;
+  if (!v.loaderId) return true;
+  return rec.overLimit && rec.main && read && v.files.includes("index.html");
+}
+
 export function isNoindex(rec: AppRecord, noindex?: boolean): boolean {
   return rec.env === "preview" || rec.disabled || !!noindex;
 }
@@ -823,7 +846,7 @@ export function visitGate(
   }
   const v = rec.version;
   const read = req.method === "GET" || req.method === "HEAD";
-  const fromFiles = !!v && (v.kind === "static" || (isImagePath(req.url.pathname) && !!fileAt(v, req.url.pathname)) || rec.tier !== "paid");
+  const fromFiles = !!v && (v.kind === "static" || (isImagePath(req.url.pathname) && !!fileAt(v, req.url.pathname)) || codePaused(rec, read));
   return { counted: !(rec.main && read && fromFiles) };
 }
 
@@ -1130,7 +1153,9 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
           : null;
   // Served from files (a static app, or the website without the plan) and
   // the version has no such file
-  const fromFiles = v.kind === "static" || (rec.tier !== "paid" && rec.main && v.files.includes("index.html"));
+  const read = request.method === "GET" || request.method === "HEAD";
+  const paused = codePaused(rec, read);
+  const fromFiles = v.kind === "static" || (paused && rec.main && v.files.includes("index.html"));
   if (ownFile && fromFiles && !hasOwnFile(v, ownFile)) {
     const mine = await made();
     if (mine) return { response: mine, kind: "static", lines };
@@ -1141,13 +1166,12 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   if (wantsFavicon && fromFiles && !hasOwnFile(v, "favicon.ico")) return { response: defaultFavicon(request.method), kind: "static", lines };
   // A sign-up form on a site served from files (a static app, or the
   // website without the plan): OpenPolsia saves it (static-signups.ts)
-  if (deps.signup && isSignupRequest(request) && (rec.oldForms || !fromOldForm(request)) && (v.kind === "static" || (rec.tier !== "paid" && rec.main))) {
+  if (deps.signup && isSignupRequest(request) && (rec.oldForms || !fromOldForm(request)) && (v.kind === "static" || (paused && rec.main))) {
     return { response: await deps.signup(request), kind: "static", lines };
   }
   // Reading files can only fail on OpenPolsia's side (the caller answers
   // that); errors while the app runs are the app's
   if (v.kind === "static") return { response: await serveFiles(v, request, deps, { main: rec.main, oldForms: rec.oldForms }), kind: "static", lines };
-  const read = request.method === "GET" || request.method === "HEAD";
   const pathname = new URL(request.url).pathname;
   // An assets folder (app-assets.ts): its files before the code, unless
   // run_worker_first says the code goes first (matched on the decoded path,
@@ -1155,7 +1179,7 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   // app's page loads of other paths get its index.html. Only while the code
   // may run: a paused app is paused, files and all.
   const decoded = safeDecode(pathname);
-  if (v.assets && read && rec.tier === "paid" && decoded !== null && !workerFirst(v.assets, decoded)) {
+  if (v.assets && read && !paused && decoded !== null && !workerFirst(v.assets, decoded)) {
     const has = (p: string) => isAsset(v, p);
     const file = findAsset(pathname, v.assets, has) || (v.assets.notFound === "single-page-application" && isNavigation(request) ? notFoundAsset(pathname, v.assets, has)?.path : null);
     if (file) return { response: await fileResponse(v, file, 200, request, deps), kind: "static", lines };
@@ -1166,18 +1190,15 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     const img = await imageFile(v, request, deps);
     if (img) return { response: img, kind: "worker", lines };
   }
-  if (rec.tier !== "paid") {
-    // The website stays readable without the subscription: its files are
-    // served as a static app would (forms and APIs pause)
+  if (paused) {
+    // The website stays readable: its files are served as a static app
+    // would (forms and APIs pause). Past the free daily limit: no error
+    const over = !!v.loaderId;
+    const why = over ? null : "This app uses what needs a saved card with a monthly top-up or auto-recharge (deployApp says what), and the owner has none now";
     if (rec.main && read && v.files.includes("index.html")) {
-      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true, oldForms: rec.oldForms }), kind: "static", error: "Worker apps need a saved card with a monthly top-up or auto-recharge: served as static files.", lines };
+      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true, oldForms: rec.oldForms }), kind: "static", ...(why ? { error: `${why}: served as static files.` } : {}), lines };
     }
-    return {
-      response: page(503, "App paused", "This app is paused. Please come back later."),
-      error: "Worker apps need a saved card with a monthly top-up or auto-recharge; the owner has none now.",
-      kind: "worker",
-      lines
-    };
+    return { response: page(503, "App paused", "This app is paused. Please come back later."), error: `${why}.`, kind: "worker", lines };
   }
   try {
     const response = await runCaptured(() => deps.run(request), request, lines);

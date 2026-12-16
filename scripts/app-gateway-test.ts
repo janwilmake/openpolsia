@@ -16,6 +16,7 @@ import { withSpec } from "../src/capabilities/hosting/app-host";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { DailyCounter, capDay } from "../src/platform/caps";
+import { LIST_API_HOST } from "../src/capabilities/email/newsletter";
 
 let passed = 0;
 let failed = 0;
@@ -204,17 +205,17 @@ const until = async (what: () => boolean) => {
   for (let i = 0; i < 200 && !what(); i++) await new Promise((r) => setTimeout(r, 5));
 };
 
-await test("the daily limit, free: 200 exactly, each counted in D1 before it leaves; D1 down refuses", async () => {
+await test("free (no card, 16 Dec 2026): no outgoing requests at all (a 403 that says why), nothing counted or sent; the platform's own doors still answer", async () => {
   const free = gatewayOf("free1", "free");
-  setCount("free1", APP_DAILY_FETCHES.free - 2);
   const n = seen.length;
-  const got = await Promise.all([free.send(), free.send(), free.send(), free.send()]);
-  assert.deepEqual(got.map((r) => r.status).sort(), [200, 200, 429, 429]);
-  assert.equal(seen.length, n + 2);
-  assert.equal(countOf("free1"), APP_DAILY_FETCHES.free);
-  assert.match(await got.find((r) => r.status === 429)!.text(), /daily limit of 200 outgoing requests/);
-  const down = { prepare: () => ({ bind: () => ({ first: () => Promise.reject(new Error("D1 down")) }), run: () => Promise.reject(new Error("D1 down")) }) };
-  assert.equal((await gatewayOf("free2", "free", down).send()).status, 429);
+  const got = await Promise.all([free.send(), free.send("api.stripe.com"), free.send("api.resend.com")]);
+  assert.deepEqual(got.map((r) => r.status), [403, 403, 403]);
+  assert.match(await got[0].text(), /outgoing requests \(fetch\) from an app need a saved card with a monthly top-up or auto-recharge/);
+  assert.equal(seen.length, n, "nothing left");
+  assert.equal(countOf("free1"), 0, "nothing counted");
+  // The list door (subscribe, verifyHuman) is the platform's own: not an outgoing request
+  const list = await free.send(LIST_API_HOST);
+  assert.notEqual(list.status, 403);
 });
 
 await test("the daily limit, paid: not stopped at 100,000; at the limit a 429, and the app's log says it once at 80% and once at 100%", async () => {

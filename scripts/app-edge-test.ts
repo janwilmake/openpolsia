@@ -12,7 +12,7 @@
 import { TROUBLE_KEEP_MS, forgetTrouble, isDbTrouble, retryRead } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
-import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
+import { APP_LIMITS, APP_FREE_CPU_MS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { WRAPPER_MODULE } from "../src/capabilities/hosting/app-runtime";
 import { saveSecret } from "../src/platform/secrets";
@@ -189,7 +189,7 @@ await test("favicon: an app without its own gets OpenPolsia's mark (no 404 in it
   try {
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
     const first = await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
-    assert.match(String(first.plan), /saved card adds .*AI in the app \(env\.AI/, "Free: deployApp says what a saved card adds");
+    assert.match(String(first.plan), /a small worker app runs free: .*A saved card adds outgoing requests \(fetch\), email, payments/, "Free: deployApp says what runs free and what a saved card adds");
     const draft = await t.deploy("draft", { "index.html": "draft" }, false);
     assert.match(String(draft.notLive), /preview address is secret/, "no live version: deployApp says so");
     assert.match(String((t.c.apps.list(SLUG) as any[]).find((a) => a.name === "draft")?.notLive), /Nothing is live yet/, "... and so does the app list");
@@ -361,8 +361,9 @@ await test("sign-up forms on a static site, on the free plan: POST /signup saved
     for (let i = 0; i < 4; i++) assert.equal((await form(`email=v${i}%40example.com`)).status, 200);
     assert.equal((await form("email=v9%40example.com")).status, 429, "the sixth from one visitor");
     assert.equal((await form("email=v9%40example.com", "198.51.100.9")).status, 200, "another visitor");
-    // A worker website without the plan is served as files: its form saves too
+    // A worker website that needs the card (app email), without one, is served as files: its form saves too
     t.c.write("apps/site/index.js", "export default { fetch() { return new Response('code') } }");
+    t.c.write("apps/site/openpolsia.json", '{"email": true}');
     (t.c.apps as any).paidCache = { value: true, at: Date.now() };
     assert.equal((await t.c.apps.deploy({ name: MAIN_APP, goLive: true }, SLUG)).error, undefined);
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
@@ -948,11 +949,11 @@ await test("retryRead: a short error isn't noticed; 100 callers of one key make 
   }
 });
 
-await test("a worker app without the plan: paused, the website's files stay readable, nothing runs", async () => {
+await test("a worker app that needs the card (here: email), without one: paused, the website's files stay readable, nothing runs", async () => {
   const t = setup();
   try {
-    await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>" });
-    await t.deploy("api", { "index.js": WORKER_APP });
+    await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>", "openpolsia.json": '{"email": true}' });
+    await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": '{"email": true}' });
     // The plan ends (the DO's tier is cached for 5 minutes: drop it)
     (t.c.apps as any).o.isPaid = async () => false;
     (t.c.apps as any).paidCache = null;
@@ -964,6 +965,31 @@ await test("a worker app without the plan: paused, the website's files stay read
     assert.equal(api.status, 503);
     assert.match(await api.text(), /App paused/);
     assert.equal(t.edgeLoader.calls.length, 0);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a small worker app without a card runs (16 Dec 2026): the free CPU limit; nothing goes out but the platform's doors; past the free daily limit the website's pages come from its files", async () => {
+  const t = setup({ paid: false });
+  try {
+    const out = await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>" });
+    assert.equal(out.kind, "worker");
+    const res = await t.visit(MAIN_APP, "/x");
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "<h1>api /x</h1>");
+    const load = t.edgeLoader.calls.at(-1)!;
+    assert.deepEqual(load.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS }, "a tenth of the default CPU");
+    assert.equal(load.code.globalOutbound.gateway.tier, "free", "the gateway knows: no outgoing requests");
+    // Past the day's limit: the website's pages from its files, its code waits
+    const day = new Date().toISOString().slice(0, 10);
+    t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_request', ?)", day, APP_DAILY_REQUESTS.free + 1);
+    const page = await t.afterChange(MAIN_APP, "/");
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), "<h1>files</h1>");
+    const post = await t.visit(MAIN_APP, "/x", { init: { method: "POST", body: "a=1" } });
+    assert.equal(post.status, 429, "a form or an API waits for midnight UTC");
     await t.settle();
   } finally {
     t.cleanup();
@@ -1316,10 +1342,10 @@ await test("a report whose last try failed is lost: the next batch holds only wh
   }
 });
 
-await test("paid → free at the edge: once the DO sees the plan, the worker app pauses, and runs again when the plan is back", async () => {
+await test("paid → free at the edge: once the DO sees the plan, a worker app that needs the card pauses, and runs again when the plan is back", async () => {
   const t = setup();
   try {
-    await t.deploy("api", { "index.js": WORKER_APP });
+    await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": '{"email": true}' });
     assert.equal((await t.visit("api", "/x")).status, 200);
     (t.c.apps as any).o.isPaid = async () => false;
     (t.c.apps as any).paidCache = null;

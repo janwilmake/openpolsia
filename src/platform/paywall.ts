@@ -26,8 +26,8 @@ export const PLAN_PRICE = "the plan's monthly price per company (shown at checko
 
 /** Each paywall: one plain sentence the agent can say as it is. */
 export const PAYWALL_WHY = {
-  server_code: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.",
-  database: "An app with its own database needs a saved card with a monthly top-up or auto-recharge.",
+  server_code: "Worker apps past the free limits (email, sign-in, outgoing requests, more CPU and the like) need a saved card with a monthly top-up or auto-recharge.",
+  database: "More storage than an app's one free database (other Durable Objects, KV, D1, R2, imports) needs a saved card with a monthly top-up or auto-recharge.",
   payments: "Taking payments in an app needs a saved card with a monthly top-up or auto-recharge.",
   mail_domain: "Email on your own domain needs a saved card with a monthly top-up or auto-recharge.",
   more_apps: "More than three apps (the website is one) need a saved card with a monthly top-up or auto-recharge.",

@@ -35,6 +35,7 @@ import { usageMarkupOn } from "../usage";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../pricing";
 import { bvSignsUp, entityTexts } from "../entity";
 import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
+import { APP_DAILY_REQUESTS, APP_FREE_CPU_MS } from "../../capabilities/hosting/app-serve";
 import { subprocessorRows } from "../subprocessor-list";
 
 /** The fee on sales in one line, before and after the switch */
@@ -43,7 +44,7 @@ export const FEE_SALES_BRACKETS = "20% of the first â‚¬100 a month, 10% up to â‚
 
 /** What it costs in one sentence (a FAQ answer: no tags, no quotes) */
 export const COST_LINE =
-  "Companies are free. Usage above {{FREE_ALLOWANCE_USD}} a month is paid from your wallet at cost + 10%; apps with code, a phone number and ads need a saved card with auto-recharge.";
+  "Companies are free. Usage above {{FREE_ALLOWANCE_USD}} a month is paid from your wallet at cost + 10%; small apps with code are free; bigger apps, a phone number and ads need a saved card with auto-recharge.";
 
 /** The markers of the public pages filled in. */
 export function priceTexts(o: { tax: boolean; flat?: boolean }): Record<string, string> {
@@ -51,6 +52,9 @@ export function priceTexts(o: { tax: boolean; flat?: boolean }): Record<string, 
     // First: it holds a marker of its own ({{FREE_ALLOWANCE_USD}})
     "{{COST_LINE}}": COST_LINE,
     "{{FREE_ALLOWANCE_USD}}": `$${FREE_ALLOWANCE_USD}`,
+    // A small worker app without a card (app-serve.ts)
+    "{{FREE_APP_CPU_MS}}": String(APP_FREE_CPU_MS),
+    "{{FREE_APP_REQUESTS}}": APP_DAILY_REQUESTS.free.toLocaleString("en-US"),
     // How long credit stays valid (credit-lots.ts): 12 months from the notice's date (v3's billing part), 24 before
     "{{CREDIT_MONTHS}}": String(CREDIT_VALID.months),
     "{{FEE_SALES}}": o.flat ? FEE_SALES_FLAT : FEE_SALES_BRACKETS,

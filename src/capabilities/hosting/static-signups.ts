@@ -1,3 +1,13 @@
+// FROZEN (Jan, 16 December 2026): no new features here. Free companies run
+// small worker apps now, and a sign-up form is the app's own code (the
+// signup-form recipe, skills/start-my-business/signup-form.md: verifyHuman
+// and subscribe are all it asks of the platform). Static sites with a form
+// keep working unchanged; deployApp nudges each one to move
+// (STATIC_SIGNUP_NUDGE, apps.ts). Remove this file, its table and the
+// edge's path once no company has had a static sign-up in the last 30 days
+// (SELECT MAX(created_at) FROM static_signup WHERE env = 'production', per
+// company DO; TODO.md in the Firmkit company files).
+//
 // Sign-up forms on static sites (Jan, 6 December 2026: on every plan,
 // the free one included). A form on a static app (or on the website while
 // it is served as files: a worker website without the plan) that posts to

@@ -5,12 +5,16 @@
 // postalAddress: every newsletter's footer needs it). Before that a ticked
 // box is only kept with the sign-up, as it always was.
 //
-// Sign-ups: a form that posts to /signup (handleSignup, app-runtime.ts)
-// with a newsletter checkbox (name="newsletter", and its wording in
-// name="consent") asks for consent. The runtime hands the address to
-// AppGateway (apps.ts) at LIST_API_HOST, which checks Cloudflare Turnstile
-// (only for a ticked box on an apps domain with our widget: never the
-// founder's own) and asks the company DO for a pending subscriber.
+// Sign-ups: a form that posts to /signup with a newsletter checkbox
+// (name="newsletter", and its wording in name="consent") asks for consent.
+// The app's own /signup (the signup-form recipe) calls the runtime's
+// verifyHuman(request, token) and subscribe(request, {email, consent, form,
+// ref}) (app-runtime.ts; older apps: handleSignup), which go to AppGateway
+// (apps.ts) at LIST_API_HOST. /verify checks Cloudflare Turnstile where our
+// widget is (an apps domain, live: never the founder's own domain) and
+// answers a pass for this app; /subscribe takes that pass or a token (only
+// for a ticked box on an apps domain with our widget) and asks the company
+// DO for a pending subscriber.
 // OpenPolsia sends the confirmation itself, a fixed email from the company
 // address through app email (app-mail.ts: its limits, suppression, pause
 // and breaker; in a preview too, with the preview's cap), so no app can
@@ -158,14 +162,36 @@ export function isListApiRequest(request: Request): boolean {
 
 const clean = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "");
 
-/** POST /subscribe from handleSignup, for a ticked newsletter box: {email,
- *  newsletter: true, form, page, ref, consent, host, token}. Answers
- *  {newsletter: "pending" | "confirmed" | "off" | "robot" | "unavailable"};
- *  the sign-up itself is never refused here. The token is checked only
- *  where our widget is on the host (never the founder's own widget). */
+/** How long verifyHuman's pass lets subscribe skip the token (a token
+ *  works once at Cloudflare, so a form checked by verifyHuman can't send it
+ *  again) */
+export const HUMAN_PASS_MS = 10 * 60_000;
+const passText = (p: { companyId: string; app: string; env: AppEnv }, exp: number) => `human-pass\n${p.companyId}\n${p.app}\n${p.env}\n${exp}`;
+async function humanPass(secret: string, p: { companyId: string; app: string; env: AppEnv }, now = Date.now()): Promise<string> {
+  const exp = now + HUMAN_PASS_MS;
+  return `${exp}.${await sign(secret, passText(p, exp))}`;
+}
+async function validPass(secret: string, p: { companyId: string; app: string; env: AppEnv }, pass: unknown, now = Date.now()): Promise<boolean> {
+  const m = typeof pass === "string" ? pass.match(/^(\d{13})\.([A-Za-z0-9_-]{16,64})$/) : null;
+  if (!m || !secret) return false;
+  const exp = Number(m[1]);
+  if (exp < now || exp > now + HUMAN_PASS_MS) return false;
+  return timingSafeEqual(m[2], await sign(secret, passText(p, exp)));
+}
+
+/** The runtime's calls (app-runtime.ts):
+ *  - POST /verify {host, token}: verifyHuman. {human: "ok", pass} when the
+ *    Turnstile token passed, "off" where our widget isn't (an own domain,
+ *    a preview, no keys), "failed" otherwise.
+ *  - POST /subscribe {email, newsletter: true, form, page, ref, consent,
+ *    host, token | pass}: subscribe (and older apps' handleSignup), for a
+ *    ticked newsletter box. Answers {newsletter: "pending" | "confirmed" |
+ *    "off" | "robot" | "unavailable"}; the sign-up itself is never refused
+ *    here. Where our widget is on the host (never the founder's own
+ *    widget), a pass of this app or a token that passes. */
 export async function handleListApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv }): Promise<Response> {
   const u = new URL(request.url);
-  if (request.method !== "POST" || u.pathname !== "/subscribe") return Response.json({ error: "Only POST /subscribe (handleSignup does it)." }, { status: 404 });
+  if (request.method !== "POST" || (u.pathname !== "/subscribe" && u.pathname !== "/verify")) return Response.json({ error: "Only POST /verify and /subscribe (verifyHuman and subscribe do it)." }, { status: 404 });
   const raw = await request.text().catch(() => "");
   if (raw.length > 16_384) return Response.json({ error: "too large" }, { status: 413 });
   let b: Record<string, unknown> = {};
@@ -173,13 +199,19 @@ export async function handleListApi(request: Request, env: Env, p: { companyId: 
     const j = JSON.parse(raw);
     if (j && typeof j === "object" && !Array.isArray(j)) b = j;
   } catch {}
-  if (b.newsletter !== true) return Response.json({ newsletter: "off" });
   const host = clean(b.host, 255).toLowerCase();
+  const token = typeof b.token === "string" ? b.token.trim() : "";
+  if (u.pathname === "/verify") {
+    // As on a static site: the preview (testAppWrite) isn't asked
+    if (p.env === "preview" || !turnstileRequired(env, host)) return Response.json({ human: "off" });
+    if ((await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ human: "failed" });
+    return Response.json({ human: "ok", pass: await humanPass(env.BETTER_AUTH_SECRET || "", p) });
+  }
+  if (b.newsletter !== true) return Response.json({ newsletter: "off" });
   const email = singleAddress(clean(b.email, 254));
   if (!email) return Response.json({ error: "Not a valid email address." }, { status: 400 });
-  if (turnstileRequired(env, host)) {
-    const token = typeof b.token === "string" ? b.token.trim() : "";
-    if ((await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ newsletter: "robot" });
+  if (turnstileRequired(env, host) && !(await validPass(env.BETTER_AUTH_SECRET || "", p, b.pass)) && (await verifyTurnstile(env, token, host)) !== "ok") {
+    return Response.json({ newsletter: "robot" });
   }
   const ref = clean(b.ref, 40).toLowerCase();
   try {

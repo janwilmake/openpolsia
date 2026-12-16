@@ -1,8 +1,8 @@
 // The company DO's side of MCP (mcp.ts is the endpoint in the worker): the
 // company tools (src/tools/; one access level: full), run by
 // "mcp:<client name>". The limits, meters, budget and trash rules apply,
-// and each tool's own plan checks (a free company deploys static apps
-// only). The worker has already checked the token, the grant and that the
+// and each tool's own plan checks (a free company's worker apps stay
+// within the free limits, apps.ts freeWorkerNeeds). The worker has already checked the token, the grant and that the
 // user still owns the company.
 //
 // Deletes go to the trash for 7 days (trash.ts), without a limit a day.

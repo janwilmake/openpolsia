@@ -996,7 +996,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       }
     } else if (op === "auto") {
       await setAutoRecharge(db, user.id, { on: f?.get("on") === "1" });
-      done = f?.get("on") === "1" ? "Auto-recharge is on." : "Auto-recharge is off. Apps with code, phone and ads need it on.";
+      done = f?.get("on") === "1" ? "Auto-recharge is on." : "Auto-recharge is off. Apps past the free limits, phone and ads need it on.";
     } else if (op === "limits") {
       const max = AGENT_SPEND.maxCents / 100;
       const monthly = num("monthly");

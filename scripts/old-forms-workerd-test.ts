@@ -29,7 +29,7 @@ export class CompanyDO extends DurableObject {
   appEdgeRecord(app, env) {
     const s = this.site;
     return { app, env, found: true, main: s.main ?? true, disabled: false, previewToken: "tok", tier: s.tier || "free", overLimit: false, stamp: "s", ...(s.oldForms === false ? {} : { oldForms: true }),
-      version: { id: "v", filesId: "v", hash: "h", kind: s.kind || "static", database: false, files: Object.keys(s.files), serverModules: s.serverModules || [], loaderId: null, ...(s.redirects ? { redirects: s.redirects } : {}), ...(s.assets ? { assets: s.assets } : {}) } };
+      version: { id: "v", filesId: "v", hash: "h", kind: s.kind || "static", database: false, files: Object.keys(s.files), serverModules: s.serverModules || [], loaderId: s.loaderId ?? null, ...(s.redirects ? { redirects: s.redirects } : {}), ...(s.assets ? { assets: s.assets } : {}) } };
   }
   appEdgeFile(id, path) { return this.site.files[path] ?? null; }
   appStaticSignup(app, env, s, visitor) { return storeStaticSignup(this.ctx.storage.sql, app, env, "free", s, visitor); }
@@ -85,7 +85,7 @@ async function test(name: string, fn: () => Promise<unknown>) {
 }
 
 let companies = 0;
-type Site = { files: Record<string, string>; oldForms?: boolean; kind?: string; tier?: string; main?: boolean; serverModules?: string[]; redirects?: unknown[]; assets?: unknown };
+type Site = { files: Record<string, string>; oldForms?: boolean; kind?: string; tier?: string; loaderId?: string | null; main?: boolean; serverModules?: string[]; redirects?: unknown[]; assets?: unknown };
 async function site(files: string | Record<string, string>, more: Partial<Site> = {}, headers: Record<string, string> = {}) {
   const base = { "x-company": "c" + ++companies, ...headers };
   const go = (path: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => mf.dispatchFetch("http://x" + path, { redirect: "manual", ...init, headers: { ...base, ...init.headers } } as any);
@@ -415,10 +415,10 @@ await test("which sites: every page of a static app, its 404 page, a worker webs
   assert.equal((await free.send({ email: "a@example.com" })).status, 200);
   assert.equal((await free.saved()).rows.length, 1);
   // The files a running worker app serves before its code: its own code may take the post
-  const assets = await site({ "public/index.html": html, "index.js": "export default {}" }, { kind: "worker", tier: "paid", serverModules: ["index.js"], assets: { dir: "public" } });
+  const assets = await site({ "public/index.html": html, "index.js": "export default {}" }, { kind: "worker", tier: "paid", loaderId: "l", serverModules: ["index.js"], assets: { dir: "public" } });
   assert.equal(await assets.page(), html);
   // Its code answers for itself (not run here), and an app that isn't the website is paused: nothing is kept
-  for (const more of [{ tier: "paid" }, { main: false }]) {
+  for (const more of [{ tier: "paid", loaderId: "l" }, { main: false }]) {
     const own = await site(files, { kind: "worker", serverModules: ["index.js"], ...more });
     assert.doesNotMatch(await own.page(), /\/signup/);
     await own.go("/", { method: "POST", body: "email=a%40example.com", headers: { "content-type": "application/x-www-form-urlencoded" } });

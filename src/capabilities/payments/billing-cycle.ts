@@ -303,7 +303,7 @@ export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM
       spentThisMonthUsd: limits.spentCents / 100,
       ...(auto.ready
         ? { note: "You may buy a domain (buyDomain) or a phone number (buyPhoneNumber) on the founder's card without a link, within these limits; each purchase emails a receipt. Raising a limit is only the founder's click (walletSettings limits gives a confirm link)." }
-        : { next: `Not ready: ask the founder once, early (before the first paid thing: an app with code, a phone number, ads, buying a domain, email above the free daily limit). ${CARD_HOW}` })
+        : { next: `Not ready: ask the founder once, early (before the first paid thing: an app past the free limits, a phone number, ads, buying a domain, email above the free daily limit). ${CARD_HOW}` })
     },
     allowance: { monthlyUsd: allowance.usd, usedUsd: allowance.usedUsd, leftUsd: allowance.leftUsd, note: "Free each month for the whole account; then usage is paid from the wallet at cost + 10%." },
     ...(monthly ? { monthlyTopUp: monthly } : {}),

@@ -197,7 +197,7 @@ ${section({
 })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "Works with your other AI tools", sub: "The same companies in every client. One sign-in each.", body: clientCards(CLIENTS.filter((o) => o !== c)) + `<p class="note"><a href="/agents">All agents, compared</a></p>` })}
-  <section class="band"><div class="wrap"><div><h2>Start free in ${c.name}</h2><p>Companies are free; a saved card when you need apps with code, payments or a phone number.</p></div><div class="ctas">${addCta(c, "btn btn-ink")}<a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>
+  <section class="band"><div class="wrap"><div><h2>Start free in ${c.name}</h2><p>Companies are free, small apps with code too; a saved card when you need email from apps, payments or a phone number.</p></div><div class="ctas">${addCta(c, "btn btn-ink")}<a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>
   <div class="wrap"><p class="legal">${trademark(c.name, c.maker)}</p></div>`;
   return page({
     path: c.path,

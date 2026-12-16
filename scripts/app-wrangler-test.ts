@@ -270,7 +270,7 @@ await test("a version deployed before (no stored settings) is served as then: no
   }
 });
 
-await test("assets: a framework's server bundle in the assets folder (.assetsignore, _worker.js) is code, never a file; run_worker_first can't be passed by an encoded path; a paused app serves no assets", async () => {
+await test("assets: a framework's server bundle in the assets folder (.assetsignore, _worker.js) is code, never a file; run_worker_first can't be passed by an encoded path; a paused app (one that needs the card, without one) serves no assets", async () => {
   const t = await deployed({
     "wrangler.jsonc": JSON.stringify({ main: "./dist/_worker.js/index.js", assets: { directory: "./dist", binding: "ASSETS", run_worker_first: ["/admin/*"] } }),
     "dist/_worker.js/index.js": 'import { render } from "./chunks/render.js";\nexport default { fetch: (r) => new Response(render(new URL(r.url).pathname)) };',
@@ -292,7 +292,7 @@ await test("assets: a framework's server bundle in the assets folder (.assetsign
   } finally {
     t.c.cleanup();
   }
-  const paused = await deployed({ "wrangler.toml": 'main = "index.js"\n[assets]\ndirectory = "public"', "index.js": "export default { fetch: () => new Response('code') };", "public/index.html": "<h1>x</h1>" });
+  const paused = await deployed({ "wrangler.toml": 'main = "index.js"\n[assets]\ndirectory = "public"', "index.js": "export default { fetch: () => new Response('code') };", "public/index.html": "<h1>x</h1>", "openpolsia.json": '{"email": true}' });
   try {
     assert.equal((await paused.get("/")).text, "<h1>x</h1>");
     // The plan ends (the tier is cached: drop it)

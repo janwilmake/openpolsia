@@ -1923,14 +1923,17 @@ await test("a company that drops to free keeps its connection and every tool; it
   }
 });
 
-await test("a free company's deployApp still takes static apps only, also on the MCP path", async () => {
+await test("a free company's deployApp takes a small worker app; one that sends email answers with the paywall marker, also on the MCP path", async () => {
   const co = fakeCompany({ companyId: "c3", paid: false });
   co.write("apps/tool/index.js", "export default { fetch() { return new Response('hi') } }");
   const ctx3 = mcpContext({ sql: co.sql, db: DB, apps: co.apps, companyId: "c3", companySlug: "free", companyName: "Free", paid: false }, { userId: "u3", grantId: "g3", client: "x" });
+  const ok = await mcpRunTool(ctx3, "deployApp", { app: "tool" });
+  assert.equal((ok as any).isError, false, (ok as any).content[0].text);
+  co.write("apps/tool/openpolsia.json", '{"email": true}');
   const out = await mcpRunTool(ctx3, "deployApp", { app: "tool" });
   assert.equal((out as any).isError, true);
   const refused = JSON.parse((out as any).content[0].text);
-  assert.match(refused.error, /^Apps with code \(index\.js\) need a saved card with a monthly top-up or auto-recharge\. Without a card, make it a static app/);
+  assert.match(refused.error, /^Worker apps past the free limits .+ need a saved card with a monthly top-up or auto-recharge\. This app uses email \("email"\)\. Without a card, leave that out: a small worker app runs free/);
   assert.equal(refused.paywall, "server_code", "the marker the endpoint expands (paywall.ts)");
   co.cleanup?.();
 });
@@ -7323,7 +7326,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl"]);
+const NOT_TOOLS = new Set(["handleAuth", "verifyHuman", "nextStep", "fontUrl", "autoCharge", "monthlyTopUp", "getUser", "signOutUsers", "needsReply", "saidNo", "contactedVia", "contentType", "fullPage", "screenshotOf", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "longHeadlines", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp", "followUpOf", "founderAsks", "suggestedSkipDays", "dryRun", "withDomains", "saveCard", "paidBy", "firmkitDns", "bareDomain", "wwwAddress", "buyUrl", "dnsHere", "neededFor", "localPart", "makeDefault", "goLive", "idFromName", "firstComment", "emailConfirmed", "timeZone", "scheduledAt", "appApprovals", "supportPhone", "monthMax", "eventId", "ageMin", "oneLiner", "userAgent", "userAgentContains", "customerData", "forwardMail", "fromUrl"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -7383,8 +7386,9 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
-    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_500 : 50_000), `${name}: ${total} bytes`);
+    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md);
+    // start-my-business also the sign-up form's own index.js (signup-form.md, 16 Dec 2026)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 118_500 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

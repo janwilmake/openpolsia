@@ -218,6 +218,38 @@ async function readyLetter(t: Awaited<ReturnType<typeof setup>>) {
   return d.newsletter.id as string;
 }
 
+// ---------- The sign-up recipe (signup-form.md) ----------
+
+await test("the sign-up recipe runs without a card (16 Dec 2026): one row per address in its own signups table, the honeypot, a bad address, 5 a visitor a day; whoami and queryAppDb read that table", async () => {
+  const t = await withSite({ paid: false, postal: false });
+  try {
+    (t.c.apps as any).paidCache = { value: false, at: Date.now() };
+    const post = (fields: Record<string, string>, ip: string) => {
+      sandboxGateway = t.gateway("production");
+      return t.c.apps.serve("site", "production", new Request("https://acme.openpolsia.app/signup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip, referer: "https://acme.openpolsia.app/?ref=LinkedIn" }, body: new URLSearchParams(fields).toString() }));
+    };
+    const first = (await post({ email: "Ann@Example.com", name: "Ann" }, "198.51.100.1")).response;
+    assert.equal(first.status, 200);
+    assert.match(await first.text(), /<html lang="en">[\s\S]*Thanks! You're on the list\./);
+    assert.equal((await post({ email: "ann@example.com" }, "198.51.100.1")).response.status, 200, "a repeat: thanked");
+    assert.equal((await post({ email: "bot@example.com", _gotcha: "x" }, "198.51.100.2")).response.status, 200, "a bot: thanked");
+    assert.equal((await post({ email: "not-an-address" }, "198.51.100.2")).response.status, 400);
+    for (let i = 0; i < 3; i++) assert.equal((await post({ email: `v${i}@example.com` }, "198.51.100.1")).response.status, 200);
+    assert.equal((await post({ email: "v9@example.com" }, "198.51.100.1")).response.status, 429, "the sixth from one visitor");
+    const rows = (await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT email, name, ref FROM signups ORDER BY id" })) as any;
+    assert.equal(rows.paywall, undefined, JSON.stringify(rows).slice(0, 300));
+    assert.deepEqual(rows.rows.map((r: any) => r.email), ["ann@example.com", "v0@example.com", "v1@example.com", "v2@example.com"]);
+    assert.deepEqual([rows.rows[0].name, rows.rows[0].ref], ["Ann", "linkedin"]);
+    assert.equal((await t.c.apps.signupSummary("site"))?.total, 4, "whoami counts the app's own table");
+    // A static form deployed now: the nudge to this recipe
+    t.c.write("apps/old/index.html", '<form method="post" action="/signup"><input name="email"></form>');
+    const old = await t.c.apps.deploy({ name: "old" }, "acme");
+    assert.match(String((old as any).signupForm || JSON.stringify(old)), /being phased out[\s\S]*signup-form\.md/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 // ---------- The double opt-in ----------
 
 await test("a ticked box: a pending subscriber with form, page, ?ref and the consent wording, and OpenPolsia's confirmation from the company address (no \"email\": true needed)", async () => {
@@ -425,7 +457,7 @@ await test("Turnstile: only our widget, only for a ticked box on an apps domain;
     t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
     const missing = await signup(t, { email: "b@example.com", newsletter: "yes" });
     assert.equal(missing.status, 200, "the sign-up is saved");
-    assert.match(missing.text, /For the newsletter, tick &quot;I'm not a robot&quot; and send the form again/);
+    assert.match(missing.text, /For the newsletter, tick "I'm not a robot" and send the form again/);
     const bad = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "forged" });
     assert.equal(bad.status, 200);
     assert.equal(t.rows().length, 1, "no subscriber");
@@ -451,6 +483,45 @@ await test("Turnstile: only our widget, only for a ticked box on an apps domain;
     assert.equal(t.rows().length, 3);
     const o = await t.tool("listSubscribers");
     assert.equal(o.turnstile.siteKey, "0x4AAA_site");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("verifyHuman: the app's own check of our Turnstile widget; a token is sent to Cloudflare once (subscribe on the same request uses the pass); a forged pass is refused; no check in the preview", async () => {
+  const t = await setup({ postal: true });
+  try {
+    t.c.write(
+      "apps/site/index.js",
+      `import { DurableObject } from "cloudflare:workers";
+import { verifyHuman, subscribe } from "./__openpolsia.js";
+export class App extends DurableObject {
+  async fetch(request) {
+    const form = await request.formData();
+    if (!(await verifyHuman(request, String(form.get("cf-turnstile-response") || "")))) return new Response("robot", { status: 400 });
+    return new Response("ok " + (await subscribe(request, { email: String(form.get("email")), consent: "News now and then." })));
+  }
+}`
+    );
+    assert.ok(!(await t.c.apps.deploy({ name: "site" }, "acme")).error);
+    assert.ok(!t.c.apps.promote("site", "acme").error);
+    t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
+    t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
+    const none = await signup(t, { email: "a@example.com" });
+    assert.equal(none.status, 400);
+    assert.equal((await signup(t, { email: "a@example.com", "cf-turnstile-response": "forged" })).status, 400);
+    const calls = turnstile.calls;
+    const good = await signup(t, { email: "a@example.com", "cf-turnstile-response": "good-token" });
+    assert.equal(good.text, "ok pending");
+    assert.equal(turnstile.calls, calls + 1, "one check: subscribe used the pass");
+    assert.equal(t.rows().length, 1);
+    // A pass made up by an app is no pass
+    const forged = await t.gateway("production").fetch(
+      new Request(`https://${LIST_API_HOST}/subscribe`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "b@example.com", newsletter: true, host: "acme.openpolsia.app", pass: `${Date.now() + 60_000}.forged` }) })
+    );
+    assert.deepEqual(await forged.json(), { newsletter: "robot" });
+    // verifyHuman never asks for the widget in the preview (testAppWrite)
+    assert.match((await signup(t, { email: "c@example.com" }, { env: "preview" })).text, /^ok /);
   } finally {
     t.c.cleanup();
   }

@@ -14,12 +14,14 @@
 //   the app's scheduled handler for one of its crons (app-crons.ts).
 // - runtimeModuleSource(): "./__openpolsia.js", a helper module an app may
 //   import: serveFiles(request) serves the app's own files (as a static app
-//   would), handleSignup(request, sql) saves a sign-up form in the app's
-//   signups table. SIGNUP_WORKER_TEMPLATE is the standard index.js that
-//   uses both (the "add a sign-up form" recipe the AI gets). A form's
-//   newsletter box (name="newsletter") and its Turnstile token go to
-//   AppGateway (LIST_API_HOST, newsletter.ts): the double opt-in is
-//   OpenPolsia's, never the app's. handleAuth(request, env) and
+//   would). A sign-up form's /signup is the app's own code (the signup-form
+//   recipe, skills/start-my-business/signup-form.md); what it can't do
+//   itself goes to AppGateway (LIST_API_HOST, newsletter.ts), since r39:
+//   verifyHuman(request, token) checks OpenPolsia's Turnstile widget where
+//   it is (our apps domains), subscribe(request, {email, consent, form,
+//   ref}) asks for the company's newsletter: the double opt-in is
+//   OpenPolsia's, never the app's. handleSignup(request, sql), the helper
+//   before it, stays for apps that call it (SIGNUP_WORKER_TEMPLATE). handleAuth(request, env) and
 //   getUser(request, env) sign the app's users in (AUTH_HELPER_JS:
 //   Google through the broker, email links; app-auth.ts).
 //
@@ -77,7 +79,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r38";
+export const RUNTIME_VERSION = "r39";
 
 export * from "./runtime-api";
 import {
@@ -3697,6 +3699,52 @@ export function isSignup(request) {
   return request.method === "POST" && (p === "/signup" || p === "/signup/");
 }
 
+const LIST_VERIFY = "https://list.openpolsia.internal/verify";
+const HUMAN_PASSES = new WeakMap();
+
+/** Whether the visitor passed OpenPolsia's Turnstile check (the widget's
+ *  token, the form's cf-turnstile-response field): true where the widget
+ *  isn't asked for (the company's own domain, a preview), and for a token
+ *  that passes (once: Cloudflare takes a token once; subscribe with the same
+ *  request needs no second one). */
+export async function verifyHuman(request, token) {
+  let r = null;
+  try {
+    const res = await fetch(LIST_VERIFY, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ host: new URL(request.url).host, token: String(token || "").trim().slice(0, 4096) }) });
+    r = await res.json().catch(() => null);
+  } catch (e) {}
+  if (r && typeof r.pass === "string") HUMAN_PASSES.set(request, r.pass);
+  return !!r && (r.human === "ok" || r.human === "off");
+}
+
+/** Ask for the company's newsletter for a ticked box: OpenPolsia emails a
+ *  confirmation link (double opt-in) once the company's list is on. o:
+ *  { email, consent (the box's words), form (a name for the form), ref }.
+ *  Answers "pending" (a confirmation is on its way), "confirmed", "off"
+ *  (the list isn't on yet), "robot" (no verifyHuman on our apps domain) or
+ *  "unavailable". Never throws. */
+export async function subscribe(request, o) {
+  o = o || {};
+  const url = new URL(request.url);
+  let page = null;
+  try {
+    const r = new URL(request.headers.get("referer") || "");
+    if (r.host === url.host) page = r.pathname.slice(0, 200);
+  } catch (e) {}
+  const ref = String(o.ref || "").toLowerCase();
+  try {
+    const res = await fetch(LIST_API, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: String(o.email || "").trim().slice(0, 254), newsletter: true, form: String(o.form || "").slice(0, 60), page: page, ref: /^[a-z0-9][a-z0-9._-]{0,39}$/.test(ref) ? ref : null, consent: String(o.consent || "").slice(0, 300), host: url.host, pass: HUMAN_PASSES.get(request) || null, token: String(o.token || "").trim().slice(0, 4096) })
+    });
+    const r = await res.json().catch(() => null);
+    return r && typeof r.newsletter === "string" ? r.newsletter : "unavailable";
+  } catch (e) {
+    return "unavailable";
+  }
+}
+
 const HONEYPOTS = ["_gotcha", "_hp", "hp", "honeypot", "website_url"];
 const PER_IP_PER_DAY = 5;
 const LIST_API = "https://list.openpolsia.internal/subscribe";
@@ -4193,17 +4241,54 @@ export async function phoneRequest(request, env) {
 }
 `;
 
-/** The standard index.js for an app that collects sign-ups (the recipe in
- *  the AI's prompt). Its forms post to /signup. */
+/** The standard index.js for an app that collects sign-ups: the
+ *  signup-form recipe (skills/start-my-business/signup-form.md has it
+ *  exactly). Its /signup is the app's own code; OpenPolsia only checks its
+ *  Turnstile widget (verifyHuman) and keeps the newsletter (subscribe).
+ *  The signups table is the one whoami and the founder's routine read. */
 export const SIGNUP_WORKER_TEMPLATE = `import { DurableObject } from "cloudflare:workers";
-import { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";
+import { serveFiles, subscribe } from "./__openpolsia.js";
 
-// Serves the files of this folder as they are, and saves forms posted to
-// /signup in the signups table of this app's own database.
+// The answers after the form: the page's own words, in its language
+const LANG = "en";
+const TEXT = {
+  thanks: "Thanks! You're on the list.",
+  confirm: "Thanks! Check your inbox and confirm your subscription (the email may take a few minutes).",
+  robot: "Thanks, you're signed up. For the newsletter, tick \\"I'm not a robot\\" and send the form again.",
+  invalid: "Please enter a valid email address.",
+  later: "Too many sign-ups today. Please try again tomorrow."
+};
+
+// Serves this folder's files; keeps a form posted to /signup in the signups table
 export class App extends DurableObject {
   async fetch(request) {
-    if (isSignup(request)) return handleSignup(request, this.ctx.storage.sql);
-    return serveFiles(request);
+    const url = new URL(request.url);
+    if (request.method !== "POST" || url.pathname !== "/signup") return serveFiles(request);
+    const form = await request.formData().catch(() => new FormData());
+    const field = (k) => String(form.get(k) || "").trim();
+    if (field("_gotcha")) return answer(TEXT.thanks); // the hidden field: only bots fill it
+    const email = field("email").toLowerCase();
+    if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) return answer(TEXT.invalid, 400);
+    const sql = this.ctx.storage.sql;
+    const day = new Date().toISOString().slice(0, 10);
+    sql.exec("CREATE TABLE IF NOT EXISTS signup_limit (day TEXT, visitor TEXT, n INTEGER, PRIMARY KEY (day, visitor))");
+    sql.exec("DELETE FROM signup_limit WHERE day < ?", day);
+    const visitor = request.headers.get("cf-connecting-ip") || "";
+    const [{ n }] = sql.exec("INSERT INTO signup_limit VALUES (?, ?, 1) ON CONFLICT (day, visitor) DO UPDATE SET n = n + 1 RETURNING n", day, visitor).toArray();
+    if (n > 5) return answer(TEXT.later, 429);
+    sql.exec("CREATE TABLE IF NOT EXISTS signups (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT, ref TEXT, created_at TEXT NOT NULL)");
+    const ref = (new URL(request.headers.get("referer") || url).searchParams.get("ref") || "").toLowerCase().slice(0, 40) || null;
+    const added = sql.exec("INSERT INTO signups (email, name, ref, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO NOTHING RETURNING id", email, field("name").slice(0, 100) || null, ref, new Date().toISOString()).toArray().length > 0;
+    // The newsletter box: OpenPolsia emails the confirmation link (and checks Turnstile)
+    const listed = field("newsletter") ? await subscribe(request, { email, consent: field("consent"), form: field("form") || "signup", ref, token: field("cf-turnstile-response") }) : null;
+    const res = answer(listed === "pending" ? TEXT.confirm : listed === "robot" ? TEXT.robot : TEXT.thanks);
+    if (added) res.headers.set("x-openpolsia-signup", "1"); // the founder hears of it
+    return res;
   }
+}
+
+function answer(text, status = 200) {
+  const page = \`<!doctype html><html lang="\${LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>\${text}</title><body style="font:18px system-ui;max-width:32rem;margin:20vh auto;padding:1rem;text-align:center"><p>\${text}</p><p><a href="/">&larr;</a></p></body></html>\`;
+  return new Response(page, { status, headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store" } });
 }
 `;

@@ -571,7 +571,7 @@ export async function changeMonthly(env: MonthlyEnv, userId: string, op: { lower
   if (op === "pause") {
     if (had.status === "paused") return { ok: true, text: "Paused already." };
     await syncMonthly(env, had.subscription_id, now, await monthlyStripe.update(env, had.subscription_id, { pause_collection: { behavior: "void" } }));
-    return { ok: true, text: "Monthly top-up paused: no charges until it is resumed. Without auto-recharge, apps with code, a phone number, ads and more email need it resumed (or auto-recharge on) to keep the card gate." };
+    return { ok: true, text: "Monthly top-up paused: no charges until it is resumed. Without auto-recharge, apps past the free limits, a phone number, ads and more email need it resumed (or auto-recharge on) to keep the card gate." };
   }
   const cents = op.lower;
   if (!Number.isInteger(cents) || cents < MONTHLY.min * 100) return { ok: false, error: `At least $${MONTHLY.min} a month (or pause or stop it).` };

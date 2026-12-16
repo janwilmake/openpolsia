@@ -40,7 +40,7 @@ Only for a company you just made with `createCompany` in this conversation, stra
 
 1. `updateCompany`: a short name, a slug and a one-line description you pick from the founder's words. The slug is the address of the website and the email (slug.openpolsia.app, slug@openpolsia.app): lowercase letters and digits, words joined by hyphens, at most 15 characters. Set it now, before anyone has the address: changing it later breaks the old addresses. Then one line, and wait: "<Name>: your page goes live at <slug>.openpolsia.app in a few minutes, with a sign-up form. OK?" Their yes covers the rest of this step, going live included.
 2. The page: one complete apps/site/index.html from landing-page.md (in this skill): the design direction that fits the business (say it in one line), then its starting page. A clear headline, who it's for, what they get, and the sign-up form (an early-access sign-up for a new idea; contact or order for an existing business). Short is fine: it gets better in step 4.
-3. The form posts to /signup: follow signup-form.md (in this skill). It saves sign-ups on every plan, the free one included; no index.js needed.
+3. The form posts to /signup, answered by the site's own index.js: follow signup-form.md (in this skill). It runs on every plan, the free one included.
 4. Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
@@ -75,7 +75,7 @@ With FIRM.md done, propose the improved page in six lines: the design direction 
 
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`; one with a public address, e.g. on the founder's current site: `writeFile` with fromUrl, no upload). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds).
-- A confirmation email to each new sign-up (worker apps: a saved card): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appLogs emails` env preview shows it after `testAppWrite` on /signup; the preview emails real addresses too (an example.com one is logged, not sent).
+- A confirmation email to each new sign-up (app email: a saved card): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appLogs emails` env preview shows it after `testAppWrite` on /signup; the preview emails real addresses too (an example.com one is logged, not sent).
 - `promoteApp` "site" once the founder says it can go live: their yes to the proposal (to see it first: the preview address, then live on their word). Give them the live address.
 
 ## 5. The email address

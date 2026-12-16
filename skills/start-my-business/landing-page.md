@@ -20,7 +20,7 @@ Fast: one HTML file with inline CSS, no fonts or scripts from other sites, image
 
 ## The starting page
 
-Copy it to apps/site/index.html. Set the direction in :root (colours, fonts, radius), replace every [bracket] with the business's own words, and add, drop or reorder sections to fit. The form follows signup-form.md (it saves sign-ups on every plan).
+Copy it to apps/site/index.html. Set the direction in :root (colours, fonts, radius), replace every [bracket] with the business's own words, and add, drop or reorder sections to fit. Next to it apps/site/index.js from signup-form.md: it saves the sign-ups, on every plan.
 
 ```html
 <!doctype html>
@@ -101,6 +101,7 @@ footer { color: var(--muted); font-size: .9rem; padding-block: 2rem; }
   <p class="lead">[What happens after they sign up.]</p>
   <form method="post" action="/signup">
     <input type="email" name="email" required placeholder="you@example.com" aria-label="Email">
+    <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px">
     <button class="btn" type="submit">[Get early access]</button>
   </form>
 </div></section>
