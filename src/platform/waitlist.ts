@@ -93,7 +93,7 @@ import type { Auth } from "./auth";
 import { waitlistThanksHTML, type LandingForm, type WaitlistView } from "./pages/landing";
 import { SIGN_IN_PATH } from "./sign-in";
 import { isLang, langOf, langTag, stringsOf, type Lang } from "./strings";
-import type { Env } from "./types";
+import { waitlistOn, type Env } from "./types";
 
 export const WAITLIST_PATH = "/waitlist";
 export const WAITLIST_THANKS_PATH = "/waitlist/thanks";
@@ -120,9 +120,6 @@ const WELCOME_CAP = "waitlist_welcome_email";
 
 /** How long someone gets to add their links before the mail that names them */
 export const SETTLE_MS = 10 * 60_000;
-
-/** Whether there is a waiting list (types.ts WAITLIST) */
-export const waitlistOn = (env: Pick<Env, "WAITLIST">): boolean => env.WAITLIST !== "off";
 
 /** A note to the admins, within ADMIN_NOTES_PER_DAY; past it, skipped */
 async function noteAdmins(env: WaitlistEnv, subject: string, html: string): Promise<void> {

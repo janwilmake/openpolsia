@@ -112,7 +112,8 @@ export interface Env {
    *  (start-build.ts; Jan: 3); "0" or unset: off, it isn't offered */
   JAN_BUILDS_PER_DAY?: string;
   /** The waiting list (waitlist.ts): someone without a company or a
-   *  connected AI is on it. "off": over, they go through /start again */
+   *  connected AI is on it, and the marketing pages don't offer to start
+   *  alone. "off": over, they go through /start again */
   WAITLIST?: string;
   /** From when (ISO time, UTC) apps' usage above the included amount is
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
@@ -379,6 +380,9 @@ export function escapeHtml(v: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+/** Whether there is a waiting list (Env WAITLIST, waitlist.ts) */
+export const waitlistOn = (env: Pick<Env, "WAITLIST">): boolean => env.WAITLIST !== "off";
 
 /** The owner's addresses (ADMIN_EMAILS, comma-separated), lowercase. */
 export function adminEmails(env: Pick<Env, "ADMIN_EMAILS">): string[] {

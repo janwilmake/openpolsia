@@ -66,8 +66,8 @@ import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, typ
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
 import { recordAccepted } from "./terms-versions";
-import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink, waitlistOn } from "./waitlist";
-import type { Env } from "./types";
+import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink } from "./waitlist";
+import { waitlistOn, type Env } from "./types";
 import { brandOfHost } from "./brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { AGREED, CONSENT_HEADERS, signInPageHTML, teamPageHTML } from "../mcp/pages/mcp-consent";
