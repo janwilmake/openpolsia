@@ -96,7 +96,8 @@ import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/memb
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
 import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { aiStepOf, dashboardStep, inTime, refreshStep } from "../platform/founder-step";
+import { aiStepOf, dashboardStep, inTime, refreshStep, setupOf, SETUP_WORDS, type Setup } from "../platform/founder-step";
+import { CLAUDE_APP_IDS } from "./client-ids";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -218,6 +219,12 @@ const HELP_LINE =
 export const NEXT_STEP_LINE =
   'Never leave the founder stuck: whoami and companyOverview have nextStep, the one step that gets the founder further now, and an answer that just finished a step (a page put live, a form tested) has the new one. With the founder in the chat, end each answer that finishes a task with it: your last sentence is a single question, in their language, that offers that one step as something you can do now (nextStep.next as a question, e.g. "Shall I check that your form saves sign-ups?"). Only that one, also over an idea of your own: no list of options, no other question or suggestion in the answer, and the newest nextStep counts. If your answer just did what nextStep says, it\'s done: call whoami for the new one. When nextStep doesn\'t fit this company\'s nextSkill, follow nextSkill. Their yes: do what nextStep.yes says, as if they had asked it. nextStep.link instead: a page only they can open, so the question gives the link (e.g. "Stripe needs a few more details: will you finish them at <link>?"). No nextStep: at most one suggestion, the way the skill you follow says. A no or "later": don\'t bring it up again in this chat. Not in a scheduled run, and not when your answer already ends with a question (one you need answered first, the daily ideas offer, who the founder is).';
 
+/** What is still open in the company (founder-step.ts setupOf: the same
+ *  list as whoami's setup), and how to say it: once a chat, after the
+ *  first answer. used: the company used last (the founder has several). */
+export const setupLine = (s: Pick<Setup, "open" | "link" | "company">, used = false): string =>
+  `Setup still open in ${s.company.slug}${used ? " (the company used last)" : ""}: ${s.open.map((k) => SETUP_WORDS[k]).join(", ")}. After you've answered the founder's first message in this chat, say once, in one line, what's still open, with this link: ${s.link}. Never instead of the answer, never twice in a chat, not in a scheduled run. It is no question: it goes before nextStep's question and leaves out what that offers. whoami setup has the newest list (none: say nothing).`;
+
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
@@ -239,7 +246,8 @@ export function mcpInstructions(
     sessionless = false,
     choose = false,
     alwaysAllow = false,
-    auto = false
+    auto = false,
+    setup = null as Setup | null
   } = {}
 ): string {
   // The skill for the company's stage: without a company always the start;
@@ -266,6 +274,8 @@ export function mcpInstructions(
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${SKILLS_FIRST_LINE} ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names" : "this session's company"}; each company tool's answer names its company: check it.`,
     ...(alwaysAllow ? [ALWAYS_ALLOW_LINE] : []),
+    // Early too: what the company still needs set up, once a chat (none open: nothing)
+    ...(setup?.open.length && !trial && !auto ? [setupLine(setup, choose)] : []),
     // The skills early: a client may cut the instructions short
     `Skills: the know-how for the founder's work: ${SKILL_NAMES.join(", ")} (readSkill without skill says what each is for; run-ads is paid from the company's ad balance, each campaign confirmed by the founder; bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
       stage ? `Now: ${stage.skill} (${stage.why.replace(/\.$/, "")}).` : "whoami says which one fits now (nextSkill)."
@@ -288,7 +298,7 @@ export function mcpInstructions(
     COMPANY_CONTEXT_LINE,
     HELP_LINE,
     "Other tools: OpenPolsia doesn't cover every business. At the start of a business, businessFit (pick its type from the list it gives) says what OpenPolsia covers and which other MCP servers to add next to it for the rest: tell the founder in 2-3 lines. For something OpenPolsia can't do, businessFit with hit (the gap's id) names the companion to offer. To add one, give the founder its directory link for their AI (claude or grok, one click), its URL as a custom connector only when there is none. Never say OpenPolsia covers a gap, or when it will.",
-    "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer: they don't have this email yet. Once what they asked for is done, or you show them a first version, offer it in one line (every morning you look at what happened in their companies and email them one to three next steps; you change nothing by yourself, you only keep each company's numbers up to date) and propose to make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: saveProfile dailyIdeas with on false. Without offer true, don't bring it up."
+    "Daily ideas: a message with a code in brackets, such as (K7F2), comes from the button in the founder's daily ideas email. Call startIdea with that code first: it has the whole idea and its company. dailyIdeas with offer true in an answer: they don't have this email yet. Once what they asked for is done, or you show them a first version, offer it in one line (every morning you look at what happened in their companies and email them one to three next steps; you change nothing by yourself, you only keep each company's numbers up to date) and propose to make the scheduled task now, the way the setup-routines skill says. Not now: offer one such email for tomorrow morning (sendIdeas with when). No: saveProfile dailyIdeas with on false. Without offer true, don't bring it up (the setup line's one mention aside)."
   ].join("\n\n");
 }
 
@@ -663,6 +673,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // ask the company DO for the stage)
   const startAllowed = async () =>
     reserveDailyLimit(env.DB, `mcp_start:${grant.id}:${new Date().toISOString().slice(11, 16)}`, burstLimit(MCP_STARTS_PER_MINUTE, paid));
+  // What the company still needs set up (founder-step.ts setupOf), in the
+  // instructions of the founder's own AI: the session's company if it is
+  // theirs, with several (choose) the one used last; not a trial's, a
+  // colleague's by their Claude organisation, an eval's or a build connection's
+  const setupFor = async (company: { id: string; role?: string } | null, choose: boolean, waitMs: number): Promise<Setup | null> =>
+    trial || auto || isBoundGrant(grant) || isBuildGrant(grant) || (!choose && (!company || (company.role && company.role !== "owner")))
+      ? null
+      : setupOf(env, grant.user_id, { company: choose ? null : company!.id, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt, waitMs });
   const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
 
   if (isInitialize) {
@@ -682,7 +700,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company && !choose ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: await setupFor(started.company, choose, 800) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -751,7 +769,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const choose = await mustChoose(!!session);
       const next = state.company && allowed && !choose ? await stageOf(state.company.id, stubOf(state.company.id), caller(), files ? 300 : undefined) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: discoverCapabilities(env), instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await onboardingForAgent(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company && !choose ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, choose, alwaysAllow: await newInClaude(env.DB, grant), auto, setup: allowed ? await setupFor(state.company, choose, files ? 300 : 800) : null }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -1081,6 +1099,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const id = was === "connect" || was === "ask" ? await fresh() : was;
         const step = !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
         if (step) answer = withLine(answer, "nextStep", step);
+      }
+      // What the company still needs set up: the instructions' list
+      // (setupLine), newest; nothing when all is done
+      if (ownAI && !run && !fromView && companyId && name === "whoami" && !(await inRun(env.DB, grant.id))) {
+        const setup = await setupOf(env, grant.user_id, { company: companyId, origin: issuer, voice: (CLAUDE_APP_IDS as readonly string[]).includes(grant.client_id), pay: !chatgpt });
+        if (setup?.open.length) answer = withLine(answer, "setup", { open: setup.open.map((k) => SETUP_WORDS[k]), link: setup.link });
       }
       ctx.waitUntil(
         env.DB.batch([

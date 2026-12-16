@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
-import { mcpInstructions, NEXT_STEP_LINE } from "../src/mcp/mcp";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
+import { connectBody } from "../src/platform/pages/connect-rows";
+import { signedInPage } from "../src/platform/pages/account-pages";
+import { BRANDS, brandText } from "../src/platform/brand";
 import { recordFunnel } from "../src/platform/paywall";
 import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
 import { companyPageHTML, dashboardHTML } from "../src/platform/pages/account-pages";
@@ -425,6 +428,114 @@ await test("the founder's own AI gets the same step: the line, the yes in their 
   assert.ok(mcpInstructions({ id: "c1", name: "Co" }, null, { chatgpt: true }).includes(NEXT_STEP_LINE));
   assert.ok(!mcpInstructions({ id: "c1", name: "Co" }, null, { trial: { claimUrl: "https://x.example", expiresAt: "2026-12-30" } }).includes(NEXT_STEP_LINE));
   assert.ok(!mcpInstructions({ id: "c1", name: "Co" }, null, { auto: true }).includes(NEXT_STEP_LINE));
+});
+
+await test("setup: what a company still needs (payments, a social, daily ideas, voice), each until done; voice only where it applies, payments not on ChatGPT", () => {
+  const f = (m: Milestones, o: Partial<{ confirmOn: boolean; ideasStopped: boolean }> = {}) => ({ m, confirmOn: false, ideasStopped: false, ...o });
+  const both = { voice: true, pay: true };
+  assert.deepEqual(setupOpen(f({}), both), ["pay", "social", "ideas", "voice"]);
+  // Payments: until Stripe takes them (the form finished isn't enough); socials: one connected
+  assert.deepEqual(setupOpen(f({ payForm: at(3), payDone: at(2) }), both), ["pay", "social", "ideas", "voice"]);
+  assert.deepEqual(setupOpen(f({ payReady: at(2), social: at(1) }), both), ["ideas", "voice"]);
+  // Daily ideas: on (the second day by itself), or they turned it off
+  assert.deepEqual(setupOpen(f({ ideasTried: at(1) }), both), ["pay", "social", "ideas", "voice"]);
+  assert.deepEqual(setupOpen(f({ ideasOn: at(1) }), both), ["pay", "social", "voice"]);
+  assert.deepEqual(setupOpen(f({}, { ideasStopped: true }), both), ["pay", "social", "voice"]);
+  // Voice: Always allow seen (their word for it doesn't count) and Confirm in the chat on now
+  assert.deepEqual(setupOpen(f({ allowSaid: at(1) }, { confirmOn: true }), both).includes("voice"), true);
+  assert.deepEqual(setupOpen(f({ allowSeen: at(1) }), both).includes("voice"), true, "the switch off");
+  assert.deepEqual(setupOpen(f({ allowSeen: at(1), confirmOn: at(1) }, { confirmOn: false }), both).includes("voice"), true, "turned off again");
+  assert.deepEqual(setupOpen(f({ allowSeen: at(1) }, { confirmOn: true }), both).includes("voice"), false);
+  assert.deepEqual(setupOpen(f({}), { voice: false, pay: false }), ["social", "ideas"]);
+  assert.deepEqual(setupOpen(f({ payReady: at(1), social: at(1), ideasOn: at(1), allowSeen: at(1) }, { confirmOn: true }), both), []);
+});
+
+await test("setup in the instructions: one short line, early, with the company's /connect link; none when nothing is open, in a trial or for a colleague by their Claude organisation; the same words as whoami", () => {
+  const setup = { company: { id: "c1", slug: "acme-bakery", name: "Acme <Bakery>" }, open: ["pay", "social"] as const, link: "https://openpolsia.com/connect?company=acme-bakery" };
+  const t = mcpInstructions({ id: "c1", name: "Acme" }, null, { setup: { ...setup, open: [...setup.open] } });
+  const line = setupLine({ ...setup, open: [...setup.open] });
+  assert.ok(t.includes(line));
+  assert.equal(line, "Setup still open in acme-bakery: taking payments (Stripe), a social account. After you've answered the founder's first message in this chat, say once, in one line, what's still open, with this link: https://openpolsia.com/connect?company=acme-bakery. Never instead of the answer, never twice in a chat, not in a scheduled run. It is no question: it goes before nextStep's question and leaves out what that offers. whoami setup has the newest list (none: say nothing).");
+  assert.ok(line.length < 600, String(line.length));
+  // Early: right after the first paragraph, before the skills, access and money; the skills rule still in the first 350 characters
+  assert.ok(t.indexOf(line) < t.indexOf("Skills: ") && t.indexOf(line) < t.indexOf("Access: full"));
+  assert.ok(t.indexOf(SKILLS_FIRST_LINE) + SKILLS_FIRST_LINE.length <= 350);
+  // Several companies: the one used last, said so
+  assert.match(mcpInstructions({ id: "c1", name: "Acme" }, null, { choose: true, sessionless: true, setup: { ...setup, open: ["ideas"] } }), /Setup still open in acme-bakery \(the company used last\): daily ideas\./);
+  // Nothing open, a trial, a colleague's: nothing
+  for (const o of [{ setup: { ...setup, open: [] } }, { setup: null }, { setup: { ...setup, open: ["pay"] as any }, trial: { claimUrl: "https://x.example", expiresAt: "2026-12-30" } }, { setup: { ...setup, open: ["pay"] as any }, auto: true }]) {
+    assert.ok(!mcpInstructions({ id: "c1", name: "Acme" }, null, o as any).includes("Setup still open"), JSON.stringify(o));
+  }
+  // The name is never in it (the slug is), and on Firmkit the link and the words are Firmkit's
+  assert.doesNotMatch(t, /Acme <Bakery>/);
+  const fk = brandText(mcpInstructions({ id: "c1", name: "Acme" }, null, { setup: { ...setup, link: "https://firmkit.ai/connect?company=acme-bakery", open: ["voice"] } }), BRANDS.firmkit);
+  assert.match(fk, /Setup still open in acme-bakery: voice from the phone \(Always allow, Confirm in the chat\)\. .*https:\/\/firmkit\.ai\/connect\?company=acme-bakery/);
+  for (const k of Object.keys(SETUP_WORDS)) assert.ok(SETUP_WORDS[k as keyof typeof SETUP_WORDS].length <= 60, k);
+});
+
+await test("setup of a company: the hourly row (the founder's own milestones and the company's), worked out now without one; only their own company; the switch and a stop read now", async () => {
+  user("sx", 10), grant("sx", 9), company("sx", 9), call("sx", "whoami", 8);
+  main.prepare(`DELETE FROM founder_step WHERE user_id = 'sx'`).run();
+  const o = { origin: "https://openpolsia.com", voice: true, pay: true };
+  // No row yet: worked out now
+  const first = await setupOf(env, "sx", { ...o, company: "c-sx" });
+  assert.deepEqual(first, { company: { id: "c-sx", slug: "sx", name: "sx co" }, open: ["pay", "social", "ideas", "voice"], link: "https://openpolsia.com/connect?company=sx" });
+  // The hourly row: the founder's own (daily ideas, voice) and this company's (payments, socials)
+  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('sx', 'social', ?, 'c-sx', ?, ?)`).run(
+    JSON.stringify({ ideasOn: at(1), allowSeen: at(1), social: at(1) }), JSON.stringify({ "c-sx": { step: "social", m: { payReady: at(2) } } }), at(0));
+  assert.deepEqual((await setupOf(env, "sx", o))?.open, ["social", "voice"], "the company's own social, not another's; the switch is off");
+  put("confirm_in_chat", { user_id: "sx", agreed: "yes", on_at: at(1) });
+  assert.deepEqual((await setupOf(env, "sx", o))?.open, ["social"]);
+  assert.deepEqual((await setupOf(env, "sx", { ...o, voice: false, pay: false }))?.open, ["social"]);
+  // Not theirs: none
+  user("sy", 10), company("sy", 9);
+  assert.equal(await setupOf(env, "sx", { ...o, company: "c-sy" }), null);
+  assert.equal(await setupOf(env, "nobody", o), null);
+  // A refresh keeps the founder's own milestones too (not only the hourly run)
+  await refreshStep(env, "sx", NOW);
+  assert.ok(JSON.parse((main.prepare(`SELECT milestones FROM founder_step WHERE user_id = 'sx'`).get() as any).milestones).used);
+});
+
+await test("/connect's rows: a check for what is done, one button for what isn't; the company's name escaped; both brands; few words", () => {
+  const view = (o: object = {}) => ({
+    company: { id: "c<1>", slug: "acme", name: `Acme "<script>alert(1)</script>` },
+    others: [{ id: "c2", slug: "two", name: "Two & <b>" }],
+    open: ["pay", "social", "ideas", "voice"] as any[],
+    allowSeen: false,
+    confirmOn: true,
+    voice: true,
+    networks: [{ id: "bluesky", label: "Bluesky" }, { id: "linkedin", label: "LinkedIn" }],
+    connected: [{ id: "x", label: "X" }],
+    routines: { clients: [{ ref: "claude", name: "Claude", host: "" }], lang: "en", phone: false } as any,
+    ...o
+  });
+  const html = connectBody(view(), BRANDS.openpolsia);
+  assert.ok(!html.includes("<script>") && html.includes("&lt;script&gt;") && html.includes("Two &amp; &lt;b&gt;"));
+  assert.match(html, /<h1 class="su-h">Set up Acme &quot;&lt;script&gt;/);
+  assert.ok(html.includes('href="/get-paid?company=c%3C1%3E">Get paid</a>'));
+  // The networks in their order, the connected one a check; the form posts here with the company
+  assert.ok(html.indexOf(">LinkedIn<") < html.indexOf(">X<") && html.indexOf(">X<") < html.indexOf(">Bluesky<"));
+  assert.ok(html.includes('<form method="post" action="/connect" class="chips"><input type="hidden" name="company" value="c&lt;1&gt;">'));
+  assert.ok(html.includes('name="network" value="bluesky">Bluesky</button>') && !html.includes('value="x"'));
+  assert.ok(html.includes('href="https://claude.ai/new?q='), "daily ideas: their AI opened with the message");
+  assert.ok(html.includes('href="/help?ai=claude#voice">Always allow</a>') && !html.includes('href="/account">') && html.includes("Confirm in the chat</span>"));
+  assert.ok(html.includes('href="/connect?company=two"'));
+  // All done: four checks, no buttons
+  const done = connectBody(view({ open: [], allowSeen: true, connected: [{ id: "bluesky", label: "Bluesky" }], networks: [] }), BRANDS.openpolsia);
+  assert.equal((done.match(/class="done"/g) || []).length, 4);
+  assert.ok(!done.includes("<button") && !done.includes("Get paid") && !done.includes('class="cta'));
+  // No Claude: no voice row
+  assert.ok(!connectBody(view({ voice: false }), BRANDS.openpolsia).includes("Voice"));
+  // No paragraphs of explanation
+  assert.ok(!/<p>(?!<)/.test(html));
+  // Both brands: the page in each one's words and footer
+  for (const b of [BRANDS.openpolsia, BRANDS.firmkit]) {
+    const page = signedInPage({ title: "Set up", brand: b, email: "a@example.com", body: connectBody(view(), b), scripts: [], approvals: 0 });
+    assert.match(page, b.id === "firmkit" ? /<title>Set up — Firmkit<\/title>/ : /<title>Set up — Open ?Polsia<\/title>/, b.id);
+    assert.ok(page.includes("<footer"), b.id);
+    if (b.id === "firmkit") assert.doesNotMatch(page, /OpenPolsia|Open Polsia/);
+    if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, `connect-${b.id}.html`), page);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
