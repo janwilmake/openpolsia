@@ -11,8 +11,10 @@ import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, M
 import { wrapDocument } from "../../platform/cards";
 import { imageBytes, imageSummary, isBase64Title, isImageTitle, publicUrl } from "../../capabilities/files/images";
 import { docFilePathError, filesPrefix } from "../../capabilities/files/doc-files";
-import { editVersion, fetchPublicFile, pageInsteadOfFile, type KeptVersion } from "../mcp-upload";
-import { SHOW_IMAGE_BYTES, shownImage } from "../../capabilities/hosting/app-browser-tool";
+import { FROM_URL_PER_DAY, editVersion, fetchPublicFile, fromUrlPath, pageInsteadOfFile, type KeptVersion } from "../mcp-upload";
+import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, SHOW_IMAGE_PX, shownImage } from "../../capabilities/hosting/app-browser-tool";
+import { reserveDailyLimit } from "../../platform/caps";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
@@ -197,14 +199,23 @@ export function documentTools(ctx: ToolContext) {
   };
   /** writeFile fromUrl: the public file at url, saved at title as an
    *  upload's one file (mcp-upload.ts receiveUpload: where it lands, its
-   *  checks, the daily bytes, the trash, the note) */
+   *  checks, the daily bytes, the trash, the note). Only kinds that never
+   *  run on the founder's site (images, fonts, PDFs, audio; text as .md,
+   *  .txt or .csv): an SVG, HTML, script or style from elsewhere would be
+   *  served from the founder's own address */
   const saveFromUrl = async (title: string, url: string) => {
     if (!ctx.mcp?.saveFiles) return { error: "fromUrl is for connected agents (MCP) only." };
     const bad = newTitleError(title);
     if (bad) return { error: `Not saved: ${bad}.` };
+    if (!fromUrlPath(title)) return { error: `Not fetched: fromUrl saves images, fonts, PDFs, audio and .md, .txt or .csv files; ${title.split("/").pop()} could run on the site (write such a file yourself with content).` };
+    // Every fetch counts, also one refused after (its bytes were fetched)
+    const paid = await isPaidCompany(ctx.db, ctx.companyId);
+    if (!(await reserveDailyLimit(ctx.db, `from_url:${ctx.companyId}`, paidCeiling(FROM_URL_PER_DAY, paid)))) {
+      return { error: `Not fetched: this company fetched ${paidCeiling(FROM_URL_PER_DAY, paid)} files by their address today (UTC). Try again tomorrow.${paid ? "" : payLifts(ctx.mcp.origin, ctx.mcp.chatgpt, true)}` };
+    }
     const got = await fetchPublicFile(url);
     if ("error" in got) return got;
-    if (pageInsteadOfFile(title, got.contentType, got.bytes)) return { error: "Not saved: the address gave a web page, not the file. Use the file's own address (an image's ends in .png, .jpg, .svg or similar)." };
+    if (pageInsteadOfFile(got.contentType, got.bytes)) return { error: "Not saved: the address gave a web page, not the file. Use the file's own address (an image's ends in .png, .jpg or similar)." };
     const out = await ctx.mcp.saveFiles({ folder: "", replace: false }, [{ path: title, bytes: got.bytes }]);
     const body = out.body as Record<string, any>;
     if (out.status >= 400 || !(body.saved?.length || body.unchanged)) {
@@ -213,13 +224,13 @@ export function documentTools(ctx: ToolContext) {
     }
     // An image: in the answer, so the agent sees what it got
     const image = shownImage(got.bytes);
-    const check = "is it what the founder asked for (the right product, the right version, not a placeholder or an error page)? If not, say so and find another before using it.";
+    const check = `is it what the founder asked for (the right product, the right version, not a placeholder or an error page)? If not, say so and find another before using it.`;
     return {
       ...body,
       ...(image === "large"
-        ? { check: `Saved as ${title}; too large to show here (over ${SHOW_IMAGE_BYTES / 1024 / 1024} MB). Make sure ${check}` }
+        ? { check: `Saved as ${title}; too large to show here (over ${SHOW_IMAGE_BYTES / 1024 / 1024} MB or ${SHOW_IMAGE_PX} px). Make sure ${check}` }
         : image
-          ? { ...image, check: `Saved as ${title}. Look at the image in this answer: ${check}` }
+          ? { ...image, check: `Saved as ${title}. Look at the image in this answer: ${check} ${IMAGE_UNTRUSTED}` }
           : {})
     };
   };
@@ -264,7 +275,7 @@ export function documentTools(ctx: ToolContext) {
     writeFile: tool({
       description:
         "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. " +
-        "fromUrl instead of content: we fetch a public file (an image, a PDF) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another.",
+        "fromUrl instead of content: we fetch a public file (an image, font, PDF, audio, .md/.txt/.csv) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another.",
       inputSchema: z.object({
         id: z
           .string()

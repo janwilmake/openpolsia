@@ -43,7 +43,7 @@
 // lists saved and notSaved ({path, reason}) as justBash
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
-import { base64TypeOf, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
+import { base64TypeOf, binaryFitsPath, isBase64Path, isBinaryPath } from "../capabilities/files/image-types";
 import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -222,10 +222,17 @@ export async function fetchPublicFile(raw: string, fetcher: typeof fetch = (...a
   }
 }
 
-/** A web page where the path asks for another kind of file (an image's
- *  page, a login or an error page instead of the image) */
-export function pageInsteadOfFile(path: string, contentType: string, bytes: Uint8Array): boolean {
-  if (/\.html?$/i.test(path)) return false;
+/** Fetches by address a company may make a day (UTC; key
+ *  from_url:<companyId>), refused ones too; paidCeiling when paid */
+export const FROM_URL_PER_DAY = 100;
+
+/** A path fromUrl may save at: images, fonts, PDFs and audio (their bytes
+ *  are checked on saving), or plain text that never runs as a page */
+export const fromUrlPath = (path: string) => isBase64Path(path) || /\.(md|txt|csv)$/i.test(path);
+
+/** A web page instead of the file (an image's page, a login or an error
+ *  page) */
+export function pageInsteadOfFile(contentType: string, bytes: Uint8Array): boolean {
   if (/^\s*text\/html/i.test(contentType)) return true;
   const head = new TextDecoder().decode(bytes.subarray(0, 512)).trimStart().toLowerCase();
   return head.startsWith("<!doctype html") || head.startsWith("<html");

@@ -25,7 +25,7 @@ import { MB, parseFilesTarget } from "../capabilities/files/files";
 import { reserveDailyLimit } from "../platform/caps";
 import { wrapDocument } from "../platform/cards";
 import { apiPath, filesApi } from "./mcp-files";
-import { SHOW_IMAGE_BYTES, shownImage } from "../capabilities/hosting/app-browser-tool";
+import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, shownImage } from "../capabilities/hosting/app-browser-tool";
 import { oneLine, type ToolContext } from "./tools/context";
 
 /** Characters of converted text in one answer (about 10,000 tokens) */
@@ -243,7 +243,7 @@ export async function readCompanyFile(ctx: ToolContext, path: string, offset = 0
   if (kind === "image" && ctx.mcp && !ctx.mcp.app && size <= SHOW_IMAGE_BYTES) {
     const res = await filesApi(ctx, "GET", apiPath(p));
     const image = res.ok ? shownImage(new Uint8Array(await res.arrayBuffer())) : (res.body?.cancel().catch(() => {}), null);
-    if (image && image !== "large") return { ...about, ...image, note: "The image is in this answer." };
+    if (image && image !== "large") return { ...about, ...image, note: `The image is in this answer. ${IMAGE_UNTRUSTED}` };
   }
   if (size > MAX_CONVERT_BYTES) return { ...about, error: `${p} is larger than ${MAX_CONVERT_BYTES / MB} MB, the most converted to text: ${LINK}.` };
   // Its version: the same path, size and time as a text kept
