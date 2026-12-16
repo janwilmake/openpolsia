@@ -265,7 +265,7 @@ await test("a handover cuts the old owner's account secrets off (the new owner's
     setAccountSecretsFor(c.sql, "u1");
     c.apps.accountSecretsChanged();
     same(await which(c, "shop"), "account", "on for u1");
-    // The handover (members.ts completeTransfer): u2 owns it, u1 an admin
+    // The handover (handover.ts completeTransfer): u2 owns it, u1 an admin
     c.main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
     c.main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
     member(c, "u1", "admin");
@@ -485,7 +485,7 @@ await test("the company page's Secrets card: each secret's level, no Move to… 
 
 // ---------- The security review's findings (each a proof of concept first) ----------
 
-/** members.ts handOver: the new owner, the old one an admin; then what
+/** handover.ts handOver: the new owner, the old one an admin; then what
  *  CompanyDO.teamOwner does (told: true), or nothing told at all */
 async function handOver(c: Setup, from: string, to: string, told = true) {
   c.main.prepare(`UPDATE "company" SET user_id = ? WHERE id = 'c1'`).run(to);

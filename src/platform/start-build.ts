@@ -29,7 +29,7 @@ import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";
 import type { StartDraftHooks, StartOffer } from "./start-hooks";
-import { DEFAULT_LANG, fill, isLang, rich, stringsOf, type Lang, type Strings } from "./strings";
+import { DEFAULT_LANG, agreeHTML, fill, isLang, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import { escapeHtml, type Env } from "./types";
 
@@ -143,8 +143,7 @@ export const START_BUILD: StartDraftHooks = {
   },
 
   agree({ lang }) {
-    const { agree, terms, privacy, dpa } = stringsOf(lang).build;
-    return rich(agree).replace("{terms}", `<a href="/terms">${rich(terms)}</a>`).replace("{privacy}", `<a href="/privacy">${rich(privacy)}</a>`).replace("{dpa}", `<a href="/dpa">${rich(dpa)}</a>`);
+    return agreeHTML(lang, stringsOf(lang).build.agree);
   },
 
   async start(env, ctx, user, answer, { brand, build, lang }) {

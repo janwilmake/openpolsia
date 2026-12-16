@@ -111,7 +111,7 @@ ${list.length ? `<ul class="ap">${list.map(line).join("")}</ul>` : `<p class="mu
 const MEANS: Record<string, string> = {
   delete: "A restore from the trash doesn't undo this part.",
   act: "This can't be undone.",
-  owner: "They would own the company; you stay in it as an admin.",
+  owner: "They would own the company, and choose whether you stay as an admin.",
   team: "Admins also change settings, domains, social accounts and the team."
 };
 

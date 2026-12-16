@@ -518,7 +518,7 @@ await test("in every language: the buttons, the terms' links, the pages and both
     const o = offerText(brand, lang);
     const mailed = [receivedEmail(brand, lang, { name: "Sam de Wit", company: "{site} Tea" }), readyEmail(brand, lang, { name: null, company: "Tea", id: "c9" })];
     const agree = START_BUILD.agree({ lang, brand });
-    assert.ok(agree.includes('<a href="/terms">') && agree.includes('<a href="/privacy">') && agree.includes('<a href="/dpa">'), lang);
+    assert.ok(['/terms', '/privacy', '/dpa'].every((p) => agree.includes(`<a href="${p}" target="_blank" rel="noopener">`)), lang);
     assert.doesNotMatch([o.yes, o.note, o.no, agree, await START_BUILD.gone(env, { lang, brand }), mailed[1].subject, mailed[1].text].join(" "), /\{\w+\}/, lang);
     assert.ok(mailed[0].text.includes("{site} Tea") && mailed[0].text.includes("Sam") && !mailed[0].text.includes("de Wit"), lang);
     for (const m of mailed) for (const w of ["https://firmkit.ai/start", '"Remove Jan"', "https://firmkit.ai/dashboard"]) assert.ok(m.text.includes(w), `${lang} ${w}`);
@@ -529,7 +529,7 @@ await test("in every language: the buttons, the terms' links, the pages and both
   b.jar.set("op_lang", "nl");
   const nl = LANGS.nl.build;
   const { html } = await b.go("/start/new");
-  assert.ok(html.includes(`value="1">${nl.yes}`) && html.includes("binnen 2 werkdagen") && html.includes('<a href="/terms">Voorwaarden</a>'));
+  assert.ok(html.includes(`value="1">${nl.yes}`) && html.includes("binnen 2 werkdagen") && html.includes('<a href="/terms" target="_blank" rel="noopener">Voorwaarden</a>'));
   mails.length = 0;
   await b.post("/start/new", { onboarding_text: "Hondenuitlaat in Utrecht", build: "1" });
   assert.ok((await b.signIn("nl@example.com")).html.includes("Jan bouwt je eerste versie."));

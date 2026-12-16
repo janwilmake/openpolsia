@@ -319,7 +319,7 @@ await test("a handover doesn't pass the old owner's placement on; the old owner 
   reset();
   company("h1", "u1", "Handed", "handed");
   await setCompanyParent(DB, "u1", "h1", "a1");
-  // What a handover does to the rows (members.ts handOverAny): Carol owns it, Ada an admin
+  // What a handover does to the rows (handover.ts handOverAny): Carol owns it, Ada an admin
   main.prepare(`UPDATE "company" SET user_id = 'u3' WHERE id = 'h1'`).run();
   member("h1", "u1", "admin");
   await sameTree("u3", [["x1", 0], ["h1", 0]]);

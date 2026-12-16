@@ -33,7 +33,8 @@
 // The return addresses of Stripe and Cloudflare that land on /dashboard
 // (and /dashboard/<company>) get one line (NOTICES), from a fixed list:
 // nothing from the URL is shown. New terms the founder was notified of get
-// a line with OK. The site's look (public/pricing.html, the billing page).
+// a line with OK, and so do the terms themselves for an account that never
+// accepted them (from before sign-in asked; it blocks nothing). The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
 import type { PasskeyLine } from "../stepup";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
@@ -43,6 +44,7 @@ import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
+import { agreeEnglish } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
@@ -75,16 +77,20 @@ export function movedNotice(params: URLSearchParams): string | null {
   return null;
 }
 
-export type TermsNotice = { id: string; effectiveAt: string; url: string | null };
+/** agree: the version in force, for an account that never accepted one
+ *  (terms-versions.ts unacceptedTerms); else new terms (pendingTerms) */
+export type TermsNotice = { id: string; agree: true } | { id: string; agree?: undefined; effectiveAt: string; url: string | null };
 
 /** "New terms from 1 Feb 2027. Read · OK": a notice about new terms went
  *  out to this founder and they haven't OK'd it (terms-versions.ts
  *  pendingTerms). url: a path on the site or an https link, else /terms. */
 export function termsLine(t: TermsNotice): string {
+  const ok = `<button type="button" class="sec sm" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button>`;
+  if (t.agree) return `<p class="terms" id="terms"><span>${agreeEnglish("With OK")}</span> ${ok}</p>`;
   const d = new Date(t.effectiveAt);
   const date = Number.isFinite(d.getTime()) ? `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}` : "";
   const href = t.url && (/^\/(?!\/)[A-Za-z0-9/_.#-]*$/.test(t.url) || /^https:\/\/[^\s"'<>]+$/.test(t.url)) ? t.url : "/terms";
-  return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> <button type="button" class="sec sm" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button></p>`;
+  return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> ${ok}</p>`;
 }
 
 const TERMS_SCRIPT = `function acceptTerms(btn) {
@@ -246,6 +252,7 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 .crumb a{color:var(--muted)}
 .notice,.terms{font-size:14px;border-radius:12px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--leaf-line);background:var(--leaf)}
 .terms{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.terms span{flex:1;min-width:min(100%,260px)}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:6px 20px;min-width:0}
 .card+.card{margin-top:16px}
 .card h2{margin-top:12px}

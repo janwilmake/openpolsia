@@ -42,14 +42,15 @@ import { accountTools } from "../src/mcp/mcp-account";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 import { DEFAULT_BRAND } from "../src/platform/brand";
 import { inviteMail } from "../src/platform/invite-why";
-import { MEMBERS_MAX, MEMBERS_MAX_PAID, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, transferBlockers } from "../src/platform/members";
+import { BUILDER_EMAIL, MEMBERS_MAX, MEMBERS_MAX_PAID, acceptInvite, atLeast, forgetMembers, insertInvite, insertTransfer, liveCodeApp } from "../src/platform/members";
+import { completeOwnerInvite, completeTransfer, transferBlockers } from "../src/platform/handover";
 import { TOOL_ROLES, toolRole } from "../src/platform/tool-roles";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { POST_RULE_ACTION } from "../src/capabilities/social/post-rule";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
-import { trustedAt, verdict, versionCall } from "../src/capabilities/hosting/app-trust";
+import { makerCalls, trustedAt, verdict, versionCall } from "../src/capabilities/hosting/app-trust";
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
 import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
@@ -118,7 +119,7 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
     subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
 `);
-for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads", "0105_session_sign_in", "0133_confirm_in_chat", "0161_confirmations"]) {
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads", "0105_session_sign_in", "0133_confirm_in_chat", "0161_confirmations", "0087_notices"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -295,6 +296,8 @@ const tool = async (token: string, name: string, args: Record<string, unknown> =
 /** The next members call's handover or admin waits (false), or is confirmed at once (the default) */
 let confirmNext: boolean | undefined;
 const sameSite = (cookie: string) => ({ cookie, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" });
+/** Take over on a handover's page: the form under the line about the terms, the box ticked or not */
+const takeOver = (path: string, cookie: string, stays = true) => call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body: `agreed=1${stays ? "&stays=1" : ""}` });
 const linkIn = (text: string, path: string) => (text.match(new RegExp(`https://[a-z.]+${path}op[a-z]{2}_[A-Za-z0-9_-]{43}`)) || [])[0];
 
 const owner = connect("u1");
@@ -1156,7 +1159,7 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   assert.match(r.data.url, new RegExp(`^${ORIGIN}${TRANSFER_PATH}opxf_`));
   transferUrl = r.data.url;
   assert.match(r.data.moves.plan, /^Companies are free: nothing to move\./);
-  assert.match(r.data.moves.you, /You stay in the team as an admin/);
+  assert.match(r.data.moves.you, /^The new owner chooses on that page whether you stay as an admin\. If not, you leave the team when they accept/);
   // The owner heard of the handover their AI asked for, with the confirm link (first)
   const notice = mails.findIndex((m) => m.to === "owner@example.com");
   assert.equal(mails[notice].subject, "Hand Acme over to bob@example.com?");
@@ -1188,7 +1191,7 @@ await test("transfer: the click moves it: owner, roles, wallet, Stripe onboardin
   assert.match(page, /<button type="submit" class="primary">Take over Acme<\/button>/);
   mails.length = 0;
   walletFinals.length = 0;
-  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  const done = await takeOver(path, cookie);
   assert.equal(done.status, 200);
   assert.match(await done.text(), /Acme is yours/);
   assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c1'`)[0], { user_id: "u2", active: 1 });
@@ -1284,7 +1287,7 @@ await test("transfer of an unpaid company moves at once; cancelTransfer withdraw
   // Email on its own domain paused for the old owner (mail-domain.ts): the pause goes with the handover
   main.exec(readFileSync(join(ROOT, "migrations/0109_mail_domain_pause.sql"), "utf8"));
   main.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at) VALUES ('c2', 'u1', '2026-12-01T07:00:00Z'), ('c1', 'u1', '2026-12-01T07:00:00Z')`).run();
-  const done = await call(ORIGIN + new URL(t2.data.url).pathname, { method: "POST", headers: sameSite(cc) });
+  const done = await takeOver(new URL(t2.data.url).pathname, cc);
   assert.match(await done.text(), /Beta is yours/);
   assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c2'`)[0], { user_id: "u3", active: 1 });
   assert.deepEqual(q(`SELECT company_id FROM mail_domain_pause`).map((r: any) => r.company_id), ["c1"], "the handed-over company's pause is cleared");
@@ -1376,7 +1379,7 @@ await test("in the client's name: the transfer to the client keeps live payments
   assert.match(page, /Live payments are in your name already/);
   assert.match(page, /gamma\.com: registered in your name/);
   mails.length = 0;
-  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  const done = await takeOver(path, cookie);
   assert.match(await done.text(), /Gamma is yours/);
   assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c4'`)[0].user_id, "u6");
   assert.deepEqual(q(`SELECT account_id, onboarded_by_email FROM stripe_account WHERE company_id = 'c4' AND mode = 'live'`), [{ account_id: "acct_gamma", onboarded_by_email: "gina@example.com" }], "nothing changes at Stripe");
@@ -1452,8 +1455,8 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.match(r.data.moves.plan, /^Companies are free: nothing to move\./);
   assert.match(r.data.moves.wallet, /the new owner's wallet pays its phone and app usage/);
   assert.match(r.data.moves.payments, /^Test mode stays\. Live payments are set up by the new owner/);
-  assert.match(r.data.moves.you, /You stay in the team as an admin/);
-  assert.match(r.data.note, /Only hank@example\.com can accept it \(signed in with Google or a sign-in link we email them\); then they own "Delta" and you are an admin, at once/);
+  assert.match(r.data.moves.you, /^The new owner chooses on that page whether you stay as an admin\. If not, you leave the team when they accept/);
+  assert.match(r.data.note, /Only hank@example\.com can accept it \(signed in with Google or a sign-in link we email them\); then they own "Delta" at once, and choose whether you stay as an admin\./);
   // The owner heard of the handover their AI asked for (before they confirmed it)
   assert.equal(mails[0].to, "owner@example.com");
   assert.equal(mails[0].subject, "Hand Delta over to hank@example.com?");
@@ -1466,11 +1469,11 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.match(mails[0].text, /\n- Companies are free\. From now on you pay for what it uses \(above the free allowance\); worker apps, phone, ads and email on its own domain need your card with auto-recharge \(https:\/\/openpolsia\.com\/billing\)\./);
   assert.match(mails[0].text, /\n- Usage so far is paid from Olive Owner's wallet; the rest of this month runs on the included amount only\. From next month your wallet pays its phone and app usage above what's included\./);
   assert.match(mails[0].text, /\n- Live payments: you set them up in your own name/);
-  assert.match(mails[0].text, /\n- Olive Owner stays as an admin/);
+  assert.match(mails[0].text, /\n- You choose whether Olive Owner stays as an admin to help\./);
   assert.match(mails[0].text, /Sign in as hank@example\.com with Google, or get a sign-in link by email on the page\. The link works 7 days\. Nothing changes until you accept\./);
   const list = await tool(owner.token, "members", { action: "list", company: "delta" });
   assert.deepEqual(list.data.invites.map((i: any) => [i.email, i.role]), [["hank@example.com", "invited as owner (handover)"]]);
-  assert.equal(list.data.seats.used, 3, "it takes a seat: the old owner stays as an admin");
+  assert.equal(list.data.seats.used, 3, "it takes a seat: the old owner may stay as an admin");
   assert.ok(notes.some((n) => n.company === "c7" && n.text === "owner@example.com invited hank@example.com as the owner (handover)."));
   assert.equal(ownerOf("c7"), "u1", "nothing moved");
 });
@@ -1573,7 +1576,7 @@ await test("owner invite accepted: the company moves at once; she owns it, the i
   mails.length = 0;
   owners.length = 0;
   walletFinals.length = 0;
-  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  const done = await takeOver(path, cookie);
   assert.equal(done.status, 200);
   assert.match(await done.text(), /Echo is yours/);
   assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c8'`)[0], { user_id: "u8", active: 1 });
@@ -1588,7 +1591,7 @@ await test("owner invite accepted: the company moves at once; she owns it, the i
   assert.deepEqual(walletFinals, ["c8"]);
   assert.ok(mails.some((m) => m.to === "owner@example.com" && m.subject === "Echo is ivy@example.com's now"));
   assert.ok(notes.some((n) => n.company === "c8" && n.text === "owner@example.com handed the company over to ivy@example.com; they are an admin now."));
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c8' AND action = 'transfer.accept' AND actor_id = 'u8' AND detail LIKE '%"invite":true%'`)[0].n, 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c8' AND action = 'transfer.accept' AND actor_id = 'u8' AND detail LIKE '%"invite":true,"stays":true%'`)[0].n, 1);
   // Used: once
   assert.equal(await completeOwnerInvite(DB, ownerHash("c8") ?? "none", "u8"), null);
   assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /You&#39;re in Echo|You're in Echo/);
@@ -1609,14 +1612,14 @@ await test("owner invite: one failing step moves nothing; the click moves it all
   main.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c7', 'h_old', 'u1', 'u2', ?, ?)`).run(nowIso, Date.now() - 1);
   // One statement of the batch fails: nothing at all moved
   main.exec(`ALTER TABLE stripe_account_attempt RENAME TO stripe_account_attempt_x`);
-  const failed = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  const failed = await takeOver(path, cookie);
   main.exec(`ALTER TABLE stripe_account_attempt_x RENAME TO stripe_account_attempt`);
   assert.equal(failed.status, 503);
   assert.match(await failed.text(), /nothing moved/);
   assert.equal(ownerOf("c7"), "u1");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c7' AND user_id = 'u1'`)[0].n, 0);
   assert.equal(ownerHash("c7"), hash, "the invite is still open");
-  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  const done = await takeOver(path, cookie);
   assert.match(await done.text(), /Delta is yours/);
   assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c7'`)[0], { user_id: "u7", active: 1 });
   assert.deepEqual(q(`SELECT user_id, role FROM company_member WHERE company_id = 'c7' ORDER BY user_id`), [
@@ -1665,6 +1668,165 @@ await test("owner invite to someone in the team: a transfer; revoke with their e
   assert.equal(await completeOwnerInvite(DB, ownerHash("c9"), "u7"), null);
   main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c9'`).run();
   assert.equal(ownerOf("c9"), "u1");
+});
+
+// ---------- The handover's page: the terms, and whether the old owner stays ----------
+
+const termsOf = (userId: string) => q(`SELECT version_id, status, how FROM user_terms WHERE user_id = ? ORDER BY version_id`, userId);
+main.prepare(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', ?), ('2099-01-01', '2099-01-01T00:00:00.000Z', 'x', 'y', ?)`).run(nowIso, nowIso);
+for (const [id, email, name] of [["u130", "maker@example.com", "Mia Maker"], ["u131", "noor@example.com", "Noor"]]) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, nowIso, nowIso);
+}
+const maker = connect("u130");
+/** Mia's company, handed to Noor: by an owner invite, or (a member already) a transfer. The page's path */
+async function handedOver(id: string, slug: string, way: "invite" | "transfer" = "invite", from = maker): Promise<string> {
+  const by = q(`SELECT user_id FROM mcp_grant WHERE id = ?`, from.grant)[0].user_id;
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'describe', ?, 1)`).run(id, by, slug, slug, nowIso);
+  if (way === "transfer") main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES (?, 'u131', 'member', ?)`).run(id, nowIso);
+  const r = await tool(from.token, "members", way === "invite" ? { action: "invite", email: "noor@example.com", role: "owner", company: slug } : { action: "transfer", email: "noor@example.com", company: slug });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  return new URL(r.data.url).pathname;
+}
+const teamOf = (id: string) => q(`SELECT user_id, role FROM company_member WHERE company_id = ? ORDER BY user_id`, id);
+
+let golf = "";
+await test("takeover page: the line about the terms under the button and the box unticked; a POST without that line's field (an older page, another button) moves nothing and stores nothing", async () => {
+  const path = (golf = await handedOver("c30", "golf"));
+  const cookie = await sessionCookie("u131");
+  const html = await (await call(ORIGIN + path, { headers: { cookie } })).text();
+  assert.match(html, /<input type="hidden" name="agreed" value="1"><label class="tick"><input type="checkbox" name="stays" value="1"><span>maker@example\.com may stay as an admin to help\. You can remove them any time\.<\/span><\/label><p class="muted">If not, they leave the team\.<\/p>/);
+  assert.match(html, /<p class="agree">By taking it over you agree to the <a href="\/terms" target="_blank" rel="noopener">Terms<\/a>, the <a href="\/privacy"[^>]*>Privacy policy<\/a> and the <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you are 18 or older\.<\/p>/);
+  assert.doesNotMatch(html, /checked/);
+  assert.doesNotMatch(html, /stays as an admin/);
+  for (const body of ["", "stays=1", "intent=google", "agreed=0"]) {
+    const res = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body });
+    assert.equal(res.status, 200, body);
+    assert.match(await res.text(), /Take over golf\?[^]*name="stays"/, "the page again: " + body);
+  }
+  assert.equal((await call(ORIGIN + path, { method: "POST", headers: { ...sameSite(cookie), "sec-fetch-site": "cross-site" }, body: "agreed=1" })).status, 403);
+  assert.equal(ownerOf("c30"), "u130", "nothing moved");
+  assert.deepEqual(termsOf("u131"), [], "nothing accepted");
+  // The acceptance can't be stored: nothing moves
+  main.exec(`ALTER TABLE user_terms RENAME TO user_terms_away`);
+  const failed = await takeOver(path, cookie, false);
+  main.exec(`ALTER TABLE user_terms_away RENAME TO user_terms`);
+  assert.equal(failed.status, 503);
+  assert.equal(ownerOf("c30"), "u130");
+});
+
+await test("takeover, not ticked: the old owner is out of the team in the same step, with what a removal does; the new owner's acceptance is stored; the page said what stops", async () => {
+  const path = golf;
+  // Told about the version in force by a notice, never accepted it
+  main.prepare(`INSERT INTO user_terms (user_id, version_id, status, how, notice_id, at) VALUES ('u131', '2026-12-01', 'notified', 'notice', 'n1', ?)`).run(nowIso);
+  main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, connected_at, updated_at, grant_id, owner_kind) VALUES ('c30', 'x', '7', 'h', 'n', 'x', ?, ?, ?, 'founder'), ('c30', 'bluesky', 'did:other', 'h', 'n', 'x', ?, ?, 'someone', 'founder')`).run(nowIso, nowIso, maker.grant, nowIso, nowIso);
+  main.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c30', 'email', 'trig', 'x', ?, ?, ?)`).run(maker.grant, nowIso, nowIso);
+  const cookie = await sessionCookie("u131");
+  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /If not, they leave the team: the social accounts they connected \(X\) and their AI(&#39;|')s routines for it stop\./);
+  mails.length = 0;
+  linksOff.length = 0;
+  const done = await takeOver(path, cookie, false);
+  const text = await done.text();
+  assert.match(text, /golf is yours/);
+  assert.match(text, /maker@example\.com left the team; repo links and preview addresses from before stopped/);
+  assert.equal(ownerOf("c30"), "u131");
+  assert.deepEqual(teamOf("c30"), [], "the old owner isn't in it");
+  assert.deepEqual(termsOf("u131"), [{ version_id: "2026-12-01", status: "accepted", how: "takeover" }], "notified became accepted; a later version isn't touched");
+  assert.deepEqual(q(`SELECT account_id FROM social_account WHERE company_id = 'c30'`).map((x) => x.account_id), ["did:other"], "theirs disconnected, another's stays");
+  assert.deepEqual(linksOff, [{ company: "c30", previews: true }], "repo links and preview addresses");
+  assert.match((await tool(maker.token, "listFiles", { company: "golf" })).data.error ?? "", /golf|company/i, "their AI no longer reaches it");
+  const mail = mails.find((m) => m.to === "maker@example.com")!;
+  assert.match(mail.text, /You're no longer in its team/);
+  assert.doesNotMatch(mail.text, /an admin/);
+  assert.ok(notes.some((n) => n.company === "c30" && n.text === "maker@example.com handed the company over to noor@example.com; they left the team."));
+  assert.equal(JSON.parse(q(`SELECT detail FROM company_audit WHERE company_id = 'c30' AND action = 'transfer.accept'`)[0].detail).stays, false);
+});
+
+await test("takeover of a member's transfer, ticked: the old owner stays as an admin with their accounts and links; an acceptance from before stays as it was", async () => {
+  const path = await handedOver("c31", "hotel", "transfer");
+  main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, connected_at, updated_at, grant_id, owner_kind) VALUES ('c31', 'x', '8', 'h', 'n', 'x', ?, ?, ?, 'founder')`).run(nowIso, nowIso, maker.grant);
+  const before = q(`SELECT * FROM user_terms WHERE user_id = 'u131'`);
+  linksOff.length = 0;
+  const done = await takeOver(path, await sessionCookie("u131"), true);
+  assert.doesNotMatch(await done.text(), /left the team/);
+  assert.deepEqual([ownerOf("c31"), teamOf("c31")], ["u131", [{ user_id: "u130", role: "admin" }]]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c31'`)[0].n, 1);
+  assert.deepEqual(linksOff, []);
+  assert.deepEqual(q(`SELECT * FROM user_terms WHERE user_id = 'u131'`), before);
+});
+
+await test("takeover of a member's transfer, not ticked: the old owner leaves, the rest of the team stays", async () => {
+  const path = await handedOver("c32", "india", "transfer");
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c32', 'u3', 'member', ?)`).run(nowIso);
+  assert.equal((await takeOver(path, await sessionCookie("u131"), false)).status, 200);
+  assert.deepEqual([ownerOf("c32"), teamOf("c32")], ["u131", [{ user_id: "u3", role: "member" }]]);
+});
+
+await test("takeover: the activity's row is in the same step as the move: what the old owner put live stays the owner's after they left; no row, no move", async () => {
+  const path = await handedOver("c35", "mike", "transfer");
+  const cookie = await sessionCookie("u131");
+  const live = new Date(Date.now() - 60_000).toISOString();
+  main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'c35', ?, 'Claude', 'promoteApp', '{"app":"site"}', 1, 10)`).run(live, maker.grant);
+  // The row can't be written: nothing moves
+  main.exec(`CREATE TRIGGER no_audit BEFORE INSERT ON company_audit WHEN NEW.action = 'transfer.accept' BEGIN SELECT RAISE(ABORT, 'audit down'); END`);
+  const failed = await takeOver(path, cookie, false);
+  main.exec(`DROP TRIGGER no_audit`);
+  assert.equal(failed.status, 503);
+  assert.match(await failed.text(), /nothing moved/);
+  assert.equal(ownerOf("c35"), "u130");
+  // The page's answer is all that runs (what comes after it is cut off): the row is there
+  const { waitUntil } = ctx;
+  (ctx as any).waitUntil = () => {};
+  const done = await takeOver(path, cookie, false);
+  (ctx as any).waitUntil = waitUntil;
+  assert.equal(done.status, 200);
+  assert.deepEqual([ownerOf("c35"), teamOf("c35")], ["u131", []]);
+  const rows = q(`SELECT actor_id, actor_label, via, detail, ok FROM company_audit WHERE company_id = 'c35' AND action = 'transfer.accept'`);
+  assert.deepEqual(rows, [{ actor_id: "u131", actor_label: "noor@example.com", via: "link", detail: JSON.stringify({ from: "u130", stays: false }), ok: 1 }], "once");
+  const [call] = await makerCalls(DB, "c35");
+  assert.equal(call.trusted, true, "put live by the owner of then: it keeps its secrets and live key");
+});
+
+await test("takeover page and email: keys on the old owner's own account and a phone that may ring them are said, only when there are any", async () => {
+  const path = await handedOver("c36", "november");
+  const cookie = await sessionCookie("u131");
+  const page = async () => (await (await call(ORIGIN + path, { headers: { cookie } })).text()).replaceAll("&#39;", "'");
+  assert.match(await page(), /repos stay as they are\.<\/li><li>Companies are free/);
+  for (const m of ["0100_account_secrets", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  main.prepare(`INSERT INTO account_secret (user_id, name, value_enc, created_at, updated_at) VALUES ('u130', 'OPENAI_KEY', 'x', ?, ?)`).run(nowIso, nowIso);
+  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c36', '+31970', 'NL', 'mobile', 1, ?, ?, ?)`).run(nowIso, nowIso, nowIso);
+  const html = await page();
+  assert.match(html, /repos stay as they are; keys on maker@example\.com's own account stop working in its apps\.<\/li><li>Calls to its phone may still ring maker@example\.com's mobile: ask your AI to change it\.<\/li>/);
+  assert.doesNotMatch(html, /OPENAI_KEY/);
+  main.exec(`DROP TABLE phone_number; DROP TABLE phone_account; DROP TABLE phone_usage_day; DROP TABLE phone_compliance`);
+});
+
+await test("after a takeover: the old owner's access ends before anything slow, and what of it failed is told before that", async () => {
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c37', 'u131', 'Oscar', 'oscar', 'describe', ?)`).run(nowIso);
+  const order: string[] = [];
+  const real = COMPANY_DO.get("c37");
+  const said = (name: string, fails = false) => async () => {
+    order.push(name);
+    if (fails) throw new Error("down");
+  };
+  const e = { ...env, ADMIN_EMAILS: "ops@example.com", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...real, teamLinksOff: said("links", true), teamOwner: said("owner"), teamCloseCards: said("cards"), appWalletFinal: said("wallet") }) } };
+  mails.length = 0;
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: RequestInit) => (String(init?.body).includes("steps failed") && order.push("alert"), before(i, init))) as typeof fetch;
+  const failed = await afterTransfer(e, "c37", "Oscar", "u130", { id: "u131", email: "noor@example.com", name: "Noor" }, false);
+  globalThis.fetch = before;
+  assert.deepEqual(order, ["links", "links", "alert", "owner", "cards", "wallet"]);
+  assert.deepEqual(failed, ["revoking repo links and preview addresses the old owner had"]);
+  assert.equal(mails.filter((m) => m.to === "ops@example.com").length, 1);
+});
+
+await test("takeover from Jan (who builds first versions) as the old owner: he stays when ticked, and is out when not", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u132', 'Jan', ?, 1, ?, ?)`).run(BUILDER_EMAIL, nowIso, nowIso);
+  const jan = connect("u132");
+  const cookie = await sessionCookie("u131");
+  assert.equal((await takeOver(await handedOver("c33", "juliet", "invite", jan), cookie, true)).status, 200);
+  assert.deepEqual(teamOf("c33"), [{ user_id: "u132", role: "admin" }]);
+  assert.equal((await takeOver(await handedOver("c34", "kilo", "invite", jan), cookie, false)).status, 200);
+  assert.deepEqual(teamOf("c34"), []);
 });
 
 // ---------- No Google account: a sign-in link emailed to the invited address ----------
@@ -2156,6 +2318,20 @@ await test("the dashboard's bin: only in the rows of companies they own, a menu 
     assert.deepEqual([r.status, r.headers.get("location")], [302, ORIGIN + "/dashboard"]);
   }
   assert.ok(there());
+});
+
+await test("the dashboard's line for an account that never accepted the terms: OK stores it and it goes; same-origin, signed in, only that version", async () => {
+  const cookie = await sessionCookie("u130");
+  const page = async () => (await call(ORIGIN + "/dashboard", { headers: { cookie } })).text();
+  assert.match(await page(), /id="terms"><span>With OK you agree to the <a href="\/terms"[^]*?data-version="2026-12-01"/);
+  const ok = (version: string, headers: Record<string, string>) => call(ORIGIN + "/api/terms/accept", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ version }) });
+  assert.equal((await ok("2026-12-01", { cookie, "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await ok("2026-12-01", { "sec-fetch-site": "same-origin" })).status, 401);
+  assert.equal((await ok("2099-01-01", { cookie, "sec-fetch-site": "same-origin" })).status, 404, "not the one in force");
+  assert.deepEqual(termsOf("u130"), []);
+  assert.equal((await ok("2026-12-01", { cookie, "sec-fetch-site": "same-origin" })).status, 200);
+  assert.deepEqual(termsOf("u130"), [{ version_id: "2026-12-01", status: "accepted", how: "accept" }]);
+  assert.doesNotMatch(await page(), /id="terms"/);
 });
 
 
