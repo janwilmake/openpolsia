@@ -221,7 +221,9 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     // Get seen first (Jan, 16 Dec 2026): connect or make the accounts, then
     // the first posts (POST_DAYS at most: the rest never waits for one);
     // then the form and payments
-    if (!m.social) return ["social", m.live, m.socialAsked];
+    // (Live since the first sign of it: a site live from before it was
+    // recorded has live "now", while its form or visitors say earlier)
+    if (!m.social) return ["social", [m.live, m.form, m.visitor].filter(Boolean).sort()[0], m.socialAsked];
     if (!m.posted && now - Date.parse(m.social) < POST_DAYS * DAY) return ["post", m.social, m.postProposed];
     if (!m.form) return ["form", m.posted ?? m.social];
     if (m.payReady && !m.offer) return ["offer", m.payReady];
@@ -324,7 +326,7 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_charge s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.captured > 0")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_shared_charge s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
     // Get seen
-    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("connectSocial", "connectUnipile", "inviteSocial"))} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("connectSocial", "socialAccountsApp", "connectUnipile", "inviteSocial"))} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1, 2`,
     `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,

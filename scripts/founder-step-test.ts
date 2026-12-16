@@ -308,7 +308,9 @@ await test("steps per company: a second company starts at its own first step; no
   put("social_account", { company_id: "c-max2", network: "x", account_id: "2", token_enc: "x", connected_at: at(0.8), updated_at: at(0.8) });
   let f = await step("max");
   const [a, b] = [f.companies.get("c-max")!, f.companies.get("c-max2")!];
-  assert.deepEqual([a.place.step, b.place.step], ["choose", "live"]);
+  assert.deepEqual([a.place.step, b.place.step], ["social", "live"]);
+  // A's live is "now" (from before it was recorded): its social step counts from the form test, so it is stuck
+  assert.deepEqual([a.milestones.live, a.place.since, a.place.stuck], [at(0), at(26), true]);
   // The founder's own milestones in both; a company's only in its own
   assert.deepEqual([a.milestones.connected, b.milestones.connected], [at(29), at(29)]);
   assert.deepEqual([a.milestones.form, b.milestones.form, b.milestones.live, a.milestones.social, b.milestones.social], [at(26), undefined, undefined, undefined, at(0.8)]);
@@ -316,18 +318,19 @@ await test("steps per company: a second company starts at its own first step; no
   // The founder's step: the company used last (B); the milestones of all together
   assert.deepEqual([f.company, f.place.step, f.milestones.form, f.milestones.social], ["c-max2", "live", at(26), at(0.8)]);
   // The dashboard and their AI: each company its own; another's company none
-  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW, "c-ann")], ["choose", "live", null]);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW, "c-ann")], ["social", "live", null]);
   assert.equal((await dashboardPlace(env, "max", NOW))?.company, "c-max2");
   // Kept per company: the form test forgotten by the tables, A is still past it
   await founderStepTick(env, NOW);
   main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-max'`);
   f = await step("max");
-  assert.deepEqual([f.companies.get("c-max")!.place.step, f.companies.get("c-max2")!.place.step], ["choose", "live"]);
-  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW)], ["choose", "live", "live"]);
-  // B goes live: B's step moves on, A's stays
+  assert.deepEqual([f.companies.get("c-max")!.place.step, f.companies.get("c-max2")!.place.step], ["social", "live"]);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW)], ["social", "live", "live"]);
+  // B goes live: B's step moves on (its X is connected: the first posts), A's stays
   main.exec(`UPDATE company_app SET live = 1 WHERE company_id = 'c-max2'`);
   await refreshStep(env, "max", NOW);
-  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2")], ["choose", "form"]);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2")], ["social", "post"]);
+  assert.equal((await step("max")).companies.get("c-max2")!.place.since, at(0.8), "since its account was connected");
   // A row from before 0170: what was kept goes to their first company, not to a newer one
   main.exec(`UPDATE founder_step SET companies = NULL WHERE user_id = 'max'`);
   f = await step("max");
@@ -358,7 +361,9 @@ await test("the founder's own milestones reach every company, also the kept ones
   put("company_traffic_day", { company_id: "c-kim2", day: at(1).slice(0, 10), visitors: 3, signups: 1, updated_at: at(1) });
   const k = await step("kim");
   const b = k.companies.get("c-kim2")!;
-  assert.deepEqual([b.milestones.allowSeen, b.milestones.voice, b.place.step, k.place.step], [k.milestones.allowSeen, k.milestones.voice, "choose", "choose"]);
+  assert.deepEqual([b.milestones.allowSeen, b.milestones.voice, b.place.step, k.place.step], [k.milestones.allowSeen, k.milestones.voice, "social", "social"]);
+  // B was live before it was recorded (live "now"): the social step counts from its first sign-up
+  assert.deepEqual([b.milestones.live, b.place.since], [at(0), at(1).slice(0, 10) + "T00:00:00.000Z"]);
   assert.ok(b.milestones.voice);
   // Kept once: a company's entry has only its own milestones
   await founderStepTick(env, NOW);
@@ -370,7 +375,7 @@ await test("the founder's own milestones reach every company, also the kept ones
   put("company_app", { company_id: "c-dot2", name: "site", live: 1 });
   main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('dot', 'choose', ?, ?)`).run(JSON.stringify({ signedUp: at(120), connected: at(119), used: at(118), company: at(118), live: at(117), form: at(116) }), at(1));
   const d = await step("dot");
-  assert.deepEqual([d.company, d.companies.get("c-dot2")!.milestones.used, d.place.step, d.companies.get("c-dot")!.place.step], ["c-dot2", at(118), "form", "choose"]);
+  assert.deepEqual([d.company, d.companies.get("c-dot2")!.milestones.used, d.place.step, d.companies.get("c-dot")!.place.step], ["c-dot2", at(118), "social", "social"]);
   main.exec(`DELETE FROM founder_step WHERE user_id IN ('kim', 'dot'); DELETE FROM confirm_in_chat WHERE user_id = 'kim'; DELETE FROM company_traffic_day WHERE company_id = 'c-kim2'; DELETE FROM funnel_event WHERE user_id IN ('kim', 'dot'); DELETE FROM company_app WHERE company_id IN ('c-kim', 'c-kim2', 'c-dot', 'c-dot2'); DELETE FROM mcp_call WHERE grant_id IN ('g-kim', 'g-dot'); DELETE FROM mcp_grant WHERE user_id IN ('kim', 'dot'); DELETE FROM "company" WHERE user_id IN ('kim', 'dot'); DELETE FROM "user" WHERE id IN ('kim', 'dot')`);
 });
 
