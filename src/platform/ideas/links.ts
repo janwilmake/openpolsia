@@ -9,12 +9,14 @@
 // Nor is a scanner a click: HEAD, prefetches and known scanners don't count
 // (one that says it is a browser can't be told apart: startIdea is the proof
 // of a conversation).
+// The links in an email forwarded to an owner work the same way and use
+// what is here (email/owner-mail.ts).
 import { b64url, timingSafeEqual } from "../encode";
 import { brandOfHost, type Brand } from "../brand";
 import { classifyAgent } from "../../capabilities/analytics/analytics";
 import type { AppRef } from "../../mcp/mcp-clients";
-import { AI_NAME, LINKS } from "../pages/routines-button";
-import { fill, isLang, langOf, langTag, stringsOf } from "../strings";
+import { AI_NAME, BY_NAME, LINKS } from "../pages/routines-button";
+import { fill, isLang, langOf, langTag, stringsOf, type Lang } from "../strings";
 import { escapeHtml, type Env } from "../types";
 import { ideaTokenHash, stopIdeas } from "./ideas";
 
@@ -22,7 +24,7 @@ export const IDEA_PATH = "/i/";
 export const IDEAS_STOP_PATH = "/ideas/stop/";
 const TOKEN = /^[A-Za-z0-9_-]{24}$/;
 const SCANNERS = /barracuda|proofpoint|mimecast|safelinks|trendmicro|symantec|forcepoint|zscaler|fireeye|sophos|fortinet|googleimageproxy/i;
-const HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", "X-Content-Type-Options": "nosniff" };
+export const HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", "X-Content-Type-Options": "nosniff" };
 
 /** A person opened it, as far as the request says */
 function byPerson(request: Request): boolean {
@@ -31,9 +33,9 @@ function byPerson(request: Request): boolean {
   return request.method !== "HEAD" && !/prefetch|preview/i.test(purpose) && !SCANNERS.test(ua) && classifyAgent(ua).agent === "human";
 }
 
-const gone = () => new Response("Not found", { status: 404, headers: { ...HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
+export const gone = () => new Response("Not found", { status: 404, headers: { ...HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
 
-function page(brand: Brand, lang: string, status: number, title: string, body: string, script = ""): Response {
+export function page(brand: Brand, lang: string, status: number, title: string, body: string, script = ""): Response {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(12)));
   const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark"><title>${escapeHtml(brand.name)}</title><style>
 body{margin:0;background:#fbfaf6;color:#1d1d1b;font:16px/1.5 system-ui,sans-serif}
@@ -51,6 +53,28 @@ button:focus-visible{outline:2px solid #1f5135;outline-offset:2px}
   });
 }
 
+/** Opens the AI with this message filled in; where that isn't sure to work:
+ *  a page with the message and Copy. ai: what the connection proved to be,
+ *  name: what to call it (and how one without proof is known: BY_NAME) */
+export function openInAi(request: Request, o: { brand: Brand; lang: Lang; message: string; ai: AppRef | null; name?: string }): Response {
+  const s = stringsOf(o.lang).ideas;
+  const phone = /iphone|ipad|android|mobile/i.test(request.headers.get("user-agent") || "");
+  const byName = o.ai || !o.name ? undefined : BY_NAME[o.name];
+  const link = o.ai ? LINKS[o.ai] : byName && { href: byName, copy: undefined, computer: undefined };
+  const open = link && !(link.computer && phone) ? link : null;
+  if (open && !open.copy) return new Response(null, { status: 302, headers: { ...HEADERS, Location: open.href(o.message) } });
+  const ai = (o.ai && AI_NAME[o.ai]) || o.name || s.yourAi;
+  return page(
+    o.brand,
+    langTag(o.lang),
+    200,
+    fill(s.paste, { ai }),
+    `<p class="q" id="q">${escapeHtml(o.message)}</p><button id="b"${open ? ` data-open="${escapeHtml(open.href(o.message))}"` : ""} data-done="${escapeHtml(s.copied)}">${escapeHtml(open ? fill(s.copyOpen, { ai }) : s.copy)}</button>`,
+    // Copied first, then the app opens; without clipboard access the text is selected to copy by hand
+    `document.getElementById('b').addEventListener('click',function(){var b=this,q=document.getElementById('q');function go(){var u=b.getAttribute('data-open');if(u)location.href=u}function hand(){getSelection().selectAllChildren(q)}if(!navigator.clipboard){hand();return}navigator.clipboard.writeText(q.textContent).then(function(){b.textContent=b.getAttribute('data-done');go()},hand)})`
+  );
+}
+
 /** /i/<token> */
 export async function handleIdeaLink(request: Request, env: Pick<Env, "DB">, url: URL, now = Date.now()): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { ...HEADERS, Allow: "GET, HEAD" } });
@@ -63,31 +87,18 @@ export async function handleIdeaLink(request: Request, env: Pick<Env, "DB">, url
   }
   const brand = brandOfHost(url.hostname);
   const lang = isLang(i.lang) ? i.lang : "en";
-  const s = stringsOf(lang).ideas;
-  const message = fill(s.message, { brand: brand.name, title: i.title, code: i.code });
-  const phone = /iphone|ipad|android|mobile/i.test(request.headers.get("user-agent") || "");
-  const link = i.app ? LINKS[i.app] : undefined;
-  const open = link && !(link.computer && phone) ? link : null;
-  if (open && !open.copy) return new Response(null, { status: 302, headers: { ...HEADERS, Location: open.href(message) } });
-  const ai = (i.app && AI_NAME[i.app]) || s.yourAi;
-  return page(
-    brand,
-    langTag(lang),
-    200,
-    fill(s.paste, { ai }),
-    `<p class="q" id="q">${escapeHtml(message)}</p><button id="b"${open ? ` data-open="${escapeHtml(open.href(message))}"` : ""} data-done="${escapeHtml(s.copied)}">${escapeHtml(open ? fill(s.copyOpen, { ai }) : s.copy)}</button>`,
-    // Copied first, then the app opens; without clipboard access the text is selected to copy by hand
-    `document.getElementById('b').addEventListener('click',function(){var b=this,q=document.getElementById('q');function go(){var u=b.getAttribute('data-open');if(u)location.href=u}function hand(){getSelection().selectAllChildren(q)}if(!navigator.clipboard){hand();return}navigator.clipboard.writeText(q.textContent).then(function(){b.textContent=b.getAttribute('data-done');go()},hand)})`
-  );
+  return openInAi(request, { brand, lang, ai: i.app, message: fill(stringsOf(lang).ideas.message, { brand: brand.name, title: i.title, code: i.code }) });
 }
 
 // ---------- Stop ----------
 
-async function signature(secret: string, userId: string): Promise<string> {
+/** `what` signed with our secret: the proof in a link without a sign-in */
+export async function signed(secret: string, what: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode("ideas-stop:" + userId))));
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(what))));
 }
+const signature = (secret: string, userId: string): Promise<string> => signed(secret, "ideas-stop:" + userId);
 export const ideasStopUrl = async (secret: string, userId: string, brand: Brand): Promise<string> => `https://${brand.siteDomain}${IDEAS_STOP_PATH}${encodeURIComponent(userId)}.${await signature(secret, userId)}`;
 
 /** /ideas/stop/<user id>.<signature> */

@@ -119,6 +119,7 @@ const TESTS = {
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts)
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "weekly-review": ["weekly-review-test"], // the older weekly review: detection, sendWeeklyUpdate; the reminder to connect an AI, its stop link
+  "owner-mail": ["owner-mail-test"], // a company's email sent on to its owner's own mailbox (owner-mail.ts): what is sent and how it looks, every case not sent on, the limits, off by link, page, AI and bounce, the follow link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
   "sign-in": ["sign-in-test"], // sign-in (sign-in.ts, auth.ts): the page (Google, Microsoft, an emailed link), founder pages to it and back (the next allow-list), Microsoft (state, PKCE, nonce, verified email, linking), the emailed link (hashed, 15 minutes, once, any browser, the old session ended), the rate limits, same-origin only, admin Google-only; the real worker, D1 on SQLite

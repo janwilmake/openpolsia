@@ -25,6 +25,7 @@ Rules:
 - `listMail`: mail from outside shows its subject between untrusted markers; `listMail` with id has the text. copy "received" or "sent": a copy of mail to or from someone's own mailbox (copy_of), not mail to the company. It never waits for a reply and is never answered from the company: `sendMail` and `draftReply` refuse it (OpenPolsia can't send as that mailbox), and the answer says what to do instead.
 - `draftReply` makes an email_reply card. It goes out from the address the customer wrote to when that is on a verified own email domain, else from the default address.
 - `markNoReply` with saidNo: none of the founder's companies emails that person again until they write again.
+- The owner also gets each customer email in their own mailbox (on by default; `updateCompany forwardMail: false` stops it, the owner only). Its "Follow up" link starts a chat that names the email by the first 8 characters of its id: `listMail` with that id reads it. A reply from that mailbox lands in the company inbox, not with the customer: answer with `draftReply`.
 
 ## Steps
 

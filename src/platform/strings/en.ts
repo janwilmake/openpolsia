@@ -253,6 +253,16 @@ export const en = {
     stopped: "Stopped",
     stoppedLine: "You won't get these emails again. Want them back? Ask your AI for your daily ideas."
   },
+  // An email to a company, sent on to its owner (email/owner-mail.ts).
+  // follow, followAll: what its link hands to the founder's AI
+  ownerMail: {
+    follow: "Use {brand} to follow up on email {code}, sent to my company {company}.",
+    followAll: "Use {brand} to go through the emails waiting for an answer at my company {company}.",
+    stopAsk: "Stop forwarding {company}'s email to you?",
+    stopNow: "Stop forwarding",
+    stopped: "Stopped",
+    stoppedLine: "The emails still arrive in the company's inbox. Want them back? Turn it on on the company's page, or ask your AI."
+  },
   mail: {
     subject: "Sign in to {brand}",
     hi: "Hi,",

@@ -239,6 +239,14 @@ export const es: Strings = {
     stopped: "Listo",
     stoppedLine: "No recibirás más estos correos. ¿Los quieres de vuelta? Pide a tu IA tus ideas del día."
   },
+  ownerMail: {
+    follow: "Ayúdame con {brand} a dar seguimiento al correo {code}, enviado a mi empresa {company}.",
+    followAll: "Revisa con {brand} los correos que esperan respuesta en mi empresa {company}.",
+    stopAsk: "¿Dejar de reenviarte los correos de {company}?",
+    stopNow: "Dejar de reenviar",
+    stopped: "Listo",
+    stoppedLine: "Los correos siguen llegando a la bandeja de la empresa. ¿Los quieres de vuelta? Actívalo en la página de la empresa o pídeselo a tu IA."
+  },
   mail: {
     subject: "Inicia sesión en {brand}",
     hi: "Hola:",

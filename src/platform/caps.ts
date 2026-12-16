@@ -42,6 +42,9 @@ export const DAILY_CAPS = {
   /** Emails asking an outside address to confirm it takes forwarded mail
    *  (mail-routes.ts; also FORWARD_CONFIRMS_PER_DAY per company) */
   mail_forward_confirm: 500,
+  /** Companies' incoming email sent on to their owners (owner-mail.ts; also
+   *  OWNER_MAILS_PER_DAY per company) */
+  owner_mail: 2000,
   /** New OAuth clients registered for MCP (dynamic client registration, see
    *  mcp-oauth.ts; also REGISTER_PER_IP per IP address or IPv6 /64; the same
    *  public client registered again counts nothing) */

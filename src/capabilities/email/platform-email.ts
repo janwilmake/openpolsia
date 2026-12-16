@@ -38,6 +38,7 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
           text,
           ...(html ? { html } : {}),
           ...(mail.headers ? { headers: mail.headers } : {}),
+          ...(mail.tags ? { tags: mail.tags } : {}),
           ...(mail.replyTo ? { reply_to: mail.replyTo } : {})
         })
       });

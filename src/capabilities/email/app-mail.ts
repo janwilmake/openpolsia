@@ -1009,8 +1009,14 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       if (to) await forwardBounced(env.DB, fwd, to).catch((e) => console.log("forward bounce not recorded", String(e).slice(0, 120)));
     }
   }
+  const { noticeEvent, noticeTag, ownerMailRefused } = await late();
+  // A company's email sent on to its owner (owner-mail.ts) bounced hard or
+  // was marked as spam: no more of them
+  if (hardBounce || complaint || type === "email.suppressed") {
+    const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+    await ownerMailRefused(env.DB, d.tags, to, complaint ? "marked as spam" : "their mailbox refused it").catch((e) => console.log("owner mail not turned off", String(e).slice(0, 120)));
+  }
   // A notice to every account (notices.ts): its send log and its own stop
-  const { noticeEvent, noticeTag } = await late();
   const notice = noticeTag(d.tags);
   if (notice) {
     try {

@@ -68,6 +68,7 @@
     "check:move-company": "node scripts/check.mjs move-company",
     "check:weekly-review": "node scripts/check.mjs weekly-review",
     "check:ideas": "node scripts/check.mjs ideas",
+    "check:owner-mail": "node scripts/check.mjs owner-mail",
     "check:newsletter": "node scripts/check.mjs newsletter",
     "check:trust": "node scripts/check.mjs trust",
     "predeploy": "echo \"Before deploying: apply each new migration with npx wrangler d1 execute openpolsia-db --remote --file=migrations/<new>.sql\"",

@@ -77,10 +77,12 @@ export function mailTools(ctx: ToolContext) {
     readMail: tool({
       description: "One email in full, by id.",
       inputSchema: z.object({
-        id: z.string().describe("Email ID to read")
+        id: z.string().describe("Email ID to read, or its first 8 characters (a founder's message names an email by these)")
       }),
       execute: async ({ id }) => {
-        const email = [...sql.exec("SELECT * FROM email WHERE id = ?", id)][0];
+        // The short code of a forwarded email (email/owner-mail.ts emailCode): only when it is one email
+        const short = /^[0-9a-f]{8}$/i.test(id.trim()) ? [...sql.exec("SELECT * FROM email WHERE id LIKE ? LIMIT 2", `${id.trim().toLowerCase()}-%`)] : [];
+        const email = short.length === 1 ? short[0] : [...sql.exec("SELECT * FROM email WHERE id = ?", id)][0];
         if (!email) return { error: "Email not found" };
         // Mail from outside the company: its text inside untrusted markers
         return isTrustedEmail(email, ctx.userEmail) ? email : emailForAI(email);

@@ -35,6 +35,8 @@
 //    addresses: <slug>@openpolsia.app, <slug>@firmkit.cloud and the
 //    default address of each of its own domains) starts no routine and
 //    never waits for a reply, so nothing can loop.
+//    What a person from outside wrote also goes to the owner's own mailbox,
+//    unless they turned that off (owner-mail.ts).
 // 4. A copy of someone's own mailbox (copied-mail.ts: the company is not in
 //    To or Cc, a known mailbox is From, To or Cc; a mail admin added the
 //    company as an extra envelope recipient) is
@@ -74,11 +76,13 @@ import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND } from "./mail-forward";
 import { FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { companyAddresses } from "../../platform/hosts";
-import { companyBrand } from "../../platform/brand";
+import { companyBrand, type Brand } from "../../platform/brand";
+import { mailBody } from "../../platform/ideas/mime";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
 import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
+import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
 import { noteSignupCode } from "../social/signup-codes";
 import { addressKey } from "./mail";
 
@@ -101,6 +105,8 @@ export interface InboundMail {
   /** Decoded, one line */
   subject: string;
   text: string;
+  /** The names of its attachments: the files themselves aren't kept */
+  attachments?: string[];
   headers: HeaderGetter;
   messageId: string;
   references: string;
@@ -437,9 +443,55 @@ export async function ownAddresses(db: D1Database, company: Pick<Company, "id" |
   return own;
 }
 
+/** The receiving server's checks let it be sent on: SPF or DKIM passed and
+ *  DMARC didn't fail (Resend's results); through Cloudflare the From
+ *  address itself passed (fromAuthenticated). */
+const mayGoOn = (mail: InboundMail): boolean => {
+  if (mail.authentication === undefined) return !!fromAuthenticated(mail);
+  const auth = mail.authentication || {};
+  return auth.dmarc !== "fail" && (auth.spf === "pass" || auth.dkim === "pass");
+};
+
+/** Who wrote it, or why this email isn't sent on to a mailbox: the guards
+ *  of every forward, by rule (forwardInbound) or to the owner
+ *  (owner-mail.ts). Throws when the customer data switch can't be read. */
+export async function forwardable(
+  env: Pick<Env, "DB"> & Partial<Pick<Env, "APP_MAIL_OFF">>,
+  company: Pick<Company, "id" | "slug">,
+  mail: InboundMail
+): Promise<{ sender: string } | { why: string }> {
+  const sender = addressIn(mail.from) || mail.envelopeFrom || "";
+  if (!sender) return { why: "no sender" };
+  // A company that holds customer data: not out again through Resend without a DPA (subprocessors.ts); it stays in the inbox
+  // (a switch that can't be read throws: the inbound mail is tried again, not put in the inbox on a guess)
+  if (await requireDpaStrict(env.DB, company.id, "resend")) return { why: "no DPA" };
+  if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? sender, await ownAddresses(env.DB, company), mail.subject)) return { why: "automated" };
+  const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
+  const domains = await listMailDomains(env.DB, company.id).catch(() => []);
+  if (domains.some((d) => d.domain === senderDomain || (mail.envelopeFrom || "").endsWith("@" + d.domain))) return { why: "from an own domain" };
+  if (!mayGoOn(mail)) return { why: "not authenticated" };
+  // The shared account's bounce or complaint rate is too high: nothing more goes out
+  if (appMailOff(env) || (await breakerTripped(env.DB))) return { why: "breaker" };
+  return { sender };
+}
+
+/** The address a forward goes out from: the one the email was sent to, when
+ *  the company may send from it, else its default; null: none. */
+export async function forwardFrom(db: D1Database, company: Pick<Company, "id" | "slug">, to: string, brand: Brand): Promise<{ address: string; replyTo: string | null; custom: boolean } | null> {
+  const rows = await verifiedMailDomains(db, company.id);
+  let from = resolveFrom(company.slug, rows, to, brand);
+  if ("error" in from) from = resolveFrom(company.slug, rows, undefined, brand);
+  return "error" in from ? null : from;
+}
+
+/** A forward's sender name: "ann at shop.example via <place>" (the address
+ *  wrote it, not the name a stranger gave; nothing that reads as another address) */
+export const viaName = (sender: string, place: string): string => oneMailLine(`${sender.replace("@", " at ")} via ${place}`, 64).replace(/["<>\\,;:@]/g, " ");
+const oneMailLine = (s: string, n: number) => s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, n);
+
 /** Forward one inbound email to a confirmed outside address (mail-routes.ts
- *  says when). Sent only when it is safe for the shared sending account:
- *  not automated (auto-replies, bounces, lists: no loops), not from one of
+ *  says when). Sent only when it is safe for the shared sending account
+ *  (forwardable): not automated (auto-replies, bounces, lists: no loops), not from one of
  *  the company's own domains, SPF or DKIM passed and DMARC didn't fail
  *  (Resend's results: the received email's `authentication`, computed by
  *  Resend's receiving server, so the sender can't set them; dkim "pass"
@@ -456,27 +508,14 @@ export async function forwardInbound(
   dest: string,
   resendEmailId: string
 ): Promise<{ forwarded: true; id: string } | { forwarded: false; why: string }> {
-  const sender = addressIn(mail.from) || mail.envelopeFrom || "";
-  if (!sender) return { forwarded: false, why: "no sender" };
-  // A company that holds customer data: not out again through Resend without a DPA (subprocessors.ts); it stays in the inbox
-  // (a switch that can't be read throws: the inbound mail is tried again, not put in the inbox on a guess)
-  if (await requireDpaStrict(env.DB, company.id, "resend")) return { forwarded: false, why: "no DPA" };
-  if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? sender, await ownAddresses(env.DB, company), mail.subject)) return { forwarded: false, why: "automated" };
-  const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
-  const domains = await listMailDomains(env.DB, company.id).catch(() => []);
-  if (domains.some((d) => d.domain === senderDomain || (mail.envelopeFrom || "").endsWith("@" + d.domain))) return { forwarded: false, why: "from an own domain" };
-  const auth = mail.authentication || {};
-  if (auth.dmarc === "fail" || !(auth.spf === "pass" || auth.dkim === "pass")) return { forwarded: false, why: "not authenticated" };
-  // The shared account's bounce or complaint rate is too high: nothing more goes out
-  if (appMailOff(env) || (await breakerTripped(env.DB))) return { forwarded: false, why: "breaker" };
+  const ok = await forwardable(env, company, mail);
+  if ("why" in ok) return { forwarded: false, why: ok.why };
+  const { sender } = ok;
   if (!(await reserveDailyLimit(env.DB, `mail_forward:${company.id}`, FORWARDS_PER_DAY))) return { forwarded: false, why: "daily limit" };
-  const rows = await verifiedMailDomains(env.DB, company.id);
-  const brand = await companyBrand(env.DB, company.id);
-  let from = resolveFrom(company.slug, rows, mail.to, brand);
-  if ("error" in from) from = resolveFrom(company.slug, rows, undefined, brand);
-  if ("error" in from) return { forwarded: false, why: "no address" };
-  const clean = (s: string, n: number) => s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, n);
-  const name = clean(`${sender.replace("@", " at ")} via ${mail.to.slice(mail.to.lastIndexOf("@") + 1)}`, 64).replace(/["<>\\,;:@]/g, " ");
+  const from = await forwardFrom(env.DB, company, mail.to, await companyBrand(env.DB, company.id));
+  if (!from) return { forwarded: false, why: "no address" };
+  const clean = oneMailLine;
+  const name = viaName(sender, mail.to.slice(mail.to.lastIndexOf("@") + 1));
   const text = [
     "---------- Forwarded message ----------",
     `From: ${clean(mail.from || sender, 300)}`,
@@ -515,10 +554,10 @@ export async function forwardInbound(
  *  the caller (the webhook, which Resend gives a short time) answers right
  *  away; without it, the turn is awaited (Cloudflare's email handler). */
 export async function handleInboundMail(
-  env: Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "BETTER_AUTH_SECRET">>,
+  env: Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "BETTER_AUTH_SECRET" | "RESEND_API_KEY" | "APP_MAIL_OFF">>,
   company: Pick<Company, "id" | "slug" | "user_id">,
   mail: InboundMail,
-  opts: { background?: boolean; waitUntil?: (p: Promise<unknown>) => void } = {}
+  opts: { background?: boolean; waitUntil?: (p: Promise<unknown>) => void; /** A routing rule forwards this address elsewhere (it came to the inbox only because that forward wasn't sent): not to the owner either */ ruled?: boolean } = {}
 ): Promise<{ fromFounder: boolean; automated: boolean }> {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
@@ -539,6 +578,9 @@ export async function handleInboundMail(
   // an empty one (<>, a bounce) is automated
   const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom ?? addressIn(mail.from), own, mail.subject);
   const body = mail.text || "(empty)";
+  // Our own forward to the owner, sent back here by a mailbox that copies
+  // all its mail to the company: what it says is in the inbox already
+  if (mail.headers.get(FORWARD_HEADER) === company.id && own.includes(addressIn(mail.from))) return { fromFounder: false, automated: true };
 
   // A customer email a person wrote waits for a reply: the daily routine
   // (or the founder in chat) drafts one as a card. Automated mail doesn't.
@@ -568,6 +610,11 @@ export async function handleInboundMail(
     })
   );
   if (!stored.ok) throw new Error(`storing inbound email failed: ${stored.status}`);
+  const emailId = await stored
+    .clone()
+    .json<{ id?: unknown }>()
+    .then((j) => (typeof j?.id === "string" ? j.id : ""))
+    .catch(() => "");
 
   // The founder's Claude routine for this kind of mail, when one is set
   // (routine-triggers.ts): the email's id and, for a customer, the sender's
@@ -576,11 +623,6 @@ export async function handleInboundMail(
   // check above passed (DMARC for the founder's domain); otherwise the mail
   // is an email event. Automated mail starts nothing.
   if (!automated && !fromMember && !copy && env.BETTER_AUTH_SECRET) {
-    const emailId = await stored
-      .clone()
-      .json<{ id?: unknown }>()
-      .then((j) => (typeof j?.id === "string" ? j.id : ""))
-      .catch(() => "");
     const event: RoutineEvent = fromFounder ? "founder_email" : "email";
     const sender = addressIn(mail.from) || mail.envelopeFrom || "unknown sender";
     const fired = routineEvent({ DB: env.DB, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET }, company.id, event, {
@@ -590,6 +632,18 @@ export async function handleInboundMail(
     });
     if (opts.waitUntil) opts.waitUntil(fired);
     else await fired;
+  }
+
+  // Also to the owner's own mailbox (owner-mail.ts), unless they turned that
+  // off, or a rule sends this address elsewhere. It is in the inbox already:
+  // what goes wrong here stops nothing
+  if (!automated && !fromFounder && !fromMember && !copy && !opts.ruled && emailId && env.RESEND_API_KEY && env.BETTER_AUTH_SECRET) {
+    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, mail, emailId).then(
+      (r) => console.log("mail to the owner:", r),
+      (e) => console.error("mail to the owner failed", String(e).slice(0, 160))
+    );
+    if (opts.waitUntil) opts.waitUntil(sent);
+    else await sent;
   }
 
   // A sign-up code from a social network to the company's sign-up address,
@@ -650,46 +704,15 @@ export function afterBlankLine(s: string): string | null {
   return crlf !== -1 && (lf === -1 || crlf < lf) ? s.slice(crlf + 4) : s.slice(lf + 2);
 }
 
-/** The InboundMail of a Cloudflare email (subject decoded, a plain text
- *  body from the raw message: text/plain, else text/html without tags). */
+/** The InboundMail of a Cloudflare email (subject decoded, the text of the
+ *  raw message: text/plain, else text/html without tags). */
 export async function fromCloudflare(message: ForwardableEmailMessage): Promise<InboundMail> {
-  const rawEmail = await new Response(message.raw).text();
+  const bytes = new Uint8Array(await new Response(message.raw).arrayBuffer());
+  const rawEmail = new TextDecoder().decode(bytes);
   const subject = decodeMimeWords(message.headers.get("subject") || "").replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)";
-
-  let body = "";
-  const contentType = message.headers.get("content-type") || "";
-  if (contentType.includes("multipart")) {
-    // Try to find the text/plain part
-    const boundaryMatch = contentType.match(/boundary="?([^";\s]+)"?/);
-    if (boundaryMatch) {
-      const parts = rawEmail.split("--" + boundaryMatch[1]);
-      for (const part of parts) {
-        if (part.includes("text/plain")) {
-          const text = afterBlankLine(part);
-          if (text !== null) {
-            body = text.trim();
-            break;
-          }
-        }
-      }
-      if (!body) {
-        // Fallback: the text/html part
-        for (const part of parts) {
-          if (part.includes("text/html")) {
-            const text = afterBlankLine(part);
-            if (text !== null) {
-              body = htmlToText(text).trim();
-              break;
-            }
-          }
-        }
-      }
-    }
-  } else {
-    // Simple single-part email
-    const text = afterBlankLine(rawEmail);
-    if (text !== null) body = text.trim();
-  }
+  // Its text in its own encoding (mime.ts); not to be read: what follows the headers, as it came
+  const read = mailBody(bytes);
+  const body = read ? read.text : (afterBlankLine(rawEmail) ?? "").trim();
 
   // From the raw block: every From header, and the topmost
   // Authentication-Results (Cloudflare's; Headers.get would join all of them)
@@ -702,6 +725,7 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
     to: message.to,
     subject,
     text: body,
+    ...(read?.attachments.length ? { attachments: read.attachments } : {}),
     headers: message.headers,
     messageId: message.headers.get("message-id") || "",
     references: message.headers.get("references") || "",
@@ -758,6 +782,7 @@ export interface ResendReceivedEmail {
   headers?: Record<string, string | string[] | null | undefined> | null;
   message_id?: string | null;
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
+  attachments?: { filename?: string | null; content_id?: string | null; content_disposition?: string | null }[] | null;
 }
 
 /** The InboundMail of an email from Resend's receiving API, for one recipient. */
@@ -773,6 +798,8 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
   const fromHeaders = all.get("from") || [];
   const returnPath = all.get("return-path") || [];
   const text = typeof e.text === "string" && e.text.trim() ? e.text : htmlToText(String(e.html || ""));
+  // (not the pictures inside the text)
+  const files = (Array.isArray(e.attachments) ? e.attachments : []).filter((a) => a && !(a.content_id && a.content_disposition !== "attachment")).map((a) => String(a.filename || "a file"));
   return {
     from: fromHeaders[0] || String(e.from || ""),
     fromHeaders,
@@ -781,6 +808,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
     to,
     subject: decodeMimeWords(String(e.subject || headers.get("subject") || "")).replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)",
     text: text.trim().slice(0, 200_000),
+    ...(files.length ? { attachments: files } : {}),
     headers,
     messageId: String(e.message_id || headers.get("message-id") || ""),
     references: headers.get("references") || "",
@@ -886,7 +914,7 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
         }
         console.log("mail forward skipped, to the inbox:", fw.why);
       }
-      await handleInboundMail(env, company, mail, { background: true, waitUntil });
+      await handleInboundMail(env, company, mail, { background: true, waitUntil, ruled: route?.action === "forward" });
     } catch (e) {
       console.log("resend inbound failed", String(e).slice(0, 120));
       await unclaim(t.company_id);
