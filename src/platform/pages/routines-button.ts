@@ -117,6 +117,9 @@ export function promptMenu(o: { message: string; label: string; summary: string;
     `<button type="button" class="it" data-copy="${m}" data-ai="your AI">Copy prompt</button></div></details>`;
 }
 
+/** POST {step}: the dashboard's "later" (worker.ts) */
+export const STEP_LATER_PATH = "/api/step/later";
+
 /** A link that fills the message in, or a button that copies it */
 function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string, label: string): string {
   const link = c.ref ? LINKS[c.ref] : undefined;
@@ -130,15 +133,18 @@ function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string,
 
 /** The dashboard's one next step (founder-step.ts): what it is, and the
  *  button: the AI they used last opened with the message, or a page. None
- *  for a step with its own button here (daily ideas) or nothing to do. */
-export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand: Brand): string {
+ *  for a step with its own button here (daily ideas) or nothing to do.
+ *  later: the step's id, for a quiet "later" that hides it a while. */
+export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand: Brand, later?: string | null): string {
   if (!step?.next || !step.button) return "";
   const { label } = step.button;
   const client = b?.clients[0] ?? YOUR_AI;
   const button = "href" in step.button
     ? `<a class="cta" href="${escapeHtml(step.button.href)}">${escapeHtml(label)}</a>`
     : b && opener(client, b, brandText(step.button.say, brand), "cta", escapeHtml(label));
-  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}</span>${button}</div>` : "";
+  // "later": hidden for a few weeks (founder-step.ts stepLater)
+  const hide = later ? `<form method="post" action="${STEP_LATER_PATH}" class="later"><input type="hidden" name="step" value="${escapeHtml(later)}"><button type="submit">later</button></form>` : "";
+  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}</span><span class="acts">${hide}${button}</span></div>` : "";
 }
 
 export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()): string {
@@ -164,6 +170,8 @@ export const ROUTINES_CSS = `
 .acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .cta.sec{background:transparent;color:var(--ink);border:1px solid var(--rule);padding:8px 17px;cursor:pointer;font:600 14px var(--sans)}
 .cta.sec:hover{border-color:var(--muted)}
+.later button{padding:0;border:0;background:none;font:13px var(--sans);color:var(--muted);text-decoration:underline;cursor:pointer}
+.later button:hover{color:var(--ink)}
 .next{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:14px 18px;background:var(--leaf);border-radius:14px;font-size:15px}
 .ideas-on{font-size:14px;color:var(--muted)}
 div.ideas-on{display:flex;align-items:center;gap:6px}

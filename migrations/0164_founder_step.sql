@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS founder_step (
   reason TEXT,                        -- why they may be stuck, our own words; NULL: not known
   stuck INTEGER NOT NULL DEFAULT 0,   -- 1: on this step longer than it should take, and nothing done in 3 days
   milestones TEXT NOT NULL DEFAULT '{}', -- JSON: milestone -> ISO, the first time
+  later_step TEXT,                    -- the step they said "later" to on the dashboard ...
+  later_until TEXT,                   -- ... and until when it stays hidden, ISO
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS founder_step_stuck ON founder_step (stuck, since);

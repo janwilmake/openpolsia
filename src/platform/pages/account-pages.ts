@@ -741,7 +741,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     : "";
   const passkey = passkeyNotice(i.passkey);
   const step = stepOfId(i.step);
-  const next = nextLine(step, i.routines, brand);
+  const next = nextLine(step, i.routines, brand, i.step);
   // Without a company: their AI goes on with it (the first message, the company); without an AI: Get started
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;

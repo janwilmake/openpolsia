@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { founderStepTick, founders, placeNow, placeOf, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
 import { dashboardHTML } from "../src/platform/pages/account-pages";
 import { companyFunnelFacts } from "../src/platform/source-funnel";
@@ -89,6 +89,9 @@ await test("the one step: online first, then what they began, then daily ideas, 
   assert.equal(go({}, { paywall: at(2) }), "card");
   assert.equal(go({}, { paywall: at(2), card: true }), "choose");
   assert.equal(go({}, { paywall: at(40) }), "choose");
+  // An open invite and nothing of their own: accept it first
+  assert.equal(go({}, { connected: false, company: false, live: false, invited: at(1) }), "invite");
+  assert.equal(go({}, { invited: at(1) }), "choose");
 });
 
 await test("stuck: longer on it than it should take, and nothing done in three days; why", () => {
@@ -96,6 +99,10 @@ await test("stuck: longer on it than it should take, and nothing done in three d
   assert.deepEqual([p({ form: at(2) }).stuck, p({ form: at(2) }).since], [false, at(2)]);
   assert.equal(p({ form: at(9) }).stuck, true);
   assert.equal(p({ form: at(9) }, { did: at(1) }).stuck, false);
+  // Any tool call ends it, and "since" is the later of the step before and the last call or connection
+  assert.deepEqual([p({ form: at(9) }, { called: at(1) }).stuck, p({ form: at(9) }, { called: at(5) }).since], [false, at(5)]);
+  assert.equal(p({ form: at(9) }, { called: at(5) }).stuck, true);
+  assert.equal(p({ form: at(9) }, { since: at(4) }).since, at(4));
   assert.match(p({ form: at(9) }, { visitors: 0 }).reason!, /nobody has seen/);
   const ask = (n: Partial<Now>) => p({ used: undefined }, { since: at(2), ...n }).reason!;
   assert.match(ask({}), /never came back/);
@@ -113,13 +120,14 @@ await test("from the tables: each milestone on the day it first happened, the co
   put("stripe_account", { company_id: "c-ann", mode: "live", account_id: "acct_1", created_at: at(4.5), updated_at: at(4) });
   put("stripe_account", { company_id: "c-ann", mode: "test", account_id: "acct_2", details_submitted: 1, charges_enabled: 1, created_at: at(4.5), updated_at: at(4) });
   for (const [mode, path, status, d] of [["test", "/v1/products", 200, 4], ["live", "/v1/payment_links", 400, 3], ["live", "/v1/customers", 200, 3]] as const) put("stripe_api_log", { company_id: "c-ann", mode, holder: "app", method: "POST", path, status, ms: 1, at: at(d) });
-  // Someone in her team connects and calls too: not hers to do, but her company's
+  // Someone in her team connects and calls too: only her own AI's calls are hers (so a builder's before a handover isn't)
   user("ben", 4), grant("ben", 3), put("company_member", { company_id: "c-ann", user_id: "ben", role: "member", created_at: at(3) });
   put("mcp_call", { id: ++calls, at: at(2), company_id: "c-ann", grant_id: "g-ben", client_name: "Claude", tool: "connectSocial", ok: 1, ms: 5 });
   const a = await step("ann");
   const day = (d: number) => at(d).slice(0, 10) + "T00:00:00.000Z";
-  assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4), socialAsked: at(2) });
-  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["payForm", at(4.5), true]);
+  assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4) });
+  // Her last call was 3 days ago: since then, and not stuck yet
+  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["payForm", at(3), false]);
   assert.deepEqual([a.now.ai, a.now.seen, a.now.visitors, a.now.paying], ["Claude", at(1), 5, true]);
   const b = await step("ben");
   assert.deepEqual([b.place.step, b.milestones.company, b.milestones.socialAsked], [null, undefined, undefined]);
@@ -141,10 +149,53 @@ await test("the hourly run keeps what the tables forget, writes only what change
   assert.equal((await founderStepTick(env, NOW + 60_000)).written, 0);
   main.exec(`DELETE FROM mcp_call; DELETE FROM stripe_api_log`);
   const m = (await step("ann")).milestones;
-  assert.deepEqual([m.used, m.offerTest, m.payDone, m.postProposed, m.socialAsked], [at(9), at(4), at(0), at(1.4), at(2)]);
+  assert.deepEqual([m.used, m.offerTest, m.payDone, m.postProposed, m.socialAsked], [at(9), at(4), at(0), at(1.4), at(1.5)]);
   assert.equal((await step("wim")).place.step, "wait");
   assert.equal((await step("wim")).place.reason, null);
   assert.match((await step("old")).place.reason!, /never saw the waiting list/);
+});
+
+await test("a live redirect is live; a year without a sign of life isn't kept (unless live or connected)", async () => {
+  user("rex", 400), company("rex", 399), put("company_app", { company_id: "c-rex", name: "site", live: 2 });
+  const r = await step("rex");
+  assert.equal(r.now.live, true);
+  assert.equal(alive(r, NOW), true);
+  assert.equal(alive({ milestones: { signedUp: at(400), company: at(399) }, now: { ...r.now, live: false, connected: false } }, NOW), false);
+  assert.equal(alive({ milestones: { signedUp: at(400) }, now: { ...r.now, live: false, connected: false, called: at(3) } }, NOW), true);
+  main.exec(`DELETE FROM company_app WHERE company_id = 'c-rex'`);
+  main.exec(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('rex', 'live', '{"signedUp":"${at(400)}"}', '${at(300)}')`);
+  const t = await founderStepTick(env, NOW + 120_000);
+  assert.equal(t.dropped, 1);
+  assert.equal(main.prepare(`SELECT COUNT(*) AS n FROM founder_step WHERE user_id = 'rex'`).get()!.n, 0);
+});
+
+await test("the dashboard reads the kept step (worked out now for who has none); later hides it three weeks", async () => {
+  main.exec(`UPDATE founder_step SET step = 'form' WHERE user_id = 'ann'`);
+  assert.equal(await dashboardStep(env, "ann", NOW), "form");
+  assert.equal(await dashboardStep(env, "nobody", NOW), null);
+  user("kim", 1);
+  assert.equal(await dashboardStep(env, "kim", NOW), (await step("kim")).place.step);
+  assert.equal(await stepLater(DB, "ann", "nonsense", NOW), false);
+  assert.equal(await stepLater(DB, "ann", "form", NOW), true);
+  assert.equal(await dashboardStep(env, "ann", NOW + 86400_000), null);
+  assert.equal(await dashboardStep(env, "ann", NOW + 22 * 86400_000), "form");
+  // Another step comes: shown at once
+  main.exec(`UPDATE founder_step SET step = 'choose' WHERE user_id = 'ann'`);
+  assert.equal(await dashboardStep(env, "ann", NOW + 86400_000), "choose");
+  // The hourly run keeps the "later"
+  await founderStepTick(env, NOW + 180_000);
+  assert.equal(main.prepare(`SELECT later_step FROM founder_step WHERE user_id = 'ann'`).get()!.later_step, "form");
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'kim'; DELETE FROM "user" WHERE id = 'kim'`);
+});
+
+await test("an open invite to their verified address: accept it; an expired or other one doesn't count", async () => {
+  user("ivy", 1), main.exec(`UPDATE "user" SET emailVerified = 1 WHERE id = 'ivy'`);
+  const inv = (id: string, email: string, expires: number) => put("company_invite", { id, token_hash: id, company_id: "c-ann", email, role: "member", invited_by: "ann", created_at: at(0.5), expires_at: expires });
+  inv("i1", "other@example.com", NOW + 86400_000), inv("i2", "ivy@example.com", NOW - 1000);
+  assert.notEqual((await step("ivy")).place.step, "invite");
+  inv("i3", "ivy@example.com", NOW + 86400_000);
+  assert.deepEqual([(await step("ivy")).place.step, (await step("ivy")).now.invited], ["invite", at(0.5)]);
+  main.exec(`DELETE FROM company_invite; DELETE FROM "user" WHERE id = 'ivy'`);
 });
 
 await test("a table that isn't there is left out; the rest still counts", async () => {
@@ -183,6 +234,7 @@ await test("the dashboard says the one next step, with a button; none when there
   assert.match(dash("live"), /<b>Next:<\/b> Your website isn&#39;t live yet\.|<b>Next:<\/b> Your website isn't live yet\./);
   assert.ok(dash("live").includes("https://claude.ai/new?q=Use%20OpenPolsia%3A%20show%20me%20my%20website"));
   assert.ok(dash("connect", []).includes('<a class="cta" href="/start/ai">Connect</a>'));
+  assert.ok(dash("live").includes('action="/api/step/later"') && dash("live").includes('name="step" value="live"'));
   assert.ok(dash("live", [{ ref: null, name: "Grok", host: "" }]).includes('data-copy="Use OpenPolsia: show me my website'));
   for (const s of [null, "ideas", "wait", "nonsense"]) assert.ok(!dash(s).includes('<div class="next">'), String(s));
   // An AI connected, no company yet: the step instead of Get started
