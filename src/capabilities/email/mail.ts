@@ -651,7 +651,7 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  address of ours (brandMail); then no other one is tried. */
 export const sendPlatformEmail = async (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<boolean> => (await platformEmailOutcome(resendApiKey, mail, idempotencyKey)) === "sent";
 
-export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** Without html: the links of the HTML made from the text (EmailLink) */ look?: Look; /** A letter from a person (jan@...): no logo, button or footer. The check email-layout lists them */ personal?: true; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
+export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** Without html: the links of the HTML made from the text (EmailLink) */ look?: Look; /** A letter from a person (jan@...): no logo, button or footer. The check email-layout lists them */ personal?: true; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string; /** For Resend's webhook (owner-mail.ts); only with headers: Cloudflare takes none */ tags?: { name: string; value: string }[] };
 
 /** sendPlatformEmail, and what is known when it isn't sent: "refused", or
  *  "unknown" (no answer, or the mail provider's own trouble: it may have

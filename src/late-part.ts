@@ -34,6 +34,8 @@ export { runMoveStep } from "./platform/move-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
+// A forward to an owner that bounced or was marked as spam (app-mail.ts)
+export { ownerMailRefused } from "./capabilities/email/owner-mail";
 // Our own emails and their look (mail.ts platformEmailOutcome)
 export { postPlatformEmail } from "./capabilities/email/platform-email";
 export { companyFunnelFacts } from "./platform/source-funnel";

@@ -1,9 +1,11 @@
-// The text of an email as it was sent, for the answers to ideas@
-// (replies.ts): nested parts (an attachment, a logo in the signature), the
-// part's own encoding and character set. Attached files and attached
-// emails are never read. Anyone can write to ideas@, so each step is one
-// pass over the text, and what comes out is short (short()).
-import { cutTags } from "../../capabilities/email/inbound-mail";
+// The text of an email as it was sent: nested parts (an attachment, a logo
+// in the signature), the part's own encoding and character set. Attached
+// files and attached emails are never read, only their names. For the
+// answers to ideas@ (replies.ts, mailText: short) and for mail to a company
+// (inbound-mail.ts fromCloudflare, mailBody: all of it). Anyone can write,
+// so each step is one pass over the text.
+import { cutTags, htmlToText } from "../../capabilities/email/inbound-mail";
+import { decodeMimeWords } from "../../capabilities/email/mail";
 
 /** The text is in front, attachments behind it */
 const READ_MAX = 1_000_000;
@@ -54,8 +56,21 @@ const param = (header: string, name: string): string => {
   return m ? (m[1] ?? m[2]) : "";
 };
 
-/** Every text part that isn't an attachment, in order */
-function texts(part: string, depth: number, out: { html: boolean; text: string }[]): void {
+/** The name a part gives its file, or "" (name*=UTF-8''..., or encoded words) */
+function fileName(disposition: string, type: string): string {
+  const star = param(disposition, "filename\\*") || param(type, "name\\*");
+  const coded = star.match(/^[^']*'[^']*'(.*)$/)?.[1];
+  if (coded) {
+    try {
+      return decodeURIComponent(coded);
+    } catch {}
+  }
+  return decodeMimeWords(param(disposition, "filename") || param(type, "name"));
+}
+
+/** Every text part that isn't an attachment, in order; files: the names of
+ *  the attachments (not the pictures inside the text) */
+function texts(part: string, depth: number, out: { html: boolean; text: string }[], files: string[] = []): void {
   const end = part.match(/\r?\n\r?\n/);
   // (a part without headers starts with the empty line)
   const bare = /^\r?\n/.test(part);
@@ -63,7 +78,11 @@ function texts(part: string, depth: number, out: { html: boolean; text: string }
   const body = bare ? part.replace(/^\r?\n/, "") : end ? part.slice(end.index! + end[0].length) : "";
   const header = (name: string) => head.replace(/\r?\n[ \t]+/g, " ").match(new RegExp(`^${name}:[ \\t]*(.*)$`, "im"))?.[1].trim() ?? "";
   const type = header("content-type") || "text/plain";
-  if (/^attachment\b/i.test(header("content-disposition"))) return;
+  const disposition = header("content-disposition");
+  if (/^attachment\b/i.test(disposition) || (!/^(text|multipart)\//i.test(type) && !header("content-id"))) {
+    files.push(fileName(disposition, type) || "a file");
+    return;
+  }
   if (/^multipart\//i.test(type)) {
     const boundary = param(type, "boundary");
     if (!boundary || depth > 8) return;
@@ -72,7 +91,7 @@ function texts(part: string, depth: number, out: { html: boolean; text: string }
     const parts = ("\n" + body).split(new RegExp(`\\r?\\n--${boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=--|[ \\t]*\\r?\\n)`));
     for (const p of parts.slice(1, 50)) {
       if (p.startsWith("--")) break;
-      texts(p.replace(/^[ \t]*\r?\n/, ""), depth + 1, out);
+      texts(p.replace(/^[ \t]*\r?\n/, ""), depth + 1, out, files);
     }
     return;
   }
@@ -125,13 +144,32 @@ function fromHtml(html: string): string {
   return out;
 }
 
+const asBytes = (raw: Uint8Array): string => {
+  let bytes = "";
+  for (let i = 0; i < raw.length && i < READ_MAX; i += 8192) bytes += String.fromCharCode(...raw.subarray(i, i + 8192));
+  return bytes;
+};
+
+/** All the text of an email to a company (its HTML part as text when there
+ *  is no other) and the names of its attachments; null: not to be read */
+export function mailBody(raw: Uint8Array): { text: string; attachments: string[] } | null {
+  try {
+    const out: { html: boolean; text: string }[] = [];
+    const attachments: string[] = [];
+    texts(asBytes(raw), 0, out, attachments);
+    const written = (html: boolean) => out.find((t) => t.html === html && t.text.trim())?.text;
+    return { text: (written(false) ?? htmlToText(written(true) ?? "")).replace(/\r\n/g, "\n").trim(), attachments };
+  } catch (e) {
+    console.error("inbound mail not read", String(e).slice(0, 120));
+    return null;
+  }
+}
+
 /** The text someone wrote, or null: not to be read */
 export function mailText(raw: Uint8Array): string | null {
   try {
-    let bytes = "";
-    for (let i = 0; i < raw.length && i < READ_MAX; i += 8192) bytes += String.fromCharCode(...raw.subarray(i, i + 8192));
     const out: { html: boolean; text: string }[] = [];
-    texts(bytes, 0, out);
+    texts(asBytes(raw), 0, out);
     const plain = out.find((t) => !t.html && t.text.trim());
     const html = out.find((t) => t.html && t.text.trim());
     return short(plain ? plain.text : html ? fromHtml(html.text) : "");

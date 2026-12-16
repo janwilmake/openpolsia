@@ -26,6 +26,7 @@ import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inb
 import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { handleOldFormsStop, OLD_FORMS_STOP_PATH } from "./platform/old-forms-gate";
+import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -698,6 +699,9 @@ const worker = {
     if (url.pathname.startsWith(IDEAS_STOP_PATH)) return handleIdeasStop(request, env, url);
     // The no to saving what a website's old sign-up forms send (signed, in the email about it: old-forms-gate.ts)
     if (url.pathname.startsWith(OLD_FORMS_STOP_PATH)) return handleOldFormsStop(request, env, url);
+    // --- The links in an email to a company, sent on to its owner (email/owner-mail.ts), the same way ---
+    if (url.pathname.startsWith(FOLLOW_PATH)) return handleOwnerMailFollow(request, env, url);
+    if (url.pathname.startsWith(STOP_PATH)) return handleOwnerMailStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 
@@ -861,6 +865,19 @@ const worker = {
       if ("error" in out) return Response.json(out, { status: 400 });
       // As updateCompany says it (tools/company.ts)
       return Response.json({ ok: true, ...out, ...(phone.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}) });
+    }
+    // --- The company page's switch "Forward to <their address>" (email/owner-mail.ts):
+    // the owner, whose mailbox it is; in the company's activity. Same origin only (above) ---
+    const ownerMailMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/owner-mail$/);
+    if (ownerMailMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole(env.DB, ownerMailMatch[1], session.user.id, "owner", "c.id");
+      if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
+      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
+      if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
+      const out = await setOwnerMail(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
     }
     // --- The company page's DPA card (company-dpa.ts): the owner and admins
     // accept it for the business; in the company's activity. Same origin
@@ -1128,13 +1145,15 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
+        // Its email, also to the owner's own mailbox (email/owner-mail.ts)
+        const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
         // Their Claude team, in by itself (claude-org.ts): admins and the owner
         const autoConnect = autoConnectFor(env, company.id) && company.role !== "member" ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
           .catch(() => null);
-        return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, forward, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, step] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),

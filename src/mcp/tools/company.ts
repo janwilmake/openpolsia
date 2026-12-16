@@ -20,6 +20,7 @@ import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
 import { setCatchall } from "../../capabilities/domains/domain-catchall";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
+import { setOwnerMail } from "../../capabilities/email/owner-mail";
 import { companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
@@ -341,6 +342,10 @@ export function companyInfoTools(ctx: ToolContext) {
           .boolean()
           .optional()
           .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}": only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
+        forwardMail: z
+          .boolean()
+          .optional()
+          .describe("Owner only, alone: false stops forwarding the emails the company gets to the founder's own mailbox (on by default; they stay in listMail); true: on again"),
         dpa: z
           .object({ legalName: z.string(), regNo: z.string(), address: z.string(), contactEmail: z.string().optional(), accept: z.boolean() })
           .optional()
@@ -362,10 +367,10 @@ export function companyInfoTools(ctx: ToolContext) {
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, dpa, oldForms, parent, oneLiner, stage, kpis, source }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, forwardMail, dpa, oldForms, parent, oneLiner, stage, kpis, source }) => {
         // No to saving what old sign-up forms send (old-forms-gate.ts): alone
         if (oldForms !== undefined) {
-          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, dpa, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give oldForms alone." };
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, forwardMail, dpa, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give oldForms alone." };
           if (oldForms) return { error: "Only false. To save sign-ups, let the website's form post to /signup (the signup-form recipe), then deployApp and promoteApp." };
           const role = ctx.mcp?.role ?? "owner";
           if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins change this." };
@@ -373,6 +378,13 @@ export function companyInfoTools(ctx: ToolContext) {
           const out = await stopOldForms(ctx.env, ctx.companyId, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
           if ("error" in out) return out;
           return { updated: true, oldForms: false, note: "Old sign-up forms save nothing, for good. Sign-ups saved before stay: queryAppDb lists them, changeAppData deleteSignups deletes them." };
+        }
+        // The company's email, also to the owner's own mailbox (email/owner-mail.ts): alone
+        if (forwardMail !== undefined) {
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, dpa, oldForms, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give forwardMail alone." };
+          if ((ctx.mcp?.role ?? "owner") !== "owner") return { error: "Only the company's owner changes this: it is their mailbox." };
+          const out = await setOwnerMail(ctx.db, ctx.companyId, forwardMail, { kind: "mcp", userId: ctx.mcp?.userId ?? null, label: ctx.mcp?.actor ?? null, via: "mcp" });
+          return "error" in out ? out : { updated: true, forwardMail: out.on, to: out.to, note: out.on ? "What people write to the company also goes to this address; automated mail and newsletters stay in listMail only." : "New emails only arrive in listMail." };
         }
         // The DPA accepted for the business (company-dpa.ts): alone
         if (dpa !== undefined) {

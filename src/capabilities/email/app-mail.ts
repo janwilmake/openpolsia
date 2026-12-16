@@ -913,6 +913,17 @@ export function forwardTag(tags: unknown): string | null {
   return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
+/** The company of a forward to its owner (owner-mail.ts OWNER_MAIL_KIND), or null */
+export function ownerMailTag(tags: unknown): string | null {
+  const map: Record<string, string> = {};
+  if (Array.isArray(tags)) {
+    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
+  } else if (tags && typeof tags === "object") {
+    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
+  }
+  return map.op_kind === "owner_mail" && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
+}
+
 /** The company of a company email (tags op_company and op_kind mail, or
  *  outreach: earlier outreach email, outreach.ts), or null. */
 export function companyMailTag(tags: unknown): string | null {
@@ -970,12 +981,16 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       return json({ error: "failed" }, 500);
     }
   }
+  // A company's email sent on to its owner (owner-mail.ts): the owner's own
+  // address. Their spam complaint only stops the forwards (below), never
+  // puts them on the list every company's mail checks
+  const ownerMailOf = ownerMailTag(d.tags);
   // The platform's suppression list (outreach.ts) takes every hard bounce,
   // suppression and complaint of the shared account, and a company's email
   // goes to its DO: the pair is blocked
   if (hardBounce || complaint || type === "email.suppressed") {
     const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
-    if (to) await platformSuppress(env, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
+    if (to && !(complaint && ownerMailOf)) await platformSuppress(env, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
     const company = companyMailTag(d.tags);
     if (company) {
       try {
@@ -1009,8 +1024,14 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       if (to) await forwardBounced(env.DB, fwd, to).catch((e) => console.log("forward bounce not recorded", String(e).slice(0, 120)));
     }
   }
+  const { noticeEvent, noticeTag, ownerMailRefused } = await late();
+  // A company's email sent on to its owner (owner-mail.ts) bounced hard or
+  // was marked as spam: no more of them
+  if (hardBounce || complaint || type === "email.suppressed") {
+    const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+    await ownerMailRefused(env.DB, d.tags, to, complaint ? "marked as spam" : "their mailbox refused it").catch((e) => console.log("owner mail not turned off", String(e).slice(0, 120)));
+  }
   // A notice to every account (notices.ts): its send log and its own stop
-  const { noticeEvent, noticeTag } = await late();
   const notice = noticeTag(d.tags);
   if (notice) {
     try {
@@ -1036,7 +1057,8 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     // App email (previews too) and every company email (mail.ts counts its
     // sends as "apps") are what the breaker watches; a newsletter's test to
     // the founder and platform mail are not
-    const risky = tags && !(tags.newsletter && tags.env === "preview") ? tags.companyId : companyMailTag(d.tags);
+    // ... and the forwards to owners (owner-mail.ts), counted with their company
+    const risky = tags && !(tags.newsletter && tags.env === "preview") ? tags.companyId : companyMailTag(d.tags) ?? ownerMailOf;
     if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced", Date.now(), 1, risky);
     if (risky && complaint) await countMailStat(env.DB, "apps", "complained", Date.now(), 1, risky);
     if (risky && (countedBounce || complaint)) await checkBreaker(env);

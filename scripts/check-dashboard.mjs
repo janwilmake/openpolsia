@@ -180,6 +180,17 @@ const check = (name, ok, detail) => {
   const companyHtml = m.companyPageHTML({ email, company });
   const mailRow = m.companyPageHTML({ email, company, mail: "12 sent · replies unknown" });
   check("company page: one row with its email's numbers, only when something was sent", mailRow.includes('<li><span class="name">Email, 30 days</span><span class="end mail">12 sent · replies unknown</span></li>') && !companyHtml.includes("Email, 30 days"));
+  {
+    // Its email also to the owner's own mailbox (owner-mail.ts): a switch under the address, for the owner
+    const fwd = (on) => m.companyPageHTML({ email, company, forward: { on, to: 'ada"<b>@example.com' } });
+    check(
+      "company page: the switch that forwards its email to the owner's address, under the address, escaped, with its script; none without it",
+      fwd(true).includes('<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="c1" checked onchange="ownerMail(this)"><span>Forward to ada&quot;&lt;b&gt;@example.com</span></label></li>') &&
+        fwd(false).includes('data-company="c1" onchange="ownerMail(this)"') &&
+        fwd(true).includes("function ownerMail(box)") &&
+        !companyHtml.includes("ownerMail")
+    );
+  }
   check(
     "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",
     /<\/span><details class="rt bin"><summary title="Delete Acme &lt;b&gt;[^"<]*" aria-label="Delete Acme &lt;b&gt;[^"<]*"><svg[^>]*>.*?<\/svg><\/summary><div class="menu"><a class="it" href="https:\/\/claude\.ai\/new\?q=Delete%20my%20company%20Acme%20%3Cb%3E[^"]*%20\(acme\)\."[^>]*>Open in Claude<\/a><a class="it" href="https:\/\/grok\.com\/"[^>]* data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="Grok">Open in Grok<\/a><button type="button" class="it" data-copy="Delete my company Acme &lt;b&gt;[^"<]* \(acme\)\." data-ai="your AI">Copy prompt<\/button><\/div><\/details><\/li>/.test(html) &&

@@ -201,7 +201,7 @@ export const SURFACE: readonly Listed[] = [
     intro: "Read the company's email: the inbox, the customer emails waiting for a reply, or one email in full.",
     pick: (a) => (given(a.id) ? "one" : "list"),
     acts: { list: { tool: "listMail" }, one: { tool: "readMail" } },
-    args: { id: "One email's id: that email in full" }
+    args: { id: "One email's id, or its first 8 characters (how a founder's message names one): that email in full" }
   },
 
   // ---------- Files and code ----------

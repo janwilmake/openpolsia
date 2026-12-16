@@ -26,6 +26,7 @@ import { janWelcome } from "../src/platform/waitlist";
 import { addressProblem } from "./email-addresses";
 import { sendPlatformEmail } from "../src/capabilities/email/mail";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
+import { ownerEmail, restEmail } from "../src/capabilities/email/owner-mail";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let failed = 0;
@@ -62,7 +63,18 @@ async function samples(brand: Brand): Promise<Sample[]> {
     subject: "Two ideas for today",
     ...ideasEmail({ brand, lang: "en", now, stopUrl: `${site}/ideas/stop/sample`, turnOn: `${site}/ideas/on/sample`, ideas: [idea("Sample Bakery", "Offer delivery on Saturday", "Two visitors asked for it this week. A small form on the order page is enough to see who wants it.", "Set it up"), idea("Second Shop", "Write to the people who signed up", "Two new sign-ups since Monday, and nobody wrote to them yet.", "Draft the email")] })
   };
+  // A customer's email sent on to the owner (owner-mail.ts): their words, a link in them dead
+  const told = { brand, company: "Sample Bakery", now, follow: `${site}/mail/follow/sample`, stop: `${site}/mail/stop/sample` };
+  const customer = {
+    from: '"Ann de Vries" <ann@shop.example>',
+    to: `sample-bakery@${brand.mailDomain}`,
+    subject: "Do you deliver on Saturday?",
+    text: "Hi,\n\nI saw your sourdough on https://sample-bakery.example and would like two loaves on Saturday morning. Do you deliver to Utrecht-Oost?\n\nThanks,\nAnn",
+    attachments: ["address.pdf"]
+  };
   return [
+    { name: "owner-mail", from: "src/capabilities/email/owner-mail.ts", ...ownerEmail({ ...told, mail: customer }), link: told.stop },
+    { name: "owner-mail-rest", from: "src/capabilities/email/owner-mail.ts", ...restEmail({ ...told, limit: 20 }), link: told.stop },
     { name: "notice", from: "src/platform/notices.ts", ...notice, link: `${site}/` },
     { name: "connect-reminder", from: "src/platform/weekly-review.ts", ...connect, link: `${site}/agents` },
     { name: "daily-ideas", from: "src/platform/ideas/email.ts", ...ideas, link: `${site}/ideas/stop/sample` },

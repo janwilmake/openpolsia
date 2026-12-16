@@ -239,6 +239,14 @@ export const fr: Strings = {
     stopped: "Arrêté",
     stoppedLine: "Vous ne recevrez plus ces e-mails. Pour les reprendre, demandez vos idées du jour à votre IA."
   },
+  ownerMail: {
+    follow: "Aide-moi avec {brand} à traiter l'e-mail {code}, envoyé à mon entreprise {company}.",
+    followAll: "Passe en revue avec {brand} les e-mails qui attendent une réponse pour mon entreprise {company}.",
+    stopAsk: "Ne plus vous transférer les e-mails de {company} ?",
+    stopNow: "Arrêter le transfert",
+    stopped: "Arrêté",
+    stoppedLine: "Les e-mails arrivent toujours dans la boîte de l'entreprise. Pour les reprendre, activez-le sur la page de l'entreprise ou demandez à votre IA."
+  },
   mail: {
     subject: "Connexion à {brand}",
     hi: "Bonjour,",
