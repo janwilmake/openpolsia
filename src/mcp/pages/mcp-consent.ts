@@ -32,12 +32,12 @@ const STYLE = `
   .stack button { width: 100%; padding: 10px 16px; }
   .stack input { font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }`;
 
-function page(title: string, body: string, lang = "en"): string {
+function page(title: string, body: string, lang = "en", top = ""): string {
   return `<!doctype html>
 <html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
+<style>${STYLE}</style></head><body>${top}<main>${body}</main></body></html>`;
 }
 
 /** Headers of every page here: never framed, never cached. */
@@ -332,7 +332,7 @@ ${v.confirm ? `<div class="box"><label><input type="checkbox" name="mine" value=
 }
 
 /** The page frame, for confirm pages built elsewhere (ads-approval.ts). */
-export const consentPage = (title: string, body: string) => page(title, body);
+export const consentPage = (title: string, body: string, top = "") => page(title, body, "en", top);
 
 /** What an app rule's confirm page shows (stripe-approval-link.ts). */
 export interface AppRuleApprovalView {

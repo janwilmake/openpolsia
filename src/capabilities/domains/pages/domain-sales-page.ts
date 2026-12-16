@@ -58,6 +58,8 @@ export interface SalesPageInput {
   identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
   /** The signed-in founder's, in the menu (account-nav.ts) */
   email?: string;
+  /** What waits on /approvals (the menu) */
+  approvals: number;
 }
 
 const e = (v: unknown) => escapeHtml(String(v ?? ""));
@@ -332,7 +334,7 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
 <title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${DASHBOARD_CSS}${PAGE_CSS}</style></head>
-<body>${accountNav({ current: "companies", email: i.email, brand })}
+<body>${accountNav({ current: "companies", email: i.email, brand, approvals: i.approvals })}
 <main class="wrap">
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${dashboard}">${e(i.company.name)}</a> /</p>
 <div class="head" style="margin-bottom:4px"><h1>Domains</h1></div>

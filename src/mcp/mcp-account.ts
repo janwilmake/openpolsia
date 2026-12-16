@@ -95,6 +95,7 @@ import { TRASH_DAYS } from "../platform/trash";
 import { FOUNDER_TOOLS, FOUNDER_TOOL_NAMES, runFounderTool } from "./mcp-founder-intro";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
+import { pendingCount } from "../platform/confirmations";
 import { planState } from "../platform/paywall";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -915,7 +916,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
         paymentsSummary(env, company.id).catch(() => null)
       ]);
       const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
-      return new Response(billingCompanyHTML({ email: user.email, fin, moneyIn }, brand), { headers: BILLING_PAGE_HEADERS });
+      return new Response(billingCompanyHTML({ email: user.email, approvals: await pendingCount(db, user.id), fin, moneyIn }, brand), { headers: BILLING_PAGE_HEADERS });
     }
   }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
@@ -1010,6 +1011,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   const html = billingV3HTML(
     {
       email: user.email,
+      approvals: await pendingCount(db, user.id),
       card: w.paymentMethod ? w.card || "saved card" : null,
       autoOn: w.autoOn,
       belowUsd: w.belowCents / 100,

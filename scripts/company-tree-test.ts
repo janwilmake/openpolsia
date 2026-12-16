@@ -686,7 +686,8 @@ await test("/dashboard: visitors (with the trend), forms sent, revenue, cost (it
     assert.match(k1, /<span title="Cost this month: Phone and WhatsApp \$2\.00 · Apps and AI \$1\.50"><svg[^>]*>[\s\S]*?<\/svg>\$3\.50<\/span>/);
     assert.match(k1, /<span title="Phone"><svg[^>]*>[\s\S]*?<\/svg>\+31 20 123 4567<\/span>/);
     assert.ok(!/Visitors|Revenue|Cost|Phone|class="soc"/.test(row(html, "k5")), "nothing: no line");
-    assert.ok(!/\$0|€0|>0</.test(html), "never a zero");
+    // The menu's Approvals number is the one 0 that shows
+    assert.ok(!/\$0|€0|>0</.test(html.replace(/<header class="opn">[\s\S]*?<\/header>/, "")), "never a zero");
     // Bob (an admin of Client One): its visitors and phone; not the owner's money
     const bobs = row(await (await call("/dashboard", { headers: { cookie: bobCookie } })).text(), "k1");
     assert.ok(bobs.includes("1,234") && bobs.includes("+31 20 123 4567"));
