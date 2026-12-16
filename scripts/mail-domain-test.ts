@@ -47,7 +47,7 @@ import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
 import worker from "../src/worker";
 import { recordContact } from "../src/capabilities/email/outreach";
-import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
+import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, afterBlankLine, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
 import {
   cleanLocalPart,
   listMailDomains,
@@ -1047,6 +1047,30 @@ function cfMessage(headerLines: string[], envelope = "founder@gmail.com") {
   }
   return { from: envelope, to: "acme@openpolsia.app", headers, raw } as unknown as ForwardableEmailMessage;
 }
+
+await test("Cloudflare mail with LF line ends keeps its body (single part, text/plain and text/html parts); CRLF as before (afterBlankLine)", async () => {
+  const msg = (raw: string, contentType: string) => {
+    const headers = new Headers({ from: "buyer@shop.example", subject: "Price?", "content-type": contentType });
+    return { from: "buyer@shop.example", to: "acme@openpolsia.app", headers, raw } as unknown as ForwardableEmailMessage;
+  };
+  // One part, LF only: the body was "" (indexOf("\r\n\r\n") is -1, which is truthy)
+  const lf = await fromCloudflare(msg("From: buyer@shop.example\nSubject: Price?\nContent-Type: text/plain\n\nHow much is it?\nThanks", "text/plain"));
+  assert.equal(lf.text, "How much is it?\nThanks");
+  assert.deepEqual(lf.fromHeaders, ["buyer@shop.example"]);
+  // CRLF: the whole body, not two characters short or long
+  assert.equal((await fromCloudflare(msg("From: buyer@shop.example\r\nSubject: Price?\r\n\r\nHow much is it?", "text/plain"))).text, "How much is it?");
+  // Multipart, LF only: the text/plain part, else the text/html part
+  const parts = (inner: string) => `From: buyer@shop.example\nContent-Type: multipart/alternative; boundary="b1"\n\n--b1\n${inner}\n--b1--\n`;
+  assert.equal((await fromCloudflare(msg(parts("Content-Type: text/plain; charset=utf-8\n\nPlain words"), 'multipart/alternative; boundary="b1"'))).text, "Plain words");
+  assert.equal((await fromCloudflare(msg(parts("Content-Type: text/html; charset=utf-8\n\n<p>Html words</p>"), 'multipart/alternative; boundary="b1"'))).text, "Html words");
+  // A blank line nowhere: no body (and nothing from the headers)
+  assert.equal((await fromCloudflare(msg("From: buyer@shop.example\nSubject: Price?", "text/plain"))).text, "");
+  // The first blank line wins, whichever line end it has
+  assert.equal(afterBlankLine("A: 1\n\nbody\r\n\r\nmore"), "body\r\n\r\nmore");
+  assert.equal(afterBlankLine("A: 1\r\n\r\nbody\n\nmore"), "body\n\nmore");
+  assert.equal(afterBlankLine("\n\nbody"), "body");
+  assert.equal(afterBlankLine("no blank line"), null);
+});
 
 await test("founder through Cloudflare: topmost Authentication-Results AND ARC-Authentication-Results by mx.cloudflare.net, DMARC pass only", async () => {
   const owner = "founder@gmail.com";

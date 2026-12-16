@@ -9,11 +9,14 @@ export { handleAppDomainsApi, removeAppUserDomains } from "./capabilities/domain
 export { queueDeleteRetry } from "./platform/delete-retry";
 export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
-export { LINK_ONLY_ACTIONS, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
+export { LINK_ONLY_ACTIONS, linkCardDecision, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
 export { socialPublisher } from "./capabilities/social/social";
 export { docImage } from "./capabilities/social/social-meta";
 export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
+// The posting rule (post-rule.ts): its card and the owner's click on it
+export { postRuleCard, postRuleCardActions } from "./capabilities/social/post-rule";
+export { postSeenOf } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";

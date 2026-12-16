@@ -8,6 +8,11 @@
 //   or by stripeRule allow for a kind the founder refused) is approved the
 //   same way: otherwise the model could write an app script that asks, allow
 //   it, and run the script again.
+// - A post card the model can't approve itself (no posting rule covers it:
+//   social/post-rule.ts), and the posting rule's own card: the page shows
+//   the post as it goes out (social/post-approval.ts), or what the rule
+//   allows. A post's page is for the owner or an admin (both decide posts);
+//   every other card's, only the owner's.
 // Only the link approves these cards (LINK_ONLY_ACTIONS): decideCard over
 // MCP can't (mcp-apps.ts gives a fresh link instead, and the company DO's
 // MCP path has no such actions: mcpFounderDeps here), because a tool call
@@ -38,14 +43,16 @@
 // the link or the inbox, needs a passkey check of the founder's in the last
 // STEPUP_MS (an AI driving the browser can't pass the system's prompt).
 // The chat's yes (via "chat") is the founder's own opt-in and stays as it was.
+// A single post's link needs no passkey and isn't in the inbox (an admin
+// decides it too); the posting rule, which lets the AI post from then on, does.
 import { recordAudit } from "../../platform/audit";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
-import type { Card } from "../../platform/cards";
-import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
+import { cardActionOf, markDecidedBy, type Card } from "../../platform/cards";
+import { founderCard, type FounderCardAnswer, type FounderCardDeps } from "../../platform/founder-cards";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, ownerAccountPageHTML, sharedLinkPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
 import { snapshotLanding } from "../ads/ads-landing";
@@ -57,6 +64,9 @@ import { moneyText } from "./money";
 import { confirmText, ownerAccountFor, startSharing } from "./stripe-owner";
 import { isSharing } from "./stripe-sharing";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
+import { POST_RULE_ACTION, ruleText } from "../social/post-rule";
+import { postApprovalPageHTML, postApprovalView, postRuleApprovalPageHTML, postSeen, postTargets, type postSeenOf } from "../social/post-approval";
+import { companyWithRole } from "../../platform/members";
 import type { Env } from "../../platform/types";
 
 export const APPROVAL_LINK_PATH = "/mcp/approve/";
@@ -64,7 +74,7 @@ export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
 /** Confirm links per connection and day */
 export const APPROVAL_LINKS_PER_DAY = 50;
 /** Card actions only a confirm link approves, never decideCard over MCP */
-export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION];
+export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, POST_RULE_ACTION];
 const TOKEN = /^opap_[A-Za-z0-9_-]{43}$/;
 const MINUTES = APPROVAL_LINK_TTL_MS / 60_000;
 export const approvalLinkHash = (token: string) => sha256Hex("stripe-approval:" + token);
@@ -81,6 +91,31 @@ export function mcpFounderDeps(d: FounderCardDeps): FounderCardDeps {
   };
 }
 
+/** The founder's click on a confirm link, in the company's object
+ *  (company-do.ts mcpLinkCardDecision): only cards of the link-only actions,
+ *  and post cards. seen: a post as its page showed it; cards.ts checks it
+ *  next to the post's claim. markOnly: none of a post's channels has an
+ *  account, so it is marked as posted. */
+export async function linkCardDecision(o: { sql: any; deps: FounderCardDeps; id: string; decision: "approve" | "reject"; by?: string; via: string; seen?: string; markOnly?: boolean }): Promise<FounderCardAnswer> {
+  const row = [...o.sql.exec("SELECT kind, payload FROM card WHERE id = ?", o.id)][0] as { kind?: string; payload?: string } | undefined;
+  const action = cardActionOf(row);
+  const post = row?.kind === "post" && !action;
+  if (!post && !LINK_ONLY_ACTIONS.includes(action)) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
+  if (post && o.decision === "approve" && typeof o.seen !== "string") return { status: 400, body: { error: "Open the link again: the post goes out only as its page showed it." } };
+  // Checked in cards.ts on the very payload it claims: an edit can't slip in between
+  const same = async (payload: string) => {
+    const now = await postSeen(JSON.parse(payload || "{}"), o.deps.publisher);
+    return "seen" in now && now.seen === o.seen ? now.media : null;
+  };
+  const out = await founderCard(post && o.decision === "approve" ? { ...o.deps, same } : o.deps, o.id, "decide", { action: o.decision === "approve" ? (post && o.markOnly ? "done" : "approve") : "reject" });
+  // Who decided it: the founder, on their confirm link or in the chat (cards.ts)
+  if (out.status === 200 && typeof o.by === "string") {
+    markDecidedBy(o.sql, o.id, o.by, o.via);
+    if (out.body.card && out.body.card.status !== "pending") out.body.card = { ...out.body.card, decided_by: o.by.slice(0, 320) };
+  }
+  return out;
+}
+
 /** Who asks for a link: the MCP connection (the worker checked its grant). */
 export interface ApprovalLinkOwner {
   grantId: string;
@@ -91,7 +126,7 @@ export interface ApprovalLinkOwner {
 /** A confirm link for one card, or why none was made. */
 export async function makeApprovalLink(
   db: D1Database,
-  o: ApprovalLinkOwner & { companyId: string; cardId: string }
+  o: ApprovalLinkOwner & { companyId: string; cardId: string; /** A single post: no entry in the inbox (it needs no passkey) */ post?: boolean }
 ): Promise<{ url: string; expiresInMinutes: number; approvals?: { pending: number; inbox: string } } | { error: string }> {
   if (!o.grantId || !o.userId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `stripe_approval_links:${o.grantId}`, APPROVAL_LINKS_PER_DAY))) {
@@ -103,6 +138,7 @@ export async function makeApprovalLink(
     .prepare(`INSERT INTO stripe_approval_link (token_hash, grant_id, user_id, company_id, card_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .bind(await hashOf(token), o.grantId, o.userId, o.companyId, o.cardId, new Date(now).toISOString(), now + APPROVAL_LINK_TTL_MS)
     .run();
+  if (o.post) return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES };
   // It waits in the founder's inbox too (/approvals), for CONFIRM_TTL_MS
   await indexCard(db, { userId: o.userId, companyId: o.companyId, cardId: o.cardId, grantId: o.grantId }, now).catch((e) => console.error("confirmation not indexed", String(e).slice(0, 120)));
   const approvals = await inboxLine(db, o.userId, o.origin).catch(() => undefined);
@@ -117,7 +153,8 @@ export async function pruneApprovalLinks(db: D1Database): Promise<void> {
 /** The company DO's methods the link uses (company-do.ts). */
 export interface ApprovalLinkStub {
   mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>;
-  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string, via?: "link" | "chat"): Promise<FounderCardAnswer>;
+  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string, via?: "link" | "chat", seen?: string, markOnly?: boolean): Promise<FounderCardAnswer>;
+  mcpPostSeen(company: { id: string; slug: string; name: string }, cardId: string): ReturnType<typeof postSeenOf>;
 }
 
 const STRIPE_ID = /\b(?:cus|ch|py|pi|re|in|ii|sub|si|price|prod|plink|cs|promo|seti|pm|src|dp|txn|cn|bps)_[A-Za-z0-9]+\b/g;
@@ -214,19 +251,21 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (!link) return why();
   const grant = await liveGrant(env.DB, link.grant_id);
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
-  // The founder still owns the company, now
-  const company = await env.DB.prepare(`SELECT id, slug, name FROM "company" WHERE id = ? AND user_id = ?`)
-    .bind(link.company_id, userId)
-    .first<{ id: string; slug: string; name: string }>();
+  // The founder still owns the company, now (a post: or is an admin in it)
+  const company = await companyWithRole<{ id: string; slug: string; name: string }>(env.DB, link.company_id, userId, "admin", "c.id, c.slug, c.name").catch(() => null);
   if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
   const ref = { id: company.id, slug: company.slug || "", name: company.name };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as ApprovalLinkStub;
   const card = (await stub.mcpAppData(ref, "cards")).cards.find((c) => c.id === link.card_id && c.status === "pending");
   const action = String((card?.payload as any)?._action || "");
-  if (!card || !LINK_ONLY_ACTIONS.includes(action)) {
+  // A post card (social/post-approval.ts): no action of its own
+  const post = !!card && card.kind === "post" && !action;
+  if (!card || (!post && !LINK_ONLY_ACTIONS.includes(action))) {
     await closeCardConfirmation(env.DB, company.id, link.card_id, "done");
     return pageOf("Already handled", "This request isn't waiting any more: it was approved, rejected or sent already. Nothing was done now.", 410);
   }
+  if (!post && company.role !== "owner") return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
+  const postRule = action === POST_RULE_ACTION;
   const rule = action === STRIPE_APP_RULE_ACTION;
   // An ad campaign (ads-tools.ts): its card's lines, exactly what is approved
   const ads = action === ADS_CAMPAIGN_ACTION;
@@ -246,8 +285,9 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const askWhose = makes && !(await isSharing(env.DB, company.id));
   const whose = askWhose ? confirmText(company.name, holder!.seller) : null;
 
-  // Approving needs the founder's passkey check (stepup.ts), except their own yes in the chat
-  const stepped = who.via === "chat" || (await hasStepup(request, env, userId));
+  // Approving needs the founder's passkey check (stepup.ts), except their own
+  // yes in the chat, and a single post (the rule that covers posts needs it)
+  const stepped = post || who.via === "chat" || (await hasStepup(request, env, userId));
   // Without one the page says what to do first (verify, add one, wait for it, where it is)
   const shown = async (r: Response) => {
     if (stepped) return r;
@@ -255,6 +295,17 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
   };
   const getPage = async (): Promise<Response> => {
+    if (post) {
+      // The post and its hash from one read of the card: never an older text with a newer hash
+      const now = await stub.mcpPostSeen(ref, card.id);
+      if (!now) return pageOf("Already handled", "This post isn't waiting any more. Nothing was done now.", 410);
+      if ("error" in now.shown) return pageOf("Not ready", `This post can't go out as it is: ${now.shown.error} The link still works.`, 409);
+      return new Response(postApprovalPageHTML(await postApprovalView(env, company, now.card, url.origin, now.shown), url.pathname), { headers: CONSENT_HEADERS });
+    }
+    if (postRule) {
+      const p = (card.payload || {}) as Record<string, any>;
+      return new Response(postRuleApprovalPageHTML({ companyName: company.name, allows: ruleText({ networks: Array.isArray(p._networks) ? p._networks.map(String) : [], maxPerDay: Number(p._maxPerDay) || null }) }, url.pathname), { headers: CONSENT_HEADERS });
+    }
     if (ownAccount) return new Response(ownerAccountPageHTML({ companyName: company.name, seller: String(payload._seller || ""), phone: String(payload._phone || "") }, url.pathname), { headers: CONSENT_HEADERS });
     if (sharedLink) {
       const what = String(payload.what || "").split("\n").filter(Boolean).map(oneLine);
@@ -278,6 +329,12 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
   // Confirm without a passkey check: to the check first (nothing used up)
   if (decision === "approve" && !stepped) return new Response(null, { status: 303, headers: { Location: verifyHref(url.pathname), "Cache-Control": "no-store" } });
+  // A post as the founder read it (the link stays unused when it changed since)
+  const current = post && decision === "approve" ? await stub.mcpPostSeen(ref, card.id) : null;
+  if (current && "error" in current.shown) return pageOf("Nothing done", `This post can't go out as it is: ${current.shown.error} The link still works.`, 409);
+  if (post && decision === "approve" && (!current || "error" in current.shown || form.get("seen") !== current.shown.seen)) {
+    return pageOf("It changed", "The post changed since you opened this page. Open the link again to read it as it is now (the link still works).", 409);
+  }
   // Whose the company is (the link stays unused when the box isn't ticked)
   const confirmed = askWhose && decision === "approve";
   if (confirmed && form.get("mine") !== "yes") return pageOf("Nothing done", `Tick the box first: your own Stripe account is only for companies that are yours. A client's company gets its own (ask your agent).`, 400);
@@ -314,7 +371,9 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   if (confirmed && !(await startSharing(env.DB, { companyId: company.id, userId, accountId: holder!.account_id, text: whose! })) && !(await isSharing(env.DB, company.id))) {
     return pageOf("Not possible", "This company can't sell through your own Stripe account: somebody else is, was or is invited in it, it was set up for a client, or Stripe paused your account. It can get its own account (ask your agent). Nothing was sent.", 409);
   }
-  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via);
+  // A post none of whose channels has an account: marked as posted (as the agent's decideCard would)
+  const markOnly = current ? (await postTargets(env, company.id, current.card)).markOnly : undefined;
+  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, who.email || undefined, who.via, post ? String(form.get("seen") || "") : undefined, markOnly);
   // Its inbox entry closes (decided by the link, or by the inbox itself)
   const decided = out.status === 200 && !!out.body.card && out.body.card.status !== "pending";
   if (decided) await closeCardConfirmation(env.DB, company.id, link.card_id, decision === "approve" ? "approved" : "declined", String(out.body.card!.result || "").slice(0, 300) || undefined);
@@ -328,7 +387,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     label: who.email || null,
     via: who.via,
     action: `card.${decision}`,
-    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action, ...(confirmed ? { soldBy: holder!.seller, notForClient: true, confirmed: whose } : {}) }),
+    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: post ? "post" : action, ...(confirmed ? { soldBy: holder!.seller, notForClient: true, confirmed: whose } : {}) }),
     ok: out.status === 200 && !!out.body.card
   });
   if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
@@ -336,6 +395,14 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
     if (decision === "reject") return pageOf("Rejected", "Nothing was reserved or made. Your agent sees it as rejected and can change the campaign.");
     const result = String(out.body.card.result || "Done.");
     return pageOf("Approved", /once we could email you/.test(result) ? result : `${result} We've emailed you a copy of this approval.`);
+  }
+  if (post) {
+    if (decision === "reject") return pageOf("Rejected", "Nothing was posted. Your agent sees it as rejected.");
+    return pageOf(out.body.card.status === "scheduled" ? "Scheduled" : markOnly ? "Marked as posted" : "Posted", `${out.body.card.result || "Done."} Your agent sees it on the card.`);
+  }
+  if (postRule) {
+    if (decision === "reject") return pageOf("Refused", "Each post keeps waiting for your own approval.");
+    return pageOf("Allowed", String(out.body.card.result || "Done."));
   }
   if (ownAccount || sharedLink) return decision === "reject" ? pageOf("Rejected", "Nothing was changed. Your agent sees it as rejected.") : pageOf("Done", String(out.body.card.result || "Done."));
   if (rule) {

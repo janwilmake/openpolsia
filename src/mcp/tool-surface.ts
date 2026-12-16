@@ -143,12 +143,14 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "decideApproval",
     title: "Approve or Reject",
-    intro: "Approve or reject one thing that waits for the founder (listApprovals), or stop an app from moving live money on its own.",
+    intro: "Approve or reject one thing that waits for the founder (listApprovals), stop an app from moving live money on its own, or ask for or stop the founder's posting rule (you approving your own posts).",
     by: "decision",
     acts: {
       ...Object.fromEntries(["approve", "reject", "edit"].map((decision) => [decision, { tool: "decideCard", set: { decision } }])),
       stopAllowing: { tool: "stripeRule", set: { action: "revoke" } },
-      allowAgain: { tool: "stripeRule", set: { action: "allow" } }
+      allowAgain: { tool: "stripeRule", set: { action: "allow" } },
+      postingRule: { tool: "postRule", set: { action: "allow" } },
+      stopPostingRule: { tool: "postRule", set: { action: "revoke" }, only: ["company"] }
     },
     rules: ["decideCard", "rules"]
   },

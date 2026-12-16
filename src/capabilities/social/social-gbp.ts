@@ -258,7 +258,7 @@ export function gbpTooLong(text: string, payload: Record<string, unknown>): stri
 }
 
 /** The card's photo as Google takes it (a JPEG or PNG, 10 KB to 5 MB), or why not; null: none. */
-export async function gbpPhoto(env: Env, companyId: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<{ path: string; kind: "doc" | "file" } | { error: string } | null> {
+export async function gbpPhoto(env: Env, companyId: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<{ path: string; kind: "doc" | "file"; etag?: string } | { error: string } | null> {
   const paths = mediaOf(payload);
   if (!paths.length) return null;
   const items = await resolveMedia(env, companyId, paths.slice(0, 1), docs);
@@ -267,7 +267,7 @@ export async function gbpPhoto(env: Env, companyId: string, payload: Record<stri
   const name = m.path.split("/").pop();
   if (m.contentType !== "image/jpeg" && m.contentType !== "image/png") return { error: `${name} (${m.contentType}): a Google Business Profile update takes a JPEG or PNG photo.` };
   if (m.size < GBP_PHOTO_MIN || m.size > GBP_PHOTO_MAX) return { error: `${name}: Google takes photos of 10 KB to 5 MB.` };
-  return { path: m.path, kind: m.kind };
+  return { path: m.path, kind: m.kind, etag: m.etag };
 }
 
 /** Before anything posts: what keeps the card off the profile, or null. */

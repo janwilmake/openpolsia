@@ -664,7 +664,7 @@ async function storeAccount(
   }
   let saved: Awaited<ReturnType<typeof saveAccount>>;
   try {
-    saved = await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id });
+    saved = await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id, ...(as.kind === "founder" && !link.social_link_id ? { connectedBy: still.ownerId } : {}) });
   } catch (e) {
     console.error("social account save failed", network, String((e as Error)?.name || "error").slice(0, 60));
     await env.DB.prepare(`UPDATE social_connect_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(link.token_hash, now).run().catch(() => {});

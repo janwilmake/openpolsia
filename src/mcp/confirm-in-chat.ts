@@ -129,6 +129,8 @@ export function pageText(html: string, origin: string): string {
       .replace(/<div class="actions">[^]*?<\/div>/g, "")
       .replace(/<p class="can"><a href="\/dashboard">[^]*?<\/p>/g, "")
       .replace(/<input type="checkbox"[^>]*>/g, "\n" + BOX)
+      // A link that changes on each read (a signed media link): only its words
+      .replace(/<a data-volatile [^>]*>([^]*?)<\/a>/g, "$1")
       .replace(/<a [^>]*?href="([^"]*)"[^>]*>([^]*?)<\/a>/g, (_, href: string, t: string) => `${t} (${href.startsWith("/") ? origin : ""}${href})`)
       .replace(/<li[^>]*>/g, "\n- ")
       .replace(/<(?:h1|p|div|ul|br)\b[^>]*>/g, "\n")
@@ -377,7 +379,7 @@ function fieldsOf(answer: McpCallAnswer): Record<string, any> | null {
  *  answer with other people's text never makes a code), and the stored row
  *  decides whose link it is. uploadSecretLink names (many at once): links only. */
 const LINKS: { k: "approve" | "wallet" | "secret"; tools: string[]; token: RegExp; hash: (t: string) => Promise<string> }[] = [
-  { k: "approve", tools: ["stripeWrite", "stripeRule", "setupPayments", "decideCard", "adCampaign"], token: /\/mcp\/approve\/(opap_[A-Za-z0-9_-]{43})/g, hash: (t) => approvalLinkHash(t) },
+  { k: "approve", tools: ["stripeWrite", "stripeRule", "setupPayments", "decideCard", "adCampaign", "postRule"], token: /\/mcp\/approve\/(opap_[A-Za-z0-9_-]{43})/g, hash: (t) => approvalLinkHash(t) },
   { k: "wallet", tools: ["setWalletCap", "autoRecharge"], token: /\/mcp\/wallet\/(opwl_[A-Za-z0-9_-]{43})/g, hash: (t) => walletLinkHash(t) },
   { k: "secret", tools: ["uploadSecretLink"], token: /\/mcp\/secret\/(opsl_[A-Za-z0-9_-]{43})/g, hash: (t) => secretLinkHash(t) }
 ];
