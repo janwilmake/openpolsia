@@ -417,7 +417,7 @@ const TOOLS: McpToolDef[] = [
     description:
       "The kinds of live Stripe requests the founder allowed for apps, or refused.\n" +
       "[stopAllowing] Stop an app from charging or refunding customers on its own: that kind needs approval again, at once. Only on the founder's word.\n" +
-      "[allowAgain] A kind the founder refused: only a confirm link for the founder (one use, 15 minutes); only their click allows it. Only on the founder's word.",
+      "[allowAgain] A kind the founder refused: only a confirm link for the founder (one use, 15 minutes); only their click there with their passkey allows it, never a yes in the chat. Only on the founder's word.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1333,7 +1333,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
     if ("error" in link) return fail(link.error);
     x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`, x.actor).catch(() => {}));
     return answer(
-      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. Allowing needs their passkey; it also waits on their approvals page for 7 days. The card waits in listApprovals (id ${card.cardId}).`,
+      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. Allowing needs their passkey, never only a yes in the chat; it also waits on ${link.approvals?.inbox ?? "their approvals page"} for 7 days. The card waits in listApprovals (id ${card.cardId}).`,
       { kind: id, action: act, app: rule.app, allows: rule.allows, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
     );
   }

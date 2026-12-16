@@ -517,26 +517,45 @@ await test("the database fails: no code beside the link, and confirmAction does 
   }
 });
 
-await test("an app's live Stripe rule: the same", async () => {
+/** A rule's link, with a code made for it anyway: confirmAction does nothing, the link stays unused */
+async function forced(raw: string) {
+  const hash = await approvalLinkHash(raw.match(/\/mcp\/approve\/(opap_[A-Za-z0-9_-]{43})/)![1]);
+  const grant = q(`SELECT grant_id AS g FROM stripe_approval_link WHERE token_hash = ?`, hash)[0].g;
+  run(`DELETE FROM confirm_chat_code WHERE shown = 'x'`);
+  run(`INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at) VALUES (?, ?, 'u1', 'c1', ?, 'x', ?, ?)`, await sha256Hex(`confirm-chat:${grant}:RULECODE`), grant, JSON.stringify({ k: "approve", hash }), now, Date.now() + 60_000);
+  const r = await confirm(ada, "RULECODE");
+  assert.ok(r.isError);
+  assert.match(r.data.error, /only its page can do it now\. This call did nothing/);
+  assert.equal(q(`SELECT used_at AS u FROM stripe_approval_link WHERE token_hash = ?`, hash)[0].u, null, "the link still works");
+}
+
+await test("an app's live Stripe rule: never by a yes in the chat (a standing permission): the link and the approvals page, no code; a code made for it anyway does nothing", async () => {
   const rule = () => q(`SELECT * FROM stripe_app_rule WHERE company_id = 'c1'`);
   const had = rule().length;
   const held = { method: "POST", path: "/v1/coupons", query: "", body: "percent_off=50&duration=once" };
   await askApproval({ sql: companies.c1.sql, env: doEnv, companyId: "c1", slug: "acme" } as any, held, "app:shop:production", { kind: "POST /v1/coupons: make coupons", reasons: ["make coupons"] });
   const card = ([...companies.c1.sql.exec("SELECT id FROM card WHERE status = 'pending' ORDER BY created_at DESC, rowid DESC")] as any[])[0];
   const r = await tool(ada, "decideCard", { id: card.id, decision: "approve" });
-  assert.equal(r.actions.length, 1, r.raw);
-  assert.match(r.actions[0].what, /shop/);
-  assert.match(r.actions[0].what, /make coupons, in live mode \(real money\), for every customer/);
-  assert.equal(rule().length, had);
-  const done = await confirm(ada, r.actions[0].code);
-  assert.ok(!done.isError, done.raw);
-  assert.equal(rule().length, had + 1);
+  assert.match(r.raw, /\/mcp\/approve\/opap_/, "the link is there as always");
+  assert.match(r.raw, /needs their passkey; it also waits on https:\/\/openpolsia\.com\/approvals for 7 days/);
+  assert.equal(r.actions.length, 0, r.raw);
+  await forced(r.raw);
+  assert.equal(rule().length, had, "nothing allowed");
   // Asked again through stripeRule after it was refused
   await askApproval({ sql: companies.c1.sql, env: doEnv, companyId: "c1", slug: "acme" } as any, { ...held, path: "/v1/refunds", body: "charge=ch_1" }, "app:shop:production", { kind: "POST /v1/refunds: refund payments", reasons: ["refund payments"] });
   const b = ([...companies.c1.sql.exec("SELECT id FROM card WHERE status = 'pending' ORDER BY created_at DESC, rowid DESC")] as any[])[0];
   assert.ok(!(await tool(ada, "decideCard", { id: b.id, decision: "reject" })).isError);
   const allow = await tool(ada, "stripeRule", { kind: q(`SELECT id FROM stripe_app_refusal WHERE company_id = 'c1'`)[0].id, action: "allow" });
-  assert.equal(allow.actions.length, 1, allow.raw);
+  assert.equal(allow.actions.length, 0, allow.raw);
+  assert.match(allow.raw, /needs their passkey, never only a yes in the chat; it also waits on https:\/\/openpolsia\.com\/approvals for 7 days/);
+  await forced(allow.raw);
+  assert.equal(rule().length, had);
+  // One live Stripe request still can: their yes sends it, once
+  const one = await coupon();
+  assert.equal(one.actions.length, 1);
+  const before = sent("/v1/coupons");
+  assert.ok(!(await confirm(ada, one.actions[0].code)).isError);
+  assert.equal(sent("/v1/coupons"), before + 1);
 });
 
 await test("the posting rule (post-rule.ts): never by a yes in the chat: the answer has the link and the approvals page, no code; a code made for it anyway does nothing", async () => {
@@ -550,16 +569,8 @@ await test("the posting rule (post-rule.ts): never by a yes in the chat: the ans
   const again = await tool(ada, "decideCard", { id: card, decision: "approve" });
   assert.match(again.raw, /\/mcp\/approve\/opap_/);
   assert.equal(again.actions.length, 0, "decideCard's link neither");
-  const link = r.raw.match(/\/mcp\/approve\/(opap_[A-Za-z0-9_-]{43})/)![1];
-  run(
-    `INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at) SELECT ?, grant_id, user_id, 'c1', ?, 'x', ?, ? FROM stripe_approval_link WHERE token_hash = ?`,
-    await sha256Hex(`confirm-chat:${q(`SELECT grant_id AS g FROM stripe_approval_link WHERE token_hash = ?`, await approvalLinkHash(link))[0].g}:RULECODE`), JSON.stringify({ k: "approve", hash: await approvalLinkHash(link) }), now, Date.now() + 60_000, await approvalLinkHash(link)
-  );
-  const forced = await confirm(ada, "RULECODE");
-  assert.ok(forced.isError);
-  assert.match(forced.data.error, /only its page can do it now\. This call did nothing/);
+  await forced(r.raw);
   assert.equal(q(`SELECT COUNT(*) AS n FROM post_rule`)[0].n, 0);
-  assert.equal(q(`SELECT used_at AS u FROM stripe_approval_link WHERE token_hash = ?`, await approvalLinkHash(link))[0].u, null, "the link still works");
   // On (as the owner's click with their passkey stores it)
   run(`INSERT INTO post_rule (company_id, networks, max_per_day, user_id, created_at) VALUES ('c1', '["x"]', 2, 'u1', ?)`, now);
   // Stopping it: at once, no code

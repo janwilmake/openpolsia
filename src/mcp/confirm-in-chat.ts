@@ -19,8 +19,8 @@
 // page's POST with the founder's session: no tool, app or script reaches
 // it), an email for each thing done, and every maximum stays as it is.
 //
-// Always in the browser: this switch, a posting rule (the owner's passkey),
-// the first card, connecting an AI or
+// Always in the browser: this switch, a rule (a posting rule, an app's live
+// Stripe rule: the owner's passkey), the first card, connecting an AI or
 // social accounts, Stripe's identity check, a fixed access token, deleting
 // the account. Never for a ChatGPT connection (OpenAI's rules: no money
 // moved, no keys: mcp-chatgpt.ts), an agent trial, or a connection bound to

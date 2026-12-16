@@ -45,7 +45,8 @@
 // A rule (an app's live one, the posting rule) lasts: its check is made for
 // that card alone and used once, not a batch's (OWN_CHECK_ACTIONS).
 // The chat's yes (via "chat") is the founder's own opt-in and stays as it
-// was, but never turns the posting rule on: that is always the passkey.
+// was, but never turns a rule on (an app's live one, the posting rule): a
+// standing permission always takes the passkey.
 // A single post's link needs no passkey and isn't in the inbox (an admin
 // decides it too); the posting rule, which lets the AI post from then on, does.
 import { recordAudit } from "../../platform/audit";
@@ -271,9 +272,9 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   }
   if (!post && company.role !== "owner") return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
   const postRule = action === POST_RULE_ACTION;
-  // A standing permission to post: never by a yes in the chat (the AI could post with it at once)
-  if (postRule && who.via === "chat") return pageOf("On the page", "Only the owner turns a posting rule on, with their passkey: open the link, or your approvals page.", 409);
   const rule = action === STRIPE_APP_RULE_ACTION;
+  // A standing permission (to post, to move live money): never by a yes in the chat, which the AI could use at once
+  if (OWN_CHECK_ACTIONS.includes(action) && who.via === "chat") return pageOf("On the page", "Only the owner turns a rule on, with their passkey: open the link, or your approvals page.", 409);
   // An ad campaign (ads-tools.ts): its card's lines, exactly what is approved
   const ads = action === ADS_CAMPAIGN_ACTION;
   const ipCountry = String((request as any).cf?.country || request.headers.get("cf-ipcountry") || "");
@@ -294,7 +295,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
 
   // Approving needs the founder's passkey check (stepup.ts), except their own
   // yes in the chat, and a single post (the rule that covers posts needs it)
-  const own = OWN_CHECK_ACTIONS.includes(action) && who.via === "link";
+  const own = OWN_CHECK_ACTIONS.includes(action);
   const only = own ? ("confirmation" in source ? source.confirmation : await cardConfirmationId(env.DB, userId, company.id, card.id)) : null;
   if (own && !only) return pageOf("Not now", "This can't be checked now. Ask your agent for a new link.", 409);
   const stepped = post || who.via === "chat" || (await hasStepup(request, env, userId, only ? { purpose: only } : {}));

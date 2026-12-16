@@ -270,7 +270,7 @@ export const CAPABILITIES: Capability[] = [
       ["Fee on sales", "<!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? Talk to us for a lower rate<!--/if:flat-->"]
     ],
     faq: [
-      ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead."],
+      ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser. Only if you turn on Confirm in the chat (your Account page, off by default) does your yes in the chat count instead. Letting an app make such changes on its own always takes your passkey."],
       ["Whose Stripe account is it?", "The company's own, in your name. Stripe pays out to your bank."],
       ["Does it work in ChatGPT?", 'Not the payment tools: set up payments from Claude or another client. See the <a href="/chatgpt">ChatGPT guide</a>.']
     ]
