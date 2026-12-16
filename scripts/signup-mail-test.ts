@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { NEXT_PATH, STOP_PATH, SUMMARY_GAP_MS, liveSignupTotal, nextUrl, noteSignup, sendSignupSummaries, setSignupMail, signupMailSwitch, stopUrl } from "../src/platform/signup-mail";
+import { NEXT_PATH, STOP_PATH, SUMMARY_GAP_MS, liveSignupTotal, nextUrl, noteSignup, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch, stopUrl } from "../src/platform/signup-mail";
 import { toolRole } from "../src/platform/tool-roles";
 import { handleStaticSignup } from "../src/capabilities/hosting/static-signups";
 import { BRANDS } from "../src/platform/brand";
@@ -76,13 +76,22 @@ function user(id: string, email: string, o: { verified?: number; ai?: boolean } 
 const company = (id: string, userId: string, name: string) => run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, ?, ?, ?, 'idea', ?)`, id, userId, name, id, NOW);
 
 let mails: { key: string | null; body: any }[] = [];
+/** Resend fails this many next sends */
+let failing = 0;
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input);
   if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
+  if (failing > 0) {
+    failing--;
+    return new Response("down", { status: 500 });
+  }
   mails.push({ key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(init.body) });
   return Response.json({ id: "re_" + mails.length });
 }) as typeof fetch;
-const env: any = { DB, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
+/** What the company's object counts when the cron asks again (company-do.ts signupMailRetry) */
+let recount: () => Promise<number> = () => Promise.resolve(1);
+const COMPANY_DO = { idFromName: (n: string) => n, get: (id: string) => ({ signupMailRetry: async () => void (await noteSignup(env, id, () => recount(), Date.now(), true)) }) };
+const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
 const BROWSER = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const open = (url: string, init: RequestInit = {}) => {
@@ -141,11 +150,50 @@ await test("a company that had sign-ups before these emails: no \"first\", the n
   assert.equal(mails.length, 0);
   assert.equal(await sendSignupSummaries(env, T0), 1);
   assert.equal(mails[0].body.subject, "1 new sign-up in Old Shop");
+  assert.match(mails[0].body.text, /^One person signed up on Old Shop's website\.\n/, "no \"since our last email\" in the first email it gets");
+});
+
+company("retry", "ann", "Retry Co");
+company("flaky", "ann", "Flaky Co");
+
+await test("counting fails: no \"first\" on a guess; the next hour asks the company again and then it goes", async () => {
+  mails = [];
+  assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("D1 down"))), "not counted: again next hour");
+  assert.equal(await noteSignup(env, "retry", () => Promise.reject(new Error("not asked"))), "counted", "a second one meanwhile is counted");
+  assert.equal(mails.length, 0);
+  assert.equal(await sendSignupSummaries(env, T0 + 3 * SUMMARY_GAP_MS), 0, "no summary before its first");
+  recount = () => Promise.reject(new Error("still down"));
+  assert.equal(await retrySignupFirsts(env), 1);
+  assert.equal(mails.length, 0, "still not counted: still nothing");
+  recount = () => Promise.resolve(2);
+  await retrySignupFirsts(env);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].body.subject, "You got your first sign-ups");
+  assert.match(mails[0].body.text, /^2 people signed up on Retry Co's website: your first sign-ups\./);
+  assert.equal(await retrySignupFirsts(env), 0, "done");
+});
+
+await test("a send that fails keeps what waits: the first is tried again the next hour, a summary's count stays", async () => {
+  mails = [];
+  failing = 1;
+  assert.match(await noteSignup(env, "flaky", one), /^first: failed/);
+  assert.equal(q(`SELECT recount, pending FROM signup_mail WHERE company_id = 'flaky'`)[0].recount, 1);
+  recount = () => Promise.resolve(1);
+  await retrySignupFirsts(env);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].body.subject, "You got your first sign-up");
+  await noteSignup(env, "flaky", one);
+  await noteSignup(env, "flaky", one);
+  failing = 1;
+  assert.equal(await sendSignupSummaries(env, T0 + 30 * SUMMARY_GAP_MS), 0);
+  assert.equal(q(`SELECT pending FROM signup_mail WHERE company_id = 'flaky'`)[0].pending, 2, "the count waits");
+  assert.equal(await sendSignupSummaries(env, T0 + 30 * SUMMARY_GAP_MS + 3600_000), 1);
+  assert.equal(mails.at(-1)!.body.subject, "2 new sign-ups in Flaky Co");
 });
 
 await test("an owner without a confirmed address gets nothing", async () => {
   mails = [];
-  assert.equal(await noteSignup(env, "cyco", one), "first: not sent");
+  assert.equal(await noteSignup(env, "cyco", one), "first: no address");
   assert.equal(mails.length, 0);
 });
 

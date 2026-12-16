@@ -137,73 +137,120 @@ export interface SignupEmail {
   stop: string;
 }
 
-/** The first sign-up (n 0), or n since the last email */
-export function signupEmail(o: { brand: Brand; company: string; n: number; next: string; stop: string }): SignupEmail {
+/** The first sign-ups (first: n of them, the company's first), or n since
+ *  the last email (since: false when none went yet: a company that had
+ *  sign-ups before these emails began) */
+export function signupEmail(o: { brand: Brand; company: string; n: number; first?: boolean; since?: boolean; next: string; stop: string }): SignupEmail {
   const company = oneLine(o.company).slice(0, 100) || "your company";
   const write = `Write to them with ${o.brand.name}`;
-  const lines =
-    o.n === 0
-      ? { subject: "You got your first sign-up", line: `Someone signed up on ${company}'s website: your first sign-up. Write to them today, while they still remember you.` }
-      : {
-          subject: `${o.n} new sign-up${o.n === 1 ? "" : "s"} in ${company}`,
-          line: `${o.n === 1 ? "One more person" : `${o.n} more people`} signed up on ${company}'s website since our last email.`
-        };
+  const n = Math.max(1, o.n);
+  const lines = o.first
+    ? {
+        subject: n === 1 ? "You got your first sign-up" : "You got your first sign-ups",
+        line: `${n === 1 ? "Someone" : `${n} people`} signed up on ${company}'s website: your first sign-up${n === 1 ? "" : "s"}. Write to them today, while they still remember you.`
+      }
+    : {
+        subject: `${n} new sign-up${n === 1 ? "" : "s"} in ${company}`,
+        line: o.since === false ? `${n === 1 ? "One person" : `${n} people`} signed up on ${company}'s website.` : `${n === 1 ? "One more person" : `${n} more people`} signed up on ${company}'s website since our last email.`
+      };
   return { subject: lines.subject, text: [lines.line, "", `${write}: ${o.next}`, "", `Stop these emails: ${o.stop}`].join("\n"), next: o.next, stop: o.stop };
 }
 
-async function send(env: MailEnv, c: Owned, n: number, key: string): Promise<boolean> {
-  if (!c.verified || !c.email) return false;
+/** "sent"; "no address" (no confirmed one: nothing to try again); "failed" (the day's cap, the mail provider: try again) */
+async function send(env: MailEnv, c: Owned, m: { n: number; first?: boolean; since?: boolean }, key: string): Promise<"sent" | "no address" | "failed"> {
+  if (!c.verified || !c.email) return "no address";
   if (!(await reserveDailyCap(env.DB, "signup_mail"))) {
     console.error("signup mail: the day's cap for all companies is reached");
-    return false;
+    return "failed";
   }
   const brand = brandOf(c.brand);
-  const m = signupEmail({ brand, company: c.name, n, next: await nextUrl(env.BETTER_AUTH_SECRET, c, brand), stop: await stopUrl(env.BETTER_AUTH_SECRET, c, brand) });
-  return sendPlatformEmail(
+  const e = signupEmail({ brand, company: c.name, ...m, next: await nextUrl(env.BETTER_AUTH_SECRET, c, brand), stop: await stopUrl(env.BETTER_AUTH_SECRET, c, brand) });
+  const ok = await sendPlatformEmail(
     env.RESEND_API_KEY,
     {
       to: c.email,
       brand,
-      subject: m.subject,
-      text: m.text,
+      subject: e.subject,
+      text: e.text,
       // The company's name is the founder's own: never in our brand's words
       textIsData: true,
-      look: { links: [{ url: m.next, words: `Write to them with ${brand.name}`, button: `Write to them with ${brand.name}` }, { url: m.stop, words: "Stop these emails" }] },
-      headers: { "List-Unsubscribe": `<${m.stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
+      look: { links: [{ url: e.next, words: `Write to them with ${brand.name}`, button: `Write to them with ${brand.name}` }, { url: e.stop, words: "Stop these emails" }] },
+      headers: { "List-Unsubscribe": `<${e.stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
     },
     key
   );
+  return ok ? "sent" : "failed";
 }
 
 // ---------- When a sign-up is saved ----------
 
-/** A live app of the company saved a new sign-up (company-do.ts onSignup).
- *  count: every live sign-up of the company now, asked only when this is
- *  the first we hear of. What happened, for the log. */
-export async function noteSignup(env: MailEnv, companyId: string, count: () => Promise<number>, now = Date.now()): Promise<string> {
+/** A live app of the company saved a new sign-up (company-do.ts onSignup),
+ *  or (retry) the hourly cron asks again for a company whose count failed
+ *  or whose first email didn't go (signup_mail.recount). count: every live
+ *  sign-up of the company now, asked only when this is the first we hear
+ *  of; when it fails, nothing is sent and the next hour tries again. What
+ *  happened, for the log. */
+export async function noteSignup(env: MailEnv, companyId: string, count: () => Promise<number>, now = Date.now(), retry = false): Promise<string> {
   const db = env.DB;
+  let seen = 1;
   try {
-    const more = await db.prepare(`UPDATE signup_mail SET pending = pending + 1 WHERE company_id = ? RETURNING off_by`).bind(companyId).first<{ off_by: string | null }>();
-    if (more) return "counted";
+    if (!retry) {
+      const more = await db.prepare(`UPDATE signup_mail SET pending = pending + 1 WHERE company_id = ? RETURNING company_id`).bind(companyId).first();
+      if (more) return "counted";
+    } else {
+      const r = await db.prepare(`SELECT pending FROM signup_mail WHERE company_id = ? AND recount = 1`).bind(companyId).first<{ pending: number }>();
+      if (!r) return "nothing to try again";
+      seen = Math.max(1, r.pending);
+    }
   } catch (e) {
     if (notYet(e)) return "not yet";
     throw e;
   }
   // The first we hear of: this company's first sign-up, or one of many from before
-  const total = await count();
+  let total: number;
+  try {
+    total = await count();
+  } catch (e) {
+    console.error("signup mail: sign-ups not counted", String(e).slice(0, 120));
+    if (!retry) await db.prepare(`INSERT INTO signup_mail (company_id, sent_at, pending, recount) VALUES (?, '', 1, 1) ON CONFLICT(company_id) DO UPDATE SET pending = pending + 1`).bind(companyId).run();
+    return "not counted: again next hour";
+  }
   const at = new Date(now).toISOString();
-  if (total > 1) {
-    await db.prepare(`INSERT INTO signup_mail (company_id, sent_at, pending) VALUES (?, '', 1) ON CONFLICT(company_id) DO UPDATE SET pending = pending + 1`).bind(companyId).run();
+  if (total > seen) {
+    if (retry) await db.prepare(`UPDATE signup_mail SET recount = 0 WHERE company_id = ?`).bind(companyId).run();
+    else await db.prepare(`INSERT INTO signup_mail (company_id, sent_at, pending) VALUES (?, '', 1) ON CONFLICT(company_id) DO UPDATE SET pending = pending + 1`).bind(companyId).run();
     return "had sign-ups before: in the next summary";
   }
-  const first = await db.prepare(`INSERT INTO signup_mail (company_id, first_at, sent_at) VALUES (?1, ?2, ?2) ON CONFLICT(company_id) DO NOTHING RETURNING company_id`).bind(companyId, at).first();
-  if (!first) {
-    await db.prepare(`UPDATE signup_mail SET pending = pending + 1 WHERE company_id = ?`).bind(companyId).run();
+  const claimed = retry
+    ? await db.prepare(`UPDATE signup_mail SET recount = 0, first_at = ?1, sent_at = ?1, pending = 0 WHERE company_id = ?2 AND recount = 1 AND pending = ?3 RETURNING company_id`).bind(at, companyId, seen).first()
+    : await db.prepare(`INSERT INTO signup_mail (company_id, first_at, sent_at) VALUES (?1, ?2, ?2) ON CONFLICT(company_id) DO NOTHING RETURNING company_id`).bind(companyId, at).first();
+  if (!claimed) {
+    if (!retry) await db.prepare(`UPDATE signup_mail SET pending = pending + 1 WHERE company_id = ?`).bind(companyId).run();
     return "counted";
   }
   const c = await owned(db, companyId);
   if (!c) return "no company";
-  return (await send(env, c, 0, `signup-first-${companyId}`)) ? "first: sent" : "first: not sent";
+  const out = await send(env, c, { n: seen, first: true }, `signup-first-${companyId}`);
+  // Not sent: the count waits, and the next hour tries the first email again
+  if (out === "failed") await db.prepare(`UPDATE signup_mail SET recount = 1, first_at = NULL, sent_at = '', pending = pending + ? WHERE company_id = ?`).bind(seen, companyId).run();
+  return `first: ${out}`;
+}
+
+/** Hourly: the companies whose count failed or whose first email didn't go,
+ *  asked again in their own object (company-do.ts signupMailRetry) */
+export async function retrySignupFirsts(env: Pick<Env, "DB" | "COMPANY_DO">): Promise<number> {
+  let rows: { company_id: string }[];
+  try {
+    rows = (await env.DB.prepare(`SELECT company_id FROM signup_mail WHERE recount = 1 LIMIT ?`).bind(PER_RUN).all<{ company_id: string }>()).results ?? [];
+  } catch (e) {
+    if (notYet(e)) return 0;
+    throw e;
+  }
+  for (const r of rows) {
+    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(r.company_id)) as unknown as { signupMailRetry(): Promise<void> };
+    await stub.signupMailRetry().catch((e) => console.error("signup mail retry failed", String(e).slice(0, 120)));
+  }
+  return rows.length;
 }
 
 /** Hourly: one email per company with sign-ups since its last one, 24 hours on */
@@ -215,7 +262,7 @@ export async function sendSignupSummaries(env: MailEnv, now = Date.now()): Promi
       (
         await env.DB.prepare(
           `SELECT s.company_id, s.pending, s.sent_at FROM signup_mail s JOIN "company" c ON c.id = s.company_id
-            WHERE s.pending > 0 AND s.sent_at <= ? AND (s.off_by IS NULL OR s.off_by != c.user_id) ORDER BY s.sent_at LIMIT ?`
+            WHERE s.pending > 0 AND s.recount = 0 AND s.sent_at <= ? AND (s.off_by IS NULL OR s.off_by != c.user_id) ORDER BY s.sent_at LIMIT ?`
         )
           .bind(before, PER_RUN)
           .all<{ company_id: string; pending: number; sent_at: string }>()
@@ -233,7 +280,10 @@ export async function sendSignupSummaries(env: MailEnv, now = Date.now()): Promi
       .first();
     if (!took) continue;
     const c = await owned(env.DB, r.company_id);
-    if (c && (await send(env, c, r.pending, `signup-summary-${r.company_id}-${at}`))) sent++;
+    const out = c ? await send(env, c, { n: r.pending, since: r.sent_at !== "" }, `signup-summary-${r.company_id}-${at}`) : "no address";
+    if (out === "sent") sent++;
+    // Not sent: the count waits for the next hour, as it was
+    else if (out === "failed") await env.DB.prepare(`UPDATE signup_mail SET pending = pending + ?, sent_at = ? WHERE company_id = ? AND sent_at = ?`).bind(r.pending, r.sent_at, r.company_id, at).run();
   }
   return sent;
 }
@@ -242,6 +292,7 @@ export async function sendSignupSummaries(env: MailEnv, now = Date.now()): Promi
  *  those saved while it was served as files) */
 export async function liveSignupTotal(sql: { exec(q: string, ...a: unknown[]): Iterable<unknown> }, summary: (app: string) => Promise<{ total: number } | null>): Promise<number> {
   let total = 0;
-  for (const a of [...sql.exec("SELECT name FROM app WHERE production_version IS NOT NULL")] as { name: string }[]) total += (await summary(a.name).catch(() => null))?.total ?? 0;
+  // (a summary that fails fails the count: no "first" on a guess)
+  for (const a of [...sql.exec("SELECT name FROM app WHERE production_version IS NOT NULL")] as { name: string }[]) total += (await summary(a.name))?.total ?? 0;
   return total;
 }

@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS signup_mail (
   first_at TEXT,                      -- the first email ("You got your first sign-up"); NULL: the company had sign-ups before these emails began
   sent_at TEXT NOT NULL,              -- the last email, first or summary ('' : none yet)
   pending INTEGER NOT NULL DEFAULT 0, -- live sign-ups since then: the next summary
-  off_by TEXT                         -- the owner who stopped these (a next owner starts with them on); NULL: on
+  off_by TEXT,                        -- the owner who stopped these (a next owner starts with them on); NULL: on
+  recount INTEGER NOT NULL DEFAULT 0  -- 1: the count failed or the first email didn't go: the hourly cron asks the company again
 );
+CREATE INDEX IF NOT EXISTS signup_mail_recount ON signup_mail (company_id) WHERE recount = 1;
 CREATE INDEX IF NOT EXISTS signup_mail_due ON signup_mail (sent_at) WHERE pending > 0;

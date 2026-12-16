@@ -28,7 +28,7 @@ import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social
 import { handleOldFormsStop, OLD_FORMS_STOP_PATH } from "./platform/old-forms-gate";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
-import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, sendSignupSummaries, setSignupMail, signupMailSwitch } from "./platform/signup-mail";
+import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch } from "./platform/signup-mail";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -535,6 +535,8 @@ const worker = {
       ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
       // Sign-ups since the last email about them, 24 hours on: one summary per company (signup-mail.ts)
       ctx.waitUntil(sendSignupSummaries(env).then((n) => n && console.log("signup summaries sent", n)).catch((e) => console.log("signup summaries failed", String(e).slice(0, 120))));
+      // ... and the counts that failed, the first emails that didn't go: asked again
+      ctx.waitUntil(retrySignupFirsts(env).then((n) => n && console.log("signup firsts asked again", n)).catch((e) => console.log("signup first retry failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }

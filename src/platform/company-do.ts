@@ -1190,11 +1190,17 @@ export class CompanyDO extends DurableObject<Env> {
     return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what === "overview" ? "overview" : "cards");
   }
 
-  private async signupMail() {
+  private async signupMail(retry = false) {
     const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
     if (!companyId || !this.env.RESEND_API_KEY || !this.env.BETTER_AUTH_SECRET) return;
     const { noteSignup, liveSignupTotal } = await late();
-    console.log("signup mail:", await noteSignup(this.env, companyId, () => liveSignupTotal(this.ctx.storage.sql, (app) => this.apps.signupSummary(app))));
+    if (retry) await this.ensureInit();
+    console.log("signup mail:", await noteSignup(this.env, companyId, () => liveSignupTotal(this.ctx.storage.sql, (app) => this.apps.signupSummary(app)), Date.now(), retry));
+  }
+
+  /** The hourly cron: a count that failed, or a first email that didn't go (signup-mail.ts) */
+  async signupMailRetry() {
+    await this.signupMail(true);
   }
 
   /** The owner's own reply to a forwarded email, sent on to who wrote it
