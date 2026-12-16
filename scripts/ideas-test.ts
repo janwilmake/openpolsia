@@ -46,6 +46,7 @@ import { ideasFunnelSection } from "../src/platform/pages/admin-metrics";
 import { newText } from "../src/platform/ideas/replies";
 import { isStop } from "../src/platform/ideas/stop-words";
 import { htmlToText } from "../src/capabilities/email/inbound-mail";
+import { BV_ALL_FROM } from "../src/platform/entity";
 import { fileObjects } from "./file-index-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -338,7 +339,7 @@ await test("sendIdeas: one email to the founder's own address, from and to ideas
   const stop = await ideasStopUrl(SECRET, "ann", BRANDS.openpolsia);
   assert.deepEqual(m.headers, { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
   const links = hrefs(m.html);
-  assert.equal(links.length, 4, "a button for each, delete for the one nobody visits or works on, and stop");
+  assert.equal(links.length, 5, "a button for each, delete for the one nobody visits or works on, stop, and the site in the footer");
   assert.equal(links.filter((l) => /^https:\/\/openpolsia\.com\/i\/[A-Za-z0-9_-]{24}$/.test(l)).length, 2);
   assert.ok(links.includes("https://openpolsia.com/dashboard") && links.includes(stop));
   for (const l of links) assert.ok(plain.includes(l), `the text part has ${l}`);
@@ -476,7 +477,7 @@ await test("sendIdeas: HTML, links and control characters in any of the AI's fie
   const m = lastMail();
   assert.doesNotMatch(m.subject, /[\r\n]/);
   for (const l of hrefs(m.html)) assert.ok(l.startsWith("https://openpolsia.com/"), l);
-  assert.doesNotMatch(m.html, /<(img|b)\b|<[^>]*onclick/i);
+  assert.doesNotMatch(m.html.replace('<img src="https://openpolsia.com/logo-512.png"', ""), /<(img|b)\b|<[^>]*onclick/i);
   // No client can make a link of it: every dot, @ and colon inside a word is followed by a joiner
   for (const part of [m.text, m.html]) assert.doesNotMatch(part, /evil\.example|@evil|https:\/\/evil/);
   assert.equal(unlinked("a.example, ok. Done"), "a.⁠example, ok. Done");
@@ -780,7 +781,7 @@ const quotes: Record<string, (body: string) => string> = {
   "outlook, another language": (b) => `\r\n\r\nVon: OpenPolsia\r\nGesendet: Sonntag, 13. Dezember 2026 08:07\r\n\r\n${b}\r\n`,
   "no mark at all": (b) => `\r\n\r\n${b.split("\n").slice(-1)[0]}\r\n`
 };
-const ours = (lang: (typeof LANG_CODES)[number]) => ideasEmail({ brand: BRANDS.openpolsia, lang, now: T0, stopUrl: "https://openpolsia.com/ideas/stop/ann.sig", ideas: [{ company: { id: "a1", name: "Acme" }, lastActive: null, numbers: { visitors: 0, visitorsBefore: 0, signups: 0, signupsBefore: 0, revenue: [], revenueBefore: [], measuredBefore: false, quiet: true }, status: "s", title: "Stop the double orders", pitch: "p", button: "b", url: "https://openpolsia.com/i/" + "a".repeat(24) }] });
+const ours = (lang: (typeof LANG_CODES)[number], now = T0) => ideasEmail({ brand: BRANDS.openpolsia, lang, now, stopUrl: "https://openpolsia.com/ideas/stop/ann.sig", ideas: [{ company: { id: "a1", name: "Acme" }, lastActive: null, numbers: { visitors: 0, visitorsBefore: 0, signups: 0, signupsBefore: 0, revenue: [], revenueBefore: [], measuredBefore: false, quiet: true }, status: "s", title: "Stop the double orders", pitch: "p", button: "b", url: "https://openpolsia.com/i/" + "a".repeat(24) }] });
 const isStopped = () => count("ideas_state", "user_id = 'ann' AND stopped_at IS NOT NULL") === 1;
 
 await test("stop by answering: the words of the footer in every language, and the common short ones; whatever the mail app quotes under it, only the new text counts", async () => {
@@ -853,19 +854,28 @@ await test("an answer below the quoted email counts too, a stop as well; our foo
       }
     }
     // HTML only: what Gmail, Apple and Outlook make of it
-    const html = ours(lang).html.replace(/^.*<body>|<\/body>.*$/gs, "");
-    const inHtml = (h: string) => ({ from: "ann@example.com", subject: "Re: x", headers: ["Content-Type: text/html; charset=utf-8"], body: h });
-    for (const [word, stops] of [["", false], ["stop", true]] as const) {
-      for (const h of [
-        `<div class="gmail_quote"><div class="gmail_attr">On Sunday OpenPolsia wrote:<br></div><blockquote type="cite">${html}</blockquote></div><div>${word}</div>`,
-        `<div class="gmail_quote"><div>On Sunday OpenPolsia wrote:<br></div><blockquote><blockquote>stop</blockquote>${html}</blockquote><br class="x">${word}</div>`,
-        `<div><br></div><div id="divRplyFwdMsg"><b>Von:</b> OpenPolsia<br></div>${html}<p>${word}</p>`
-      ]) {
-        reset();
-        await mailTo(inHtml(h));
-        assert.equal(isStopped(), stops, `${lang}: ${word} ${h.slice(0, 60)}`);
+    // (the layout's footer without and, later, with who runs the service)
+    for (const now of [T0, Date.parse(BV_ALL_FROM)]) {
+      const html = ours(lang, now).html.replace(/^.*<body[^>]*>|<\/body>.*$/gs, "");
+      assert.equal(html.includes("Herengracht"), now !== T0);
+      const inHtml = (h: string) => ({ from: "ann@example.com", subject: "Re: x", headers: ["Content-Type: text/html; charset=utf-8"], body: h });
+      for (const [word, stops] of [["", false], ["stop", true]] as const) {
+        for (const h of [
+          `<div class="gmail_quote"><div class="gmail_attr">On Sunday OpenPolsia wrote:<br></div><blockquote type="cite">${html}</blockquote></div><div>${word}</div>`,
+          `<div class="gmail_quote"><div>On Sunday OpenPolsia wrote:<br></div><blockquote><blockquote>stop</blockquote>${html}</blockquote><br class="x">${word}</div>`,
+          `<div><br></div><div id="divRplyFwdMsg"><b>Von:</b> OpenPolsia<br></div>${html}<p>${word}</p>`
+        ]) {
+          reset();
+          await mailTo(inHtml(h));
+          assert.deepEqual([isStopped(), replies().map((r) => r.text)], [stops, word ? [word] : []], `${lang}: ${word} ${h.slice(0, 60)}`);
+        }
       }
     }
+    // The layout's line broken in two, as plain text made from the HTML
+    reset();
+    const two = `From: OpenPolsia <ideas@openpolsia.com>\r\n\r\n${stringsOf(lang).ideas.footer.replace("{stop}", stringsOf(lang).ideas.stop)}\r\n\r\nOpenPolsia · Wilmake B.V., Herengracht 161, 1015 BJ\r\nAmsterdam · openpolsia.com<https://openpolsia.com/>\r\n\r\nRather the shop\r\n`;
+    await mailTo({ from: "ann@example.com", subject: "Re: x", body: two });
+    assert.deepEqual([isStopped(), replies().map((r) => r.text)], [false, ["Rather the shop"]], `${lang}: the footer in two lines`);
   }
 });
 
@@ -1439,7 +1449,7 @@ await test("the figures above an idea: no 'was' for a company that was never mea
     const m = ideasEmail({ brand: BRANDS.openpolsia, lang: "en", now: at, stopUrl: "https://openpolsia.com/ideas/stop/x", ideas: [{ company: { id, name: "Old" }, lastActive: String(c.changed ?? c.created_at), numbers, status: "", title: "t", pitch: "p", button: "b", url: "https://openpolsia.com/i/x" }] });
     const there = [m.text, m.html].map((s) => s.includes("https://openpolsia.com/dashboard") && s.includes("Delete Old"));
     assert.equal(there[0], there[1]);
-    assert.doesNotMatch(m.html, /class="d"><\/div>/);
+    assert.doesNotMatch(m.html, /<a [^>]*><\/a>/);
     return there[0];
   };
   for (const id of ["new1", "new2", "new3"]) assert.equal(await offers(id), false, id);

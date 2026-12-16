@@ -132,6 +132,7 @@ const TESTS = {
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo
   trust: ["trust-test"], // security.txt, /security, /dpa, /status (live checks, incidents, 503), the footers' trust links; the real worker
   pricing: ["pricing-v3-test"], // pricing v3: the billing part's flag (PRICING_V3_BILLING_FROM) inert unset, the card gate, the shared allowance, auto-charge limits only the founder raises, reservations, a failed recharge's grace and overdraft, the monthly limit, the builder share, domains + 10%, the paywall, the subscribers' route
+  "email-layout": ["email-layout-test"], // the one look of our own emails (email-layout.ts): each with an HTML part rendered in both brands, no other HTML or door for platform mail; OP_EMAIL_PREVIEWS=<folder> writes the samples to look at
   notices: ["notices-test"] //the notice mailer and terms versions: the template, recipients, the dry run, batches, retries, the stop on bounces (the real webhook), the dashboard OK
 };
 

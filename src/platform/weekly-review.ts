@@ -42,6 +42,7 @@ import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { brandOf, brandOfHost, type Brand } from "./brand";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { b64url, sha256Hex, timingSafeEqual } from "./encode";
+import { emailCode, emailLayout, MUTED_STYLE, type LaidOutHtml } from "./email-layout";
 import { escapeHtml } from "./types";
 import type { Env } from "./types";
 import type { ToolContext } from "../mcp/tools/context";
@@ -204,36 +205,33 @@ export async function stopUrl(secret: string, userId: string, brand: Brand): Pro
 export interface NudgeEmail {
   subject: string;
   text: string;
-  html: string;
+  html: LaidOutHtml;
 }
 
 /** The reminder's parts, as text and as HTML (links behind
  *  their text): a string is a paragraph, { code } a line to paste, a link
  *  part a link line. */
 type Part = string | { code: string } | { label: string; url: string };
-function render(o: { brand: Brand; firstName: string; parts: Part[]; until: string; n: number; stopUrl: string }): { text: string; html: string } {
+function render(o: { brand: Brand; firstName: string; parts: Part[]; until: string; n: number; stopUrl: string }): { text: string; html: LaidOutHtml } {
   const text = [`Hi ${o.firstName},`, ""];
   const e = escapeHtml;
-  const p = (s: string) => `<p style="margin:0 0 14px">${s}</p>`;
-  let html = `<div style="font-family:system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:520px">` + p(`Hi ${e(o.firstName)},`);
+  const p = (s: string) => `<p>${s}</p>`;
+  let html = p(`Hi ${e(o.firstName)},`);
   for (const part of o.parts) {
     if (typeof part === "string") {
       text.push(part, "");
       html += p(e(part));
     } else if ("code" in part) {
       text.push(`  ${part.code}`, "");
-      html += `<p style="margin:0 0 14px;padding:10px 14px;background:#f3f3f3;border-radius:6px;font-family:ui-monospace,Menlo,monospace">${e(part.code)}</p>`;
+      html += emailCode(part.code);
     } else {
       text.push(`${part.label}: ${part.url}`, "");
       html += p(`<a href="${e(part.url)}">${e(part.label)}</a>`);
     }
   }
   text.push(`${o.until} (this is ${o.n} of ${NUDGE_MAX}).`, `Stop these reminders: ${o.stopUrl}`, "", o.brand.name);
-  html +=
-    `<p style="margin:0 0 14px;color:#666;font-size:13px">${e(o.until)} (this is ${o.n} of ${NUDGE_MAX}). <a href="${e(o.stopUrl)}" style="color:#666">Stop these reminders</a></p>` +
-    p(e(o.brand.name)) +
-    `</div>`;
-  return { text: text.join("\n"), html };
+  html += `<p class="el-muted" style="${MUTED_STYLE}">${e(o.until)} (this is ${o.n} of ${NUDGE_MAX}). <a href="${e(o.stopUrl)}" class="el-muted" style="${MUTED_STYLE}">Stop these reminders</a></p>` + p(e(o.brand.name));
+  return { text: text.join("\n"), html: emailLayout({ brand: o.brand, bodyHtml: html, why: `You get this because you have a ${o.brand.name} account.` }) };
 }
 
 /** The connector address in the connect reminder, on the brand's site
