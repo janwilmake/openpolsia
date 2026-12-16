@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, setupOf, setupOpen, SETUP_WORDS, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { mcpInstructions, NEXT_STEP_LINE, SKILLS_FIRST_LINE, setupLine } from "../src/mcp/mcp";
-import { connectBody } from "../src/platform/pages/connect-rows";
+import { connectBody, CONNECT_CSS } from "../src/platform/pages/connect-rows";
 import { signedInPage } from "../src/platform/pages/account-pages";
 import { BRANDS, brandText } from "../src/platform/brand";
 import { recordFunnel } from "../src/platform/paywall";
@@ -526,6 +526,11 @@ await test("/connect's rows: a check for what is done, one button for what isn't
   assert.ok(!done.includes("<button") && !done.includes("Get paid") && !done.includes('class="cta'));
   // No Claude: no voice row
   assert.ok(!connectBody(view({ voice: false }), BRANDS.openpolsia).includes("Voice"));
+  // On a phone: the title wraps, the card fits, a row's buttons go under its label
+  assert.match(CONNECT_CSS, /h1\.su-h\{overflow-wrap:anywhere/);
+  assert.match(CONNECT_CSS, /\.su-card\{[^}]*max-width:100%[^}]*min-width:0/);
+  assert.match(CONNECT_CSS, /\.rows\.su li>\*\{min-width:0\}/);
+  assert.match(CONNECT_CSS, /@media \(max-width:640px\)\{\.su \.end\{flex:1 1 100%/);
   // No paragraphs of explanation
   assert.ok(!/<p>(?!<)/.test(html));
   // Both brands: the page in each one's words and footer
@@ -535,6 +540,8 @@ await test("/connect's rows: a check for what is done, one button for what isn't
     assert.ok(page.includes("<footer"), b.id);
     if (b.id === "firmkit") assert.doesNotMatch(page, /OpenPolsia|Open Polsia/);
     if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, `connect-${b.id}.html`), page);
+    // (a long name without a space, for the phone picture)
+    if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, `connect-${b.id}-long.html`), signedInPage({ title: "Set up", brand: b, email: "a@example.com", body: connectBody(view({ company: { id: "c1", slug: "x", name: "Supercalifragilisticexpialidociouspotterystudio" + "x".repeat(30) } }), b), scripts: [], approvals: 0 }));
   }
 });
 

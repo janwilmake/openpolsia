@@ -65,8 +65,12 @@ export function connectBody(v: ConnectView, brand: Brand): string {
 }
 
 export const CONNECT_CSS = `
-h1.su-h{overflow-wrap:anywhere}
-.su-card{margin-top:18px}
+h1.su-h{overflow-wrap:anywhere;min-width:0}
+.su-card{margin-top:18px;box-sizing:border-box;max-width:100%;min-width:0}
+.rows.su li>*{min-width:0}
+.su .name{white-space:normal;overflow-wrap:anywhere}
+.su .end>*,.su .chip{max-width:100%}
+.others{overflow-wrap:anywhere}
 .rows.su li{flex-wrap:wrap;min-height:52px}
 .su .ck{display:grid;place-items:center;width:22px;height:22px;flex:none;color:var(--muted)}
 .su .ck svg{width:18px;height:18px}
