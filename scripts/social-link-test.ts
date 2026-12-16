@@ -103,7 +103,7 @@ main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at)
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g2', 'u2', 'c2', 'full', 'cl2', 'Claude', ?)`).run(now);
 // Gamma receives mail on its own domain; Acme has a brand app
-main.prepare(`INSERT INTO mail_domain (domain, company_id, status, receiving, created_at) VALUES ('gamma.example', 'c3', 'verified', 1, ?)`).run(now);
+main.prepare(`INSERT INTO mail_domain (domain, company_id, is_default, status, receiving, created_at) VALUES ('gamma.example', 'c3', 1, 'verified', 1, ?)`).run(now);
 main.prepare(`INSERT INTO company_app (company_id, name) VALUES ('c1', 'brand')`).run();
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";

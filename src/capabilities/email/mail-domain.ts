@@ -11,7 +11,10 @@
 //    subdomains are refused) and the default part before the @ (hello by
 //    default). The row is claimed in D1 first (the domain is its key, and
 //    the INSERT itself checks the plan and the per-company cap), then the
-//    domain is created at Resend; the company's first domain is its default. When Resend timed out or says the domain
+//    domain is created at Resend; the domain of the company's website (the
+//    app "site", SITE_DOMAIN_SQL) becomes its default when it has none
+//    (any other domain never does by itself: the founder's makeDefault;
+//    without a default the company sends from its shared address). When Resend timed out or says the domain
 //    is registered already, a domain of that name in our own Resend account
 //    that no row owns is deleted and made again, never adopted (it may still
 //    be verified with an earlier owner's DKIM; a new one has new keys, so
@@ -32,7 +35,8 @@
 //    the list on the domain page (the provider's own field names).
 // 3. Every 15 minutes (checkMailDomains) a pending domain is checked at
 //    Resend and verification is started again. Verified: the founder gets
-//    an email, and the AI sends from the new address. Not verified within
+//    an email, and the AI can send from the new address (by default when
+//    it is the default domain). Not verified within
 //    72 hours: deleted at Resend (an unverified domain uses a slot of the
 //    Resend plan too), marked failed, and the founder gets an email.
 // 4. The owner lost the gate (KEEPS_SQL: no running Company plan, no saved
@@ -48,7 +52,8 @@
 //    with its routing rules (removeMailDomain), and the founder gets an
 //    email per domain, naming the MX record to remove (mail to the domain
 //    bounces while it points to Resend). A deleted company's: at once.
-//    Removing the default domain makes the oldest other one the default.
+//    Removing the default domain makes the website's domain the default, if
+//    another of its domains is that; else there is none.
 // 5. Resend's domain limit (RESEND_DOMAIN_LIMIT, the plan's: Pro 10,
 //    Scale 1000, +100 per domains add-on) is counted here before Resend is
 //    asked (resendDomainUse: every company domain at Resend, the deletes
@@ -294,14 +299,26 @@ export function nextState(
 // --- Rows ---
 
 /** The order of a company's domains: the default first, then verified
- *  before the rest, the oldest first. */
+ *  before the rest, the oldest first. (Only is_default = 1 is the sender:
+ *  mail.ts senderRow.) */
 const DOMAIN_ORDER = `ORDER BY is_default DESC, (status = 'verified') DESC, (status = 'failed') ASC, created_at ASC, domain ASC`;
+
+/** SQL: mail domain `d` (a column or parameter) of company `c` is the
+ *  domain of the company's website: a hostname of the live "site" (the
+ *  founder's own, not its users') is it or is under it. */
+export const SITE_DOMAIN_SQL = (c: string, d: string) =>
+  `EXISTS (SELECT 1 FROM custom_domain s WHERE s.company_id = ${c} AND COALESCE(s.app_name, 'site') = 'site' AND COALESCE(s.env, 'production') = 'production' AND s.added_by IS NULL AND (s.hostname = ${d} OR s.hostname LIKE '%.' || ${d}))`;
 
 /** One of the company's email domains: `domain`, or with none given the
  *  default (DOMAIN_ORDER's first). Never another company's row. */
 export async function getMailDomain(db: D1Database, companyId: string, domain?: string | null): Promise<MailDomainRow | null> {
   if (domain) return db.prepare(`SELECT * FROM mail_domain WHERE company_id = ? AND domain = ?`).bind(companyId, String(domain).toLowerCase()).first<MailDomainRow>();
   return db.prepare(`SELECT * FROM mail_domain WHERE company_id = ? ${DOMAIN_ORDER} LIMIT 1`).bind(companyId).first<MailDomainRow>();
+}
+
+/** The company's default email domain (is_default), in any state, or null. */
+export async function defaultMailDomain(db: D1Database, companyId: string): Promise<MailDomainRow | null> {
+  return db.prepare(`SELECT * FROM mail_domain WHERE company_id = ? AND is_default = 1 AND status != 'failed' LIMIT 1`).bind(companyId).first<MailDomainRow>();
 }
 
 /** All of the company's email domains (DOMAIN_ORDER). */
@@ -311,7 +328,7 @@ export async function listMailDomains(db: D1Database, companyId: string): Promis
 }
 
 /** Make `domain` the company's default sending domain (any state: until it
- *  is verified, the oldest verified one sends). */
+ *  is verified, the company sends from its shared address). */
 export async function setDefaultMailDomain(db: D1Database, companyId: string, domain: string): Promise<{ ok: true } | Fail> {
   const row = await getMailDomain(db, companyId, domain);
   if (!row || row.status === "failed") return { ok: false, error: `${domain} isn't one of this company's email domains.`, status: 404 };
@@ -563,11 +580,11 @@ export async function createMailDomain(
   const now = new Date().toISOString();
   try {
     // The plan, the cap and "one waiting at a time" are checked again inside
-    // the INSERT (two set-ups at once can't pass them); the company's first
-    // domain is its default
+    // the INSERT (two set-ups at once can't pass them); the website's
+    // domain is the default when there is none, no other domain by itself
     const claimed = await env.DB.prepare(
       `INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at)
-       SELECT ?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND status != 'failed'), 'pending', 0, ?4
+       SELECT ?1, ?2, ?3, ${SITE_DOMAIN_SQL("?1", "?2")} AND NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND status != 'failed' AND is_default = 1), 'pending', 0, ?4
        WHERE ${ELIGIBLE_SQL(await payersReady(env))} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
          AND NOT EXISTS (${WAITING_SQL})`
     )
@@ -708,7 +725,7 @@ export async function setLocalPart(db: D1Database, companyId: string, input: unk
  *  a row goes even when Resend fails (plan ended, company deleted; the
  *  delete is queued). `planEnded`: the founder gets an email per domain
  *  (what changes, and the MX record to remove). When the default domain
- *  went, the oldest other one is the default. */
+ *  went, the website's domain is the default if it is one of the others. */
 export async function removeMailDomain(
   env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string },
   companyId: string,
@@ -736,9 +753,10 @@ export async function removeMailDomain(
     if (opts.planEnded && row.status !== "failed") await emailFounder(env, row, "removed");
   }
   if (removed.length) {
-    // A new default when the default went (the oldest left, verified first)
+    // A new default when the default went: the website's domain, if one is
+    // left (never another domain by itself)
     await env.DB.prepare(
-      `UPDATE mail_domain SET is_default = 1 WHERE company_id = ?1 AND domain = (SELECT domain FROM mail_domain WHERE company_id = ?1 AND status != 'failed' ${DOMAIN_ORDER} LIMIT 1)
+      `UPDATE mail_domain SET is_default = 1 WHERE company_id = ?1 AND domain = (SELECT domain FROM mail_domain m WHERE company_id = ?1 AND status != 'failed' AND ${SITE_DOMAIN_SQL("?1", "m.domain")} ${DOMAIN_ORDER} LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND is_default = 1)`
     )
       .bind(companyId)
@@ -974,6 +992,9 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
             row.receiving === 1
               ? "Replies come straight back to it."
               : `Your own inbox for ${row.domain} stays as it is; replies to the AI still reach it.`,
+            ...(row.is_default === 1
+              ? []
+              : [`Apps on ${row.domain} send from it; the rest keeps sending from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id), brand).address} until you ask your AI to make ${row.domain} the default.`]),
             "",
             `Your domain page: ${domainPageUrl(env, row.company_id)}`,
             "",

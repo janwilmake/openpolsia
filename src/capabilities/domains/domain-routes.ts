@@ -70,7 +70,7 @@ import {
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
 import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView, mailRemoveOn } from "../email/mail-domain";
+import { cleanLocalPart, cleanMailDomain, defaultMailDomain, getMailDomain, mailDomainView, mailRemoveOn } from "../email/mail-domain";
 import { mailPanelHTML } from "../email/pages/mail-panel";
 import { DEFAULT_BRAND, brandOfHost, companyBrand, siteBrandOf } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
@@ -355,9 +355,10 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   let mail: string | null = null;
   let emailTick = false;
   if (app === MAIN_APP) {
-    // The website's domain's, else the default one (the panel shows one)
+    // The website's domain's, else the default one (the panel shows one;
+    // never a domain set up for another app)
     const own = production?.zone ? await getMailDomain(env.DB, company.id, production.zone).catch(() => null) : null;
-    const row = own || (await getMailDomain(env.DB, company.id).catch(() => null));
+    const row = own || (await defaultMailDomain(env.DB, company.id).catch(() => null));
     emailTick = !own || own.status === "failed";
     mail = mailPanelHTML({
       companyId: company.id,

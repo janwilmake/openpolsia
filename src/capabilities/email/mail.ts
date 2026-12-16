@@ -4,12 +4,14 @@
 // the address it really went out from.
 //
 // The address (mailIdentity, resolveFrom): with no `from` asked for, the
-// default: <local>@<default domain> once one of the company's own email
-// domains is verified at Resend (mail-domain.ts; the default domain, else
-// the oldest verified one), else the address on its brand's mail domain
-// (brand.ts brandMail): <slug>@openpolsia.app, or <slug>@firmkit.cloud for
-// a Firmkit company. An app's default is on the domain it is served from
-// when that is one of the verified domains (appMailRows). A `from` may be any address on one of the company's
+// default: <local>@<default domain> once the company's default email domain
+// (is_default: its site's domain, or the one the founder made the default;
+// mail-domain.ts) is verified at Resend, else the address on its brand's
+// mail domain (brand.ts brandMail): <slug>@openpolsia.app, or
+// <slug>@firmkit.cloud for a Firmkit company. Never another verified domain
+// by itself: a domain set up for one app doesn't become everyone's sender.
+// An app's default is on the domain it is served from when that is one of
+// the verified domains (appMailRows). A `from` may be any address on one of the company's
 // verified own domains (checkLocalPart: a plain ASCII subset, no reserved
 // or platform names), or one of the company's own brand addresses
 // (<slug>@openpolsia.app, <slug>@firmkit.cloud: both receive); never
@@ -95,6 +97,14 @@ export interface MailDomainIdentityRow {
   local_part: string;
   status: string;
   receiving: number;
+  /** 1: the company's default sending domain (senderRow) */
+  is_default?: number;
+}
+
+/** The row the company sends from when it asks for no address: its
+ *  verified default domain, else null (its brand's shared address). */
+export function senderRow<T extends MailDomainIdentityRow>(rows: readonly T[]): T | null {
+  return rows.find((r) => r.is_default === 1 && r.status === "verified" && r.domain && r.local_part) || null;
 }
 
 /** verifiedMailDomains' answer: the rows, and when the company's email is
@@ -152,7 +162,7 @@ export function isSharedMailDomain(domain: string): boolean {
 }
 
 /** The address to send from: `from` when the company may use it, else why
- *  not; with no `from`, the default (mailIdentity of the first row).
+ *  not; with no `from`, the default (mailIdentity of senderRow).
  *  `rows`: the company's verified own domains, the default first
  *  (verifiedMailDomains). brand: the company's (its default address's mail
  *  domain); every brand's address of the company may be asked for.
@@ -165,7 +175,7 @@ export function resolveFrom(
 ): { address: string; replyTo: string | null; custom: boolean } | { error: string } {
   const verified = rows.filter((r) => r.status === "verified" && r.domain && r.local_part);
   const platform = companyAddress(slug, brand);
-  if (from === undefined || from === null || String(from).trim() === "") return { ...mailIdentity(slug, verified[0] || null, brand), custom: false };
+  if (from === undefined || from === null || String(from).trim() === "") return { ...mailIdentity(slug, senderRow(verified), brand), custom: false };
   const raw = String(from).trim();
   // Only plain ASCII (a full-width @ or a Cyrillic letter is no address of ours)
   if (raw.length > 320 || !/^[\x20-\x7e]+$/.test(raw)) return { error: "`from` is one plain email address, like hello@example.com." };
@@ -203,22 +213,29 @@ export function mailDomainOfHost(host: string, domains: readonly string[]): stri
 }
 
 /** An app sends from the domain it is served from: `rows` (verifiedMailDomains)
- *  with the verified domain one of the app's hostnames is on first (of
- *  several, the one that came first: the default, then the oldest), so
- *  resolveFrom's default is <its address>@<that domain>; unchanged when
- *  the app has none (the company's default domain). */
+ *  with the verified domain one of the app's hostnames is on first and as
+ *  its default (senderRow; of several, the one that came first: the
+ *  default, then the oldest), so resolveFrom's default is <its
+ *  address>@<that domain>; unchanged when the app has none (the company's
+ *  default domain, else its shared address). */
 export function appMailRows(rows: VerifiedMailDomains, hosts: readonly string[]): VerifiedMailDomains {
-  if (rows.length < 2 || !hosts.length) return rows;
+  if (!rows.length || !hosts.length) return rows;
   const domains = rows.map((r) => r.domain);
   const its = new Set(hosts.map((h) => mailDomainOfHost(h, domains)));
   const i = rows.findIndex((r) => its.has(r.domain));
-  if (i <= 0) return rows;
+  if (i < 0) return rows;
   // (A paused company has no rows: nothing to keep)
-  return [rows[i], ...rows.slice(0, i), ...rows.slice(i + 1)];
+  return [{ ...rows[i], is_default: 1 }, ...rows.filter((_, k) => k !== i).map((r) => ({ ...r, is_default: 0 }))];
 }
 
+/** Whether an app's hostnames can change its sender: some verified domain
+ *  isn't the default (else the app would send from the default anyway, and
+ *  its hostnames needn't be read). */
+export const appMayHaveOwnSender = (rows: VerifiedMailDomains): boolean => rows.some((r) => r.is_default !== 1);
+
 /** The company's verified own domains, the default first (the default
- *  domain, then the oldest verified); [] when none, paused (the owner lost
+ *  domain, then the oldest verified; senderRow says which one sends by
+ *  default, if any); [] when none, paused (the owner lost
  *  the gate: mail-domain.ts mailDomainGate), no table yet, or D1 failed
  *  (then the openpolsia.app address is used). */
 export async function verifiedMailDomains(db: D1Database | undefined, companyId: string | undefined): Promise<VerifiedMailDomains> {
@@ -226,7 +243,7 @@ export async function verifiedMailDomains(db: D1Database | undefined, companyId:
   try {
     const { results } = await db
       .prepare(
-        `SELECT domain, local_part, status, receiving FROM mail_domain WHERE company_id = ? AND status = 'verified'
+        `SELECT domain, local_part, status, receiving, is_default FROM mail_domain WHERE company_id = ? AND status = 'verified'
          ORDER BY is_default DESC, verified_at ASC, created_at ASC LIMIT 20`
       )
       .bind(companyId)
@@ -250,11 +267,11 @@ export async function mailPausedAt(db: D1Database, companyId: string): Promise<s
   return r?.paused_at || null;
 }
 
-/** The company's default verified email domain row, or null (none, not
- *  verified, no table yet, or D1 failed: then the openpolsia.app address
- *  is used). */
+/** The company's default verified email domain row, or null (no default,
+ *  not verified, no table yet, or D1 failed: then its brand's shared
+ *  address is used). */
 export async function verifiedMailDomain(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow | null> {
-  return (await verifiedMailDomains(db, companyId))[0] || null;
+  return senderRow(await verifiedMailDomains(db, companyId));
 }
 
 /** Remember an address on an own domain the company sent from (not the
