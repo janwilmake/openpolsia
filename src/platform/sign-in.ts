@@ -1,6 +1,7 @@
-// Sign-in for founders and their teams: /sign-in offers Google, Microsoft
-// (when its secrets are set: auth.ts) and a link emailed to an address the
-// visitor types. Every founder page that needs a session sends a signed-out
+// Sign-in for founders and their teams: /sign-in offers Google and, under
+// Other, a link emailed to an address the visitor types and Microsoft (when
+// its secrets are set: auth.ts); the home page's window has the same
+// (pages/sign-in-choices.ts, pages/join.ts) and posts here. Every founder page that needs a session sends a signed-out
 // visitor here (signInRedirect), with where to go after (next: a path on
 // this site only, safeNext). The admin pages don't: they stay Google and a
 // passkey (admin.ts).
@@ -60,8 +61,9 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
-import { START_PATH, carryToBrowser, countStart, dropStartAnswer, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
+import { START_PATH, carryToBrowser, countStart, dropStartAnswer, humanAgent, inAppOf, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
+import { FROM_FIELD } from "./pages/sign-in-choices";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
@@ -166,7 +168,7 @@ const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, sta
   return pageOf(o.title, o.line, status, { lang: langTag(lang), button, agree });
 };
 /** The sign-in page, as a step of "Get started" or on its own */
-const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; signedInAs?: string; chooseAccount?: boolean }): string => {
+const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; fromField?: boolean; signedInAs?: string; chooseAccount?: boolean }): string => {
   const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, ...o };
   if (!isStartPath(next)) return signInPageHTML(v);
   const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
@@ -208,7 +210,16 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   }
 
   // --- Its buttons ---
-  const via = String(form?.get("via") || "");
+  let via = String(form?.get("via") || "");
+  // An email address typed in the home page's website field (pages/join.ts),
+  // going on with it: this page with Other open and the address in it, in an
+  // answer to a POST (never in a web address). In an app's browser, where
+  // the rest here doesn't work: the link at once
+  const fromField = form?.get(FROM_FIELD) === "email";
+  if (via === "other") {
+    if (!inAppOf(request)) return new Response(signInPage(request, env, at, { email: String(form?.get("email") || "").trim().slice(0, 254), fromField }), { status: 200, headers: CONSENT_HEADERS });
+    via = "email";
+  }
   // From "Get started" (start-flow.ts): the step counted, no one named
   if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
   // Under the line about the terms: kept with the sign-in, stored when it completes
@@ -222,7 +233,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     const email = String(form?.get("email") || "").trim().toLowerCase();
     // (the page in an app's browser shows it: start-flow.ts)
     if (!EMAIL.test(email) && isOpenPath(next)) return see(`${next}?e=1`);
-    if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254) }), { status: 400, headers: CONSENT_HEADERS });
+    if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254), fromField }), { status: 400, headers: CONSENT_HEADERS });
+    if (fromField && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "field", { detail: "email-signin", brand: brandOfHost(url.hostname), lang }));
     return sendSignInEmail(request, env, ctx, url, email, next, lang);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);

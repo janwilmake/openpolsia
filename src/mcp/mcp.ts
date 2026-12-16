@@ -50,6 +50,7 @@ import { payersOn } from "../capabilities/payments/payer-of";
 import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
+import { microsoftOn } from "../platform/types";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
 import { autoConnectForUser } from "../platform/claude-org";
@@ -484,7 +485,7 @@ export function mcpPageWanted(request: Request): boolean {
 export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   // The page in the host's brand (brand.ts): a static page, no request data
-  if (mcpPageWanted(request)) return landingPage(request, url, landingLang(request, url));
+  if (mcpPageWanted(request)) return landingPage(request, url, landingLang(request, url), microsoftOn(env));
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);

@@ -60,6 +60,7 @@ import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recor
 import { clientOf } from "./trial-funnel";
 import { WAITLIST_THANKS_PATH, standing, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
+import { IN_APPS } from "./in-app";
 import { whyOfMember } from "./invite-why";
 import { ideasStatus, somethingBuilt } from "./ideas/state";
 import { turnOnUrl } from "./pages/routines-button";
@@ -233,31 +234,16 @@ export function humanPage(request: Request): boolean {
   const h = request.headers;
   return request.method === "GET" && h.get("sec-fetch-mode") === "navigate" && !/prefetch|preview/i.test(h.get("sec-purpose") || h.get("purpose") || "") && humanAgent(request);
 }
-const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
+export const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
 
-/** The browser inside an app, by what it says of itself (current user
- *  agents; Threads is Instagram's code, so it goes first). The counts
- *  (countDevice) and the way out of them (carryToBrowser): Google refuses
- *  its sign-in in these (disallowed_useragent), by the same signs, Android's
- *  "; wv)" and an iPhone's browser without "Safari/". */
-const APPS: [device: StartDevice, ua: RegExp][] = [
-  ["threads", /\bBarcelona\b/],
-  ["instagram", /\bInstagram\b/],
-  ["facebook", /\bFBA[NV]\/|\bFB_IAB\b|\bFBIOS\b|\[FB/],
-  ["x", /Twitter for i(?:Phone|Pad)|TwitterAndroid|\bTwitter\/\d/],
-  ["linkedin", /\bLinkedInApp\b/],
-  ["tiktok", /musical_ly|BytedanceWebview|\bTikTok\b|\btrill_/],
-  ["snapchat", /\bSnapchat\b/],
-  // Any other app: Android's WebView says "; wv)", an iPhone's says no Safari
-  ["app", /; wv\)|\bMicroMessenger\b|\bLine\/|\bPinterest\b|^(?=.*\b(?:iPhone|iPad|iPod)\b)(?!.*\bSafari\/).*\bMobile\//]
-];
 export const START_DEVICES = ["computer", "phone", "x", "instagram", "facebook", "linkedin", "tiktok", "threads", "snapchat", "app"] as const;
 export type StartDevice = (typeof START_DEVICES)[number];
 /** X's newer iPhone app says nothing of itself: its links come from t.co */
 const FROM_X = /^(?:t\.co|(?:mobile\.)?(?:x|twitter)\.com)$/;
+/** Which browser it is: a computer's, a phone's or one inside an app (in-app.ts) */
 export const deviceOf = (request: Request): StartDevice => {
   const ua = agentOf(request);
-  const app = APPS.find(([, re]) => re.test(ua))?.[0];
+  const app = IN_APPS.find(([, re]) => re.test(ua))?.[0];
   if (app === "app" && [referrerParts(request.headers.get("referer"), "").r, readFirstTouch(request.headers.get("cookie"))?.r].some((h) => h && FROM_X.test(h))) return "x";
   return app ?? (isPhone(request) ? "phone" : "computer");
 };
@@ -284,9 +270,10 @@ export async function countDevice(db: D1Database, step: DeviceStep, request: Req
 }
 
 /** One more of a step today (with request: also per kind of browser).
+ *  field: what was given in the home page's website field (waitlist.ts).
  *  Never throws. */
-export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
-  if (o.request && step !== "signin") await countDevice(db, step, o.request, o.brand);
+export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
+  if (o.request && step !== "signin" && step !== "field") await countDevice(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)

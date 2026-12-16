@@ -388,6 +388,11 @@ export function escapeHtml(v: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
+/** Sign in with Microsoft is on: both of its secrets are set. */
+export function microsoftOn(env: Pick<Env, "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET">): boolean {
+  return !!(env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET);
+}
+
 /** Whether there is a waiting list (Env WAITLIST, waitlist.ts) */
 export const waitlistOn = (env: Pick<Env, "WAITLIST">): boolean => env.WAITLIST !== "off";
 

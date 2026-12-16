@@ -11,7 +11,10 @@ export const en = {
     description: "Website, email, payments and customers, from the AI you already use.",
     h1: "AI that runs your company *while you sleep*",
     sub: "Works with your {grokBot} or {claude}. Ready in minutes.",
-    url: "Your website or best social media URL",
+    // The field's label; an email address typed in it, and the way on with that (pages/join.ts)
+    url: "Your website or Instagram",
+    isEmail: "That's an email. Your website or Instagram goes here.",
+    useEmail: "Use my email instead",
     phName: "yourname",
     noBiz: "No business yet? Paste your Instagram or LinkedIn. You'll shape your idea with your AI after signing in.",
     cta: "GO",
@@ -191,10 +194,11 @@ export const en = {
   },
   signIn: {
     title: "Sign in",
-    google: "Sign in with Google",
+    google: "Continue with Google",
     microsoft: "Sign in with Microsoft",
     or: "or",
-    email: "Sign in with email instead",
+    // Under it: an emailed link and Microsoft (pages/sign-in-choices.ts)
+    other: "Other",
     emailLabel: "Email",
     send: "Email me a link",
     trust: "No password. We never see one.",

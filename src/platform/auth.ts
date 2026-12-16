@@ -2,7 +2,7 @@ import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { D1Dialect } from "kysely-d1";
-import type { Env } from "./types";
+import { microsoftOn, type Env } from "./types";
 import { recordSignupSource } from "./signup-source";
 import { recordCountry } from "./founder-country";
 import { DEFAULT_BRAND, siteBrandOf, brandSiteHost, type Brand } from "./brand";
@@ -47,10 +47,7 @@ const TERMS_SHOWN = "termsShown";
 /** How a sign-in session started (session.sign_in, migration 0105) */
 export type SignInMethod = "google" | "microsoft" | "email-link";
 
-/** Sign in with Microsoft is on: both of its secrets are set. */
-export function microsoftOn(env: Pick<Env, "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET">): boolean {
-  return !!(env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET);
-}
+export { microsoftOn };
 
 /** Better Auth's options (createAuth; emailLinkAuth adds one plugin and
  *  marks its sessions "email-link"). */

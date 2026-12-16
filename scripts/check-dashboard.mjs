@@ -845,7 +845,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
     if (!path.startsWith("/vs/") && path !== "/features" && path !== "/cofounder" && path !== "/alternatives" && path !== "/for/smb") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
-      const shown = (html.match(/<details/g) || []).length;
+      const shown = (html.match(/<details(?! class="other")/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
     }
     const named = [...html.matchAll(/<p class="(?:tools|via)">([\s\S]*?)<\/p>/g)].flatMap((x) => [...x[1].matchAll(/<code>(\w+)<\/code>/g)].map((y) => y[1]));
@@ -943,7 +943,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     !!smb &&
       smb.includes("<h1>What do you want off your plate?</h1>") &&
       ["/for/social-media", "/for/seo", "/for/website", "/for/hiring"].every((p) => smb.includes(`<a class="sm-card" href="${p}">`)) &&
-      smb.indexOf('<form class="join" method="post" action="/waitlist">') > smb.indexOf('class="sm-card"') &&
+      smb.indexOf('<form class="join" method="post" action="/waitlist" novalidate>') > smb.indexOf('class="sm-card"') &&
       !/[€$]\d|connectorUrl|class="pricing"/.test(smb.split("<main>")[1].split("</main>")[0])
   );
   // /for/ai-agencies (for-ai-agencies.ts; /for/agencies is a 301 to it)
@@ -991,7 +991,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // The door pages (for-doors.ts): the waiting-list form, the other two doors, the plans at the bottom; no tool names; the home page shows no prices
   for (const p of ["/for/social-media", "/for/seo", "/for/website"]) {
     const html = m.GUIDE_PAGES[p];
-    check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist">') && html.includes('name="op_hp"') && ["/for/social-media", "/for/seo", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
+    check(`${p}: the waiting-list form, the other two doors, the plans at the bottom; no tool names`, !!html && html.includes('<form class="join" method="post" action="/waitlist" novalidate>') && html.includes('name="op_hp"') && ["/for/social-media", "/for/seo", "/for/website"].filter((o) => o !== p).every((o) => html.includes(`href="${o}"`)) && html.indexOf('<section class="pricing"') > html.indexOf('<div class="faq">') && ["€400", "€800", "from €1,500", "Prices excl. VAT. Cancel monthly. Ad budget not included.", 'href="/call"'].every((t) => html.includes(t)) && !/<code>|class="mock |popular|discount|guarantee/i.test(html));
   }
   // /for/hiring (for-doors.ts hiringPage): the form, the plans by open roles, no fee per hire; not a door (no "Also included", no door links it there)
   {
@@ -999,7 +999,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(
       "/for/hiring: the waiting-list form, the plans by open roles with /call for Team, no fee per hire, no tool names; not one of the doors",
       !!html &&
-        html.includes('<form class="join" method="post" action="/waitlist">') &&
+        html.includes('<form class="join" method="post" action="/waitlist" novalidate>') &&
         html.includes("<h1>Hire without the agency fee.</h1>") &&
         ["€400", "€800", "from €1,500", "One open role.", "Up to 3 open roles at once.", "4 or more open roles at once.", "Prices excl. VAT. Cancel monthly. No fee per hire.", '<a class="pr-cta" href="/call">Talk to us</a>'].every((t) => html.includes(t)) &&
         !html.includes('class="dr-also"') &&
@@ -1052,7 +1052,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       !!tm &&
         tmMain.includes("<h1>One memory for every AI.</h1>") &&
         ["Claude", "Grok", "Gemini", "ChatGPT", "any AI with MCP", "Switch AI and keep everything."].every((t) => tmMain.includes(t)) &&
-        tmMain.includes('<form class="join" method="post" action="/waitlist">') &&
+        tmMain.includes('<form class="join" method="post" action="/waitlist" novalidate>') &&
         tmMain.includes('name="op_hp"') &&
         (tmMain.match(/href="\/call">Talk to us/g) || []).length >= 2 &&
         tmMain.includes("For larger rollouts, with single sign-on, audit logs or rights per folder: talk to us.") &&
@@ -1174,7 +1174,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // The landing page with its shared parts (pages/landing.ts)
   const lp = m.landingHTML(landing);
   check("landing page: every text filled in, the Claude app on a phone", !/<!--lp:|\{\{|\{brand\}|\{grokBot\}|\{claude\}/.test(lp) && lp.includes('<div class="device">'));
-  check("landing page: one button, GO (the waiting list)", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<form class="join" method="post" action="/waitlist">') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
+  check("landing page: one button, GO (the waiting list)", (lp.match(/class="cta"/g) || []).length === 1 && lp.includes('<form class="join" method="post" action="/waitlist" novalidate>') && !lp.includes('href="/start"') && !lp.includes('class="caps"') && !lp.includes('class="card step"'));
   const also = m.alsoWorksIn();
   const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
   const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);

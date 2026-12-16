@@ -6,7 +6,7 @@
 // the same way for businesses that need to hire; not a door: no "Also
 // included" either way, linked from the footer. /for/smb (smbPage) is the
 // overview: the four, a card each, and the form. The CTA is the home page's
-// waiting-list form, the same fields (joinForm; POST /waitlist, waitlist.ts
+// waiting-list form, the same one (join.ts; POST /waitlist, waitlist.ts
 // keeps the logic). English only, like /for/smb.
 //
 // Every line is something the product does today. Posts: the networks
@@ -17,22 +17,12 @@
 // Search basics are the sites' own (app-seo.ts, app-pagespeed.ts). No
 // results, numbers or guarantees.
 import { NETWORK_STATUS } from "./capabilities";
-import { stringsOf } from "../strings";
+import { joinForm as join } from "./join";
 import { MARK, NETWORK_LOGOS, appLd, esc, faqBlock, faqLd, hero, icon, page, section, type FooterLinks } from "./site-kit";
 
-/** The waiting list's form as on the home page (public/mcp.html: the same
- *  fields, label and button; POST /waitlist, "url" and the empty "op_hp":
- *  waitlist.ts). Also /for/teams' (for-teams.ts), with JOIN_CSS */
-export function joinForm(placeholder: string): string {
-  const s = stringsOf("en").landing;
-  return `<form class="join" method="post" action="/waitlist">
-      <input type="hidden" name="lang" value="en">
-      <div class="hp" aria-hidden="true"><label>Leave this empty <input name="op_hp" tabindex="-1" autocomplete="off"></label></div>
-      <label class="vh" for="w-url">${esc(s.url)}</label>
-      <input id="w-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required maxlength="300" placeholder="${esc(placeholder)}">
-      <button class="cta" type="submit">${esc(s.cta)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
-    </form>`;
-}
+/** The waiting list's form as on the home page (join.ts; POST /waitlist,
+ *  waitlist.ts), in English. Also /for/teams' (for-teams.ts), with JOIN_CSS */
+export const joinForm = (placeholder: string): string => join("en", { placeholder });
 
 /** The agency's plans (EUR a month, excl. VAT), as the founder set them;
  *  the top one is "from", on request. The same prices for marketing and
@@ -349,23 +339,20 @@ const SMB_CSS = `
 .sm-more{display:inline-flex;align-items:center;gap:6px;color:var(--forest);font-weight:600;font-family:var(--sans)}
 .sm-more .ico{width:16px;height:16px}
 .sm-join{margin-top:20px}
-.sm-join .join input{border-color:var(--rule)}
+.sm-join{--j-text:var(--ink);--j-bg:var(--card);--j-ink:var(--ink);--j-ph:var(--muted);--j-line:var(--rule);--j-ring:var(--leaf)}
+.sm-join .err{color:#b3261e}
+@media (prefers-color-scheme:dark){.sm-join .err{color:#f2b8b5}}
 .sm-join .cta{background:var(--ink);color:var(--paper)}
 @media (max-width:680px){.sm-cards{grid-template-columns:1fr}}
 `;
 
-/** The waiting-list form's look (joinForm), on a coloured hero */
+/** The waiting-list form's colours (join.ts), on a coloured hero */
 export const JOIN_CSS = `
-.join{display:flex;gap:8px;max-width:560px;font-family:var(--sans)}
-.join input{flex:1;min-width:0;font:inherit;font-size:17px;color:#14130f;background:#fff;border:1px solid transparent;border-radius:999px;padding:15px 22px;outline:none}
-.join input::placeholder{color:#6b6a62}
-.join input:focus{box-shadow:0 0 0 3px rgba(255,255,255,.4)}
-.cta{flex:none;display:inline-flex;align-items:center;gap:6px;font:700 16px var(--sans);letter-spacing:.5px;color:#fff;background:#14130f;border:0;border-radius:999px;padding:0 24px;cursor:pointer;white-space:nowrap}
+.hero{--j-text:#fff;--j-bg:#fff;--j-ink:#14130f;--j-ph:#6b6a62;--j-line:transparent;--j-ring:rgba(255,255,255,.4)}
+.hero .err{color:#fff;font-weight:600}
+.cta{display:inline-flex;align-items:center;gap:6px;font:700 16px var(--sans);letter-spacing:.5px;color:#fff;background:#14130f;border:0;border-radius:999px;padding:0 24px;cursor:pointer;white-space:nowrap}
 .cta svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .cta:focus-visible{outline:3px solid #fff;outline-offset:3px}
-.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
-.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (max-width:420px){.join input{padding:14px 18px;font-size:16px}.cta{padding:0 18px}}
 `;
 
 const CSS =
