@@ -227,16 +227,19 @@ interface Told {
 }
 
 /** The customer's email as its owner gets it */
-export function ownerEmail(o: Told & { mail: Pick<InboundMail, "from" | "to" | "subject" | "text" | "attachments"> }): OwnerEmail {
+export function ownerEmail(o: Told & { mail: Pick<InboundMail, "from" | "to" | "subject" | "text" | "attachments"> & { headers?: InboundMail["headers"] } }): OwnerEmail {
   const e = escapeHtml;
   const { mail } = o;
   const company = oneLine(o.company).slice(0, 100) || "your company";
   const subject = oneLine(mail.subject).slice(0, 200) || "(no subject)";
   const address = addressIn(mail.from);
+  const replyTo = addressIn(mail.headers?.get("reply-to") ?? "");
   const name = oneLine(decodeMimeWords(mail.from.slice(0, 500)).replace(/<[^<>]*>\s*$/, "").replace(/^\s*"|"\s*$/g, "")).slice(0, 100);
   const files = (mail.attachments ?? []).slice(0, 20).map((f) => oneLine(f).slice(0, 100)).filter(Boolean);
   const head = [
     unlinked(`From ${name && name.toLowerCase() !== address ? `${name} (${address})` : address}`),
+    // (where an answer goes, when not to the From: the reply goes there too, owner-reply.ts)
+    ...(replyTo && replyTo !== address ? [unlinked(`Reply-To ${replyTo}`)] : []),
     unlinked(`To ${oneLine(mail.to).slice(0, 254)}`),
     ...(files.length ? [unlinked(`Attachments, not kept: ${files.join(", ")}`)] : [])
   ];

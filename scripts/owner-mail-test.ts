@@ -431,10 +431,12 @@ await test("Resend's webhook: a spam complaint on a forward turns forwarding off
   // A hard bounce of a forward still is (the address doesn't take mail)
   await handleOutboundEvent(env, { type: "email.bounced", created_at: NOW, data: { email_id: "re_b1", to: ["fay@ownerfay.example"], tags: [{ name: "op_company", value: "fayco" }, { name: "op_kind", value: "owner_mail" }], bounce: { type: "Permanent", subType: "General" } } }, "evt_b1");
   assert.equal(suppressed(), before + 1);
+});
+
 // ---------- The owner's reply ----------
 
 /** An email through Cloudflare (worker.ts email()), with Cloudflare's own authentication results */
-function cfMail(o: { from: string; to: string; body: string; dmarc?: "pass" | "fail"; headers?: string[]; subject?: string }) {
+function cfMail(o: { from: string; to: string; body: string; dmarc?: "pass" | "fail"; headers?: string[]; subject?: string; contentType?: string }) {
   const domain = o.from.slice(o.from.indexOf("@") + 1);
   const lines = [
     `Authentication-Results: mx.cloudflare.net; dkim=pass header.d=${domain}; dmarc=${o.dmarc ?? "pass"} header.from=${domain}; spf=pass smtp.mailfrom=${o.from}`,
@@ -442,7 +444,7 @@ function cfMail(o: { from: string; to: string; body: string; dmarc?: "pass" | "f
     `From: Ann <${o.from}>`,
     `To: ${o.to}`,
     `Subject: ${o.subject ?? "Re: Do you deliver on Saturday?"}`,
-    "Content-Type: text/plain; charset=utf-8",
+    `Content-Type: ${o.contentType ?? "text/plain; charset=utf-8"}`,
     ...(o.headers ?? [])
   ];
   const headers = new Headers();
@@ -518,14 +520,44 @@ await test("someone else writes to the reply address: nothing sent, the owner is
   assert.deepEqual(told, [...Array(TOLD_PER_DAY).fill(1), 0, 0]);
 });
 
-await test("a reply address with another email's proof, or a made-up one: nothing sent", async () => {
+await test("a reply address with another email's proof, or a made-up one: dropped, nobody told (the proof is checked first)", async () => {
   const { replyTo } = await forwarded();
   const forged = replyTo.replace(/([0-9a-f])@/, (_, c) => `${c === "0" ? "1" : "0"}@`);
-  const out = await deliver(cfMail({ from: "ann@owner.example", to: forged, body: "Yes!" }));
-  assert.ok(toldOwner(out), JSON.stringify(out));
-  assert.match(out[0].text, /isn't in Acme & Co's inbox/);
+  assert.equal((await deliver(cfMail({ from: "ann@owner.example", to: forged, body: "Yes!" }))).length, 0);
+  assert.equal((await deliver(cfMail({ from: "eve@other.example", to: forged, body: "Yes!" }))).length, 0, "nor a stranger's");
   const other = await replyAddress(SECRET, { id: "acme", slug: "acme" }, "ffffffff-0000-4000-8000-000000000000", BRANDS.openpolsia);
-  assert.ok(toldOwner(await deliver(cfMail({ from: "ann@owner.example", to: other, body: "Yes!" }))));
+  assert.equal((await deliver(cfMail({ from: "ann@owner.example", to: other, body: "Yes!" }))).length, 0);
+});
+
+await test("a reply with more text below the quote, or attachments: the text above goes; the owner hears what was left out, with the follow-up link", async () => {
+  const { replyTo, emailId } = await forwarded();
+  const inline = "Yes, Saturday works.\n\nOn Tue, 16 Dec 2026 at 14:00, Acme wrote:\n> Do you deliver?\n\nAnd the price is 4 euro a loaf.\n\n> Thanks";
+  const out = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: inline }));
+  assert.equal(out.length, 2, JSON.stringify(out.map((m) => m.subject)));
+  assert.equal(out[0].text, "Yes, Saturday works.");
+  assert.deepEqual(out[1].to, ["ann@owner.example"]);
+  assert.equal(out[1].subject, "Your reply went out without part of it");
+  assert.match(out[1].text, /Left out: what you wrote below the quoted email\./);
+  assert.match(out[1].text, new RegExp(`Follow up with OpenPolsia: https://openpolsia\\.com/mail/follow/acme\\.${emailCode(emailId)}\\.`));
+  // An attachment
+  const b = "b1";
+  const body = `--${b}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee the price list.\r\n--${b}\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename="prices.pdf"\r\n\r\nJVBERi0=\r\n--${b}--\r\n`;
+  const out2 = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body, contentType: `multipart/mixed; boundary="${b}"` }));
+  assert.equal(out2[0].text, "See the price list.");
+  assert.equal(out2[1].subject, "Your reply went out without its attachments");
+  assert.match(out2[1].text, /Left out: the attachment \(prices\.\u2060pdf\)\./);
+  // A plain reply with a signature under the quote: nothing left out
+  const plain = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: "Sure.\n\nOn Tue, 16 Dec 2026, Acme wrote:\n> hi\n\n-- \nAnn" }));
+  assert.equal(plain.length, 1);
+});
+
+await test("the forward shows Reply-To when it differs from From (a reply goes there)", async () => {
+  reset();
+  const [m] = await arrive("acme", received("buyer@shop.example", TO, { headers: { "reply-to": "orders@shop.example" } }));
+  assert.match(m.body.text, /\nReply-To orders@\u2060shop\.\u2060example\n/);
+  reset();
+  const [m2] = await arrive("acme", received("buyer@shop.example", TO, { headers: { "reply-to": "buyer@shop.example" } }));
+  assert.doesNotMatch(m2.body.text, /Reply-To/);
 });
 
 await test("an auto-reply to the forward (out of office): dropped, nobody told", async () => {

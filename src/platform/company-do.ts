@@ -1189,7 +1189,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The owner's own reply to a forwarded email, sent on to who wrote it
    *  (owner-reply.ts); the worker proved it is the owner's */
-  async ownerReply(company: { id: string; slug: string; name: string }, reply: { code: string; proof: string; text: string }) {
+  async ownerReply(company: { id: string; slug: string; name: string }, reply: { code: string; proof: string; text: string; check?: boolean }) {
     const { ownerReplyInDo } = await late();
     await this.ensureInit();
     const sql = this.ctx.storage.sql;
