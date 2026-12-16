@@ -227,7 +227,10 @@ export class CompanyDO extends DurableObject<Env> {
       // A new sign-up: the founder's signup routine, for live apps
       // (routine-triggers.ts)
       onSignup: (app, env) => {
-        if (env === "production") this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
+        if (env !== "production") return;
+        this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
+        // The owner hears of the first, then once a day (signup-mail.ts)
+        this.ctx.waitUntil(this.signupMail().catch((e) => console.error("signup mail failed", String(e).slice(0, 200))));
       },
       // A live app failed (apps.ts: at most once a minute per app): the
       // founder's app_error routine; no error text (it may hold visitors' data)
@@ -1185,6 +1188,13 @@ export class CompanyDO extends DurableObject<Env> {
     await this.apps.ownDomains().catch(() => ({}));
     const apps = origin ? this.apps.shownOn(linkSite(origin).brand) : this.apps;
     return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what === "overview" ? "overview" : "cards");
+  }
+
+  private async signupMail() {
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId || !this.env.RESEND_API_KEY || !this.env.BETTER_AUTH_SECRET) return;
+    const { noteSignup, liveSignupTotal } = await late();
+    console.log("signup mail:", await noteSignup(this.env, companyId, () => liveSignupTotal(this.ctx.storage.sql, (app) => this.apps.signupSummary(app))));
   }
 
   /** The owner's own reply to a forwarded email, sent on to who wrote it

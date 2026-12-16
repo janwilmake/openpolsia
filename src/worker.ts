@@ -28,6 +28,7 @@ import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social
 import { handleOldFormsStop, OLD_FORMS_STOP_PATH } from "./platform/old-forms-gate";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
+import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, sendSignupSummaries } from "./platform/signup-mail";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -532,6 +533,8 @@ const worker = {
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
       // Where every founder stands, for /admin/stuck (founder-step.ts)
       ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
+      // Sign-ups since the last email about them, 24 hours on: one summary per company (signup-mail.ts)
+      ctx.waitUntil(sendSignupSummaries(env).then((n) => n && console.log("signup summaries sent", n)).catch((e) => console.log("signup summaries failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
@@ -703,6 +706,9 @@ const worker = {
     // --- The links in an email to a company, sent on to its owner (email/owner-mail.ts), the same way ---
     if (url.pathname.startsWith(FOLLOW_PATH)) return handleOwnerMailFollow(request, env, url);
     if (url.pathname.startsWith(STOP_PATH)) return handleOwnerMailStop(request, env, url);
+    // ... and in the emails about a company's sign-ups (signup-mail.ts)
+    if (url.pathname.startsWith(SIGNUP_NEXT_PATH)) return handleSignupNext(request, env, url);
+    if (url.pathname.startsWith(SIGNUP_STOP_PATH)) return handleSignupStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 

@@ -239,6 +239,13 @@ export const ptBr: Strings = {
     stopped: "Pronto",
     stoppedLine: "Você não receberá mais estes e-mails. Quer de volta? Peça à sua IA as suas ideias do dia."
   },
+  signupMail: {
+    next: "Veja com o {brand} os novos cadastros da minha empresa {company} e escreva para eles.",
+    stopAsk: "Parar os e-mails sobre os cadastros de {company}?",
+    stopNow: "Parar estes e-mails",
+    stopped: "Pronto",
+    stoppedLine: "Os cadastros continuam sendo salvos, e a sua IA continua vendo."
+  },
   ownerMail: {
     follow: "Me ajude com o {brand} a dar andamento ao e-mail {code}, enviado para a minha empresa {company}.",
     followAll: "Veja com o {brand} os e-mails que esperam resposta na minha empresa {company}.",
