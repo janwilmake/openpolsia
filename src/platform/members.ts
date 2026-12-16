@@ -15,15 +15,20 @@
 // One permission check: roleOf (the caller's role now, on every request)
 // and toolRole (the least role a tool call needs: tool-roles.ts). Owner >
 // admin > member.
-// - member: the work. Documents, apps (deploy, test, put live, roll back),
-//   repos, files, mail, cards proposed, Stripe in test mode and live reads,
-//   new secrets added by link, the trash. Said plainly (terms, /docs): a
-//   member changes the live site and apps, their checkout links included,
-//   and their apps' use spends the owner's usage wallet up to the
-//   company's cap. Not: replacing an existing secret (admin), nor the live
-//   code of an app the owner let move live money on its own (stripeRule:
-//   liveRuleBlock, the owner).
-// - admin: also the company's settings and who is in it: members (invite
+// - member: the work. Documents, apps on preview (deploy, test, scripts on
+//   the preview database), repos, files, mail, cards proposed, Stripe in
+//   test mode and live reads, new secrets added by link, the trash. Said
+//   plainly (terms, /docs): a member prepares changes; an admin or the
+//   owner puts them live, and their apps' use spends the owner's usage
+//   wallet up to the company's cap. Not: going live (promoteApp,
+//   rollbackApp, deployApp goLive, production scripts and imports: admin),
+//   replacing an existing secret (admin), nor the live code of an app the
+//   owner let move live money on its own (stripeRule: liveRuleBlock, the
+//   owner). A version a member deployed or put live gets no secrets and no
+//   live Stripe key (apps.ts trusted): only what an admin or the owner put
+//   there does.
+// - admin: also going live (the live site and apps, their checkout links
+//   included), the company's settings and who is in it: members (invite
 //   members, remove members), name and slug, domains and email domains,
 //   secrets deleted, social accounts, routine triggers, deciding cards
 //   (posts and email in the company's name), restoring an app's database,
@@ -187,15 +192,18 @@ export async function liveRuleBlock(db: D1Database, companyId: string, name: str
 /** What a role may do, in one line (switchCompany, whoami, the instructions). */
 export const ROLE_NOTE: Record<Role, string> = {
   owner: "The owner: everything, also money (live payments, the plan, the wallet), deleting the company and handing it over.",
-  admin: "An admin: the work, plus the company's settings, domains, social accounts, deciding cards and members. Money, deleting and handing over are the owner's.",
-  member: "A member: the work (documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards); the apps' use counts against the company's usage wallet up to its cap. Settings, replacing secrets, members and deciding cards are for admins; money for the owner."
+  admin: "An admin: the work, plus putting apps and the site live, the company's settings, domains, social accounts, deciding cards and members. Money, deleting and handing over are the owner's.",
+  member: "A member: the work on previews (documents, apps deployed to preview, email, test payments, new secrets, proposing cards); the apps' use counts against the company's usage wallet up to its cap. Putting apps live or back (promoteApp, goLive, production scripts), settings, replacing secrets, members and deciding cards are for admins; money for the owner. A preview a member deploys runs without the company's secrets."
 };
 
 /** A call the caller's role doesn't allow: what to say (to the agent). */
 export function roleRefusal(name: string, role: Role, need: Role, companyName: string): string {
   const who = need === "owner" ? "the owner" : "an admin or the owner";
-  return `${name} needs ${need === "owner" ? "the owner" : "an admin"} of "${companyName}": you work as ${role === "admin" ? "an admin" : "a member"}. Ask ${who} to do it.`;
+  // Going live (tool-roles.ts): a member's work stops at the preview
+  const live = role === "member" && GOING_LIVE.includes(name) ? " Your deploys go to the preview: test it there (testApp) and tell them it is ready." : "";
+  return `${name} needs ${need === "owner" ? "the owner" : "an admin"} of "${companyName}": you work as ${role === "admin" ? "an admin" : "a member"}. Ask ${who} to do it.${live}`;
 }
+const GOING_LIVE = ["promoteApp", "rollbackApp", "deployApp", "runAppScript", "importAppData"];
 
 // ---------- Members, invites, transfer: the data ----------
 

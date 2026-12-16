@@ -813,6 +813,8 @@ export function stripeTools(c: StripeToolsContext) {
           const id = (await getAccount(env.DB, c.companyId, mode))?.account_id || (mode === "live" && shared?.sharing ? (await ownerAccountFor(env.DB, c.companyId))?.account_id : null);
           if (id && localMethodsOn(env, mode)) offMethods.push(...(await localMethodsNote(env.DB, id)).map((l) => `${mode}: ${l}`));
         }
+        await c.apps!.settleTrust();
+        const keyless = c.apps!.liveWithheld().filter((w) => w.withheld.includes("the live Stripe key"));
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: shared?.text && !s.live.chargesEnabled ? shared.text : liveModeText(s),
@@ -827,6 +829,8 @@ export function stripeTools(c: StripeToolsContext) {
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           ...(offMethods.length ? { localPaymentMethods: offMethods } : {}),
           apps: c.apps!.stripeApps(),
+          // Live versions put there by someone who isn't an admin or the owner: no live key (apps.ts trusted)
+          ...(keyless.length ? { liveKeyWithheld: keyless } : {}),
           revenue: s.revenue,
           feeNote: flat
             ? `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes and after the month (what Stripe took above the fee); net is what goes to the founder. OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}`

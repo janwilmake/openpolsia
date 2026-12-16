@@ -48,6 +48,8 @@ import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools"
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { POST_RULE_ACTION } from "../src/capabilities/social/post-rule";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
+import { appTools } from "../src/capabilities/hosting/apps-tools";
+import { trustedAt, verdict, versionCall } from "../src/capabilities/hosting/app-trust";
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
 import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
@@ -171,6 +173,7 @@ const walletFinals: string[] = [];
 const cards: Record<string, any[]> = {};
 const decided: { company: string; cardId: string; op: string; input: any; by?: string }[] = [];
 const closedCards: { company: string; actions: string[] }[] = [];
+const linksOff: { company: string; previews: boolean }[] = [];
 const card = (id: string, action: string) => ({ id, kind: "decision", title: "Live: " + action, body: "", payload: { _action: action }, status: "pending", origin: "operator", created_at: nowIso, decided_at: null, result: null });
 const COMPANY_DO = {
   idFromName: (n: string) => n,
@@ -197,6 +200,8 @@ const COMPANY_DO = {
       return { status: 200, body: { card: { ...c } } };
     },
     teamCloseCards: async (actions: string[]) => (closedCards.push({ company: id, actions }), 0),
+    // Repo links and preview addresses (team-shrank.ts teamLinksOff)
+    teamLinksOff: async (previews: boolean) => (linksOff.push({ company: id, previews }), { repoLinks: 2, previews: previews ? 1 : 0 }),
     fetch: async () => Response.json({ ok: true })
   })
 };
@@ -318,6 +323,25 @@ await test("every tool has a role; an unknown one needs the owner; live money ne
   for (const t of ["decideCard", "deleteSecret", "updateCompany", "setupDomain", "connectSocial"]) assert.equal(toolRole(t), "admin", t);
   for (const t of ["deployApp", "sendMail", "writeFile", "editFile", "proposeCard", "whoami"]) assert.equal(toolRole(t), "member", t);
   assert.ok(atLeast("owner", "admin") && atLeast("admin", "member") && !atLeast("member", "admin") && !atLeast(null, "member"));
+});
+
+await test("going live is an admin's: promoteApp, rollbackApp, deployApp goLive, production scripts and imports; previews, preview scripts and production crons stay a member's", () => {
+  for (const [name, args, need] of [
+    ["promoteApp", { app: "site" }, "admin"],
+    ["rollbackApp", { app: "site" }, "admin"],
+    ["deployApp", { app: "site", goLive: true }, "admin"],
+    ["deployApp", { app: "site", goLive: "yes" }, "admin"],
+    ["deployApp", { app: "site" }, "member"],
+    ["deployApp", { app: "site", goLive: false }, "member"],
+    ["runAppScript", { app: "site", script: "s.sql", env: "production" }, "admin"],
+    ["runAppScript", { app: "site", script: "s.sql" }, "admin"],
+    ["runAppScript", { app: "site", script: "s.sql", env: "preview" }, "member"],
+    ["importAppData", { app: "site", env: "production", binding: "KV" }, "admin"],
+    ["importAppData", { app: "site", env: "preview", binding: "KV" }, "member"],
+    ["importAppData", { app: "site", status: true }, "member"],
+    ["runAppCron", { app: "site", name: "n", env: "production" }, "member"],
+    ["setAppEnabled", { app: "site", enabled: true }, "admin"]
+  ] as [string, any, string][]) assert.equal(toolRole(name, args), need, `${name} ${JSON.stringify(args)}`);
 });
 
 // ---------- Before migration 0072 ----------
@@ -565,6 +589,104 @@ await test("a member's calls their role doesn't allow are refused before the DO:
     assert.equal(r.data.error, `${name} needs ${need} of "Acme": you work as a member. Ask ${need === "the owner" ? "the owner" : "an admin or the owner"} to do it.`);
   }
   assert.equal(doCalls.length, 0, "nothing reached the DO");
+});
+
+await test("a member's agent doesn't put anything live: promote, roll back, goLive, production scripts and imports are refused before the DO, with what to do instead", async () => {
+  doCalls.length = 0;
+  for (const [name, args] of [
+    ["promoteApp", { app: "site" }],
+    ["promoteApp", { name: "site" }],
+    ["rollbackApp", { app: "site" }],
+    ["deployApp", { app: "site", goLive: true }],
+    ["runAppScript", { app: "site", script: "scripts/x.sql", env: "production" }],
+    ["importAppData", { app: "site", env: "production", binding: "KV", from: "file", file: "kv.json" }]
+  ] as [string, any][]) {
+    const r = await tool(bob.token, name, { ...args, company: "acme" });
+    assert.equal(r.isError, true, name);
+    assert.equal(r.data.error, `${name} needs an admin of "Acme": you work as a member. Ask an admin or the owner to do it. Your deploys go to the preview: test it there (testApp) and tell them it is ready.`, name);
+  }
+  assert.equal(doCalls.length, 0, "nothing reached the DO");
+  // The preview and the production cron are theirs
+  assert.equal((await tool(bob.token, "deployApp", { app: "site", company: "acme" })).isError, false);
+  assert.equal((await tool(bob.token, "runAppCron", { app: "site", name: "n", env: "production", company: "acme" })).isError, false);
+  assert.deepEqual(doCalls.map((c) => c.name), ["deployApp", "runAppCron"]);
+});
+
+await test("inside the company's object too: a member's promote, rollback, goLive and production script are refused; their deploy is recorded as a member's; Jan's Put live (seen) goes through as a member's", async () => {
+  const calls: string[] = [];
+  const fake: any = {
+    ownDomains: async () => {},
+    liveLocked: async () => null,
+    accountSecrets: async () => ({}),
+    settleTrust: async () => {},
+    promote: (name: string, _slug: string, seen: string | undefined, by: any) => (calls.push(`promote ${name} ${seen ?? "-"} ${by.role} ${by.who ?? "-"}`), { live: true }),
+    rollback: (name: string) => (calls.push(`rollback ${name}`), { live: true }),
+    deploy: async (input: any) => (calls.push(`deploy ${input.name} ${input.goLive ? "live" : "preview"} ${input.by.role}`), { ok: true }),
+    runScript: async (input: any, _who: string, _slug: string, by: any) => (calls.push(`script ${input.env} ${by.role}`), { ok: true })
+  };
+  const blocked: string[] = [];
+  const caller = (role: any) => ({ role: () => role, who: () => "bob@example.com", ruleBlock: async (t: string, a: any) => (blocked.push(`${t} ${a.app}`), a.app === "shop" ? "shop may move live money on its own" : null) });
+  const run = async (tools: any, name: string, args: any) => tools[name].execute(args, { toolCallId: "t", messages: [] });
+  const m = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, undefined, caller("member"));
+  for (const [name, args] of [["promoteApp", { app: "site" }], ["rollbackApp", { app: "site" }], ["deployApp", { app: "site", goLive: true }], ["runAppScript", { app: "site", script: "s.sql", env: "production" }]] as [string, any][]) {
+    assert.match((await run(m, name, args)).error, /puts live code or data in place: that needs an admin or the owner\. You work as a member/, name);
+  }
+  assert.deepEqual(calls, []);
+  await run(m, "deployApp", { app: "site" });
+  await run(m, "runAppScript", { app: "site", script: "s.sql", env: "preview" });
+  assert.deepEqual(calls, ["deploy site preview member", "script preview member"]);
+  // Jan's Put live: the version he looked at, as a member (what it puts live gets no secrets)
+  const jan = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, "v1", caller("member"));
+  await run(jan, "promoteApp", { app: "site" });
+  assert.equal(calls.at(-1), "promote site v1 member bob@example.com");
+  // An admin goes live; an app with a live Stripe rule stays the owner's
+  const a = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, undefined, caller("admin"));
+  assert.equal((await run(a, "promoteApp", { app: "site" })).live, true);
+  assert.equal(calls.at(-1), "promote site - admin bob@example.com");
+  assert.match((await run(a, "promoteApp", { app: "shop" })).error, /shop may move live money/);
+  // The owner: no rule check, nobody named
+  const o = appTools(fake, () => "acme", undefined, () => "chat", undefined, false, undefined, caller("owner"));
+  blocked.length = 0;
+  await run(o, "promoteApp", { app: "shop" });
+  assert.equal(calls.at(-1), "promote shop - owner -");
+  assert.deepEqual(blocked, []);
+});
+
+await test("old versions are judged by the call log: what a call made, and only the version made while it ran (app-trust.ts)", () => {
+  assert.deepEqual(versionCall("promoteApp", JSON.stringify({ app: "shop" })), { app: "shop", preview: false, production: true });
+  assert.equal(versionCall("rollbackApp", JSON.stringify({ app: "shop" })), null, "a rollback makes no version");
+  assert.equal(versionCall("promoteApp", JSON.stringify({ app: "shop", back: true })), null);
+  assert.deepEqual(versionCall("deployApp", JSON.stringify({ app: "shop" })), { app: "shop", preview: true, production: false });
+  assert.deepEqual(versionCall("deployApp", JSON.stringify({ app: "shop", goLive: true })), { app: "shop", preview: true, production: true });
+  assert.deepEqual(versionCall("deployApp", '{"app":"sh'), { app: "*", preview: true, production: true }, "unreadable: any app, live too");
+  assert.equal(versionCall("sendMail", "{}"), null);
+  assert.equal(versionCall("deployApp", JSON.stringify({ app: " site" }))!.app, "site", "trimmed, as deploy() does");
+  assert.equal(versionCall("promoteApp", JSON.stringify({ name: "shop " }))!.app, "shop");
+  const t = Date.parse("2026-12-08T10:00:00Z");
+  const call = (over: Record<string, unknown>) => ({ app: "shop", preview: false, production: true, from: t - 3000, to: t + 4000, trusted: false, ok: true, ...over });
+  const calls = [call({}), call({ app: "*", preview: true, from: t + 60_000, to: t + 65_000 })];
+  const of = (list: any[], app: string, env: string, ms: number) => verdict(list, { app, env, at: t + ms });
+  assert.equal(of(calls, "shop", "production", 500), "member");
+  assert.equal(of(calls, "shop", "production", 4 * 86400_000), null, "the owner's v5 days later: not this call's");
+  assert.equal(of(calls, "shop", "preview", 500), null);
+  assert.equal(of(calls, "blog", "production", 61_000), "member", "unreadable: at that moment only");
+  assert.equal(of(calls, "blog", "production", 70_000), null);
+  // A call that ended in an error may have made it; one that went through explains it better
+  assert.equal(of([call({ ok: false })], "shop", "production", 500), "member", "only a failed one");
+  assert.equal(of([call({ ok: false }), call({ trusted: true })], "shop", "production", 500), "legacy", "the owner's went through");
+  assert.equal(of([call({}), call({ trusted: true })], "shop", "production", 500), "member", "both went through: the member's");
+  // Who was trusted when: an owner only while they owned it, an admin from when they joined as one
+  const p = {
+    trustedNow: new Set(["now"]),
+    membersNow: new Set(["demoted"]),
+    owned: new Map([["maker", [{ at: 100, start: false }]], ["later", [{ at: 200, start: false }, { at: 100, start: true }]], ["again", [{ at: 100, start: false }, { at: 200, start: true }, { at: 300, start: false }]]]),
+    joinedAdmin: new Map([["admin", 50], ["demoted", 50]])
+  };
+  const at = (user: string, ms: number) => trustedAt(p, user, ms);
+  assert.deepEqual([at("maker", 10), at("maker", 150)], [true, false], "who made the company, until the handover");
+  assert.deepEqual([at("later", 50), at("later", 150), at("later", 250)], [false, true, false], "a member first, then the owner, then not");
+  assert.deepEqual([at("again", 50), at("again", 150), at("again", 250), at("again", 350)], [true, false, true, false]);
+  assert.deepEqual([at("admin", 10), at("admin", 60), at("demoted", 60), at("now", 1), at("stranger", 1)], [false, true, false, true, false]);
 });
 
 await test("a member: the owner's account tools refuse Acme (plan, deleting, wallet); members' writes are for admins", async () => {
@@ -854,13 +976,18 @@ await test("a member replaces no secret: uploadSecretLink refuses an existing na
 await test("an invite stops when its inviter is no longer an admin; revoke withdraws one", async () => {
   const url = linkIn(mails.at(-1)!.text, INVITE_PATH)!;
   assert.ok(url);
-  await tool(owner.token, "members", { action: "role", email: "bob@example.com", role: "member", company: "acme" });
+  linksOff.length = 0;
+  const down = await tool(owner.token, "members", { action: "role", email: "bob@example.com", role: "member", company: "acme" });
+  // A lower role: every repo clone and push link stops (an admin's push links), previews stay (members see them)
+  assert.deepEqual(linksOff, [{ company: "c1", previews: false }]);
+  assert.match(down.data.note, /Every repo clone and push link stopped .* As a member they deploy to the preview only/);
   const cookie = await sessionCookie("u3");
   const page = await call(new URL(url).pathname.replace(/^/, ORIGIN), { headers: { cookie } });
   assert.equal(page.status, 410);
   const pt = await page.text();
   assert.match(pt, /no longer manages this company/, pt.slice(-600));
   await tool(owner.token, "members", { action: "role", email: "bob@example.com", role: "admin", company: "acme" });
+  assert.equal(linksOff.length, 1, "a higher role revokes nothing");
   const rv = await tool(bob.token, "members", { action: "revoke", email: "carol@example.com", company: "acme" });
   assert.equal(rv.isError, false);
   const gone = await call(ORIGIN + new URL(url).pathname, { headers: { cookie } });
@@ -974,9 +1101,15 @@ await test("remove: their agent stops at once; the social accounts they connecte
   main.prepare(ins).run("bluesky", "did:dave", nowIso, nowIso, dave.grant);
   main.prepare(ins).run("bluesky", "did:owner", nowIso, nowIso, owner.grant);
   assert.equal((await tool(dave.token, "whoami", { company: "acme" })).isError, false);
+  linksOff.length = 0;
   const r = await tool(owner.token, "members", { action: "remove", email: "dave@example.com", company: "acme" });
   assert.equal(r.isError, false, JSON.stringify(r.data));
   assert.equal(r.data.socialDisconnected, 1);
+  // Every repo clone and push link and every preview address he knew stop, and the answer says so
+  assert.deepEqual(linksOff, [{ company: "c1", previews: true }]);
+  assert.match(r.data.note, /^Their agent no longer reaches "Acme", and every repo clone and push link and preview address stopped \(the team's too/);
+  assert.match(r.data.note, /replace secrets they could see/);
+  assert.equal(r.data.repoLinks, undefined);
   assert.deepEqual(q(`SELECT account_id FROM social_account WHERE company_id = 'c1'`).map((x) => x.account_id), ["did:owner"]);
   assert.equal((await tool(dave.token, "whoami", { company: "acme" })).isError, true);
   // His own company is still his

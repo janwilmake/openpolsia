@@ -11,7 +11,7 @@ What the short tool descriptions leave out. The rules that keep the founder safe
 
 ## The team
 
-- Roles: a member does the work (documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap). An admin also has the settings, domains, social accounts, deciding cards and the team. The owner (one) also has the money (live payments, the wallet), deleting and handing over.
+- Roles: a member works on previews (documents, apps, email, test payments, new secrets, proposing cards; apps' use counts against the wallet cap) without the company's secrets. An admin also puts apps live and has the settings, domains, social accounts, deciding cards and the team. The owner (one) also has the money (live payments, the wallet), deleting and handing over. Removing or demoting someone stops all repo links.
 - Who invites whom: admins invite members; the owner invites admins too. Role member, unless the work is an admin's. `manageTeam role` changes member to admin and back (the owner only); `manageTeam revoke` withdraws an open invite, also an owner invite or a transfer to that person.
 - Admin or owner invites, transfers and making someone admin wait for the founder's passkey: give them the answer's confirm link (you never get the invite link).
 - `manageTeam invite`: we email them a link, and the answer has it too. Only that email can join with it, signed in with Google or a sign-in link we email to that address (7 days). Their own AI then finds the company with `listCompanies`.
@@ -43,7 +43,7 @@ What the short tool descriptions leave out. The rules that keep the founder safe
 
 ## Secrets (API keys)
 
-- `uploadSecretLink`: the founder opens the link in a browser, signed in as the company's owner, and pastes the value. Or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s "$OPENAI_API_KEY" | <curl>`), so it isn't in a command line or the shell's history. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and `listSecrets` shows its new date.
+- `uploadSecretLink`: the founder opens the link in a browser, signed in as the company's owner, and pastes the value. Or for a new name your shell sends it with the answer's curl (PUT), the value from stdin (e.g. `printf %s "$OPENAI_API_KEY" | <curl>`), never in a command line. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart), and `listSecrets` shows its new date.
 - Levels: "company" (default), "app" with app (only that app can get it), or "account" (the owner's own, for every company they own; the owner only). The same name may be on several levels: the most specific wins (app > company > account). `manageSecret move` moves or copies one to another level later.
 - names (up to 20) gives one link per name, and the request with which an old Cloudflare Worker running the move kit (npm i firmkit-move) sends its own secret values straight to them, server to server.
 - For a third-party key (Stripe, OpenAI, ...) better make a new key at the provider for the app here, and revoke the old one after the switch.

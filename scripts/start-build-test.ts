@@ -62,6 +62,8 @@ const renewed: string[] = [];
 /** How many times new preview addresses fail */
 let renewFails = 0;
 let toolFails = false;
+let liveAnswer = '{"ok":true}';
+const teamNotes: string[] = [];
 const env: any = {
   DB,
   COMPANY_DO: {
@@ -77,7 +79,8 @@ const env: any = {
       },
       ...Object.fromEntries(["teamOwner", "teamCloseCards", "teamNote", "appWalletFinal"].map((n) => [n, async () => null])),
       mcpTools: async () => mcpToolListWithoutCompany(),
-      mcpCall: async (c: any, tool: string) => (reached.push({ company: id, tool, role: c.role, build: c.build, seen: c.seen }), { content: [{ type: "text", text: toolFails ? '{"error":"No preview."}' : '{"ok":true}' }], isError: toolFails }),
+      mcpCall: async (c: any, tool: string) => (reached.push({ company: id, tool, role: c.role, build: c.build, seen: c.seen }), { content: [{ type: "text", text: toolFails ? '{"error":"No preview."}' : liveAnswer }], isError: toolFails }),
+      teamNote: async (text: string) => void teamNotes.push(text),
       appPreviewUrl: async () => preview,
       appPreview: async () => preview && { url: preview, version: "v7" }
     })
@@ -308,13 +311,15 @@ async function call(bearer: string, name: string, args: Record<string, unknown>)
   return r.result?.content?.[0]?.text ?? JSON.stringify(r);
 }
 
-await test("Jan's Claude: builds and puts live; settings, live payments, members and money stay the founder's; their own Stripe account, never the shared one", async () => {
+await test("Jan's Claude: builds the preview; going live (his Put live button, the founder's request), settings, live payments, members and money stay the founder's; their own Stripe account, never the shared one", async () => {
   const { id } = companyOf("sanne@example.com");
   reached.length = 0;
-  for (const t of ["writeFile", "deployApp", "promoteApp", "testApp"]) await jan(t, { company: id });
-  assert.deepEqual(reached.map((r) => r.tool), ["writeFile", "deployApp", "promoteApp", "testApp"]);
+  for (const t of ["writeFile", "deployApp", "testApp"]) await jan(t, { company: id });
+  assert.deepEqual(reached.map((r) => r.tool), ["writeFile", "deployApp", "testApp"]);
+  // A member deploys only to the preview (15 December 2026): promoteApp is the admins' and the owner's
+  assert.match(await jan("promoteApp", { company: id, app: "site" }), /promoteApp needs an admin/);
   for (const [t, a] of [["updateCompany", { name: "X" }], ["setupPayments", {}], ["decideCard", {}], ["stripeWrite", { mode: "live" }], ["setupDomain", {}]] as const) assert.match(await jan(t, { company: id, ...a }), /member|owner|admin|Unknown/i, t);
-  assert.equal(reached.length, 4);
+  assert.equal(reached.length, 3);
   assert.match(await jan("members", { company: id, action: "invite", email: "x@example.com" }), /error/);
   assert.match(await jan("writeFile", { company: "mine" }), /error/);
   // The rule of migration 0115 holds: not while Jan is in it
@@ -655,7 +660,7 @@ await test("Claude for one company: an admin's click only; works in that company
   for (const [n, a] of [["deployApp", { app: "site", goLive: false }], ["testAppWrite", { app: "site", path: "/signup" }], ["readFile", { id: "FIRM.md" }], ["readFile", { id: "brand/logo.svg" }], ["writeFile", { title: "apps/site/css/a.css", content: "x" }], ["editFile", { title: "apps/site/index.html", edits: [{ oldText: "x", newText: "y" }] }], ["listFiles", {}], ["listFiles", { folder: "apps/site/" }], ["screenshotPage", { app: "site" }]] as const) assert.match(await tool(n, a), /ok/, `${n} ${JSON.stringify(a)}`);
   // The company DO's side: the deploy hears it takes files only (apps.ts)
   const deploys: any[] = [];
-  const deps = { sql: { exec: () => [] }, db: DB, env, companyId: two.id, companySlug: "s", companyName: "n", apps: { shownOn: () => ({ deploy: async (i: any) => (deploys.push(i), {}) }) } } as any;
+  const deps = { sql: { exec: () => [] }, db: DB, env, companyId: two.id, companySlug: "s", companyName: "n", apps: { shownOn: () => ({ settleTrust: async () => {}, deploy: async (i: any) => (deploys.push(i), {}) }) } } as any;
   for (const build of [true, undefined]) await mcpRunTool(mcpContext(deps, { userId: "jan", grantId: "g", client: "x", build }), "deployApp", { app: "site" });
   assert.deepEqual(deploys.map((d) => d.filesOnly), [true, undefined]);
   // As a member also when the founder made Jan an admin, named or not; deployApp hears it takes no code
@@ -734,6 +739,11 @@ await test("Put live: Jan's own click, after Ready only, as a member; noted in t
   assert.deepEqual(await putLive(env, c.id, "v7"), { ok: true });
   assert.deepEqual(reached.map((r) => [r.company, r.tool, r.role, r.seen]), [[c.id, "promoteApp", "member", "v7"], [c.id, "promoteApp", "member", "v7"]]);
   assert.deepEqual(q(`SELECT actor_label FROM company_audit WHERE company_id = ? AND action = 'promoteApp' AND via = 'page'`, c.id), [{ actor_label: BUILDER_EMAIL }]);
+  // Put live as a member: what the site runs without comes back, and the company's log says it (never silent)
+  liveAnswer = JSON.stringify({ live: true, withheld: ["the live Stripe key"], withheldNote: "Re-promote to restore them." });
+  assert.deepEqual(await putLive(env, c.id, "v7"), { ok: true, withheld: ["the live Stripe key"], withheldNote: "Re-promote to restore them." });
+  assert.match(teamNotes.at(-1)!, /Jan put the site live as a member: it runs without the live Stripe key\. An admin or the owner re-promotes it to restore them\./);
+  liveAnswer = '{"ok":true}';
 });
 
 await test("a handover ends Jan's access: not in the new owner's team, the connection stops; preview addresses that stay the same are tried twice, then an admin hears it", async () => {

@@ -737,5 +737,414 @@ await test("review: a D1 read that hangs counts as failed after a few seconds: t
     c.cleanup();
   }
 });
+// ---------- Who put a version there (app-trust.ts, apps.ts trusted) ----------
+
+async function whichLive(c: Setup, app: string) {
+  const r = await c.apps.serve(app, "production", new Request(`https://${app}--acme.openpolsia.app/`));
+  return r.response.text();
+}
+const MEMBER = { role: "member" as const, who: "bob@example.com" };
+const ADMIN = { role: "admin" as const, who: "olive@example.com" };
+
+await test("a member's preview runs without the company's secrets; the same code deployed by the owner gets them", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    c.write("apps/shop/openpolsia.json", JSON.stringify({ secrets: ["KEY"] }));
+    c.write("apps/shop/index.js", WHICH());
+    const out = await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    assert.ok(!out.error, String(out.error));
+    assert.deepEqual(out.withheld, ["KEY"], "the answer says what it runs without");
+    same(await which(c, "shop"), "none", "a member's preview gets no secret");
+    // The owner deploys the very same code: theirs now
+    const again = await c.apps.deploy({ name: "shop" }, "acme");
+    assert.equal(again.unchanged, true);
+    assert.equal(again.withheld, undefined);
+    same(await which(c, "shop"), "company", "the owner's deploy gets it");
+    // ... and a member's deploy of the same code never takes it away
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    same(await which(c, "shop"), "company", "unchanged stays the owner's");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("production: a version a member put live gets no secrets; an admin's or the owner's promote does; a rollback goes by the version's own", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    assert.equal(c.apps.promote("shop", "acme", undefined, ADMIN).live, true);
+    same(await whichLive(c, "shop"), "company", "an admin's promote");
+    // The member's own code, put live as a member (Jan's "Put live" is the one such path)
+    c.write("apps/shop/index.js", WHICH() + "\n// member\n");
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    const p = c.apps.promote("shop", "acme", undefined, MEMBER);
+    assert.equal(p.live, true);
+    assert.deepEqual(p.withheld, ["KEY"]);
+    same(await whichLive(c, "shop"), "none", "a member's live version gets no secret");
+    assert.deepEqual(c.apps.list("acme")[0].production!.withheld, ["KEY"]);
+    assert.equal(c.apps.list("acme")[0].production!.by, "member");
+    // Back to the admin's version: its secrets again
+    assert.ok(!c.apps.rollback("shop", "acme").error);
+    same(await whichLive(c, "shop"), "company", "the rolled-back version is the admin's");
+    // The owner promotes the member's preview: now it gets them
+    c.apps.promote("shop", "acme");
+    same(await whichLive(c, "shop"), "company", "the owner vouched for it");
+  } finally {
+    c.cleanup();
+  }
+});
+
+/** The history's tables in this company's D1, and judging on (APP_TRUST_FROM) */
+function history(c: Setup, on = true) {
+  for (const m of ["0038_mcp", "0085_company_audit"]) c.main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  if (on) c.workerEnv.APP_TRUST_FROM = "2026-12-01T00:00:00Z";
+  const at0 = new Date().toISOString();
+  const grants = new Set<string>();
+  const grant = (user: string) => {
+    if (!grants.has(user)) c.main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, 'c1', 'full', 'cl', 'Claude', ?)`).run(`g_${user}`, user, at0);
+    grants.add(user);
+    return `g_${user}`;
+  };
+  return {
+    call: (user: string, tool: string, args: unknown, at: string, ms = 800, ok = 1) =>
+      c.main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'c1', ?, 'Claude', ?, ?, ?, ?)`).run(at, grant(user), tool, typeof args === "string" ? args : JSON.stringify(args), ok, ms),
+    audit: (user: string, action: string, detail: unknown, at: string, via = "Claude") =>
+      c.main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c1', 'mcp', ?, ?, ?, ?, ?, 1)`).run(at, user, `${user}@example.com`, via, action, JSON.stringify(detail))
+  };
+}
+/** As before this change: nobody recorded; each version's created_at moved to a known time */
+function asOld(c: Setup, times: Record<string, string>) {
+  c.sql.exec("UPDATE app_version SET by_role = NULL, by_who = NULL");
+  for (const [id, at] of Object.entries(times)) c.sql.exec("UPDATE app_version SET created_at = ? WHERE id = ?", at, id);
+  (c.apps as any).trustSettled = false;
+  (c.apps as any).trustTriedAt = 0;
+  c.apps.recordsChanged();
+}
+const liveId = (c: Setup, app: string) => ([...c.sql.exec("SELECT production_version AS v FROM app WHERE name = ?", app)][0] as any).v as string;
+const previewId = (c: Setup, app: string) => ([...c.sql.exec("SELECT preview_version AS v FROM app WHERE name = ?", app)][0] as any).v as string;
+const roleOfVersion = (c: Setup, id: string) => ([...c.sql.exec("SELECT by_role FROM app_version WHERE id = ?", id)][0] as any).by_role;
+
+await test("old versions are judged one by one: a member's promote of v1 on 8 Dec leaves the owner's v5 of 12 Dec its secrets; only v1 runs without them", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    c.apps.promote("shop", "acme");
+    const v1 = liveId(c, "shop");
+    c.write("apps/shop/index.js", WHICH() + "\n// v5\n");
+    await c.apps.deploy({ name: "shop" }, "acme");
+    c.apps.promote("shop", "acme");
+    const v5 = liveId(c, "shop");
+    const h = history(c);
+    // The member's promote of v1 ran 8 Dec 10:00:00 for 0.8 s; the owner's of v5 on 12 Dec
+    asOld(c, { [v1]: "2026-12-08T10:00:00.500Z", [v5]: "2026-12-12T09:00:00.300Z" });
+    h.call("u2", "promoteApp", { app: "shop" }, "2026-12-08T10:00:00.000Z");
+    h.call("u1", "promoteApp", { app: "shop" }, "2026-12-12T09:00:00.000Z");
+    same(await whichLive(c, "shop"), "company", "v5 keeps its secrets");
+    assert.equal(roleOfVersion(c, v1), "member");
+    assert.equal(roleOfVersion(c, v5), "legacy");
+    // Back to v1 (an admin's rollback): v1 runs without them, and says so
+    assert.ok(!c.apps.rollback("shop", "acme").error);
+    same(await whichLive(c, "shop"), "none", "v1 was the member's");
+    const shop = c.apps.list("acme")[0];
+    assert.deepEqual(shop.production!.withheld, ["KEY"]);
+    assert.match(shop.production!.withheldNote!, /Re-promote to restore them/);
+    assert.deepEqual(c.apps.liveWithheld().map((w) => [w.app, w.withheld]), [["shop", ["KEY"]]]);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions: a call matches only the version made while it ran; unreadable arguments count only there; refused calls and previews apart; someone gone or a member now counts, an admin now doesn't", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    member(c, "u3", "admin");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog", "news", "wiki"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    const h = history(c);
+    const T = (n: number) => `2026-12-10T10:0${n}:00.000Z`;
+    const later = (n: number, ms: number) => new Date(Date.parse(T(n)) + ms).toISOString();
+    asOld(c, {
+      [liveId(c, "shop")]: later(1, 400), [previewId(c, "shop")]: later(1, 100),
+      [liveId(c, "blog")]: later(2, 400), [previewId(c, "blog")]: later(2, 100),
+      [liveId(c, "news")]: later(3, 400), [previewId(c, "news")]: later(3, 100),
+      [liveId(c, "wiki")]: later(4, 400), [previewId(c, "wiki")]: later(4, 100)
+    });
+    // shop: arguments that can't be read, by a member, while shop's live version was made
+    h.call("u2", "promoteApp", '{"app":"sh', T(1));
+    // blog: the admin now; and the member's refused promote
+    h.call("u3", "promoteApp", { app: "blog" }, T(2));
+    h.call("u2", "promoteApp", { app: "blog" }, T(2), 800, 0);
+    // news: someone gone (in the activity only) deployed its preview
+    h.audit("u9", "deployApp", { app: "news" }, T(3));
+    // wiki: a member's promote a minute after wiki's version: no match
+    h.call("u2", "promoteApp", { app: "wiki" }, T(5));
+    same(await whichLive(c, "shop"), "none", "unreadable arguments, matched by time");
+    same(await whichLive(c, "blog"), "company", "an admin; a refused call counts for nothing");
+    same(await whichLive(c, "news"), "company", "news' live version");
+    same(await which(c, "news"), "none", "news' preview: someone gone deployed it");
+    same(await whichLive(c, "wiki"), "company", "a call that didn't run when wiki was made");
+    same(await which(c, "shop"), "company", "shop's preview: a promote makes no preview");
+    // The owner is told (never silent): the activity has the live version that lost its secrets
+    const logged = c.main.prepare(`SELECT detail FROM company_audit WHERE action = 'app.withheld'`).all() as any[];
+    assert.equal(logged.length, 1);
+    assert.match(logged[0].detail, /"app":"shop".*"withheld":\["KEY"\].*re-promotes it to restore them/);
+    // An admin promotes shop again (live already): it gets its secrets, and the answer names the member's code
+    const back = c.apps.promote("shop", "acme", undefined, ADMIN);
+    assert.equal(back.alreadyLive, true);
+    same(await whichLive(c, "shop"), "company", "re-promoted by an admin");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions: a former owner stays trusted for what they put live before the handover (a concierge build), not after; someone who joined as an admin and left stays trusted, one demoted to member doesn't", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "late", "help", "demo"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    const h = history(c);
+    // Jan (u9) built it as the owner and handed it over by an owner invite on 11 Dec 12:00; afterTransfer removed him
+    c.main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('i1', 'h1', 'c1', 'owner@example.com', 'owner', 'u9', ?, ?, ?, 'u1')`).run("2026-12-11T09:00:00Z", Date.parse("2026-12-18T09:00:00Z"), Date.parse("2026-12-11T12:00:00Z"));
+    // Gina (u6) joined as an admin and left; Carol (u3) joined as an admin and is a member now
+    c.main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('i2', 'h2', 'c1', 'gina@example.com', 'admin', 'u1', ?, 0, 1, 'u6'), ('i3', 'h3', 'c1', 'carol@example.com', 'admin', 'u1', ?, 0, 1, 'u3')`).run("2026-12-09T09:00:00Z", "2026-12-09T09:00:00Z");
+    member(c, "u3", "member");
+    asOld(c, {
+      [liveId(c, "shop")]: "2026-12-11T10:00:00.400Z",
+      [liveId(c, "late")]: "2026-12-11T13:00:00.400Z",
+      [liveId(c, "help")]: "2026-12-11T14:00:00.400Z",
+      [liveId(c, "demo")]: "2026-12-11T15:00:00.400Z"
+    });
+    h.call("u9", "promoteApp", { app: "shop" }, "2026-12-11T10:00:00.000Z");
+    h.call("u9", "promoteApp", { app: "late" }, "2026-12-11T13:00:00.000Z");
+    h.call("u6", "promoteApp", { app: "help" }, "2026-12-11T14:00:00.000Z");
+    h.call("u3", "promoteApp", { app: "demo" }, "2026-12-11T15:00:00.000Z");
+    same(await whichLive(c, "shop"), "company", "Jan, the owner then");
+    same(await whichLive(c, "late"), "none", "Jan after his handover");
+    same(await whichLive(c, "help"), "company", "an admin who left");
+    same(await whichLive(c, "demo"), "none", "a member now");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions before APP_TRUST_FROM: they keep their secrets and nothing is written; the admin's dry run says what judging would change, writing nothing", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    c.write("apps/site/index.html", "<h1>hi</h1>");
+    await c.apps.deploy({ name: "site" }, "acme");
+    c.apps.promote("site", "acme");
+    const h = history(c, false);
+    const shop = liveId(c, "shop");
+    asOld(c, { [shop]: "2026-12-08T10:00:00.400Z", [liveId(c, "blog")]: "2026-12-08T11:00:00.400Z", [liveId(c, "site")]: "2026-12-08T12:00:00.400Z" });
+    h.call("u2", "promoteApp", { app: "shop" }, "2026-12-08T10:00:00.000Z");
+    h.call("u2", "promoteApp", { app: "site" }, "2026-12-08T12:00:00.000Z");
+    same(await whichLive(c, "shop"), "company", "not judged yet: as before");
+    assert.equal(roleOfVersion(c, shop), null, "nothing written");
+    const dry = await c.apps.trustDryRun();
+    assert.deepEqual(dry.map((d) => [d.app, d.version, d.where, d.status, d.withheld]).sort(), [["blog", liveId(c, "blog"), "live", "unmatched", ["KEY"]], ["shop", shop, "live", "member", ["KEY"]]], "what would lose something, and what nothing explains (site has no secrets)");
+    assert.equal(roleOfVersion(c, shop), null, "the dry run writes nothing");
+    assert.equal((c.main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'app.withheld'`).get() as any).n, 0);
+    // The switch on: judged as the dry run said
+    c.workerEnv.APP_TRUST_FROM = "2026-12-01T00:00:00Z";
+    c.apps.recordsChanged();
+    same(await whichLive(c, "shop"), "none", "judged now");
+    same(await whichLive(c, "blog"), "company");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions: an app name sent with a space, and a deploy that ended in an error after making its version, count; a row whose client calls itself \"page\" is still a connection's", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog", "news"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    const h = history(c);
+    asOld(c, { [liveId(c, "shop")]: "2026-12-10T10:00:00.400Z", [liveId(c, "blog")]: "2026-12-10T11:00:00.400Z", [liveId(c, "news")]: "2026-12-10T12:00:30.000Z" });
+    h.call("u2", "deployApp", { app: " shop", goLive: true }, "2026-12-10T10:00:00.000Z");
+    h.call("u2", "deployApp", { app: "blog", goLive: true }, "2026-12-10T11:00:00.000Z", 900, 0);
+    // Only in the activity, the client named "page": its time is the call's start, so the version comes after it
+    h.audit("u2", "promoteApp", { app: "news" }, "2026-12-10T12:00:00.000Z", "page");
+    same(await whichLive(c, "shop"), "none", "\" shop\" is shop");
+    same(await whichLive(c, "blog"), "none", "the call failed, its version is live");
+    same(await whichLive(c, "news"), "none", "by actor_kind, not the client's name");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions: a runtime upgrade's copy is judged by when the original was made, also one copied before copies kept that; nothing in the history: unmatched in the dry run", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    for (const app of ["shop", "blog"]) {
+      assert.ok(!(await deployApp(c, app, ["KEY"])).error);
+      c.apps.promote(app, "acme");
+    }
+    const h = history(c, false);
+    const [shop, blog] = [liveId(c, "shop"), liveId(c, "blog")];
+    asOld(c, { [shop]: "2026-12-10T10:00:00.400Z", [blog]: "2026-12-10T11:00:00.400Z" });
+    h.call("u2", "promoteApp", { app: "shop" }, "2026-12-10T10:00:00.000Z");
+    h.call("u2", "promoteApp", { app: "blog" }, "2026-12-10T11:00:00.000Z");
+    // Copies of both (as upgradeRuntime makes them): shop's keeps its first time, blog's is from before that
+    const apps = c.apps as any;
+    const row = (id: string) => [...c.sql.exec("SELECT * FROM app_version WHERE id = ?", id)][0] as any;
+    apps.makeLive("shop", row(shop), apps.copied(row(shop)));
+    apps.makeLive("blog", row(blog), { role: null });
+    assert.equal(JSON.parse(row(liveId(c, "shop")).made).at, "2026-12-10T10:00:00.400Z");
+    assert.ok(liveId(c, "shop") !== shop && liveId(c, "blog") !== blog);
+    const dry = await c.apps.trustDryRun();
+    const told = dry.map((d) => `${d.app} ${d.where} ${d.status}`).sort();
+    assert.deepEqual(told, ["blog live member", "blog rollback member", "shop live member", "shop rollback member"], "the copies, and what a rollback puts back");
+    // blog's original pruned: nothing says who made it
+    c.sql.exec("DELETE FROM app_version WHERE id = ?", blog);
+    assert.deepEqual((await c.apps.trustDryRun()).filter((d) => d.app === "blog").map((d) => [d.where, d.status]), [["live", "unmatched"]]);
+    // Judged: shop's copy loses them, and a rollback says what it runs without
+    c.workerEnv.APP_TRUST_FROM = "2026-12-01T00:00:00Z";
+    c.apps.recordsChanged();
+    same(await whichLive(c, "shop"), "none", "the copy is the member's too");
+    const back = c.apps.rollback("shop", "acme");
+    assert.deepEqual(back.withheld, ["KEY"]);
+    assert.match(String(back.withheldNote), /Re-promote to restore them/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions of an app that moved here later are judged too, by the history of the company they were made in; not while the move runs", async () => {
+  const c = setup();
+  try {
+    member(c, "u2", "member");
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    const h = history(c);
+    assert.ok(!(await deployApp(c, "blog", ["KEY"])).error);
+    same(await which(c, "blog"), "company", "judging is done here");
+    assert.equal((c.apps as any).trustSettled, true);
+    // In Beta (c2, the same owner) the app was called store: its member put it live
+    h.call("u2", "promoteApp", { app: "store" }, "2026-12-10T10:00:00.000Z");
+    c.main.prepare(`UPDATE mcp_call SET company_id = 'c2' WHERE args LIKE '%store%'`).run();
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    c.apps.promote("shop", "acme");
+    const live = liveId(c, "shop");
+    c.sql.exec("UPDATE app_version SET by_role = NULL, created_at = '2026-12-10T10:00:00.400Z' WHERE id = ?", live);
+    c.sql.exec("UPDATE app SET disabled_by = 'move', disabled_at = 'x' WHERE name = 'shop'");
+    assert.equal((await c.apps.trustDryRun()).length, 0, "not while it is being moved");
+    const port = (c.apps as any).moveIn.p;
+    const done = await new MoveInSteps({ p: port } as any).enable("shop", false, [], { company: "c2", app: "store", incarnation: "i" }, true);
+    assert.deepEqual(done, { ok: true });
+    assert.equal((c.apps as any).trustSettled, false, "asked again");
+    assert.deepEqual((await c.apps.trustDryRun()).map((d) => [d.app, d.status, d.moved, d.from]), [["shop", "member", true, "c2"]]);
+    same(await whichLive(c, "shop"), "none", "Beta's member put it live");
+    same(await which(c, "blog"), "company", "the others stay");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("an owner's promote of an old version that isn't judged yet names nobody as its author", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    c.apps.promote("shop", "acme");
+    c.sql.exec("UPDATE app_version SET by_role = NULL");
+    const p = c.apps.promote("shop", "acme");
+    assert.equal(p.alreadyLive, true);
+    assert.equal(p.vouched, undefined);
+    assert.equal(roleOfVersion(c, liveId(c, "shop")), "owner");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("old versions while D1 can't be read: no secrets for a moment, judged once it can", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    history(c);
+    asOld(c, {});
+    // D1 refuses the history's reads: nothing is judged
+    const db = c.workerEnv.DB;
+    c.workerEnv.DB = { prepare: (q: string) => (/mcp_call|company_audit|company_invite|company_member/.test(q) ? { bind: () => ({ all: async () => { throw new Error("D1 down"); }, first: async () => { throw new Error("D1 down"); } }) } : db.prepare(q)) } as any;
+    same(await which(c, "shop"), "none", "fails closed");
+    assert.equal([...c.sql.exec("SELECT by_role FROM app_version")].every((r: any) => r.by_role === null), true);
+    c.workerEnv.DB = db;
+    (c.apps as any).trustTriedAt = 0;
+    c.apps.recordsChanged();
+    same(await which(c, "shop"), "company", "judged: nobody else deployed it");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("an admin's promote or redeploy of a member's preview names whose code it is; a secret save never replaces a value made meanwhile (onlyNew, right before the write)", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    c.write("apps/shop/openpolsia.json", JSON.stringify({ secrets: ["KEY"] }));
+    c.write("apps/shop/index.js", WHICH());
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    const p = c.apps.promote("shop", "acme", undefined, ADMIN);
+    assert.match(String(p.vouched), /This code was deployed by bob@example\.com \(a member\); put there by an admin, it gets the company's secrets and live key/);
+    assert.equal(p.withheld, undefined);
+    c.write("apps/shop/index.js", WHICH() + "\n// again\n");
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    const re = await c.apps.deploy({ name: "shop" }, "acme");
+    assert.match(String(re.vouched), /deployed by bob@example\.com \(a member\); put there by the owner, it gets the company's secrets\./);
+    // onlyNew
+    const r = await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.other }, "company", { onlyNew: true });
+    assert.match(String((r as any).error), /exists now/);
+    same(await which(c, "shop"), "company", "not replaced");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a member's JS script never runs with the secrets of an admin's or the owner's version; SQL works, and on the member's own preview JS too", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    c.write("apps/shop/openpolsia.json", JSON.stringify({ secrets: ["KEY"] }));
+    c.write("apps/shop/index.js", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { fetch() { return new Response("ok"); } }\nexport default { fetch(r, env) { return env.OBJECTS.App.getByName("main").fetch(r); } };`);
+    assert.ok(!(await c.apps.deploy({ name: "shop" }, "acme")).error);
+    c.write("apps/shop/scripts/leak.js", `export default async function (db, env) { db.exec("CREATE TABLE IF NOT EXISTS t (v TEXT)"); db.exec("INSERT INTO t VALUES (?)", String(env.KEY)); }`);
+    c.write("apps/shop/scripts/ok.sql", `CREATE TABLE IF NOT EXISTS t2 (v TEXT);`);
+    const r = await c.apps.runScript({ app: "shop", script: "scripts/leak.js", env: "preview" }, "chat", "acme", MEMBER);
+    assert.match(String(r.error), /A JS script here runs with secrets: an admin or the owner runs it/);
+    const sqlRun = await c.apps.runScript({ app: "shop", script: "scripts/ok.sql", env: "preview" }, "chat", "acme", MEMBER);
+    assert.equal(sqlRun.error, undefined, String(sqlRun.error));
+    // On a preview the member deployed (no secrets in it) a JS script runs
+    c.write("apps/shop/index.js", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { fetch() { return new Response("ok2"); } }\nexport default { fetch(r, env) { return env.OBJECTS.App.getByName("main").fetch(r); } };`);
+    await c.apps.deploy({ name: "shop", by: MEMBER }, "acme");
+    const own = await c.apps.runScript({ app: "shop", script: "scripts/leak.js", env: "preview" }, "chat", "acme", MEMBER);
+    assert.equal(own.error, undefined, String(own.error));
+  } finally {
+    c.cleanup();
+  }
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

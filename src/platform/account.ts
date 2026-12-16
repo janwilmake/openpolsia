@@ -48,7 +48,7 @@
 // payments two days later, newest first (refundClosedWallets: one try, a
 // failure alerts the owner); the ad balance by the ads' own rule once the
 // company's ads ended (ads-balance.ts refundEnded).
-import { teamShrank } from "./team-shrank";
+import { teamLinksOff, teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
 import { fileIndex } from "../capabilities/files/file-index";
 import { b64url, sha256Hex } from "./encode";
@@ -686,6 +686,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     await endPayer(env, t.id, "account", { userId });
     await deleteMember(db, t.id, userId);
     await teamShrank(env, t.id);
+    // Their repo links and the preview addresses they knew (best effort: the account is gone)
+    await teamLinksOff(env, t.id, true);
     await teamNote(env, t.id, "Someone left the company: they deleted their account.");
   }
   await tryRun(db, `DELETE FROM company_invite WHERE email = ? AND accepted_at IS NULL`, u.email.toLowerCase());
