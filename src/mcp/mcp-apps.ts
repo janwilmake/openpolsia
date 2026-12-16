@@ -452,7 +452,7 @@ const TOOLS: McpToolDef[] = [
     name: "overview",
     title: "Overview",
     description:
-      "See the whole company at a glance: what it is, its stage, KPIs and latest log; its apps (live or preview, addresses, visitors, errors and sign-ups of 7 days), revenue this month, what waits for the founder, email waiting for a reply, own domains, usage against the budget.",
+      "See the whole company at a glance: what it is, its stage, KPIs and latest log; its apps (live or preview, addresses, visitors, errors and sign-ups of 7 days), revenue this month, what waits for the founder, email waiting for a reply, own domains, usage against the budget, and the founder's one next step (nextStep).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: OVERVIEW_OUTPUT,
     annotations: { readOnlyHint: true, openWorldHint: false },

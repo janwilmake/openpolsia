@@ -638,7 +638,7 @@ async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promis
 export function whoamiTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company at a glance, first thing in a chat: name, slug, addresses (website, email), the founder's email, this month's app budget, its stage with the skill that fits (nextSkill), and its documents (ids for readFile).",
+      "The company at a glance, first thing in a chat: name, slug, addresses (website, email), the founder's email, this month's app budget, its stage with the skill that fits (nextSkill), the founder's one next step (nextStep), and its documents (ids for readFile).",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;

@@ -224,7 +224,7 @@ async function tool(token: string, name: string, args: Record<string, unknown> =
     data = JSON.parse(text);
   } catch {
     const last = r.result.content.at(-1).text as string;
-    data = { founderIntro: last.startsWith("founderIntro: ") ? last.slice(14) : undefined };
+    data = { founderIntro: last.startsWith("founderIntro: ") ? last.slice(14) : undefined, nextStep: last.startsWith("nextStep: ") ? JSON.parse(last.slice(10)) : undefined };
   }
   return { isError: !!r.result.isError, text, data };
 }
@@ -511,6 +511,32 @@ await test("companyOverview and the log's list carry it in the middle of a chat 
   const l = await tool(ada.token, "companyLog", { action: "list" });
   assert.equal(l.isError, false, l.text);
   assert.ok(l.data.founderIntro, l.text);
+});
+
+await test("nextStep (founder-step.ts): the owner's own AI gets the one next step with whoami, companyOverview and a page put live; never beside the intro's hint, for a member, or in an app view", async () => {
+  reset();
+  // (the step leaves out evals' companies: their table, as 0025 makes it)
+  main.exec(`CREATE TABLE IF NOT EXISTS eval_company (id TEXT PRIMARY KEY)`);
+  run(`INSERT OR REPLACE INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada'), ('u2', 'Bo')`);
+  forgetQuiet();
+  // Nothing live: this call counts as their first tool used, so the step is the page
+  const w = (await tool(ada.token, "whoami", {})).data;
+  assert.deepEqual(w.nextStep, { id: "live", next: "Your website isn't live yet.", yes: "show me my website, then put it live when I say yes." });
+  live("c1");
+  assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "form");
+  const p = (await tool(ada.token, "promoteApp", { app: "site" })).data;
+  assert.equal(p.nextStep?.id, "form", JSON.stringify(p));
+  assert.equal((await tool(ada.token, "listApps", {})).data.nextStep, undefined, "only answers that say where they stand");
+  assert.equal((await tool(ada.token, "companyOverview", {}, { [VIEW_CALL]: true })).data.nextStep, undefined);
+  // Bo is an admin of Ada's company: none there; on his own, his own
+  assert.equal((await tool(bo.token, "whoami", { company: "acme" })).data.nextStep, undefined);
+  assert.equal((await tool(bo.token, "whoami", { company: "felt-works" })).data.nextStep?.id, "live");
+  // The intro's hint goes out: no second question beside it
+  run(`DELETE FROM founder_intro`);
+  forgetQuiet();
+  const h = (await tool(ada.token, "whoami", {})).data;
+  assert.ok(h.founderIntro);
+  assert.equal(h.nextStep, undefined);
 });
 
 await test("a read of founderIntro doesn't use up the question: the next hint still goes out", async () => {

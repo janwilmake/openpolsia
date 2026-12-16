@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepForAI, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { mcpInstructions, NEXT_STEP_LINE } from "../src/mcp/mcp";
 import { recordFunnel } from "../src/platform/paywall";
 import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
 import { dashboardHTML } from "../src/platform/pages/account-pages";
@@ -311,6 +312,31 @@ await test("the dashboard says the one next step, with a button; none when there
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash.html"), dash("live"));
   // (short: one line on a computer; Jan's own words for voice, 16 Dec, are the longest)
   for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 70, id);
+});
+
+await test("the founder's own AI gets the same step: the line, the yes in their words or the page; none for a wait, daily ideas or (ChatGPT) money; later hides it", async () => {
+  const o = { origin: "https://openpolsia.com" };
+  assert.deepEqual(aiStepOf("form", o), { id: "form", next: STEPS.form.next, yes: "test the form on my website, fix it if it doesn't save, and show me my sign-ups. No form yet? Add one." });
+  assert.deepEqual(aiStepOf("payForm", o), { id: "payForm", next: STEPS.payForm.next, link: "https://openpolsia.com/get-paid" });
+  assert.equal(aiStepOf("voice", o)?.link, "https://openpolsia.com/help#voice");
+  for (const id of ["wait", "invite", "ideas"] as const) assert.equal(aiStepOf(id, o), null, id);
+  for (const id of ["card", "pay", "payForm", "offer"] as const) assert.equal(aiStepOf(id, { ...o, chatgpt: true }), null, id);
+  assert.equal(aiStepOf("form", { ...o, chatgpt: true })?.id, "form");
+  // Worked out now (not the hourly row), and a "later" on the dashboard counts
+  user("amy", 5), grant("amy", 4), call("amy", "whoami", 3), company("amy", 3), live("amy", 2);
+  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('amy', 'live', '{}', ?)`).run(at(3));
+  assert.equal((await stepForAI(env, "amy", { ...o, now: NOW }))?.id, "form");
+  await stepLater(DB, "amy", "form", NOW);
+  assert.equal(await stepForAI(env, "amy", { ...o, now: NOW + D }), null);
+  // The form tested: the next one at once
+  call("amy", "testAppWrite", 0.01, { company_id: "c-amy" });
+  assert.notEqual((await stepForAI(env, "amy", { ...o, now: NOW + D }))?.id, "form");
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'amy'; DELETE FROM funnel_event WHERE user_id = 'amy'; DELETE FROM company_app WHERE company_id = 'c-amy'; DELETE FROM mcp_call WHERE grant_id = 'g-amy'; DELETE FROM mcp_grant WHERE user_id = 'amy'; DELETE FROM "company" WHERE id = 'c-amy'; DELETE FROM "user" WHERE id = 'amy'`);
+  // How to offer it: the server instructions, not in an agent trial's or a colleague's by their Claude organisation
+  assert.ok(mcpInstructions({ id: "c1", name: "Co" }).includes(NEXT_STEP_LINE));
+  assert.ok(mcpInstructions({ id: "c1", name: "Co" }, null, { chatgpt: true }).includes(NEXT_STEP_LINE));
+  assert.ok(!mcpInstructions({ id: "c1", name: "Co" }, null, { trial: { claimUrl: "https://x.example", expiresAt: "2026-12-30" } }).includes(NEXT_STEP_LINE));
+  assert.ok(!mcpInstructions({ id: "c1", name: "Co" }, null, { auto: true }).includes(NEXT_STEP_LINE));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -9,6 +9,7 @@
     "check:company-tree": "node scripts/check.mjs company-tree",
     "check:company-context": "node scripts/check.mjs company-context",
     "check:ai-recommend": "node scripts/check.mjs ai-recommend",
+    "eval:next-step": "node scripts/check.mjs next-step-eval",
     "ai-recommend": "esbuild scripts/ai-recommend-check.ts --bundle --platform=node --format=esm --packages=external --outfile=node_modules/.cache/ai-recommend.mjs --log-level=warning && node node_modules/.cache/ai-recommend.mjs",
     "check:analytics": "node scripts/check.mjs analytics",
     "check:domains": "node scripts/check.mjs domains",
