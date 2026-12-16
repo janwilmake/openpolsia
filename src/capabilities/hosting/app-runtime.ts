@@ -77,7 +77,7 @@ import { isBase64Path } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r37";
+export const RUNTIME_VERSION = "r38";
 
 export * from "./runtime-api";
 import {
@@ -1176,7 +1176,17 @@ function __cappedFiles(files, c) {
     }
     return files[name](...a);
   };
-  return { get: wrap("get"), head: wrap("head"), put: wrap("put"), list: wrap("list"), delete: wrap("delete") };
+  const get = wrap("get");
+  return { get: (...a) => get(...a).then(__fileBody), head: wrap("head"), put: wrap("put"), list: wrap("list"), delete: wrap("delete") };
+}
+/** A file from env.FILES.get as R2's R2ObjectBody reads (RPC brings only
+ *  its body): text(), json(), arrayBuffer(), blob(), bodyUsed. */
+function __fileBody(f) {
+  if (!f || typeof f !== "object") return f;
+  let used = false;
+  const take = async () => { if (used) throw new TypeError("Body has already been used."); used = true; return new Response(f.body); };
+  const o = Object.assign({}, f, { arrayBuffer: async () => (await take()).arrayBuffer(), text: async () => (await take()).text(), json: async () => (await take()).json(), blob: async () => (await take()).blob() });
+  return Object.defineProperty(o, "bodyUsed", { get: () => used, enumerable: true });
 }
 /** The env a stateless app's request sees: env.OBJECTS, env.FILES counted
  *  for this request. */

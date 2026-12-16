@@ -1193,5 +1193,32 @@ await test("writeFile fromUrl: too large (no Content-Length, cut while it stream
   refusedFetch(w, /Give content/);
 });
 
+await test("writeFile with base64 content at an image's, font's or PDF's path (a data: URL too) saves the file as an upload does; bytes that don't fit the path, or no base64, are refused; text files are as before", async () => {
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+  const write = (title: string, content: string, more: object = {}) => rpc(ada.token, "tools/call", { name: "writeFile", arguments: { company: "acme", title, content, ...more } }, "2025-06-18");
+  const og = new Uint8Array(await sharp({ create: { width: 120, height: 63, channels: 3, background: "#246" } }).png().toBuffer());
+  const b64 = Buffer.from(og).toString("base64");
+  const r = await write("apps/site/og.png", b64.replace(/(.{76})/g, "$1\n"));
+  assert.notEqual(r.result?.isError, true, JSON.stringify(r));
+  assert.equal(data(r).saved[0].title, "apps/site/og.png");
+  assert.equal(docOf("c1", "apps/site/og.png"), b64);
+  assert.equal(q(`SELECT n FROM daily_cap WHERE kind = 'mcp_upload:c1'`)[0]?.n, og.byteLength, "counted in the day's bytes");
+  const url = await write("brand/og.png", `data:image/png;base64,${b64}`);
+  assert.notEqual(url.result?.isError, true, JSON.stringify(url));
+  assert.equal(docOf("c1", "brand/og.png"), b64);
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+  const doc = await write("apps/site/menu.pdf", pdf.toString("base64"));
+  assert.notEqual(doc.result?.isError, true, JSON.stringify(doc));
+  // Not the kind its path says, or not base64: nothing saved
+  refusedFetch(await write("apps/site/fake.png", Buffer.from("just text").toString("base64")), /Not saved/);
+  refusedFetch(await write("apps/site/font.woff2", "%%% not base64 %%%"), /is a file, not text: give its bytes as base64 content/);
+  refusedFetch(await write("apps/site/x.png", b64, { id: "d-1" }), /files, not text/);
+  for (const p of ["apps/site/fake.png", "apps/site/font.woff2", "apps/site/x.png"]) assert.equal(docOf("c1", p), undefined, p);
+  // A text file's content is its text, base64 or not
+  const txt = await write("research/key.md", b64);
+  assert.notEqual(txt.result?.isError, true, JSON.stringify(txt));
+  assert.equal(docOf("c1", "research/key.md"), b64);
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

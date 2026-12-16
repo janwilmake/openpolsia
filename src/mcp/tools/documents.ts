@@ -93,7 +93,9 @@ export function documentTools(ctx: ToolContext) {
    *  made on, and whether the document was named by its path */
   const save = async ({ id, title, content }: { id?: string; title: string; content: string }, edit?: { read: string; byPath: boolean }) => {
     if (isBase64Title(title)) {
-      return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} are files, not text. A public one: writeFile with fromUrl (its address) instead of content; else uploadFiles or uploadLink.` };
+      const kind = isImageTitle(title) ? "Images" : "Fonts, PDFs and audio";
+      // (base64 and fromUrl: a connected agent's, mcp-tools.ts saveFiles)
+      return { error: ctx.mcp?.saveFiles ? `${kind} are files, not text. writeFile takes one as base64 content (no id; up to about 700 KB), or a public one with fromUrl (its address); else uploadFiles or uploadLink.` : `${kind} are files, not text. Upload one with uploadFiles or uploadLink.` };
     }
     // A title is one line (it is listed in every run's prompt); an
     // outside agent's is also a valid path, as for uploads
@@ -201,6 +203,26 @@ export function documentTools(ctx: ToolContext) {
     ctx.onDataChange?.("document");
     return { id: newId, title, created: true };
   };
+  /** Bytes saved at title as an upload's one file (receiveUpload) */
+  const savedUpload = async (title: string, bytes: Uint8Array) => {
+    const out = await ctx.mcp!.saveFiles!({ folder: "", replace: false }, [{ path: title, bytes }]);
+    const body = out.body as Record<string, any>;
+    if (out.status >= 400 || !(body.saved?.length || body.unchanged)) {
+      const why = body.notSaved?.[0]?.reason;
+      return { ...body, error: why ? `Not saved: ${why}.` : String(body.error || "Not saved. Try again.") };
+    }
+    return body;
+  };
+  /** writeFile with an image, font, PDF or audio file as base64 content (a
+   *  data: URL too): saved as an upload's one file, which checks its bytes
+   *  fit the path. For a shell or chat that can't reach an upload link */
+  const saveBase64 = async (title: string, content: string) => {
+    const bad = newTitleError(title);
+    if (bad) return { error: `Not saved: ${bad}.` };
+    const bytes = imageBytes(content.replace(/^\s*data:[^,]*;base64,/i, ""));
+    if (!bytes?.byteLength) return { error: `Not saved: ${title.split("/").pop()} is a file, not text: give its bytes as base64 content, or use fromUrl, uploadFiles or uploadLink.` };
+    return savedUpload(title, bytes);
+  };
   /** writeFile fromUrl: the public file at url, saved at title as an
    *  upload's one file (mcp-upload.ts receiveUpload: where it lands, its
    *  checks, the daily bytes, the trash, the note). Only kinds that never
@@ -239,12 +261,10 @@ export function documentTools(ctx: ToolContext) {
       if (e instanceof BrowserError) return { error: e.message };
       throw e;
     }
-    const out = await ctx.mcp.saveFiles({ folder: "", replace: false }, [{ path: title, bytes: shot }]);
-    const body = out.body as Record<string, any>;
-    if (out.status >= 400 || !(body.saved?.length || body.unchanged)) {
+    const body = await savedUpload(title, shot);
+    if ("error" in body) {
       await releaseDailyAmount(ctx.db, `browser:${ctx.companyId}`, 1, day).catch(() => {});
-      const why = body.notSaved?.[0]?.reason;
-      return { ...body, error: why ? `Not saved: ${why}.` : String(body.error || "Not saved. Try again.") };
+      return body;
     }
     const image = shownImage(shot);
     return { ...body, url, size: `${OG_SIZE.width} x ${OG_SIZE.height}`, ...(image && image !== "large" ? { ...image, check: `Saved as ${title}. ${IMAGE_UNTRUSTED}` } : {}) };
@@ -262,12 +282,8 @@ export function documentTools(ctx: ToolContext) {
     const got = await fetchPublicFile(url);
     if ("error" in got) return got;
     if (pageInsteadOfFile(got.contentType, got.bytes)) return { error: "Not saved: the address gave a web page, not the file. Use the file's own address (an image's ends in .png, .jpg or similar)." };
-    const out = await ctx.mcp.saveFiles({ folder: "", replace: false }, [{ path: title, bytes: got.bytes }]);
-    const body = out.body as Record<string, any>;
-    if (out.status >= 400 || !(body.saved?.length || body.unchanged)) {
-      const why = body.notSaved?.[0]?.reason;
-      return { ...body, error: why ? `Not saved: ${why}.` : String(body.error || "Not saved. Try again.") };
-    }
+    const body = await savedUpload(title, got.bytes);
+    if ("error" in body) return body;
     // An image: in the answer, so the agent sees what it got
     const image = shownImage(got.bytes);
     const check = `is it what the founder asked for (the right product, the right version, not a placeholder or an error page)? If not, say so and find another before using it.`;
@@ -320,7 +336,7 @@ export function documentTools(ctx: ToolContext) {
 
     writeFile: tool({
       description:
-        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. " +
+        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. An image, font, PDF or audio file: its bytes as base64 content, up to about 700 KB (a request's 1 MB limit); larger: uploadLink. " +
         "fromUrl instead of content: we fetch a public file (an image, font, PDF, audio, .md/.txt/.csv) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another. " +
         'screenshotOf instead of content: an app\'s live page (its name) or a public address, saved at title as a 1200 x 630 PNG, the link preview (og:image), e.g. title "apps/site/og.png", screenshotOf "site".',
       inputSchema: z.object({
@@ -343,6 +359,7 @@ export function documentTools(ctx: ToolContext) {
           return saveFromUrl(input.title, fromUrl);
         }
         if (content === undefined) return { error: "Give content (the whole text), or fromUrl for a public file." };
+        if (isBase64Title(input.title) && ctx.mcp?.saveFiles && input.id === undefined) return saveBase64(input.title, content);
         const title = firmMdAlias(input.title);
         if (title === input.title) return save({ ...input, content });
         // A "Business Profile" without a FIRM.md (one restored from the

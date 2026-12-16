@@ -374,6 +374,7 @@ import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, han
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import type { buildApp } from "./app-build";
+import { FIRST_LIVE_SKILLS } from "../../mcp/mcp-stage";
 import { BUILD_DIR, ENTRY_MODULE, findEntry, supersededBy } from "./app-entry";
 import { appConfigOf, callsJurisdiction, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AGENT_HEADER, AUTH_ENV_NAMES, CALL_APP_LIMITS, COMPANY_ENV_NAME, COMPANY_PASS, type PassKey, type PassTarget, appAuthEnv, appSessionSecret, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof, type AppAuthInfo, type AuthMethods } from "./app-auth";
@@ -4341,6 +4342,8 @@ export class CompanyApps {
     // Missing pages people got that its redirects now send on
     const redirected = this.redirectedMissing(name, v, live);
     const vouched = this.memberOf(v, by);
+    // The company's first app live: the skills that come next (mcp-stage.ts)
+    const first = !live && ![...this.sql.exec("SELECT 1 FROM app WHERE production_version IS NOT NULL LIMIT 1")].length;
     const at = this.makeLive(name, v, by);
     const crons = this.cronViews(this.app(name)!);
     const now = this.pagesOf(v);
@@ -4362,7 +4365,8 @@ export class CompanyApps {
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
       ...this.pageSpeedShown(name, speed),
       ...this.withheldNote(this.version(this.app(name)!.production_version)!, by, vouched),
-      note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`
+      note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; promoteApp with back: true brings the previous version back if something is wrong.`,
+      ...(first ? { nextSkills: FIRST_LIVE_SKILLS } : {})
     };
   }
 

@@ -29,6 +29,13 @@ export interface NextSkill {
   why: string;
 }
 
+/** The skills to read next, in an answer that finished a milestone
+ *  (nextSkills): a company's first app put live (apps.ts promote), and a
+ *  new own domain (mcp.ts). An AI that never read them launched without a
+ *  privacy page for its sign-up form and without telling anyone */
+export const FIRST_LIVE_SKILLS = "launch (legal pages, incl. privacy for a sign-up form) and grow (distribution)";
+export const NEW_DOMAIN_SKILLS = 'launch, step 4 "Tell people", once the domain works';
+
 /** The rules, as the server instructions say them. */
 export const STAGE_RULES =
   "No company or no live website: start-my-business. A live website without sign-ups: grow. Sign-ups but no live payments: launch. Otherwise: grow again.";
