@@ -39,7 +39,7 @@ If the dashboard won't add these to the Threads app, make one Business app "Firm
 | Instagram → API setup with Instagram business login → Business login settings | `https://<host>/connect/instagram/callback` | same | same |
 | Threads → Settings | `https://<host>/connect/threads/callback` | same (Uninstall callback URL) | same (Delete callback URL) |
 
-Each callback checks Meta's `signed_request` with that app's secret, deletes every stored account of that user on that network (tokens, ids, names, inbox messages, a Page choice in progress), and answers with a status page `https://firmkit.ai/connect/meta/deletion/<code>`.
+Each callback checks Meta's `signed_request` with that app's secret, deletes every stored account of that user on that network (tokens, ids, names, a Page choice in progress; its inbox messages and numbers within 24 hours), and answers with a status page `https://firmkit.ai/connect/meta/deletion/<code>`.
 
 **Webhooks** (App Dashboard → Webhooks). Callback URL `https://firmkit.ai/connect/meta/webhook`, Verify token = `META_WEBHOOK_VERIFY_TOKEN` (Claude makes it and copies it to the clipboard).
 
@@ -130,8 +130,8 @@ If Meta writes that the Google sign-in asked for a code, reply with a fresh code
 - **Processors with access to Platform Data:** Cloudflare, Inc. (hosting, database and file storage: tokens, inbox messages); Resend (email delivery: a colleague's approval email and a failed-post email can include a post's text).
 - **Responsible entity:** Wilmake B.V., the Netherlands (README: shared answers).
 - **Requests from public authorities in the last 12 months:** none. Tick only the policies that are true; nothing beyond the privacy page is written down.
-- **What we store and why:** the access token (sealed per company, never logged or shown), the account's id, name and handle, the granted permissions; comments, mentions and DMs that came to the account (180 days, DMs 90); our own posts' ids and links. Only to show the owner their inbox and numbers and to publish or send what they approved.
-- **Deletion:** `connectSocial disconnect` deletes the tokens and that account's messages; deleting a company or the account deletes all; Meta's deauthorize and data deletion callbacks do the same at once.
+- **What we store and why:** the access token (sealed per company, never logged or shown), the account's id, name and handle, the granted permissions; comments, mentions and DMs that came to the account, and our posts' numbers (less than 30 days: `src/capabilities/social/social-retention.ts`); our own posts' ids and links. Only to show the owner their inbox and numbers and to publish or send what they approved.
+- **Deletion:** `connectSocial disconnect` deletes the tokens at once and that account's messages and numbers within 24 hours (retried by a cron until done); deleting a company or the account deletes all; Meta's deauthorize and data deletion callbacks do the same.
 - **Rules we keep:** DMs only within 24 hours of the person's last message, no `HUMAN_AGENT` or other tags; one private reply per comment, within 7 days; nothing automated without the owner's approval, no bulk or promotional messaging; Graph calls with `appsecret_proof`; webhook payloads signed and treated as untrusted data.
 
 ## After approval

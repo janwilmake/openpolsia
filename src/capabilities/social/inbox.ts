@@ -34,10 +34,14 @@
 // - Which accounts are read (READ_SQL): the founder's own; a Telegram bot
 //   only once turned on (connectSocial inbox, its webhook takes the bot's
 //   updates); never a colleague's personal account (phase 1: no consent of
-//   theirs). Disconnecting an account deletes its messages here too.
-// - Messages are kept 180 days (DMs 90). An answer is sent once: one cut
-//   off mid-send (the DO restarted) isn't sent again by approving
-//   (sending_at); drafting it again does. In listCards an answer card is
+//   theirs). Disconnecting an account deletes its messages here too,
+//   within 24 hours (social-retention.ts forgetSocialAccountData).
+// - Messages are kept under 30 days, DMs and reviews too (pruned at 29),
+//   and one that old already isn't stored (social-retention.ts: the one
+//   rule for network data, also the posts' numbers and the quotes in answer
+//   cards). An answer is sent once: one cut off mid-send (the DO
+//   restarted) isn't sent again by approving (sending_at); drafting it
+//   again does. In listCards an answer card is
 //   wrapped as untrusted (its payload holds what they wrote); its title
 //   carries no outside text.
 import { tool } from "ai";
@@ -64,6 +68,7 @@ import {
   type AccountRow,
   type SocialNetwork
 } from "./social";
+import { PRUNE_AFTER_DAYS, forgetSocialData, pruneSocialData } from "./social-retention";
 
 export const INBOX_KINDS = ["comment", "mention", "dm", "review"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -164,8 +169,6 @@ export const SOCIAL_MESSAGE_SQL = `CREATE TABLE IF NOT EXISTS social_message (
 export const MAX_STORED_MESSAGES = 5000;
 /** Messages one ingest takes */
 export const MAX_INGEST = 200;
-/** How long messages are kept: DMs 90 days, the rest 180 */
-export const KEEP_DAYS = { dm: 90, other: 180 };
 
 export function ensureInboxTable(sql: any): void {
   sql.exec(SOCIAL_MESSAGE_SQL);
@@ -238,9 +241,11 @@ export function cleanInboxMessage(m: InboxMessage): (InboxMessage & { meta: Reco
 export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string; network: string; kind: InboxKind; edited?: true }[] {
   ensureInboxTable(sql);
   const added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
+  // Older than we may keep: not stored (nor news), e.g. a first poll's old reviews
+  const oldest = new Date(Date.now() - PRUNE_AFTER_DAYS * 86400_000).toISOString();
   for (const raw of (Array.isArray(msgs) ? msgs : []).slice(0, MAX_INGEST)) {
     const m = cleanInboxMessage(raw);
-    if (!m) continue;
+    if (!m || m.receivedAt < oldest) continue;
     const id = "sm_" + crypto.randomUUID().replace(/-/g, "").slice(0, 20);
     const rows = [
       ...sql.exec(
@@ -281,12 +286,12 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
   return added;
 }
 
-/** In the company's DO: old messages go (DMs after 90 days, the rest after
- *  180): on each ingest, and daily (pruneSocialInboxes). How many. */
+/** In the company's DO: network data PRUNE_AFTER_DAYS old goes (messages,
+ *  posts' numbers, the quotes in answer cards: social-retention.ts): on
+ *  each ingest, and daily (pruneSocialInboxes). How many messages. */
 export function pruneInboxMessages(sql: any, now = Date.now()): number {
   ensureInboxTable(sql);
-  const ago = (d: number) => new Date(now - d * 86400_000).toISOString();
-  return [...sql.exec("DELETE FROM social_message WHERE (kind = 'dm' AND received_at < ?) OR received_at < ? RETURNING id", ago(KEEP_DAYS.dm), ago(KEEP_DAYS.other))].length;
+  return pruneSocialData(sql, now).messages;
 }
 
 /** The daily cron: old messages pruned in every company that has an inbox
@@ -339,10 +344,12 @@ export async function pruneSocialInboxes(env: Env, page = 500): Promise<number> 
 }
 
 /** In the company's DO: an account disconnected (or a colleague gone):
- *  its messages go. How many. */
-export function forgetInboxAccount(sql: any, accountKey: string): number {
+ *  its messages go, the quotes of them in answer cards, its posts'
+ *  numbers (network: the network it posts on); with no key, a whole
+ *  network's (WhatsApp). How many messages. */
+export function forgetInboxAccount(sql: any, accountKey: string, network?: string): number {
   ensureInboxTable(sql);
-  return [...sql.exec("DELETE FROM social_message WHERE account_key = ? RETURNING id", String(accountKey))].length;
+  return forgetSocialData(sql, { accountKey: String(accountKey || ""), network: network ? String(network) : undefined }).messages;
 }
 
 /** What the worker calls on the company's DO (company-do.ts) */

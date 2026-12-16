@@ -22,6 +22,9 @@
 //   the app has Standard access.
 // - Pinterest documents no way for an app to revoke a user's token: a
 //   disconnect deletes it here and says where the founder removes the app.
+// - Nothing read from Pinterest is kept beyond the request: no numbers, no
+//   inbox; the board list waits only for the founder's pick
+//   (social-retention.ts).
 import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";

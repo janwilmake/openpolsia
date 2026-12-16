@@ -372,7 +372,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Into the trash (after appWalletFinal): crons, objects and alarms stop,
-   *  the regions forget its apps, its repos' links end. Can run again. */
+   *  the regions forget its apps, its repos' links end, what was read from
+   *  its social accounts goes. Can run again. */
   async trashOn(): Promise<void> {
     await this.ensureInit(true);
     this.flushAnalytics();
@@ -380,7 +381,10 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS company_trashed (id INTEGER PRIMARY KEY)");
     this.trashed = true;
     this.apps.toTrash();
-    await (await late()).revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    const l = await late();
+    // What was read from its social accounts goes now (they are disconnected; social-retention.ts)
+    l.forgetAllSocialData(this.ctx.storage.sql);
+    await l.revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
   }
 
   /** Back, under this slug. Can run again. */
@@ -1054,9 +1058,18 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
   }
-  async socialInboxForget(key: string) {
+  /** key: one account's; "" with network: a whole network's (WhatsApp) */
+  async socialInboxForget(key: string, network?: string) {
     await this.ensureInit();
-    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key);
+    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key, network);
+  }
+  /** The backfill (social-retention.ts backfillSocialData): only what the
+   *  connected accounts own stays, within 29 days; apply false: counted
+   *  only. null: a wiped or trashed object (nothing made again). */
+  async socialDataBackfill(live: { keys: string[]; channels: string[] }, apply = false) {
+    if (!this.hasApps()) return null;
+    await this.ensureInit();
+    return (await late()).keepOnlySocialData(this.ctx.storage.sql, live, apply === true);
   }
   async socialInboxPrune() {
     if (!this.hasApps()) return 0;
