@@ -253,7 +253,8 @@ const STEP_WORDS: Record<OnboardingStep, [name: string, title: string]> = {
   ideasOn: ["Daily ideas on", "Daily ideas ran by themselves on a second day"],
   payDone: ["Stripe form filled in", "Stripe's form finished, for live payments"],
   paid: ["First payment", "A first real payment through our Stripe"],
-  social: ["Social connected", "A first social account connected"]
+  social: ["Social connected", "A first social account connected"],
+  voice: ["Ready for voice", "Always allow in their AI (said, or seen: 3 calls in 10 s) and Confirm in the chat on"]
 };
 const WAY_WORDS: Record<Way, [name: string, title: string]> = {
   home: ["Waiting list (home page form)", "An account made on the website: the home page's form or its sign-in"],

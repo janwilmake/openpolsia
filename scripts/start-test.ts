@@ -1691,10 +1691,10 @@ await test("onboarding: who came in, each by one way (the one that came first), 
     ["ann", { connected: at, used: at }],
     ["bob", { connected: at }],
     ["dan", { connected: after }],
-    ["eve", { connected: at, used: at, live: at, ideasOn: at, payDone: at, paid: at, social: at }]
+    ["eve", { connected: at, used: at, live: at, ideasOn: at, payDone: at, paid: at, social: at, voice: at }]
   ]);
   const rows = await onboarding(d1(db), m, 7, now);
-  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 7], ["signedIn", 6], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1]], "a step after the period's end not yet");
+  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 7], ["signedIn", 6], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1], ["voice", 1]], "a step after the period's end not yet");
   assert.deepEqual(rows[0].ways, { home: 3, direct: 2, invite: 2 });
   assert.deepEqual(rows[0].byBrand, { openpolsia: 4, firmkit: 3 });
   const owner = await onboarding(d1(db), m, 7, now, ["ann@example.com"]);
@@ -1708,7 +1708,7 @@ await test("onboarding: who came in, each by one way (the one that came first), 
   assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit"));
   const html = onboardingSection(rows, before);
   assert.ok(!html.includes("@") && onboardingSection(null).includes("Not available") && html.includes("7 days before"));
-  assert.ok(html.indexOf("Came in") < html.indexOf("Waiting list (home page form) <strong>3</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected"));
+  assert.ok(html.indexOf("Came in") < html.indexOf("Waiting list (home page form) <strong>3</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected") && html.indexOf("Social connected") < html.indexOf("Ready for voice"));
   assert.ok(html.includes("<td><strong>6</strong></td><td>86%</td>"), "signed in: its share of all who came in");
 });
 
