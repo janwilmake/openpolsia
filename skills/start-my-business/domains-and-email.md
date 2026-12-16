@@ -98,9 +98,9 @@ async function connectDomain(request, env) {
 
 - As the domain page does; a few domains per company (`emailSetupStatus` says how many). Once the founder added the records at the provider, the company sends from any address at the domain and receives mail to every address there.
 - The answer has the records; `emailSetupStatus` checks them at the mail provider (at most every 20 seconds per domain) and gives a Connect with Cloudflare link when that adds them. For a domain bought here we add the records ourselves.
-- A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. Adding one for one app changes no other app's sender (no separate company needed); `apps` in the answer names them. `sendMail` and newsletters use the default (makeDefault moves it). localPart (default "hello") sets its address.
+- A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. Adding one for one app changes no other app's sender (no separate company); the answer's `apps` lists its apps. `sendMail` and newsletters use the default (makeDefault moves it). localPart (default "hello") sets its address.
 - When another company once started on the same domain and never finished, the answer can have a takeover link: the founder opens it in the browser where they are signed in.
-- `emailSetupStatus domains`: per domain the default address, whether it is the default domain, verified and receiving, each record (ok or not), which apps send from it, and the address the company sends from when it asks for none.
+- `emailSetupStatus domains`: per domain the default address, whether it is the default domain, verified and receiving, each record (ok or not), `apps`, and the address the company sends from when it asks for none.
 
 ## Where mail to each address goes (`setupEmail address`, `emailSetupStatus addresses`)
 

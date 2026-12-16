@@ -81,7 +81,7 @@ const CARD = "a saved card with a monthly top-up or auto-recharge";
 await test("paywallError: the plain sentence, what still works, and the marker; every feature has one sentence", () => {
   assert.deepEqual(paywallError("payments"), { error: `Taking payments in an app needs ${CARD}.`, paywall: "payments" });
   assert.deepEqual(paywallError("crons", "Run it by hand."), { error: `Scheduled jobs need ${CARD}. Run it by hand.`, paywall: "crons" });
-  assert.deepEqual(paywall("own_domain"), { paywall: "own_domain" });
+  assert.deepEqual(paywall("mail_domain"), { paywall: "mail_domain" });
   for (const f of PAYWALL_FEATURES) {
     assert.match(PAYWALL_WHY[f], /^[A-Z].* needs? a saved card with a monthly top-up or auto-recharge\.$/, f);
     assert.doesNotMatch(PAYWALL_WHY[f], /OpenPolsia|Firmkit|Company plan/, "the same text on both brands, no plan");

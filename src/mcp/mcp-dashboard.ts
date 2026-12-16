@@ -106,13 +106,19 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
 };
 
 /** The domain and email routes' rule (pricing.ts): an own domain for every
- *  company; email on it behind the gate. refusal: the tool's answer, with
- *  its paywall (paywall.ts). */
-async function planOf(ctx: ToolContext, feature: "own_domain" | "mail_domain" = "own_domain"): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
+ *  company (companyFound); email on it behind the gate. refusal: the tool's
+ *  answer, with its paywall (paywall.ts). */
+async function mailGate(ctx: ToolContext): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
   const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
-  const eligible = !!company && (feature === "own_domain" || (await companyPassesGate(ctx.env!, ctx.companyId, company.user_id)));
-  return { eligible, refusal: paywallError(feature) };
+  const eligible = !!company && (await companyPassesGate(ctx.env!, ctx.companyId, company.user_id));
+  return { eligible, refusal: paywallError("mail_domain") };
 }
+
+/** The company is still there (an own domain needs nothing more). */
+async function companyFound(ctx: ToolContext): Promise<boolean> {
+  return !!(await ctx.db.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(ctx.companyId).first());
+}
+const NOT_FOUND = { error: "This company wasn't found." };
 
 /** A domain as typed: lowercase, no scheme, path or trailing dot. "*." is
  *  kept (removeDomain tells "*" apart). */
@@ -151,7 +157,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const d = cleanDomain(input);
   if (!d) return { error: "Give a domain, e.g. example.com or www.example.com." };
   const host = d.replace(/^\*\./, "");
-  const { eligible } = await planOf(ctx);
+  const eligible = await companyFound(ctx);
   const origin = ctx.mcp?.origin || "https://openpolsia.com";
   const cf = cloudflareConnectAvailable(env) && eligible;
   // Its addresses: the hostname itself, every address in the zone, or the
@@ -405,8 +411,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ app, domain, env: version, www, bare, preview, wildcard, email, primary, firmkitDns }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx);
-        if (!p.eligible) return p.refusal;
+        if (!(await companyFound(ctx))) return NOT_FOUND;
         if (firmkitDns) {
           const m = await startDnsMove(ctx.env, ctx.companyId, domain, { actor: ctx.runBy || "chat" });
           if (!m.ok) return { error: m.error };
@@ -491,7 +496,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ domain, localPart, makeDefault }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx, "mail_domain");
+        const p = await mailGate(ctx);
         if (!p.eligible) return p.refusal;
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
@@ -543,7 +548,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
             ? { error: `${want} isn't one of this company's email domains (emailSetupStatus without a domain lists them).` }
             : { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupEmail domain sets one up (it needs a saved card with a monthly top-up or auto-recharge)." };
         }
-        const { eligible } = await planOf(ctx);
+        const eligible = await companyFound(ctx);
         const senders = await appSenders(ctx);
         const out = [];
         for (let row of rows.slice(0, 10)) {
@@ -598,8 +603,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ domain, address, action, forwardTo }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx);
-        if (!p.eligible) return { error: p.refusal };
+        if (!(await companyFound(ctx))) return NOT_FOUND;
         const r = await setMailRoute(ctx.env, ctx.companyId, { domain, address, action, forwardTo });
         if (!r.ok) return { error: r.error };
         const { ok: _ok, ...rest } = r;
@@ -615,8 +619,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         on: z.boolean().describe("true: replies also go there; false: only the company inbox")
       }),
       execute: async ({ address, on }) => {
-        const p = await planOf(ctx);
-        if (!p.eligible) return p.refusal;
+        if (!(await companyFound(ctx))) return NOT_FOUND;
         const r = setReplyCopy(ctx.sql, ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), address, on, await companyBrand(ctx.db, ctx.companyId));
         return "error" in r ? r : { ...r, all: replyCopyList(ctx.sql) };
       }

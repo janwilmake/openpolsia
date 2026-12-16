@@ -48,7 +48,7 @@ Worker apps can send email from the company address. Add apps/<app>/openpolsia.j
 {"email": true}
 ```
 
-and send the email in index.js when the sign-up saved a new address (the from address is the company's: any address on its verified own email domains, e.g. hello@its-domain, is used as written; none or any other goes out from the app's own domain when it has one set up for mail, else from the default domain. The name before it is yours to choose):
+and send the email in index.js when the sign-up saved a new address (the from address is the company's: any address on its verified own email domains, e.g. hello@its-domain, is used as written; none or any other goes out from the app's own mail domain, else the default. The name before it is yours to choose):
 
 ```js
 import { DurableObject } from "cloudflare:workers";
