@@ -25,13 +25,20 @@
 //   to the company's address).
 //
 // The sending reputation is every company's, and a spammer's email we send on
-// counts against it. So: the guards above; one sender reaches at most
-// SENDER_COMPANIES_PER_DAY companies' owners a day (who writes to more is
-// sending in bulk); OWNER_MAILS_PER_DAY per company, then one email that says
-// the rest is in the inbox; a cap for all (caps.ts owner_mail); text only, no
-// link or address in it that a mail app makes clickable, attachments only
-// named; and a bounce or a spam complaint turns it off for that owner. It goes
-// out from the company's address, never from the domain our sign-in links use.
+// counts against it. So: the guards above, and the sender's From address
+// itself proven (DMARC, fromAuthenticated, on both paths); one sender reaches
+// at most SENDER_COMPANIES_PER_DAY companies' owners a day (who writes to more
+// is sending in bulk) and one owner at most SAME_SENDER_PER_DAY times (two
+// mailboxes answering each other); OWNER_MAILS_PER_DAY per company, then one
+// email that says the rest is in the inbox; a cap for all (caps.ts
+// owner_mail); text only, no link or address in it that a mail app makes
+// clickable, attachments only named. Each forward counts in the shared
+// breaker's numbers with the company's own email (app-mail.ts); a bounce or a
+// spam complaint turns it off for that owner, and a complaint never puts the
+// owner on the platform's suppression list. No spam verdict on inbound mail
+// exists to skip on: Resend's received email and Cloudflare's Email Routing
+// give us SPF, DKIM and DMARC only. It goes out from the company's address,
+// never from the domain our sign-in links use.
 //
 // Off: company.owner_mail_off (migration 0165) is the owner who turned it
 // off, so it is on again for the next one. By the link in each email (signed
@@ -57,7 +64,8 @@ import { fill, langOf, langTag, stringsOf } from "../../platform/strings";
 import { escapeHtml, type Env } from "../../platform/types";
 import { connectedClients } from "../../mcp/mcp-clients";
 import { headerAddresses } from "./copied-mail";
-import { forwardable, forwardFrom, viaName, type InboundMail } from "./inbound-mail";
+import { forwardable, forwardFrom, fromAuthenticated, viaName, type InboundMail } from "./inbound-mail";
+import { countCompanyMailSent } from "./outreach";
 import { addressIn, addressKey, decodeMimeWords, isSharedMailDomain, recordSentFrom, sendPlatformEmail, singleAddress, undeliverable } from "./mail";
 
 export const FOLLOW_PATH = "/mail/follow/";
@@ -70,6 +78,8 @@ export const FORWARD_HEADER = "X-Company-Inbox";
 export const OWNER_MAILS_PER_DAY = 20;
 /** Companies whose owners hear from one sender in a day */
 export const SENDER_COMPANIES_PER_DAY = 3;
+/** Emails from one sender an owner gets forwarded in a day */
+export const SAME_SENDER_PER_DAY = 3;
 const TEXT_MAX = 20_000;
 
 /** How the email is named in a link and a message: the start of its id
@@ -242,10 +252,14 @@ export function restEmail(o: Told & { limit: number }): OwnerEmail {
 
 // ---------- Sending it on ----------
 
-/** This sender's email to this company may go on today: the sender reached
- *  no more than SENDER_COMPANIES_PER_DAY companies' owners (kept under a hash, for a week) */
-async function notInBulk(env: MailEnv, sender: string, companyId: string): Promise<boolean> {
+/** This sender's email to this company may go on today: at most
+ *  SAME_SENDER_PER_DAY from them to this owner (two mailboxes that answer
+ *  each other stop there), and the sender reached no more than
+ *  SENDER_COMPANIES_PER_DAY companies' owners (kept under a hash, for a week) */
+async function notInBulk(env: MailEnv, sender: string, c: Pick<Owned, "id" | "user_id">): Promise<boolean> {
+  const companyId = c.id;
   const who = (await signed(env.BETTER_AUTH_SECRET, `owner-mail-from:${addressKey(sender)}`)).slice(0, 24);
+  if (!(await reserveDailyLimit(env.DB, `owner_mail_to:${who}:${c.user_id}`, SAME_SENDER_PER_DAY))) return false;
   const pair = `owner_mail_pair:${who}:${companyId}`;
   if (!(await reserveDailyLimit(env.DB, pair, 1))) return true; // (their second one to this company today)
   if (await reserveDailyLimit(env.DB, `owner_mail_from:${who}`, SENDER_COMPANIES_PER_DAY)) return true;
@@ -287,7 +301,10 @@ export async function forwardToOwner(env: MailEnv, companyId: string, mail: Inbo
   if (await comesBack(env.DB, to)) return "comes back here";
   const may = await forwardable(env, c, mail);
   if ("why" in may) return may.why;
-  if (!(await notInBulk(env, may.sender, c.id))) return "sent in bulk";
+  // Stricter than a rule's forward: the From address itself proven (DMARC,
+  // on both paths), as the founder check does
+  if (!fromAuthenticated(mail)) return "not authenticated";
+  if (!(await notInBulk(env, may.sender, c))) return "sent in bulk";
   const limit = paidCeiling(OWNER_MAILS_PER_DAY, await isPaidCompany(env.DB, c.id));
   const within = await reserveDailyLimit(env.DB, `owner_mail:${c.id}`, limit);
   if (!within && !(await reserveDailyLimit(env.DB, `owner_mail_rest:${c.id}`, 1))) return "daily limit";
@@ -321,6 +338,8 @@ export async function forwardToOwner(env: MailEnv, companyId: string, mail: Inbo
     `owner-mail-${within ? emailId : `rest-${c.id}-${capDay()}`}`
   );
   if (!sent) return "send failed";
+  // In the shared account's numbers with the company's email: its bounces and complaints count in the breaker (app-mail.ts)
+  await countCompanyMailSent(env.DB, c.id);
   if (sendFrom.custom) await recordSentFrom(env.DB, c.id, sendFrom.address);
   return within ? "sent" : "sent: the rest is in the inbox";
 }

@@ -27,7 +27,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { fromResend, handleInboundMail, type ResendReceivedEmail } from "../src/capabilities/email/inbound-mail";
-import { FORWARD_HEADER, OWNER_MAILS_PER_DAY, SENDER_COMPANIES_PER_DAY, emailCode, followUrl, forwardToOwner, ownerMail, ownerMailRefused, setOwnerMail, stopUrl } from "../src/capabilities/email/owner-mail";
+import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
+import { FORWARD_HEADER, OWNER_MAILS_PER_DAY, SAME_SENDER_PER_DAY, SENDER_COMPANIES_PER_DAY, emailCode, followUrl, forwardToOwner, ownerMail, ownerMailRefused, setOwnerMail, stopUrl } from "../src/capabilities/email/owner-mail";
 import { BRANDS } from "../src/platform/brand";
 import { toolRole } from "../src/platform/tool-roles";
 import { stringsOf } from "../src/platform/strings";
@@ -115,7 +116,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   mails.push({ key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(init.body) });
   return Response.json({ id: "re_" + mails.length });
 }) as typeof fetch;
-const env: any = { DB, COMPANY_DO, BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
+const env: any = { DB, COMPANY_DO, OUTREACH_HASH_KEY: "test-outreach-hash-key-0123456789", BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "x" };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
 const BROWSER = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
@@ -160,6 +161,7 @@ user("bob", "bob@team.example");
 user("cy", "cy@owner.example", { verified: 0 });
 user("dee", "dee@openpolsia.app");
 user("eve", "eve@shop-own.example", { ai: false });
+for (const u of ["dan", "fay", "gil", "hal"]) user(u, `${u}@owner${u}.example`);
 company("acme", "ann", "Acme & Co");
 company("acme2", "ann", "Acme Two");
 company("acme3", "ann", "Acme Three");
@@ -168,6 +170,7 @@ company("cyco", "cy", "Cy Co");
 company("deeco", "dee", "Dee Co");
 company("eveco", "eve", "Eve Co");
 company("dataco", "ann", "Data Co");
+for (const u of ["dan", "fay", "gil", "hal"]) company(`${u}co`, u, `${u} co`);
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('acme', 'bob', 'admin', 'ann', ?)`, NOW);
 // Eve's own address is on a domain we receive for (a company's own domain)
 run(`INSERT INTO mail_domain (domain, company_id, local_part, status, receiving, created_at) VALUES ('shop-own.example', 'eveco', 'hello', 'verified', 1, ?)`, NOW);
@@ -293,12 +296,26 @@ await test(`at most ${OWNER_MAILS_PER_DAY} a company a day, then one email that 
 
 await test(`one sender reaches at most ${SENDER_COMPANIES_PER_DAY} companies' owners a day (more is mail in bulk); a second email to the same company still goes`, async () => {
   reset();
-  const targets = ["acme", "acme2", "acme3", "acme4"];
+  const targets = ["danco", "fayco", "gilco", "halco"];
   const sent: number[] = [];
   for (const c of targets) sent.push((await arrive(c, received("bulk@shop.example", `${c}@openpolsia.app`))).length);
   assert.deepEqual(sent, [1, 1, 1, 0]);
-  assert.equal((await arrive("acme", received("bulk@shop.example", TO))).length, 1);
+  assert.equal((await arrive("danco", received("bulk@shop.example", "danco@openpolsia.app"))).length, 1);
   assert.equal(stored.length, 5, "all in the inboxes");
+});
+
+await test(`one sender's email reaches one owner at most ${SAME_SENDER_PER_DAY} times a day (two mailboxes that answer each other stop there)`, async () => {
+  reset();
+  const sent: number[] = [];
+  for (let i = 0; i < SAME_SENDER_PER_DAY + 2; i++) sent.push((await arrive("acme", received("loop@shop.example", TO))).length);
+  assert.deepEqual(sent, [...Array(SAME_SENDER_PER_DAY).fill(1), 0, 0]);
+  assert.equal(stored.length, SAME_SENDER_PER_DAY + 2, "all in the inbox");
+});
+
+await test("a sender whose own From isn't proven (DMARC not passed, also on an own domain through Resend): not sent on", async () => {
+  reset();
+  assert.equal((await arrive("acme", received("ann@shop.example", TO, { authentication: { spf: "pass", dkim: "pass", dmarc: "none" } }))).length, 0);
+  assert.equal(await forwardToOwner(env, "acme", received("ann@shop.example", TO, { authentication: { spf: "pass", dkim: "pass", dmarc: "none" } }), stored[0].id), "not authenticated");
 });
 
 // ---------- Off ----------
@@ -361,6 +378,24 @@ await test("a bounce or a spam complaint turns it off for that owner, in all the
   for (const c of ["acme", "acme2", "acme3", "acme4", "dataco"]) assert.equal((await ownerMail(DB, c))!.on, false, c);
   assert.equal((await ownerMail(DB, "deeco"))!.on, true, "another owner's");
   assert.ok(q(`SELECT detail FROM company_audit WHERE company_id = 'acme2' AND action = 'company.forwardMail'`).some((r) => r.detail === "off: marked as spam"));
+});
+
+await test("Resend's webhook: a spam complaint on a forward turns forwarding off for that owner only, never onto the list every company's mail checks; it counts in the breaker", async () => {
+  run(`UPDATE "company" SET owner_mail_off = NULL`);
+  const suppressed = () => Number(q(`SELECT COUNT(*) AS n FROM mail_suppression`)[0].n);
+  const before = suppressed();
+  const stat = () => Number(q(`SELECT COALESCE(SUM(complained), 0) AS n FROM app_mail_stat WHERE scope = 'apps'`)[0].n);
+  const statBefore = stat();
+  const tags = [{ name: "op_company", value: "danco" }, { name: "op_kind", value: "owner_mail" }];
+  const r = await handleOutboundEvent(env, { type: "email.complained", created_at: NOW, data: { email_id: "re_c1", to: ["dan@ownerdan.example"], tags } }, "evt_c1");
+  assert.equal(r.status, 200);
+  assert.equal((await ownerMail(DB, "danco"))!.on, false, "forwarding off for that owner");
+  assert.equal((await ownerMail(DB, "fayco"))!.on, true, "nobody else's");
+  assert.equal(suppressed(), before, "the owner is not on the platform's suppression list");
+  assert.equal(stat(), statBefore + 1, "counted with the company's mail in the breaker's numbers");
+  // A hard bounce of a forward still is (the address doesn't take mail)
+  await handleOutboundEvent(env, { type: "email.bounced", created_at: NOW, data: { email_id: "re_b1", to: ["fay@ownerfay.example"], tags: [{ name: "op_company", value: "fayco" }, { name: "op_kind", value: "owner_mail" }], bounce: { type: "Permanent", subType: "General" } } }, "evt_b1");
+  assert.equal(suppressed(), before + 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
