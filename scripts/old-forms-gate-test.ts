@@ -1,18 +1,16 @@
 // Who agreed that a website's old sign-up forms save (platform/old-forms-gate.ts,
 // migration 0166), with Node's SQLite standing in for D1: on only after the
 // email to the owner of now went out, and from the day it names (a no
-// before that day: nothing was ever saved), off for good after a no (the signed
-// link, a GET that only asks, or the AI), never on again after it; a new
-// owner wasn't told; the admin's dry run (who would get the email, its text)
-// with the company's object and the page check faked.
+// before that day: nothing was ever saved), off for good after a no (the AI),
+// never on again after it; a new owner wasn't told; the admin's dry run (who
+// would get the email) with the company's object and the page check faked.
 // Run: node scripts/check.mjs old-forms
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { forgetOldForms, handleOldFormsStop, oldFormsDryRun, oldFormsStopUrl, stopOldForms, toldOldForms, OLD_FORMS_STOP_PATH } from "../src/platform/old-forms-gate";
+import { forgetOldForms, oldFormsDryRun, stopOldForms, toldOldForms } from "../src/platform/old-forms-gate";
 import { oldFormsOn } from "../src/capabilities/hosting/static-signups";
-import { brandOf } from "../src/platform/brand";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 
@@ -50,7 +48,6 @@ function world(withTable = true) {
   const told: string[] = [];
   const env: any = {
     DB: d1(db),
-    BETTER_AUTH_SECRET: "test-secret",
     COMPANY_DO: {
       idFromName: (n: string) => n,
       get: (id: string) => ({
@@ -102,7 +99,7 @@ await test("on only after the email to its owner of now went out; a new owner wa
 await test("a no the evening the email came, before its day: nothing is ever saved", async () => {
   const { env } = world();
   await toldOldForms(env, { companyId: "c1", userId: "u1", mailId: "m1", day: "2026-12-18" }, Date.parse("2026-12-17T09:00:00Z"));
-  await stopOldForms(env, "c1", { kind: "user", userId: "u1", via: "link" }, Date.parse("2026-12-17T19:00:00Z"));
+  await stopOldForms(env, "c1", { kind: "mcp", userId: "u1", via: "mcp" }, Date.parse("2026-12-17T19:00:00Z"));
   for (const at of ["2026-12-17T20:00:00Z", "2026-12-18T12:00:00Z", "2027-01-01T00:00:00Z"]) assert.equal(await oldFormsOn(env.DB, "c1", Date.parse(at)), false, at);
 });
 
@@ -122,47 +119,22 @@ await test("no, for good: by the AI, also before we told anyone; a later email d
   assert.equal(await env.DB.prepare(`SELECT COUNT(*) AS n FROM old_form_company WHERE company_id = 'c1'`).first().then((r: any) => r.n), 0);
 });
 
-await test("the link in the email: a GET only asks (a mail scanner can't say no), the button does; a forged, cut or old owner's link is refused", async () => {
-  const { env, audit } = world();
-  await toldOldForms(env, { companyId: "c1", userId: "u1", mailId: "m1", day: "2026-12-01" });
-  const link = await oldFormsStopUrl("test-secret", "c1", "u1", brandOf(null));
-  assert.ok(link.startsWith("https://openpolsia.com" + OLD_FORMS_STOP_PATH), link);
-  const go = (u: string, method = "GET") => handleOldFormsStop(new Request(u, { method }), env, new URL(u));
-  const ask = await go(link);
-  assert.equal(ask.status, 200);
-  const page = await ask.text();
-  assert.match(page, /Stop saving sign-ups for Kites\?/);
-  assert.match(page, /<form method="post"><button/);
-  assert.equal(await oldFormsOn(env.DB, "c1"), true, "a GET says no to nothing");
-  for (const bad of [link.slice(0, -2), link.replace("c1.", "c2."), link + ".x", "https://openpolsia.com" + OLD_FORMS_STOP_PATH + "c1"]) assert.equal((await go(bad, "POST")).status, 404, bad);
-  assert.equal(await oldFormsOn(env.DB, "c1"), true);
-  assert.equal((await go(link, "PUT")).status, 405);
-  const done = await go(link, "POST");
-  assert.equal(done.status, 200);
-  assert.match(await done.text(), /save nothing anymore/);
-  assert.equal(await oldFormsOn(env.DB, "c1"), false);
-  assert.deepEqual({ ...audit().at(-1) }, { company_id: "c1", actor_kind: "user", actor_id: "u1", via: "link", action: "oldforms.no" });
-  // Handed over since: the old owner's link is no key anymore
-  await env.DB.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c2'`).run();
-  assert.equal((await go(await oldFormsStopUrl("test-secret", "c2", "u1", brandOf(null)), "POST")).status, 404);
-});
-
 await test("before migration 0166: nothing is on, a no says try later, the dry run still lists", async () => {
   const { env } = world(false);
   await assert.rejects(() => oldFormsOn(env.DB, "c1"), /no such table/);
   assert.deepEqual(await stopOldForms(env, "c1", { kind: "mcp", userId: "u1", via: "mcp" }), { error: "This isn't available yet. Try again later." });
   await forgetOldForms(env.DB, "c1");
-  const out = await oldFormsDryRun(env, async (h) => h.replace("<form>", '<form action="/signup?f=old">'), { after: "", limit: 10, day: "2026-12-18" });
+  const out = await oldFormsDryRun(env, async (h) => h.replace("<form>", '<form action="/signup?f=old">'), { after: "", limit: 10 });
   assert.deepEqual(out.companies.map((c) => c.id), ["c1", "c2", "c3"]);
 });
 
-await test("the admin's dry run: whose home page has an old form that would save, who would get the email (not told, no no), its text with the link; never a worker app with the plan; pages", async () => {
+await test("the admin's dry run: whose home page has an old form that would save, who would get the email (not told, no no); never a worker app with the plan; pages", async () => {
   const { env } = world();
   await toldOldForms(env, { companyId: "c2", userId: "u2", mailId: "m1", day: "2026-12-01" });
   await stopOldForms(env, "c3", { kind: "mcp", userId: "u3", via: "mcp" });
   // Every page has a form that would save; c1's shop pages two
   const save = async (html: string) => html.replace("<form>", '<form action="/signup?f=old">') + (html.includes("shop") ? '<form action="/signup?f=old"></form>' : "");
-  const out = await oldFormsDryRun(env, save, { after: "", limit: 10, day: "2026-12-18" });
+  const out = await oldFormsDryRun(env, save, { after: "", limit: 10 });
   assert.equal(out.scanned, 4);
   assert.equal(out.next, null);
   assert.deepEqual(
@@ -181,20 +153,11 @@ await test("the admin's dry run: whose home page has an old form that would save
     "shop/preview/about/index.html:2",
     "shop/preview/thanks.html:2"
   ]);
-  const mail = out.companies[0].mail!;
-  assert.equal(mail.subject, "The sign-up forms on Kites");
-  assert.equal(
-    mail.text,
-    "Hi Ann, the sign-up forms on your website didn't save anyone. That was a mistake in our old builder, sorry.\n\nWe've fixed it: from 18 December, sign-ups are saved for you, and you get an email when the first one comes in.\n\nRather not? Turn it off: " +
-      (await oldFormsStopUrl("test-secret", "c1", "u1", brandOf(null))) +
-      "\n\nJan"
-  );
-  assert.equal(out.companies[1].mail, undefined, "told already: no email");
   // Nothing that would change: not listed
-  assert.deepEqual((await oldFormsDryRun(env, async (h) => h, { after: "", limit: 10, day: "2026-12-18" })).companies, []);
-  const page = await oldFormsDryRun(env, save, { after: "", limit: 2, day: "2026-12-18" });
+  assert.deepEqual((await oldFormsDryRun(env, async (h) => h, { after: "", limit: 10 })).companies, []);
+  const page = await oldFormsDryRun(env, save, { after: "", limit: 2 });
   assert.equal(page.next, "c2");
-  assert.deepEqual((await oldFormsDryRun(env, save, { after: "c2", limit: 2, day: "2026-12-18" })).companies.map((c) => c.id), ["c3"]);
+  assert.deepEqual((await oldFormsDryRun(env, save, { after: "c2", limit: 2 })).companies.map((c) => c.id), ["c3"]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

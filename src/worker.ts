@@ -30,7 +30,6 @@ import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
 import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
-import { handleOldFormsStop, OLD_FORMS_STOP_PATH } from "./platform/old-forms-gate";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop, retrySignupFirsts, sendSignupSummaries, setSignupMail, signupMailSwitch } from "./platform/signup-mail";
@@ -708,8 +707,6 @@ const worker = {
     // idea's button, and stop
     if (url.pathname.startsWith(IDEA_PATH)) return handleIdeaLink(request, env, url);
     if (url.pathname.startsWith(IDEAS_STOP_PATH)) return handleIdeasStop(request, env, url);
-    // The no to saving what a website's old sign-up forms send (signed, in the email about it: old-forms-gate.ts)
-    if (url.pathname.startsWith(OLD_FORMS_STOP_PATH)) return handleOldFormsStop(request, env, url);
     // --- The links in an email to a company, sent on to its owner (email/owner-mail.ts), the same way ---
     if (url.pathname.startsWith(FOLLOW_PATH)) return handleOwnerMailFollow(request, env, url);
     if (url.pathname.startsWith(STOP_PATH)) return handleOwnerMailStop(request, env, url);
