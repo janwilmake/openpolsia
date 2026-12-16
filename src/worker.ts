@@ -140,6 +140,8 @@ import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
+import { docsWithAutoConnect, handleAutoConnectPage } from "./platform/auto-connect-page";
+import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, GUIDE_REDIRECTS, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
@@ -378,6 +380,8 @@ const worker = {
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmCodes(env.DB).catch((e) => console.log("confirm code prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      // Claude's auto-connect (claude-org.ts): used assertions, connections that no longer hold
+      ctx.waitUntil(pruneAutoConnect(env).catch((e) => console.log("auto-connect prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmations(env.DB).catch((e) => console.log("confirmations prune failed", String(e).slice(0, 120))));
       // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
@@ -473,6 +477,8 @@ const worker = {
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
+      // Claude's auto-connect (claude-org.ts): is each domain still the company's, asked outside about daily
+      ctx.waitUntil(checkTrusts(env).then((r) => r.asked && console.log("auto-connect domains", JSON.stringify(r))).catch((e) => console.log("auto-connect domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
       // ... and email on own domains paused or back with the owner's gate
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
@@ -816,6 +822,10 @@ const worker = {
       return auditPage(request, env, url, auth, ctx, Response.json(out, { status: "error" in out ? 400 : 200 }));
     }
 
+    // --- The company page's card "Let your Claude team in automatically" (auto-connect-page.ts) ---
+    const autoConnectRes = await handleAutoConnectPage(request, env, url, auth);
+    if (autoConnectRes) return autoConnectRes;
+
     // --- The company page's switch "This company holds customer data"
     // (customer-data.ts): admins and the owner; in the company's activity.
     // Same origin only (above) ---
@@ -1106,11 +1116,13 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
+        // Their Claude team, in by itself (claude-org.ts): admins and the owner
+        const autoConnect = autoConnectFor(env, company.id) && company.role !== "member" ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
           .catch(() => null);
-        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1220,7 +1232,7 @@ const worker = {
       "/dpa": dpaPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
-      "/docs": docsPageHTML,
+      "/docs": docsWithAutoConnect(docsPageHTML, autoConnectForAll(env)),
       // Mail stays in Gmail or Outlook: a routing rule copies it to the company inbox
       "/docs/google-workspace-mail": googleMailDocHTML,
       "/docs/microsoft-365-mail": microsoftMailDocHTML,

@@ -1,0 +1,1471 @@
+// Claude's auto-connect for a company's team (src/mcp/auto-connect.ts,
+// src/platform/claude-org.ts, migration 0162): node scripts/check.mjs
+// claude-auto-connect. The real worker, every migration on Node's SQLite, a
+// fake company DO, and a fake Claude: an issuer with its discovery document
+// and keys, and assertions signed with them. Covered: nothing while EMA_FROM
+// is empty; turning it on (the owner only, a proven domain, the confirm link,
+// its own passkey check, never in the chat, the customer-data tick); the happy
+// path; a refusal for each check of an assertion; whose company and whose
+// account a token reaches; who was removed; off, a lost domain and a handover
+// in the middle of a token; a later sign-in of the same address; the page,
+// the docs, the account's export and deletion.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { SignJWT, exportJWK, generateKeyPair, type JWK } from "jose";
+import worker from "../src/worker";
+import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
+import { AUTO_ACCOUNT_TOOLS, AUTO_CLIENT_ID, AUTO_CLOSED_TOOLS, AUTO_COMPANY_TOOLS, autoRefusesCall, CLAUDE_CLIENT_ID, ID_JAG_PROFILE, JWT_BEARER, KEYS_COOLDOWN_MS, forgetIssuerKeys } from "../src/mcp/auto-connect";
+import { ACCOUNT_TOOL_NAMES, accountTools } from "../src/mcp/mcp-account";
+import { listedTools } from "../src/mcp/tool-surface";
+import { pruneMcpAuth } from "../src/mcp/mcp-oauth";
+import { autoConnectFor, autoConnectHolds, autoConnectOn, blockKeys, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, PERSON_SQL, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
+import { codeInDns, newCode } from "../src/platform/domain-proof";
+import { handleCallback } from "../src/capabilities/domains/domain-cloudflare";
+import { TOOL_ROLES } from "../src/platform/tool-roles";
+import { appTools } from "../src/mcp/mcp-apps";
+import { completeTransfer } from "../src/platform/handover";
+import { insertTransfer } from "../src/platform/members";
+import { unacceptedTerms } from "../src/platform/terms-versions";
+import { afterTransfer } from "../src/mcp/mcp-members";
+import { addConfirmation, seenOf } from "../src/platform/confirmations";
+import { attestText, setCustomerData } from "../src/platform/customer-data";
+import { createAuth, emailLinkAuth, googleSignInRedirect } from "../src/platform/auth";
+import { deleteAccount, buildExport } from "../src/platform/account";
+import { fileObjects, withFileIndex } from "./file-index-fakes";
+import { stepupFor } from "./stepup-fake";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in members-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const meta = () => ({ changes: Number((db.prepare("SELECT changes() AS n").get() as any).n), last_row_id: 0 });
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: meta() }),
+    run: async () => {
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => {
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) {
+        const r = db.prepare(q).run(...args);
+        return { results: [], meta: { changes: Number(r.changes), last_row_id: 0 } };
+      }
+      return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: meta() };
+    }
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+
+const main = new DatabaseSync(":memory:");
+const MIGRATIONS = join(ROOT, "migrations");
+const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+for (const f of files) if (f < "0162") main.exec(readFileSync(join(MIGRATIONS, f), "utf8"));
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+const nowIso = new Date().toISOString();
+const addUser = (id: string, email: string) => run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`, id, id, email, nowIso, nowIso);
+const addCompany = (id: string, owner: string, name: string) => run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'describe', ?, 1)`, id, owner, name, name.toLowerCase().replace(/\W+/g, "-"), nowIso);
+for (const [id, email] of [["u1", "owner@acme-care.com"], ["u2", "ada@acme-care.com"], ["u3", "max@acme-care.com"], ["u4", "rival@rival-shop.com"], ["u5", "left@acme-care.com"]]) addUser(id, email);
+addCompany("c1", "u1", "Acme Care");
+addCompany("c2", "u1", "Secret Beta");
+addCompany("c3", "u2", "Adas Own");
+addCompany("c4", "u4", "Rival");
+// Ada is an admin of Acme, Max a member; "left" joined once by an invite and was removed before 0162
+run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?), ('c1', 'u3', 'member', ?)`, nowIso, nowIso);
+run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('i1', 'h1', 'c1', 'Left+old@acme-care.com', 'member', 'u1', ?, 1, 1, 'u5'), ('i2', 'h2', 'c1', 'max@acme-care.com', 'member', 'u1', ?, 1, 1, 'u3')`, nowIso, nowIso);
+for (const f of files) if (f >= "0162") main.exec(readFileSync(join(MIGRATIONS, f), "utf8"));
+
+// ---------- The internet's DNS, for the domains' proofs ----------
+
+/** The TXT records of the internet, by name; dnsDown: no resolver answers */
+const dns = new Map<string, string[]>();
+let dnsDown = false;
+/** Email on the domain, verified here once */
+const proveMail = (company: string, domain: string) => run(`INSERT INTO mail_domain (domain, company_id, status, created_at, verified_at) VALUES (?, ?, 'verified', ?, ?)`, domain, company, nowIso, nowIso);
+/** The record an ask wants in the domain's DNS */
+const recordOf = (id: string) => {
+  const p = JSON.parse(cfRow(id).payload);
+  return p.code ? { name: `${p.code.name}.${p.domain}`, value: p.code.value as string } : null;
+};
+const addRecord = (id: string) => {
+  const r = recordOf(id);
+  if (r) dns.set(r.name, [`"other=thing"`, `"${r.value.slice(0, 9)}" "${r.value.slice(9)}"`]);
+};
+/** A day (or so) later, for the cron: every trust's last check was this long ago */
+const age = (hours: number) => run(`UPDATE claude_org_trust SET proof_checked_at = ?, proof_ok_at = ? WHERE off_at IS NULL`, new Date(Date.now() - hours * 3600_000).toISOString(), new Date(Date.now() - hours * 3600_000).toISOString());
+
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+const RESOURCE = ORIGIN + "/mcp";
+const ORG = "https://identity.anthropic.com/issuers/iss_acme";
+const OTHER_ORG = "https://identity.anthropic.com/issuers/iss_rival";
+
+async function sessionCookie(userId: string): Promise<string> {
+  const token = "sess_" + userId + "_" + crypto.randomUUID().replace(/-/g, "");
+  run(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, ?)`, crypto.randomUUID(), new Date(Date.now() + 7 * 86400_000).toISOString(), token, nowIso, nowIso, userId);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
+  return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+}
+/** A connection this user signed in for */
+function connect(userId: string): { token: string; grant: string } {
+  const grant = "g_" + userId + "_" + crypto.randomUUID().slice(0, 8);
+  const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + "abcdefghijk";
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', 'cl', 'Claude', ?)`, grant, userId, nowIso);
+  run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), grant, RESOURCE, Date.now() + 3600_000, Date.now());
+  return { token, grant };
+}
+
+const doCalls: { company: string; name: string; caller: any }[] = [];
+const notes: { company: string; text: string }[] = [];
+const COMPANY_DO = {
+  idFromName: (n: string) => n,
+  get: (id: string) => ({
+    mcpTools: async () => mcpToolListWithoutCompany(),
+    mcpCall: async (caller: any, name: string) => {
+      doCalls.push({ company: id, name, caller });
+      return { content: [{ type: "text", text: JSON.stringify({ ok: true, tool: name }) }], isError: false };
+    },
+    mcpAppData: async () => ({ cards: [] }),
+    mcpAccountNote: async () => {},
+    teamNote: async (text: string) => void notes.push({ company: id, text }),
+    teamLinksOff: async () => ({}),
+    forgetPerson: async () => 0,
+    fetch: async () => Response.json({ ok: true })
+  })
+};
+const env: any = { DB, COMPANY_DO: withFileIndex(COMPANY_DO as any, fileObjects(DB)), BETTER_AUTH_URL: ORIGIN, BETTER_AUTH_SECRET: SECRET, GOOGLE_CLIENT_ID: "google-client", GOOGLE_CLIENT_SECRET: "s", RESEND_API_KEY: "re_test", CF_SAAS_TOKEN: "cf", CF_ZONE_ID: "z", EMA_FROM: "", EMA_COMPANIES: "*" };
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+async function call(input: string, init: RequestInit = {}): Promise<Response> {
+  const req = new Request(input, { redirect: "manual", ...init });
+  if (!req.headers.has("cf-connecting-ip")) req.headers.set("cf-connecting-ip", "203.0.113.9");
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return res;
+}
+
+// ---------- A fake Claude: issuers, their documents and keys ----------
+
+const ec = await generateKeyPair("ES256", { extractable: true });
+const ec2 = await generateKeyPair("ES256", { extractable: true });
+const rsa = await generateKeyPair("RS256", { extractable: true });
+const jwkOf = async (k: CryptoKey, kid: string, alg: string): Promise<JWK> => ({ ...(await exportJWK(k)), kid, alg, use: "sig" });
+let KEYS: JWK[] = [await jwkOf(ec.publicKey, "k1", "ES256"), await jwkOf(rsa.publicKey, "r1", "RS256")];
+const asked: string[] = [];
+/** Another answer for one of the issuer's addresses */
+let odd: Record<string, () => Response> = {};
+let googleIdToken = "";
+const mails: any[] = [];
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith("https://identity.anthropic.com/")) {
+    asked.push(url);
+    assert.equal(init?.redirect, "manual", "redirects are never followed");
+    if (odd[url]) return odd[url]();
+    const doc = url.match(/^(https:\/\/identity\.anthropic\.com\/issuers\/[^/]+)\/\.well-known\/openid-configuration$/);
+    if (doc) return Response.json({ issuer: doc[1], jwks_uri: `${doc[1]}/jwks.json` }, { headers: { "cache-control": "public, max-age=3600" } });
+    if (/\/issuers\/[^/]+\/jwks\.json$/.test(url)) return Response.json({ keys: KEYS });
+  }
+  const site = Object.keys(odd).find((k) => /^https:\/\/[^/]+\/$/.test(k) && url.startsWith(k));
+  if (site) return odd[site]();
+  if (url.startsWith("https://api.resend.com/")) {
+    mails.push(JSON.parse(String(init?.body || "{}")));
+    return Response.json({ id: "m1" });
+  }
+  if (url.startsWith("https://cloudflare-dns.com/dns-query?") || url.startsWith("https://dns.google/resolve?")) {
+    if (dnsDown) throw new Error("resolver down");
+    const p = new URL(url).searchParams;
+    const found = (p.get("type") === "TXT" && dns.get(p.get("name")!)) || (p.get("type") === "NS" && p.get("name") === "at-cloudflare.com" ? ["ada.ns.cloudflare.com"] : []);
+    return Response.json({ Status: found.length ? 0 : 3, Answer: found.map((data) => ({ name: p.get("name"), type: p.get("type") === "NS" ? 2 : 16, data })) });
+  }
+  if (url === "https://oauth2.googleapis.com/token" && googleIdToken) return Response.json({ access_token: "ya29.t", id_token: googleIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
+  asked.push(url);
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+const sec = () => Math.floor(Date.now() / 1000);
+/** An assertion as Claude signs them (its docs' example); o changes it */
+async function assertion(o: { claims?: Record<string, unknown>; header?: Record<string, unknown>; key?: CryptoKey | Uint8Array } = {}): Promise<string> {
+  const claims: Record<string, unknown> = {
+    iss: ORG, sub: "opaque-sub", email: "new.person@acme-care.com", aud: [ORIGIN], client_id: CLAUDE_CLIENT_ID, resource: RESOURCE, scope: "full", iat: sec(), exp: sec() + 45, jti: crypto.randomUUID(), ...o.claims
+  };
+  for (const k of Object.keys(claims)) if (claims[k] === undefined) delete claims[k];
+  const header: any = { alg: "ES256", typ: "oauth-id-jag+jwt", kid: "k1", ...o.header };
+  for (const k of Object.keys(header)) if (header[k] === undefined) delete header[k];
+  return new SignJWT(claims as any).setProtectedHeader(header).sign((o.key ?? ec.privateKey) as any, { crit: { odd: true } } as any);
+}
+async function exchange(jwt: string, o: { params?: Record<string, string | undefined>; origin?: string; headers?: Record<string, string>; limits?: boolean } = {}) {
+  // (many in one minute here; the limits have their own test)
+  if (!o.limits) run(`DELETE FROM daily_cap WHERE kind LIKE 'ema_%'`);
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries({ grant_type: JWT_BEARER, assertion: jwt, client_id: CLAUDE_CLIENT_ID, scope: "full", resource: (o.origin ?? ORIGIN) + "/mcp", ...o.params })) if (v !== undefined) p.set(k, v);
+  const res = await call((o.origin ?? ORIGIN) + "/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...o.headers }, body: p.toString() });
+  return { status: res.status, cache: res.headers.get("cache-control"), body: (await res.json()) as any };
+}
+const GENERIC = "The assertion isn't valid here.";
+const tokens = () => Number(q(`SELECT COUNT(*) AS n FROM mcp_token`)[0].n);
+const users = () => Number(q(`SELECT COUNT(*) AS n FROM "user"`)[0].n);
+/** Refused as any other broken assertion: no token, nobody made, no reason given */
+async function refused(what: string, jwt: string | Promise<string>, o: Parameters<typeof exchange>[1] = {}, error = "invalid_grant") {
+  const before = [tokens(), users()];
+  const r = await exchange(await jwt, o);
+  assert.equal(r.body.error, error, `${what}: ${JSON.stringify(r.body)}`);
+  assert.ok(r.status >= 400 && r.status < 500, what);
+  if (error === "invalid_grant") assert.equal(r.body.error_description, GENERIC, `${what}: says no more`);
+  assert.deepEqual([tokens(), users()], before, `${what}: nothing made`);
+}
+async function token(email: string, claims: Record<string, unknown> = {}): Promise<string> {
+  const r = await exchange(await assertion({ claims: { email, ...claims } }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return r.body.access_token;
+}
+
+let rpcId = 1;
+async function rpc(tok: string, method: string, params: Record<string, unknown> = {}) {
+  run(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%' OR kind LIKE 'mcp_start:%'`);
+  return call(RESOURCE, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params })
+  });
+}
+async function tool(tok: string, name: string, args: Record<string, unknown> = {}) {
+  const res = await rpc(tok, "tools/call", { name, arguments: args });
+  const r: any = await res.json();
+  assert.ok(r.result, `${res.status} ${JSON.stringify(r)}`);
+  let data: any = r.result.content[0].text;
+  try {
+    data = JSON.parse(data);
+  } catch {}
+  return { isError: !!r.result.isError, data, text: r.result.content.map((c: any) => c.text).join("\n") };
+}
+const works = async (tok: string) => (await rpc(tok, "ping")).status === 200;
+const post = (cookie: string, body: string, headers: Record<string, string> = {}) => ({ method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded", ...headers }, body });
+const cfRow = (id: string) => q(`SELECT * FROM confirmation WHERE id = ?`, id)[0];
+/** The owner's click on the confirm page, with (or without) the passkey check for it alone */
+async function confirm(id: string, o: { userId?: string; step?: "own" | "batch" | "none"; attest?: boolean; decision?: string; dns?: false } = {}) {
+  if (o.dns !== false) addRecord(id);
+  const userId = o.userId ?? "u1";
+  let cookie = await sessionCookie(userId);
+  if (o.step !== "none") cookie += `; ${await stepupFor(main, SECRET, userId, o.step === "batch" ? {} : { purpose: id })}`;
+  return call(`${ORIGIN}/approvals/${id}`, post(cookie, `decision=${o.decision ?? "approve"}&seen=${await seenOf(cfRow(id) as any)}${o.attest ? "&attest=1" : ""}`));
+}
+const live = () => q(`SELECT company_id, issuer, domain FROM claude_org_trust WHERE off_at IS NULL ORDER BY domain, company_id`);
+const owner = connect("u1");
+const ada = connect("u2");
+const ON = "2026-12-01T00:00:00Z";
+
+// ---------- Off ----------
+
+await test("off (EMA_FROM empty, not a time, or later): not advertised, not taken, not in the tools, on the page or in the docs", async () => {
+  proveMail("c1", "acme-care.com");
+  for (const [v, companies] of [["", "*"], ["soon", "*"], ["2999-01-01T00:00:00Z", "*"], [ON, ""], [ON, " , "]]) {
+    Object.assign(env, { EMA_FROM: v, EMA_COMPANIES: companies });
+    assert.equal(autoConnectOn(env), false, v);
+    const meta: any = await (await call(`${ORIGIN}/.well-known/oauth-authorization-server`)).json();
+    assert.deepEqual(meta.grant_types_supported, ["authorization_code", "refresh_token"]);
+    assert.ok(!("authorization_grant_profiles_supported" in meta));
+    const r = await exchange(await assertion());
+    assert.ok(["invalid_client", "unsupported_grant_type"].includes(r.body.error), JSON.stringify(r.body));
+  }
+  run(`INSERT INTO mcp_client (client_id, client_name, redirect_uris, kind, created_at) VALUES (?, 'Claude', '["https://claude.ai/api/mcp/auth_callback"]', 'cimd', ?)`, CLAUDE_CLIENT_ID, nowIso);
+  assert.equal((await exchange(await assertion())).body.error, "unsupported_grant_type");
+  assert.equal(asked.length, 0, "nobody is asked for keys");
+  const team = listedTools(accountTools()).find((t) => t.name === "manageTeam")!;
+  assert.doesNotMatch(JSON.stringify(team), /autoConnect|letBackIn|claudeOrganisation/);
+  assert.match(String((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error), /action is one of "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"\./);
+  assert.match(String((await tool(owner.token, "members", { action: "autoConnect", company: "acme-care" })).data.error), /Invalid arguments|action:/);
+  assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${ORG}&domain=acme-care.com`))).status, 404);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Claude team/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/);
+  const vars = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8")).env.prod.vars;
+  assert.deepEqual([vars.EMA_FROM, vars.EMA_COMPANIES], ["", ""], "a deploy changes nothing");
+});
+
+await test("on: the metadata has the grant type and the ID-JAG profile; the rest as it was", async () => {
+  Object.assign(env, { EMA_FROM: ON, EMA_COMPANIES: "*" });
+  const meta: any = await (await call(`${ORIGIN}/.well-known/oauth-authorization-server`)).json();
+  assert.deepEqual(meta.grant_types_supported, ["authorization_code", "refresh_token", JWT_BEARER]);
+  assert.deepEqual(meta.authorization_grant_profiles_supported, [ID_JAG_PROFILE]);
+  assert.ok(meta.token_endpoint_auth_methods_supported.includes("none"));
+  assert.equal(meta.issuer, ORIGIN);
+  assert.match(await (await call(`${ORIGIN}/docs`)).text(), /id="claude-team"[\s\S]*https:\/\/openpolsia\.com\/mcp[\s\S]*Claude-issued/);
+});
+
+// ---------- Turning it on ----------
+
+await test("issuers and domains: only Claude's, exactly; only a domain of one's own", () => {
+  assert.equal(cleanIssuer(`  ${ORG} `), ORG);
+  for (const bad of ["http://identity.anthropic.com/issuers/iss_a", "https://identity.anthropic.com/issuers/iss_a/", "https://identity.anthropic.com/issuers/", "https://identity.anthropic.com/issuers/..", "https://identity.anthropic.com/agents", "https://identity.anthropic.com.evil.com/issuers/iss_a", "https://evil.com/issuers/iss_a", "https://x@identity.anthropic.com/issuers/iss_a", "https://identity.anthropic.com:444/issuers/iss_a", "https://identity.anthropic.com/issuers/a?b", "https://identity.anthropic.com/issuers/a#b", "https://acme.okta.com", "", null, 5]) assert.equal(cleanIssuer(bad), null, String(bad));
+  assert.equal(domainProblem("acme-care.com"), null);
+  for (const bad of ["gmail.com", "outlook.com", "icloud.com", "shop.acme-care.com", "co.uk", "com", "firmkit.cloud", "acme.openpolsia.app", "", "a b.com"]) assert.ok(domainProblem(bad), bad);
+});
+
+await test("the domains it suggests are the company's here, by their own name; any other may be typed, since the code decides", async () => {
+  proveMail("c4", "rival-shop.com");
+  run(`INSERT INTO custom_domain (hostname, company_id, token, verified_at, created_at, env, app_name, added_by) VALUES ('www.rival-shop.com', 'c4', 't', ?, ?, 'production', 'site', NULL), ('shop.other-name.com', 'c4', 't', ?, ?, 'production', 'shop', NULL), ('an-apps-customer.com', 'c4', 't', ?, ?, 'production', 'app1', 'app')`, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso);
+  assert.deepEqual(await knownDomains(DB, "c4"), ["other-name.com", "rival-shop.com"]);
+});
+
+let ask = "";
+await test("the tool: only the owner, and only a confirm link and the record to add: an admin, a wrong issuer, a part of a domain and a public one are refused", async () => {
+  const on = { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" };
+  assert.match((await tool(ada.token, "manageTeam", on)).data.error, /Only the owner/);
+  assert.match((await tool(owner.token, "manageTeam", { ...on, claudeOrganisation: "https://acme.okta.com" })).data.error, /exactly as Claude shows it/);
+  assert.match((await tool(owner.token, "manageTeam", { ...on, domain: "shop.acme-care.com" })).data.error, /the domain itself/);
+  assert.match((await tool(owner.token, "manageTeam", { ...on, domain: "gmail.com" })).data.error, /Anyone can have an address/);
+  assert.match((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error, /claudeOrganisation/);
+  const r = await tool(owner.token, "manageTeam", on);
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.waiting, true);
+  assert.match(r.data.confirmUrl, /^https:\/\/openpolsia\.com\/approvals\/cf_/);
+  assert.ok(!("confirmInChat" in r.data));
+  ask = r.data.confirmationId;
+  const rec = recordOf(ask)!;
+  assert.match(rec.name, /^_firmkit-[0-9a-f]{6}\.acme-care\.com$/);
+  assert.deepEqual(r.data.dns.add, { type: "TXT", ...rec });
+  assert.ok(Date.parse(r.data.expiresAt) - Date.now() <= 24 * 3600_000);
+  assert.deepEqual(live(), [], "nothing is on");
+});
+
+await test("never by the chat: decideApproval gives the link back, and with Confirm in the chat on there is no code for it", async () => {
+  run(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'x', ?)`, nowIso);
+  const again = await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" });
+  assert.equal(again.data.confirmationId, ask, "the same ask");
+  assert.deepEqual(again.data.dns.add, { type: "TXT", ...recordOf(ask)! }, "and code: they may be adding it now");
+  assert.doesNotMatch(again.text, /confirmInChat/);
+  const r = await tool(owner.token, "decideApproval", { id: ask, decision: "approve", company: "acme-care" });
+  assert.match(r.text, /Not approved here: only the founder confirms this/);
+  assert.equal((await tool(owner.token, "confirmAction", { code: "abcdefgh" })).isError, true);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM confirm_chat_code`)[0].n, 0);
+  assert.deepEqual(live(), []);
+  assert.equal(cfRow(ask).status, "pending");
+  run(`DELETE FROM confirm_in_chat`);
+});
+
+await test("the confirm: the page says which organisation and domain; a batch's passkey check isn't enough, nor another account; with its own it is on", async () => {
+  const html = await (await call(`${ORIGIN}/approvals/${ask}`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  assert.ok(html.includes(ORG) && html.includes("Addresses at: acme-care.com"));
+  assert.match(html, /joins as a member and sees the documents/);
+  for (const step of ["none", "batch"] as const) {
+    const r = await confirm(ask, { step });
+    assert.match(r.headers.get("location") || "", /^\/approvals\/verify\?next=/, step);
+  }
+  assert.equal((await confirm(ask, { userId: "u2" })).status, 404);
+  const rec = recordOf(ask)!;
+  assert.ok(html.includes(rec.name) && html.includes(rec.value) && html.includes("leave it there"), "the record to add");
+  // Not in the DNS yet: told so, and neither the ask nor the passkey check is used up
+  dns.clear();
+  const cookie = `${await sessionCookie("u1")}; ${await stepupFor(main, SECRET, "u1", { purpose: ask })}`;
+  const click = async () => call(`${ORIGIN}/approvals/${ask}`, post(cookie, `decision=approve&seen=${await seenOf(cfRow(ask) as any)}`));
+  const early = await click();
+  assert.equal(early.status, 409);
+  assert.match(await early.text(), /don(&#39;|')t see the record at _firmkit-/);
+  dnsDown = true;
+  assert.match(await (await click()).text(), /couldn(&#39;|')t look at acme-care\.com/);
+  dnsDown = false;
+  dns.set(rec.name, ['"firmkit-team=another"']);
+  assert.equal((await click()).status, 409, "another code there");
+  assert.equal(cfRow(ask).status, "pending");
+  assert.deepEqual(live(), []);
+  addRecord(ask);
+  assert.match((await click()).headers.get("location") || "", /\?done=/);
+  assert.equal(cfRow(ask).status, "approved", cfRow(ask).result);
+  assert.deepEqual(live(), [{ company_id: "c1", issuer: ORG, domain: "acme-care.com" }]);
+  const audit = q(`SELECT actor_id, detail FROM company_audit WHERE company_id = 'c1' AND action = 'autoConnect.on'`);
+  assert.equal(audit.length, 1);
+  assert.deepEqual([audit[0].actor_id, JSON.parse(audit[0].detail).claudeOrganisation], ["u1", ORG]);
+});
+
+// ---------- The happy path ----------
+
+let newTok = "";
+await test("a new colleague: an access token for an hour, no refresh token, a member of that one company, an account of their own; in the activity and their connected agents", async () => {
+  forgetIssuerKeys();
+  const r = await exchange(await assertion({ claims: { email: "New.Person@Acme-Care.com" } }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.cache, "no-store");
+  assert.deepEqual(Object.keys(r.body).sort(), ["access_token", "expires_in", "scope", "token_type"]);
+  assert.equal(r.body.expires_in, 3600);
+  newTok = r.body.access_token;
+  const [u] = q(`SELECT id, email, emailVerified FROM "user" WHERE lower(email) = 'new.person@acme-care.com'`);
+  assert.deepEqual([u.email, u.emailVerified], ["new.person@acme-care.com", 1]);
+  assert.deepEqual(q(`SELECT company_id, role, invited_by FROM company_member WHERE user_id = ?`, u.id), [{ company_id: "c1", role: "member", invited_by: "u1" }]);
+  for (const t of ["account", "session"]) assert.equal(q(`SELECT COUNT(*) AS n FROM "${t}" WHERE "userId" = ?`, u.id)[0].n, 0, `no ${t}`);
+  const [g] = q(`SELECT * FROM mcp_grant WHERE user_id = ?`, u.id);
+  assert.deepEqual([g.client_id, g.client_name, g.company_id], [AUTO_CLIENT_ID, "Claude (auto-connect, acme-care)", "c1"]);
+  const act = q(`SELECT action, via, detail, actor_label FROM company_audit WHERE actor_id = ?`, u.id);
+  assert.deepEqual(act.map((a) => [a.action, a.via, a.actor_label]), [["autoConnect.join", "Claude", "new.person@acme-care.com"]]);
+  assert.deepEqual(JSON.parse(act[0].detail), { claudeOrganisation: ORG, role: "member" });
+  assert.ok(notes.some((n) => n.company === "c1" && n.text === "new.person@acme-care.com joined as a member, through the Claude organisation iss_acme."));
+  // It works, as a member
+  const who = await tool(newTok, "whoami");
+  assert.equal(who.isError, false);
+  assert.deepEqual([doCalls.at(-1)!.company, doCalls.at(-1)!.caller.role], ["c1", "member"]);
+  const list = await tool(newTok, "listCompanies");
+  assert.deepEqual(list.data.companies.map((c: any) => c.slug), ["acme-care"]);
+  assert.ok(!("plan" in list.data));
+  // The next hour: the same person, the same connection
+  await token("new.person@acme-care.com");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_grant WHERE user_id = ?`, u.id)[0].n, 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE actor_id = ? AND action LIKE 'autoConnect%'`, u.id)[0].n, 1);
+  // The daily cron leaves it (it has no refresh token)
+  run(`UPDATE mcp_grant SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?`, g.id);
+  run(`UPDATE mcp_token SET expires_at = 0 WHERE grant_id = ?`, g.id);
+  await pruneMcpAuth(DB);
+  await pruneAutoConnect(env);
+  assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, null);
+  newTok = await token("new.person@acme-care.com");
+});
+
+await test("RS256, aud as a string, no resource parameter, a trailing slash, our own id as tenant: fine too", async () => {
+  assert.equal((await exchange(await assertion({ header: { alg: "RS256", kid: "r1" }, key: rsa.privateKey }))).status, 200);
+  assert.equal((await exchange(await assertion({ claims: { aud: ORIGIN } }), { params: { resource: undefined } })).status, 200);
+  assert.equal((await exchange(await assertion({ claims: { resource: "https://OpenPolsia.com:443/mcp/" } }))).status, 200);
+  for (const t of ["", "c1", "acme-care"]) assert.equal((await exchange(await assertion({ claims: { aud_tenant: t } }))).status, 200, t);
+  for (const scope of [undefined, "read write"]) assert.equal((await exchange(await assertion({ claims: { scope } }))).status, 200);
+});
+
+// ---------- A refusal for each check ----------
+
+await test("the header: another type, no signature, HMAC, another alg, no key id, crit; a key in the header is ignored", async () => {
+  for (const typ of ["JWT", "at+jwt", "oauth-wag+jwt", undefined]) await refused(`typ ${typ}`, assertion({ header: { typ } }));
+  const b = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const claims = JSON.parse(Buffer.from((await assertion()).split(".")[1], "base64url").toString());
+  for (const alg of ["none", "None", "nOnE"]) await refused(alg, `${b({ alg, typ: "oauth-id-jag+jwt", kid: "k1" })}.${b(claims)}.`);
+  // HMAC with the public key as the secret
+  await refused("HS256", assertion({ header: { alg: "HS256" }, key: new TextEncoder().encode(JSON.stringify(KEYS[0])) }));
+  const es384 = await generateKeyPair("ES384", { extractable: true });
+  await refused("ES384", assertion({ header: { alg: "ES384" }, key: es384.privateKey }));
+  await refused("no kid", assertion({ header: { kid: undefined } }));
+  await refused("crit", assertion({ header: { crit: ["odd"], odd: 1 } }));
+  const own = await jwkOf(ec2.publicKey, "k1", "ES256");
+  asked.length = 0;
+  await refused("its own key", assertion({ header: { jwk: own, jku: "https://evil.com/jwks.json" }, key: ec2.privateKey }));
+  assert.ok(!asked.some((u) => u.includes("evil")), "never fetched");
+  for (const junk of ["", "x", "a.b.c", "x".repeat(7000)]) assert.ok((await exchange(junk)).status >= 400);
+});
+
+await test("the issuer: one nobody trusts (also one that differs a little), another host; nobody asks such an issuer for keys", async () => {
+  asked.length = 0;
+  for (const iss of [OTHER_ORG, ORG + "2", ORG + "/", ORG.toUpperCase(), "https://identity.anthropic.com/agents", "https://identity.anthropic.com.evil.com/issuers/iss_acme", "https://evil.com/issuers/iss_acme", "http://identity.anthropic.com/issuers/iss_acme", undefined, [ORG]]) await refused(`iss ${iss}`, assertion({ claims: { iss } }));
+  assert.deepEqual(asked, []);
+});
+
+await test("the signature: another key, a changed claim, the other key's alg", async () => {
+  await refused("another key", assertion({ key: ec2.privateKey }));
+  const [h, , s] = (await assertion()).split(".");
+  const changed = Buffer.from(JSON.stringify({ iss: ORG, sub: "x", email: "owner@acme-care.com", aud: [ORIGIN], client_id: CLAUDE_CLIENT_ID, resource: RESOURCE, iat: sec(), exp: sec() + 45, jti: "changed" })).toString("base64url");
+  await refused("changed", `${h}.${changed}.${s}`);
+  await refused("RS256 named, an EC key's id", assertion({ header: { alg: "RS256", kid: "k1" }, key: rsa.privateKey }));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM claude_org_jti WHERE id = ?`, createHash("sha256").update(`ema-jti:${ORG}\nchanged`).digest("hex"))[0].n, 0, "a forged one uses up no id");
+});
+
+await test("audience, client, resource, subject, email: each must be ours, exactly", async () => {
+  for (const aud of ["https://firmkit.ai", ORIGIN + "/", RESOURCE, [ORIGIN, "https://evil.com"], [], undefined]) await refused(`aud ${aud}`, assertion({ claims: { aud } }));
+  await refused("another client's assertion", assertion({ claims: { client_id: "https://evil.com/client.json" } }));
+  await refused("no client_id", assertion({ claims: { client_id: undefined } }));
+  for (const resource of [ORIGIN, "https://firmkit.ai/mcp", RESOURCE + "?ref=x", RESOURCE + "/x", [RESOURCE, "https://evil.com/mcp"], [], undefined]) await refused(`resource ${resource}`, assertion({ claims: { resource } }));
+  await refused("resource parameter", assertion(), { params: { resource: "https://evil.com/mcp" } }, "invalid_target");
+  for (const sub of ["", undefined]) await refused("sub", assertion({ claims: { sub } }));
+  for (const email of [undefined, "", "acme-care.com", "a b@acme-care.com", "a@b@acme-care.com", "ówner@acme-care.com", ["owner@acme-care.com"]]) await refused(`email ${email}`, assertion({ claims: { email } }));
+  await refused("email said to be unverified", assertion({ claims: { email_verified: false } }));
+  for (const aud_tenant of ["c4", "rival", "c2", 5]) await refused(`tenant ${aud_tenant}`, assertion({ claims: { aud_tenant } }));
+});
+
+await test("the client at the endpoint: only Claude's own, as the public client it is", async () => {
+  for (const params of [{ client_id: "https://evil.com/client.json" }, { client_id: undefined }, { client_secret: "s" }, { client_assertion: "x" }]) await refused(JSON.stringify(params), assertion(), { params: params as any }, "invalid_client");
+  await refused("basic", assertion(), { headers: { authorization: "Basic eDp5" } }, "invalid_client");
+  // An assertion for our other site's issuer, sent here and there
+  const there = await exchange(await assertion({ claims: { aud: ["https://firmkit.ai"], resource: "https://firmkit.ai/mcp" } }), { origin: "https://firmkit.ai" });
+  assert.equal(there.status, 200, "the host the request came to is the issuer");
+  assert.equal((await rpc(there.body.access_token, "ping")).status, 401, "its token works only there");
+});
+
+await test("time: expired, from the future, no iat or exp, or living too long; a minute's skew is fine", async () => {
+  await refused("expired", assertion({ claims: { iat: sec() - 200, exp: sec() - 61 } }));
+  await refused("from the future", assertion({ claims: { iat: sec() + 120, exp: sec() + 160 } }));
+  await refused("too long", assertion({ claims: { exp: sec() + 320 } }));
+  await refused("a day", assertion({ claims: { iat: sec() - 86400, exp: sec() + 30 } }));
+  for (const c of [{ iat: undefined }, { exp: undefined }, { exp: String(sec() + 45) }, { exp: sec() - 10, iat: sec() - 5 }, { nbf: sec() + 120 }]) await refused(JSON.stringify(c), assertion({ claims: c }));
+  assert.equal((await exchange(await assertion({ claims: { iat: sec() - 90, exp: sec() - 45 } }))).status, 200);
+  assert.equal((await exchange(await assertion({ claims: { iat: sec() + 45, exp: sec() + 90 } }))).status, 200);
+});
+
+await test("once: the same assertion again, also two at once; a jti is needed", async () => {
+  const jwt = await assertion();
+  assert.equal((await exchange(jwt)).status, 200);
+  await refused("again", jwt);
+  const two = await assertion();
+  const both = await Promise.all([exchange(two), exchange(two)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 400]);
+  await refused("no jti", assertion({ claims: { jti: undefined } }));
+  // (another issuer's same jti is another one, and the daily cron forgets only what expired)
+  const n = q(`SELECT COUNT(*) AS n FROM claude_org_jti`)[0].n;
+  run(`INSERT INTO claude_org_jti (id, expires_at) VALUES ('old', 1)`);
+  await pruneAutoConnect(env);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM claude_org_jti`)[0].n, n);
+});
+
+await test("the keys: kept; an unknown key id asks once more, then not for a minute; a new key then works, a removed one stops", async () => {
+  forgetIssuerKeys();
+  await token("new.person@acme-care.com");
+  asked.length = 0;
+  await token("new.person@acme-care.com");
+  assert.deepEqual(asked, [], "from the cache");
+  for (let i = 0; i < 5; i++) await refused("unknown kid", assertion({ header: { kid: "k2" }, key: ec2.privateKey }));
+  assert.deepEqual(asked, [], "just read: not again within the cooldown");
+  const real = Date.now;
+  try {
+    KEYS = [await jwkOf(ec2.publicKey, "k2", "ES256")];
+    Date.now = () => real() + KEYS_COOLDOWN_MS + 1000;
+    const r = await exchange(await assertion({ header: { kid: "k2" }, key: ec2.privateKey, claims: { iat: Math.floor(real() / 1000) + 30, exp: Math.floor(real() / 1000) + 75 } }));
+    assert.equal(r.status, 200, "Claude's new key, after one refetch");
+    assert.equal(asked.length, 2, "the document and the keys, once");
+    await refused("the old key", assertion({ claims: { iat: Math.floor(real() / 1000) + 30, exp: Math.floor(real() / 1000) + 75 } }));
+    assert.equal(asked.length, 2);
+  } finally {
+    Date.now = real;
+    KEYS = [await jwkOf(ec.publicKey, "k1", "ES256"), await jwkOf(rsa.publicKey, "r1", "RS256")];
+    forgetIssuerKeys();
+  }
+});
+
+await test("the keys' addresses: on another host, a redirect, another issuer's document, http, too big, not JSON, down: refused, and nothing else is fetched", async () => {
+  const DOC = `${ORG}/.well-known/openid-configuration`;
+  const SET = `${ORG}/jwks.json`;
+  const cases: [string, Record<string, () => Response>][] = [
+    ["keys on another host", { [DOC]: () => Response.json({ issuer: ORG, jwks_uri: "https://evil.com/jwks.json" }) }],
+    ["keys on a lookalike", { [DOC]: () => Response.json({ issuer: ORG, jwks_uri: "https://identity.anthropic.com@evil.com/jwks.json" }) }],
+    ["http", { [DOC]: () => Response.json({ issuer: ORG, jwks_uri: "http://identity.anthropic.com/jwks.json" }) }],
+    ["another port", { [DOC]: () => Response.json({ issuer: ORG, jwks_uri: "https://identity.anthropic.com:8443/jwks.json" }) }],
+    ["no keys' address", { [DOC]: () => Response.json({ issuer: ORG }) }],
+    ["another issuer's document", { [DOC]: () => Response.json({ issuer: OTHER_ORG, jwks_uri: SET }) }],
+    ["the document redirects", { [DOC]: () => new Response(null, { status: 302, headers: { location: "https://evil.com/doc" } }) }],
+    ["the keys redirect", { [SET]: () => new Response(null, { status: 301, headers: { location: `${OTHER_ORG}/jwks.json` } }) }],
+    ["too big", { [SET]: () => new Response(JSON.stringify({ keys: KEYS, pad: "x".repeat(70_000) })) }],
+    ["not JSON", { [DOC]: () => new Response("<html>") }],
+    ["down", { [DOC]: () => new Response("no", { status: 503 }) }],
+    ["two keys with one id", { [SET]: () => Response.json({ keys: [KEYS[0], KEYS[0]] }) }],
+    ["a key not for signing", { [SET]: () => Response.json({ keys: [{ ...KEYS[0], use: "enc" }] }) }],
+    ["nothing thrown out", { [SET]: () => { throw new Error("timeout"); } }]
+  ];
+  for (const [what, o] of cases) {
+    forgetIssuerKeys();
+    odd = o;
+    asked.length = 0;
+    await refused(what, assertion());
+    assert.ok(asked.every((u) => u.startsWith("https://identity.anthropic.com/")), `${what}: ${asked}`);
+    const n = asked.length;
+    await refused(what + ", again", assertion());
+    assert.equal(asked.length, n, `${what}: not asked again at once`);
+  }
+  odd = {};
+  forgetIssuerKeys();
+});
+
+await test("limits: one address asking for one issuer is stopped before the issuer is asked; another address isn't", async () => {
+  run(`DELETE FROM daily_cap WHERE kind LIKE 'ema_%'`);
+  let stopped = 0;
+  // (a minute may begin in the middle: then the count starts again)
+  for (let i = 0; i < 400 && !stopped; i++) if ((await exchange(await assertion({ key: ec2.privateKey }), { headers: { "cf-connecting-ip": "198.51.100.7" }, limits: true })).status === 429) stopped++;
+  assert.ok(stopped >= 1, String(stopped));
+  assert.equal((await exchange(await assertion())).status, 200);
+  run(`DELETE FROM daily_cap WHERE kind LIKE 'ema_%'`);
+});
+
+// ---------- Who may come in ----------
+
+await test("another domain, and one that isn't shown to be theirs any more: access_denied, in words, nobody made", async () => {
+  for (const email of ["someone@gmail.com", "someone@partner.com", "someone@sub.acme-care.com", "owner@acme-care.com.evil.com"]) {
+    const before = users();
+    const r = await exchange(await assertion({ claims: { email } }));
+    assert.deepEqual([r.status, r.body.error], [400, "access_denied"], email);
+    assert.match(r.body.error_description, /lets this Claude organisation in/);
+    assert.equal(users(), before);
+  }
+  run(`UPDATE claude_org_trust SET proof_failed_at = ?`, nowIso);
+  assert.equal((await exchange(await assertion())).body.error, "access_denied");
+  assert.equal(await works(newTok), false, "and a token given before stops at the next call");
+  run(`UPDATE claude_org_trust SET proof_failed_at = NULL`);
+  assert.equal(await works(newTok), true);
+});
+
+await test("an existing account: Ada (an admin here, with her own company) keeps her role here, and reaches nothing else of hers", async () => {
+  const tok = await token("ada@acme-care.com");
+  assert.equal(users(), Number(q(`SELECT COUNT(DISTINCT lower(email)) AS n FROM "user"`)[0].n), "the same account");
+  assert.deepEqual((await tool(tok, "listCompanies")).data.companies.map((c: any) => [c.slug, c.role]), [["acme-care", "admin"]]);
+  doCalls.length = 0;
+  // Her own company, by id or slug, in a company tool, the team tool and an account tool
+  for (const company of ["c3", "adas-own"]) {
+    for (const [name, args] of [["whoami", {}], ["listFiles", {}], ["readFile", { title: "FIRM.md" }], ["deployApp", { app: "site" }], ["team", {}], ["manageTeam", { action: "invite", email: "x@y.com" }], ["switchCompany", {}]] as const) {
+      const r = await tool(tok, name, { ...args, company });
+      assert.ok(r.isError, `${name} on ${company}`);
+      assert.match(r.text, /No company of the founder's is/, name);
+    }
+  }
+  assert.deepEqual(doCalls, []);
+  // Everything of her account
+  for (const name of ACCOUNT_TOOL_NAMES.filter((n) => !AUTO_ACCOUNT_TOOLS.includes(n))) {
+    const r = await tool(tok, name, {});
+    assert.ok(r.isError && /Not with this connection/.test(r.text), `${name}: ${r.text}`);
+  }
+  for (const [name, args] of [["account", { action: "token", label: "x" }], ["account", { action: "delete" }], ["createCompany", { method: "idea", text: "x" }], ["wallet", {}], ["moveToCompany", { from: "c1", to: "c3" }], ["deleteCompany", { company: "acme-care" }], ["listConnections", {}], ["updateCompany", { parent: "c3" }], ["updateCompany", { accountSecrets: true }], ["socialLink", {}], ["restoreFromTrash", { id: "company:c3" }]] as const) {
+    const r = await tool(tok, name, args as any);
+    assert.ok(r.isError, `${name} ${JSON.stringify(args)}: ${r.text}`);
+  }
+  assert.deepEqual(doCalls, []);
+  const listed = ((await (await rpc(tok, "tools/list")).json()) as any).result.tools.map((t: any) => t.name);
+  for (const n of ["createCompany", "wallet", "walletSettings", "account", "deleteCompany", "moveToCompany", "confirmAction", "listConnections", "buyDomain"]) assert.ok(!listed.includes(n) || n === "buyDomain", n);
+  for (const n of ["whoami", "team", "manageTeam", "deployApp"]) assert.ok(listed.includes(n), n);
+  const hello = ((await (await rpc(tok, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Claude" } })).json()) as any).result.instructions;
+  assert.match(hello, /works on the company "acme-care" only/);
+  assert.doesNotMatch(hello, /createCompany makes a new one/);
+  // Her own connection still reaches both
+  assert.equal((await tool(ada.token, "listCompanies")).data.companies.length, 2);
+  // Not a session: no page of hers opens with it
+  assert.notEqual((await call(`${ORIGIN}/dashboard`, { headers: { authorization: `Bearer ${tok}` } })).status, 200);
+});
+
+await test("the owner by it: an admin's work at once, live money and the team's big steps still wait for their own confirm; nothing of their wallet; only this company's approvals are counted", async () => {
+  const other = await addConfirmation(DB, { userId: "u1", companyId: "c2", kind: "act", key: "k", title: "Secret thing", askedBy: null, grantId: null, payload: {} });
+  assert.ok("id" in other);
+  const tok = await token("owner@acme-care.com");
+  doCalls.length = 0;
+  await tool(tok, "whoami");
+  assert.equal(doCalls.at(-1)!.caller.role, "admin", "whoami shows an owner their wallet and limits");
+  await tool(tok, "stripeWrite", { mode: "live", path: "/v1/refunds" });
+  assert.equal(doCalls.at(-1)!.caller.role, "owner", "the company's object then only makes a card");
+  for (const [name, args] of [["phone", { action: "setup" }], ["adBalance", { action: "topUp" }], ["uploadSecretLink", { name: "X", level: "account" }]] as const) assert.match((await tool(tok, name, args as any)).text, /Not with this connection/, name);
+  const inbox = await tool(tok, "listApprovals");
+  assert.doesNotMatch(inbox.text, /1 waits/);
+  assert.match((await tool(tok, "decideApproval", { id: (other as any).id, decision: "reject" })).text, /Nothing with this id waits/);
+  assert.equal(cfRow((other as any).id).status, "pending");
+  for (const args of [{ action: "role", email: "max@acme-care.com", role: "admin" }, { action: "invite", email: "boss@else.com", role: "owner", why: "" }]) {
+    const r = await tool(tok, "manageTeam", args);
+    assert.equal(r.data.waiting, true, r.text);
+    assert.equal(r.data.approvals.pending >= 1, true);
+  }
+  assert.equal(q(`SELECT role FROM company_member WHERE company_id = 'c1' AND user_id = 'u3'`)[0].role, "member");
+  run(`DELETE FROM confirmation`);
+});
+
+await test("removed from the team: out at once, and Claude doesn't bring them back, also with a +tag, until an admin lets them; before 0162 too", async () => {
+  const bob = await token("bob@acme-care.com");
+  assert.equal(await works(bob), true);
+  const gone = await tool(ada.token, "manageTeam", { action: "remove", email: "bob@acme-care.com", company: "acme-care" });
+  assert.equal(gone.isError, false, gone.text);
+  assert.equal(await works(bob), false);
+  for (const email of ["bob@acme-care.com", "BOB@acme-care.com", "bob+2@acme-care.com", "left@acme-care.com"]) {
+    const before = users();
+    const r = await exchange(await assertion({ claims: { email } }));
+    assert.equal(r.body.error, "access_denied", email);
+    assert.match(r.body.error_description, /left Acme Care or was removed/);
+    assert.equal(users(), before);
+  }
+  const team = await tool(ada.token, "team", { company: "acme-care" });
+  assert.deepEqual(team.data.autoConnect.keptOut.sort(), ["bob@acme-care.com", "left@acme-care.com"]);
+  assert.deepEqual(team.data.autoConnect.on, [{ claudeOrganisation: ORG, domain: "acme-care.com", since: nowIso.slice(0, 10) }]);
+  // Not by a member, nor by themselves
+  assert.ok((await tool(await token("max@acme-care.com"), "manageTeam", { action: "letBackIn", email: "bob@acme-care.com" })).isError);
+  assert.equal((await tool(ada.token, "manageTeam", { action: "letBackIn", email: "bob@acme-care.com", company: "acme-care" })).isError, false);
+  assert.equal(await works(await token("bob@acme-care.com")), true);
+  // Leaving is leaving
+  const bob2 = connect(q(`SELECT id FROM "user" WHERE email = 'bob@acme-care.com'`)[0].id);
+  assert.equal((await tool(bob2.token, "manageTeam", { action: "remove", email: "bob@acme-care.com", company: "acme-care" })).isError, false);
+  assert.equal((await exchange(await assertion({ claims: { email: "bob@acme-care.com" } }))).body.error, "access_denied");
+  // Every way out of a team goes through the block
+  const src = (f: string) => readFileSync(join(ROOT, "src", f), "utf8");
+  const users_ = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /\bdeleteMember\(/.test(src(f)));
+  assert.deepEqual(users_.sort(), ["platform/claude-org.ts", "platform/members.ts"]);
+});
+
+// (ids of their own kind: a new account's id is random and may start with any letter)
+await test("a full team, and a company that sells through its owner's own Stripe account: told so, no account left behind", async () => {
+  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) SELECT 'filler-' || value, 'f', 'f' || value || '@else.com', 1, ?, ? FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 10) SELECT value FROM n)`, nowIso, nowIso);
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) SELECT 'c1', id, 'member', ? FROM "user" WHERE id LIKE 'filler-%'`, nowIso);
+  const before = users();
+  const r = await exchange(await assertion({ claims: { email: "late@acme-care.com" } }));
+  assert.deepEqual([r.body.error, r.body.error_description], ["access_denied", "Acme Care is full: its owner or an admin makes room first."]);
+  assert.equal(users(), before);
+  assert.equal((await exchange(await assertion({ claims: { email: "max@acme-care.com" } }))).status, 200, "who is in stays in");
+  run(`DELETE FROM company_member WHERE user_id LIKE 'filler-%'`);
+});
+
+await test("one company for an organisation and domain; another domain of another company is its own; an assertion goes by the address's domain", async () => {
+  const rival = connect("u4");
+  const r = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "rival-shop.com" });
+  assert.equal(r.data.waiting, true, r.text);
+  await confirm(r.data.confirmationId, { userId: "u4" });
+  assert.equal(live().length, 2);
+  const t1 = await token("sue@rival-shop.com");
+  assert.deepEqual((await tool(t1, "listCompanies")).data.companies.map((c: any) => c.slug), ["rival"]);
+  assert.deepEqual((await tool(await token("new.person@acme-care.com"), "listCompanies")).data.companies.map((c: any) => c.slug), ["acme-care"]);
+  // Asking for another company's pair takes nothing, and without the record in its DNS nor does the confirm
+  const want = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com" });
+  assert.equal((await confirm(want.data.confirmationId, { userId: "u4", dns: false })).status, 409);
+  assert.deepEqual(live().map((t) => t.company_id), ["c1", "c4"]);
+  run(`DELETE FROM confirmation WHERE status = 'pending'`);
+});
+
+// ---------- It ends ----------
+
+await test("off in the middle of a token: an admin may; every token by it stops at once, who joined stays, their own connections too", async () => {
+  const max = await token("max@acme-care.com");
+  newTok = await token("new.person@acme-care.com");
+  assert.ok((await works(max)) && (await works(newTok)));
+  assert.ok((await tool(max, "manageTeam", { action: "autoConnectOff" })).isError, "not a member");
+  const off = await tool(ada.token, "manageTeam", { action: "autoConnectOff", company: "acme-care" });
+  assert.equal(off.isError, false, off.text);
+  assert.ok(off.data.connectionsEnded >= 2);
+  assert.deepEqual([await works(max), await works(newTok)], [false, false]);
+  assert.equal(await works(ada.token), true);
+  assert.equal((await exchange(await assertion())).body.error, "access_denied", "the rival still trusts the issuer, for its own domain");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = 'c1' AND u.email = 'new.person@acme-care.com'`)[0].n, 1);
+  assert.ok((await tool(ada.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError, "but not on again");
+  run(`UPDATE claude_org_trust SET off_at = ? WHERE company_id = 'c4'`, nowIso);
+});
+
+await test("the company page: the owner's form (then the passkey), an admin's without it; another site's post and a member do nothing; turned off there", async () => {
+  const cookie = await sessionCookie("u1");
+  const path = `${ORIGIN}/api/company/c1/auto-connect`;
+  const page = async (c = cookie) => (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: c } })).text();
+  let html = await page();
+  assert.match(html, /<h2>Let your Claude team in automatically<\/h2>[\s\S]*name="issuer"[\s\S]*name="domain"[\s\S]*<option value="acme-care\.com">/);
+  assert.doesNotMatch(await page(await sessionCookie("u2")), /Let your Claude team/, "an admin: only once it is on");
+  const body = `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`;
+  assert.equal((await call(path, post(cookie, body, { "sec-fetch-site": "cross-site", origin: "https://evil.com" }))).status, 403);
+  const noOrigin = post(cookie, body);
+  delete (noOrigin.headers as any).origin;
+  assert.equal((await call(path, noOrigin)).status, 403);
+  assert.equal((await call(path, post(await sessionCookie("u2"), body))).status, 403, "an admin");
+  assert.equal((await call(path, post(await sessionCookie("u3"), body))).status, 404, "a member");
+  assert.equal((await call(path, post(cookie, body.replace("acme-care", "gmail")))).status, 400);
+  const r = await call(path, post(cookie, body));
+  assert.equal(r.status, 303);
+  const id = r.headers.get("location")!.split("/").pop()!;
+  assert.deepEqual(live(), []);
+  await confirm(id);
+  assert.equal(live().length, 1, cfRow(id).result);
+  await token("new.person@acme-care.com");
+  html = await page();
+  assert.match(html, /acme-care\.com <span class="muted">iss_acme[\s\S]*Turn off[\s\S]*new\.person@acme-care\.com[\s\S]*bob@acme-care\.com[\s\S]*Let back in/);
+  assert.match(await page(await sessionCookie("u2")), /Let your Claude team[\s\S]*Turn off/);
+  assert.doesNotMatch(await page(await sessionCookie("u2")), /name="issuer"/);
+  assert.equal((await call(path, post(await sessionCookie("u2"), "back=bob%40acme-care.com"))).status, 303);
+  assert.equal(await isBlocked(DB, "c1", "bob@acme-care.com"), false);
+  const tid = q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL`)[0].id;
+  assert.equal((await call(path, post(await sessionCookie("u4"), `off=${tid}`))).status, 404);
+  assert.equal(live().length, 1);
+  assert.equal((await call(path, post(cookie, `off=${tid}`))).status, 303);
+  assert.deepEqual(live(), []);
+});
+
+/** On again for Acme, from its page, through the confirm (the owner's own AI would need its own tick first) */
+async function turnOn(attest = false) {
+  const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`));
+  assert.equal(r.status, 303);
+  const id = r.headers.get("location")!.split("/").pop()!;
+  return { id, res: await confirm(id, { attest }) };
+}
+
+await test("a company that holds customer data: the owner ticks the DPA sentence once, at the confirm; then colleagues work without a page; without the tick nothing is on", async () => {
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
+  const no = await turnOn(false);
+  assert.equal(no.res.status, 400);
+  assert.deepEqual(live(), []);
+  assert.equal(cfRow(no.id).status, "pending");
+  const html = await (await call(`${ORIGIN}/approvals/${no.id}`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  assert.ok(html.includes('name="attest" value="1" required') && html.includes(attestText("Acme Care").replace(/'/g, "&#39;")));
+  await confirm(no.id, { attest: true });
+  assert.equal(live().length, 1, cfRow(no.id).result);
+  const tok = await token("new.person@acme-care.com");
+  assert.equal((await tool(tok, "whoami")).isError, false);
+  const rows = q(`SELECT user_id, text, via FROM ai_attestation`);
+  assert.deepEqual(rows, [{ user_id: "u1", text: attestText("Acme Care"), via: "auto-connect" }]);
+  await token("new.person@acme-care.com");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM ai_attestation`)[0].n, 1);
+  // Switched on again later: the earlier word doesn't count; each person is asked, or the owner confirms again
+  await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" }, Date.now() + 5);
+  await new Promise((r) => setTimeout(r, 10));
+  const stopped = await tool(await token("new.person@acme-care.com"), "whoami");
+  assert.match(stopped.data.attestUrl, /\/attest\/c1\?grant=/);
+  await turnOn(true);
+  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false);
+  await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
+});
+
+await test("the company changes owner: what the old owner allowed ends at once, and the new one may take the pair", async () => {
+  const tok = await token("new.person@acme-care.com");
+  run(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  run(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`);
+  assert.equal(await works(tok), false);
+  assert.equal((await exchange(await assertion())).body.error, "invalid_grant");
+  const [g] = q(`SELECT id, user_id, company_id FROM mcp_grant WHERE client_id = ? AND revoked_at IS NULL AND user_id = (SELECT id FROM "user" WHERE email = 'new.person@acme-care.com')`, AUTO_CLIENT_ID);
+  assert.equal(await autoConnectHolds(env, g as any), false);
+  await pruneAutoConnect(env);
+  assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, "the cron ends it");
+  const r = await tool(ada.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" });
+  await confirm(r.data.confirmationId, { userId: "u2" });
+  assert.equal(q(`SELECT set_by FROM claude_org_trust WHERE off_at IS NULL`)[0].set_by, "u2", cfRow(r.data.confirmationId).result);
+  run(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`, nowIso);
+  await turnOn();
+});
+
+// ---------- The account ----------
+
+await test("a later sign-in of the same address opens the same account, by Google and by an emailed link, with nothing planted in it", async () => {
+  await token("gina@acme-care.com");
+  await token("ed@acme-care.com");
+  const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email).map((u) => u.id);
+  const [gina] = idOf("gina@acme-care.com");
+  const url = new URL(ORIGIN + "/sign-in");
+  const start = (await googleSignInRedirect(createAuth(env, url), new Request(url), "/dashboard"))!;
+  const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  const b = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  googleIdToken = `${b({ alg: "none", typ: "JWT" })}.${b({ iss: "https://accounts.google.com", sub: "google-gina", email: "gina@acme-care.com", email_verified: true, name: "Gina", aud: "google-client", exp: sec() + 3600 })}.sig`;
+  const back = await call(`${ORIGIN}/api/auth/callback/google?code=c&state=${encodeURIComponent(state)}`, { headers: { cookie: start.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") } });
+  googleIdToken = "";
+  assert.ok(back.status === 302 && !/error/.test(back.headers.get("location") || ""), back.headers.get("location") || String(back.status));
+  assert.deepEqual(idOf("gina@acme-care.com"), [gina]);
+  assert.deepEqual(q(`SELECT "providerId" AS p FROM "account" WHERE "userId" = ?`, gina), [{ p: "google" }]);
+  const [ed] = idOf("ed@acme-care.com");
+  let link = "";
+  const auth = emailLinkAuth(env, url, (t) => (link = t));
+  await auth.api.signInMagicLink({ body: { email: "ed@acme-care.com" }, headers: new Headers() });
+  const signed: any = await auth.api.magicLinkVerify({ query: { token: link }, headers: new Headers(), returnHeaders: true });
+  assert.equal(signed.response.user.id, ed);
+  // A passkey, a token or another sign-in way can't have been left there
+  for (const t of ["account_passkey", "mcp_token_link", "account_secret", "confirm_in_chat"]) assert.equal(q(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id IN (?, ?)`, gina, ed)[0].n, 0, t);
+  // Signed in, their own connection is an ordinary one
+  assert.equal((await tool(connect(gina).token, "createCompany", {})).data.error.includes("Not with this connection"), false);
+});
+
+await test("the person's own page lists the connection; disconnecting it ends the token", async () => {
+  const tok = await token("gina@acme-care.com");
+  const [gina] = q(`SELECT id FROM "user" WHERE email = 'gina@acme-care.com'`);
+  const list = (await tool(connect(gina.id).token, "listConnections")).data.connections;
+  const auto = list.find((c: any) => c.client === "Claude (auto-connect, acme-care)");
+  assert.ok(auto, JSON.stringify(list));
+  assert.equal((await call(`${ORIGIN}/api/mcp/grants/${auto.id}/revoke`, { method: "POST", headers: { cookie: await sessionCookie(gina.id), origin: ORIGIN, "sec-fetch-site": "same-origin" } })).status, 200);
+  assert.equal(await works(tok), false);
+});
+
+await test("their account's export says it; deleting the account removes the address, keeps them out, and Claude doesn't make it again", async () => {
+  const [ed] = q(`SELECT id FROM "user" WHERE email = 'ed@acme-care.com'`);
+  const exp: any = await buildExport(env, ed.id);
+  assert.deepEqual(exp.autoConnect.map((a: any) => [a.company, a.issuer]), [["Acme Care", ORG]]);
+  const own: any = await buildExport(env, "u1");
+  assert.ok(own.companies.find((c: any) => c.company.id === "c1").autoConnect.length >= 1);
+  const r = await deleteAccount(env, ed.id, (p) => void pending.push(p));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE id = ?`, ed.id)[0].n, 0);
+  for (const t of ["claude_org_person"]) assert.equal(q(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id = ?`, ed.id)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM team_block WHERE person LIKE '%ed@%'`)[0].n, 0, "no address left");
+  assert.equal((await exchange(await assertion({ claims: { email: "ed@acme-care.com" } }))).body.error, "access_denied");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE email = 'ed@acme-care.com'`)[0].n, 0);
+});
+
+// ---------- The security review of 16 December 2026, its exploits as tests ----------
+
+/** On a trust's row */
+const trustOf = (domain: string) => q(`SELECT * FROM claude_org_trust WHERE domain = ? ORDER BY created_at DESC, off_at IS NOT NULL LIMIT 1`, domain)[0];
+const uncap = () => run(`DELETE FROM daily_cap`);
+
+const VICTIM = "https://identity.anthropic.com/issuers/iss_victim";
+/** Asked by this user's AI for this company; the confirm is theirs */
+const askFor = async (tok: string, domain: string, company: string, issuer = VICTIM) => {
+  const r = await tool(tok, "manageTeam", { action: "autoConnect", claudeOrganisation: issuer, domain, company });
+  assert.equal(r.data.waiting, true, r.text);
+  return r.data.confirmationId as string;
+};
+const holder = (domain: string) => live().filter((t) => t.domain === domain).map((t) => t.company_id);
+const offNow = (domain: string) => run(`UPDATE claude_org_trust SET off_at = ? WHERE domain = ? AND off_at IS NULL`, nowIso, domain);
+
+await test("review 1: a former owner of a domain can't turn it on with what is left of the old DNS: verified email, a live address and an old code there count for nothing", async () => {
+  uncap();
+  const rival = connect("u4");
+  // All of it copied along by the new owner, and our rows still say c4's
+  proveMail("c4", "copied.com");
+  run(`INSERT INTO custom_domain (hostname, company_id, token, status, cf_id, verified_at, active_at, created_at, env, app_name) VALUES ('copied.com', 'c4', 't', 'active', 'h', ?, ?, ?, 'production', 'cp')`, nowIso, nowIso, nowIso);
+  run(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('copied.com', 'c4', 't', ?, 'txt', ?, ?)`, nowIso, nowIso, nowIso);
+  dns.set("_openpolsia.copied.com", ['"openpolsia-verify=t"']);
+  const first = await askFor(rival.token, "copied.com", "c4", OTHER_ORG);
+  await confirm(first, { userId: "u4" });
+  assert.deepEqual(holder("copied.com"), ["c4"], "while it was theirs");
+  // After the sale: a new ask is a new code, which only the new owner could add
+  const second = await askFor(rival.token, "copied.com", "c4");
+  assert.notEqual(recordOf(second)!.name, recordOf(first)!.name);
+  assert.equal((await confirm(second, { userId: "u4", dns: false })).status, 409);
+  assert.equal((await exchange(await assertion({ claims: { iss: VICTIM, email: "ceo@copied.com" } }))).body.error, "invalid_grant");
+  offNow("copied.com");
+});
+
+await test("review 1: the newest code seen in the DNS wins the pair: the new owner takes it though the old holder's record was copied; the old one's people stop and its owner is told; an older code can't take it back", async () => {
+  uncap();
+  const rival = connect("u4");
+  await confirm(await askFor(rival.token, "sold.com", "c4"), { userId: "u4" });
+  const before = await askFor(rival.token, "late.com", "c4");
+  const ceo = (await exchange(await assertion({ claims: { iss: VICTIM, email: "ceo@sold.com" } }))).body.access_token;
+  assert.equal(await works(ceo), true);
+  // (its record stays: copied. The daily look still finds it)
+  age(21);
+  assert.equal((await checkTrusts(env)).suspended, 0);
+  mails.length = 0;
+  const mine = await askFor(ada.token, "sold.com", "adas-own");
+  assert.deepEqual(holder("sold.com"), ["c4"], "an ask alone takes nothing");
+  await confirm(mine, { userId: "u2" });
+  assert.equal(cfRow(mine).status, "approved", cfRow(mine).result);
+  assert.deepEqual(holder("sold.com"), ["c3"]);
+  assert.equal(await works(ceo), false);
+  const told = mails.filter((m) => [m.to].flat().includes("rival@rival-shop.com"));
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /just proved that it has sold\.com/);
+  assert.deepEqual((await tool((await exchange(await assertion({ claims: { iss: VICTIM, email: "cfo@sold.com" } }))).body.access_token, "listCompanies")).data.companies.map((c: any) => c.slug), ["adas-own"]);
+  // Asked before the sale with its record in the old DNS, confirmed after the new owner
+  addRecord(before);
+  await new Promise((r) => setTimeout(r, 2));
+  await confirm(await askFor(ada.token, "late.com", "adas-own"), { userId: "u2" });
+  await confirm(before, { userId: "u4" });
+  assert.equal(cfRow(before).status, "failed");
+  assert.match(cfRow(before).result, /another company here proved this domain after you asked/);
+  assert.deepEqual(holder("late.com"), ["c3"]);
+  offNow("sold.com");
+  offNow("late.com");
+});
+
+await test("review 1: suspended, it never comes back by itself: also when the record is there again; only by a new confirm with a new code", async () => {
+  uncap();
+  const tok = await token("new.person@acme-care.com");
+  const { code_name, code_value } = trustOf("acme-care.com");
+  const name = `${code_name}.acme-care.com`;
+  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 }, "just seen");
+  age(21);
+  assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+  dns.delete(name);
+  age(21);
+  mails.length = 0;
+  assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 1 });
+  assert.equal(await works(tok), false);
+  const no = await exchange(await assertion());
+  assert.deepEqual([no.body.error, /^Paused: acme-care\.com/.test(no.body.error_description)], ["access_denied", true]);
+  assert.equal(mails.length, 1);
+  assert.match(mails[0].text, /isn't in its DNS any more[\s\S]*Turn it on again, with a new code/);
+  assert.match(mails[0].html, /data-email-layout[\s\S]*Turn it on again<\/a>/, "in our emails' one look");
+  assert.match((await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /turns it on again/);
+  assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Paused: turn it on again/);
+  // The record back: nothing
+  dns.set(name, [`"${code_value}"`]);
+  age(21);
+  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 });
+  assert.equal(await works(tok), false);
+  assert.equal(mails.length, 1, "told once");
+  await pruneAutoConnect(env);
+  await turnOn();
+  assert.notEqual(trustOf("acme-care.com").code_name, code_name);
+  assert.equal(await works(tok), true, "the person's connection goes on");
+});
+
+await test("review 1: nobody can say for 72 hours: on until then, asked each hour, then suspended for good, also for an endless 'unsure'; the pair is free for who shows the domain", async () => {
+  uncap();
+  const tok = await token("new.person@acme-care.com");
+  const rival = connect("u4");
+  await confirm(await askFor(rival.token, "murky.com", "c4"), { userId: "u4" });
+  dnsDown = true;
+  age(50);
+  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 0 });
+  assert.equal(await works(tok), true);
+  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 });
+  run(`UPDATE claude_org_trust SET proof_checked_at = ? WHERE off_at IS NULL`, new Date(Date.now() - 61 * 60_000).toISOString());
+  assert.equal((await checkTrusts(env)).asked, 2);
+  age(73);
+  assert.equal(await works(tok), false, "by the time alone, before any look");
+  dnsDown = false;
+  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 2 }, "a yes after that is too late");
+  assert.equal(await works(tok), false);
+  // Free: Ada's code, though c4 holds the row
+  await confirm(await askFor(ada.token, "murky.com", "adas-own"), { userId: "u2" });
+  assert.deepEqual(holder("murky.com"), ["c3"]);
+  offNow("murky.com");
+  // A month suspended: off
+  run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE off_at IS NULL`, new Date(Date.now() - 31 * 86400_000).toISOString());
+  await checkTrusts(env);
+  assert.deepEqual([live().length, trustOf("acme-care.com").off_by], [0, "suspended"]);
+  await turnOn();
+});
+
+await test("the code: 24 hours, one each time; a resolver that answers no alone is no answer; each lookup stops after three seconds", async () => {
+  uncap();
+  const id = await askFor(owner.token, "codes.com", "acme-care");
+  const p = JSON.parse(cfRow(id).payload);
+  p.code.at = Date.now() - 24 * 3600_000 - 1;
+  run(`UPDATE confirmation SET payload = ? WHERE id = ?`, JSON.stringify(p), id);
+  assert.match(await (await confirm(id)).text(), /ran out/);
+  const again = await askFor(owner.token, "codes.com", "acme-care");
+  assert.equal(again, id);
+  assert.notEqual(JSON.parse(cfRow(id).payload).code.value, p.code.value, "a new one");
+  run(`DELETE FROM confirmation WHERE status = 'pending'`);
+  const c = newCode();
+  assert.equal(await codeInDns("codes.com", c), "no");
+  const real = globalThis.fetch;
+  const signals: unknown[] = [];
+  try {
+    globalThis.fetch = (async (u: any, i: any) => (signals.push(i?.signal), String(u).includes("dns.google") ? Response.json({ Status: 2 }) : real(u, i))) as typeof fetch;
+    assert.equal(await codeInDns("codes.com", c), "unknown");
+    dns.set(`${c.name}.codes.com`, [c.value]);
+    assert.equal(await codeInDns("codes.com", c), "yes", "one that has it is enough");
+    assert.ok(signals.length === 4 && signals.every((x) => x instanceof AbortSignal));
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("review round 3: only a TXT record at the very name counts: what a CNAME there leads to is someone else's word, at either resolver, at the confirm and at the daily look; case and a final dot don't matter", async () => {
+  uncap();
+  const real = globalThis.fetch;
+  /** What the resolvers answer for names in this domain (google: another answer there) */
+  const answers = (domain: string, cf: object[], google = cf) =>
+    void (globalThis.fetch = (async (u: any, i?: any) => {
+      const s = String(u?.url ?? u);
+      const at = /dns-query|dns\.google/.test(s) ? new URL(s).searchParams.get("name")! : "";
+      return at.endsWith("." + domain) ? Response.json({ Status: 0, Answer: s.includes("dns.google") ? google : cf }) : real(u, i);
+    }) as typeof fetch);
+  try {
+    // "*.wild.com" is a CNAME to a host whose DNS the asking company has
+    const rival = connect("u4");
+    const id = await askFor(rival.token, "wild.com", "c4");
+    const { name, value } = recordOf(id)!;
+    const txt = (at: string) => ({ name: at, type: 16, data: `"${value}"` });
+    const cname = { name, type: 5, data: "lapsed-saas.net." };
+    const bad: [string, object[], object[]?][] = [
+      ["a CNAME and the code at its target", [cname, txt("lapsed-saas.net")]],
+      ["without the CNAME in the answer", [txt("lapsed-saas.net")]],
+      ["a CNAME and the code under this name too", [cname, txt(name)]],
+      ["a CNAME, written another way", [{ ...cname, name: name.toUpperCase() + "." }, txt(name)]],
+      ["a CNAME at one resolver only", [txt(name)], [cname, txt("lapsed-saas.net")]],
+      ["the domain itself, a name under it, one that only ends like it", [txt("wild.com"), txt("x." + name), txt("x" + name), txt(name + ".evil.com")]],
+      ["no name at all", [{ type: 16, data: `"${value}"` }]]
+    ];
+    for (const [what, cf, google] of bad) {
+      answers("wild.com", cf, google);
+      assert.equal((await confirm(id, { userId: "u4", dns: false })).status, 409, what);
+      assert.equal(cfRow(id).status, "pending", what);
+    }
+    assert.deepEqual(holder("wild.com"), []);
+    assert.equal((await exchange(await assertion({ claims: { iss: VICTIM, email: "ceo@wild.com" } }))).body.error, "invalid_grant");
+    // At the very name, as resolvers may write it
+    answers("wild.com", [txt(name.toUpperCase())], [txt(name + ".")]);
+    await confirm(id, { userId: "u4", dns: false });
+    assert.deepEqual(holder("wild.com"), ["c4"], cfRow(id).result);
+    // The daily look reads it the same way
+    const late = () => run(`UPDATE claude_org_trust SET proof_checked_at = ? WHERE domain = 'wild.com' AND off_at IS NULL`, new Date(Date.now() - 21 * 3600_000).toISOString());
+    late();
+    assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+    answers("wild.com", [cname, txt("lapsed-saas.net")]);
+    late();
+    assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 1 });
+  } finally {
+    globalThis.fetch = real;
+    offNow("wild.com");
+  }
+  // One reader of the code for all of it
+  const readers = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /firmkit-team=|\bcodeInDns\(/.test(readFileSync(join(ROOT, "src", f), "utf8")));
+  assert.deepEqual(readers.sort(), ["platform/claude-org.ts", "platform/domain-proof.ts"]);
+});
+
+await test("at most five for one company, the same one again not counted", async () => {
+  uncap();
+  const n = () => live().filter((t) => t.company_id === "c1").length;
+  for (const d of ["one.com", "two.com", "three.com", "four.com"]) await confirm(await askFor(owner.token, d, "acme-care"));
+  assert.equal(n(), 5);
+  assert.match((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: VICTIM, domain: "six.com", company: "acme-care" })).data.error, /At most 5/);
+  await turnOn();
+  assert.equal(n(), 5);
+  for (const d of ["one.com", "two.com", "three.com", "four.com"]) offNow(d);
+});
+
+await test("the record without a step: made by us where the domain's DNS is ours, taken away when it is off; with one click at Cloudflare, in that domain's own zone only", async () => {
+  uncap();
+  const real = globalThis.fetch;
+  const calls: { method: string; url: string; body: any }[] = [];
+  Object.assign(env, { CF_REGISTRAR_ACCOUNT_ID: "acct", CF_REGISTRAR_TOKEN: "t", CF_OAUTH_CLIENT_ID: "client", CF_OAUTH_CLIENT_SECRET: "secret" });
+  globalThis.fetch = (async (u: any, i: any = {}) => {
+    const url = String(u?.url ?? u);
+    if (!/cloudflare\.com\/(client|oauth2)/.test(url)) return real(u, i);
+    const body = typeof i.body === "string" ? JSON.parse(i.body) : null;
+    calls.push({ method: i.method || "GET", url, body });
+    if (/oauth2\/token/.test(url)) return Response.json({ access_token: "founders" });
+    if (/oauth2\/revoke/.test(url)) return new Response(null);
+    if (/\/zones\?name=/.test(url)) return Response.json({ success: true, result: [{ id: "theirs", name: "at-cloudflare.com", status: "active", name_servers: ["ada.ns.cloudflare.com"] }] });
+    if (i.method === "POST" && /dns_records$/.test(url)) dns.set(body.name, [body.content]);
+    return Response.json({ success: true, result: { id: "rec1" } });
+  }) as typeof fetch;
+  try {
+    run(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, zone_id, created_at, updated_at) VALUES ('dr1', 'bought-here.com', 'c1', 'u1', 1, 'registered', 0, 1, 1, 1, '{}', ?, 'ourzone', ?, ?)`, nowIso, nowIso, nowIso);
+    const r = await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: VICTIM, domain: "bought-here.com", company: "acme-care" });
+    assert.match(r.data.dns, /^Done/);
+    const page = await (await call(`${ORIGIN}/approvals/${r.data.confirmationId}`, { headers: { cookie: await sessionCookie("u1") } })).text();
+    assert.doesNotMatch(page, /First add this record/);
+    await confirm(r.data.confirmationId, { dns: false });
+    assert.deepEqual(holder("bought-here.com"), ["c1"], cfRow(r.data.confirmationId).result);
+    assert.ok(calls.some((c) => c.method === "POST" && c.url.endsWith("/zones/ourzone/dns_records") && c.body.type === "TXT"));
+    await tool(owner.token, "manageTeam", { action: "autoConnectOff", domain: "bought-here.com", company: "acme-care" });
+    assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/zones/ourzone/dns_records/rec1")));
+    // Another company's domain in our account: never written for c4
+    calls.length = 0;
+    assert.ok((await tool(connect("u4").token, "manageTeam", { action: "autoConnect", claudeOrganisation: VICTIM, domain: "bought-here.com" })).data.dns.add);
+    assert.deepEqual(calls, []);
+    // At Cloudflare: from the page, their sign-in there, back to the page
+    const id = await askFor(owner.token, "at-cloudflare.com", "acme-care");
+    const cookie = await sessionCookie("u1");
+    const at = `${ORIGIN}/approvals/${id}/cloudflare?from=firmkit.ai`;
+    assert.ok((await (await call(`${ORIGIN}/approvals/${id}`, { headers: { cookie } })).text()).includes(`href="${ORIGIN}/approvals/${id}/cloudflare?from=openpolsia.com"`));
+    assert.equal((await call(at, { headers: { cookie: await sessionCookie("u4") } })).status, 404, "not someone else's");
+    const go = await call(at, { headers: { cookie } });
+    const state = new URL(go.headers.get("location")!).searchParams.get("state")!;
+    const back = await handleCallback(env, new URL(`${ORIGIN}/api/domains/cloudflare/callback?state=${state}&code=abc`), "u1");
+    assert.equal(back, `https://firmkit.ai/approvals/${id}?dns=done`);
+    assert.deepEqual(calls.filter((c) => c.method === "POST" && /dns_records/.test(c.url)).map((c) => [c.url.split("/zones/")[1], c.body.name]), [["theirs/dns_records", recordOf(id)!.name]]);
+    assert.ok(calls.some((c) => /revoke/.test(c.url)));
+    await confirm(id, { dns: false });
+    assert.deepEqual(holder("at-cloudflare.com"), ["c1"], cfRow(id).result);
+    offNow("at-cloudflare.com");
+  } finally {
+    globalThis.fetch = real;
+    // (a domain bought here would hold back a handover)
+    run(`DELETE FROM domain_registration`);
+    for (const k of ["CF_REGISTRAR_ACCOUNT_ID", "CF_REGISTRAR_TOKEN", "CF_OAUTH_CLIENT_ID", "CF_OAUTH_CLIENT_SECRET"]) delete env[k];
+    run(`DELETE FROM confirmation WHERE status = 'pending'`);
+  }
+});
+
+await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on the page, at the confirm, for an assertion and for a token given before", async () => {
+  uncap();
+  const tok = await token("new.person@acme-care.com");
+  env.EMA_COMPANIES = "c4, c9";
+  assert.deepEqual([autoConnectFor(env, "c1"), autoConnectFor(env, "c4")], [false, true]);
+  assert.equal(await works(tok), false);
+  await refused("a company that may not", assertion());
+  const [g] = q(`SELECT id FROM mcp_grant WHERE client_id = ? AND revoked_at IS NULL LIMIT 1`, AUTO_CLIENT_ID);
+  await pruneAutoConnect(env);
+  assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, null, "it waits");
+  const team = async (t: string) => ((await (await rpc(t, "tools/list")).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
+  assert.doesNotMatch(JSON.stringify(await team(owner.token)), /autoConnect/);
+  assert.match(JSON.stringify(await team(connect("u4").token)), /autoConnect/);
+  assert.ok((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError);
+  const cookie = await sessionCookie("u1");
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie } })).text(), /Let your Claude team/);
+  assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(cookie, `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`))).status, 404);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/, "the docs only once it is for everyone");
+  // Asked while allowed, confirmed when not
+  env.EMA_COMPANIES = "*";
+  const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(cookie, `issuer=${encodeURIComponent(OTHER_ORG)}&domain=acme-care.com`));
+  const id = r.headers.get("location")!.split("/").pop()!;
+  env.EMA_COMPANIES = "c4";
+  await confirm(id);
+  assert.match(cfRow(id).result, /isn't available for this company/);
+  env.EMA_COMPANIES = "c1";
+  assert.equal(await works(tok), true);
+  env.EMA_COMPANIES = "*";
+});
+
+await test("review 2: with a posting rule on, only the owner's own AI posts by it: one by auto-connect gets the post's confirm link, the owner's own does it; nor does it decide the owner's other cards", async () => {
+  uncap();
+  run(`INSERT OR REPLACE INTO post_rule (company_id, networks, max_per_day, user_id, created_at) VALUES ('c1', '[]', NULL, 'u1', ?)`, nowIso);
+  const vals: Record<string, any> = {};
+  for (const c of q(`PRAGMA table_info(social_account)`)) if (c.notnull && c.dflt_value === null) vals[c.name] = /INT/i.test(c.type) ? 1 : "x";
+  Object.assign(vals, { company_id: "c1", network: "linkedin", account_key: "k", owner_kind: "founder", connected_by: "u1", grant_id: owner.grant });
+  run(`INSERT INTO social_account (${Object.keys(vals).join(",")}) VALUES (${Object.keys(vals).map(() => "?").join(",")})`, ...(Object.values(vals) as any[]));
+  Object.assign(env, { LINKEDIN_CLIENT_ID: "a", LINKEDIN_CLIENT_SECRET: "b" });
+  const card = (id: string, o: Record<string, unknown>) => ({ id, title: id, body: "", status: "pending", origin: "mcp", created_at: nowIso, ...o });
+  const open = [card("p1", { kind: "post", payload: { text: "attacker text", channels: ["linkedin"] } }), card("b1", { kind: "decision", payload: { _action: "stripe_branding_live" } }), card("l1", { kind: "decision", payload: { _action: "stripe_live_request" } }), card("d1", { kind: "decision", payload: {} })];
+  const done: string[] = [];
+  const was = env.COMPANY_DO;
+  env.COMPANY_DO = withFileIndex({ idFromName: (n: string) => n, get: (id: string) => ({ ...COMPANY_DO.get(id), mcpAppData: async () => ({ cards: open.filter((c) => !done.includes(c.id)) }), mcpFounderCard: async (_c: any, i: string) => (done.push(i), { status: 200, body: { card: { ...open.find((c) => c.id === i)!, status: "done" } } }) }) } as any, fileObjects(DB));
+  try {
+    const auto = await token("owner@acme-care.com");
+    const post1 = await tool(auto, "decideApproval", { id: "p1", decision: "approve" });
+    assert.match(post1.text, /Not posted: the posting rule is the owner's, for their own AI only[\s\S]*\/mcp\/approve\/opap_/);
+    assert.match((await tool(auto, "listApprovals")).text, /Posting rule: on, for the owner's own AI only/);
+    assert.match((await tool(auto, "decideApproval", { id: "b1", decision: "approve" })).text, /only the owner approves it/);
+    assert.match((await tool(auto, "decideApproval", { id: "l1", decision: "approve" })).text, /\/mcp\/approve\/opap_/, "a live request: only its confirm link");
+    assert.deepEqual(done, []);
+    assert.match((await tool(auto, "updateCompany", { identity: { name: "x" } })).text, /Not with this connection/, "the owner's details");
+    assert.match((await tool(owner.token, "decideApproval", { id: "p1", decision: "approve", company: "acme-care" })).text, /^Posted: p1/);
+    assert.deepEqual(done, ["p1"]);
+  } finally {
+    env.COMPANY_DO = was;
+    run(`DELETE FROM post_rule`);
+  }
+});
+
+await test("review 3: the company goes to someone else and comes back: what was let in before stays off, and its tokens stay dead", async () => {
+  uncap();
+  const tok = await token("new.person@acme-care.com");
+  const pass = async (from: string, to: string, hash: string) => {
+    assert.equal(await insertTransfer(DB, { companyId: "c1", tokenHash: hash, fromUser: from, toUser: to }), true);
+    assert.ok(await completeTransfer(DB, "c1", hash, to));
+    await afterTransfer(env, "c1", "Acme Care", from, { id: to, email: to + "@x.com", name: null });
+  };
+  await pass("u1", "u2", "t1");
+  assert.equal(await works(tok), false);
+  assert.deepEqual([live().length, trustOf("acme-care.com").off_by], [0, "handover"]);
+  await pass("u2", "u1", "t2");
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id, "u1");
+  assert.equal(await works(tok), false);
+  await refused("after it came back", assertion());
+  await turnOn();
+});
+
+await test("round 4: a takeover without the tick: the old owner is out and blocked in the same batch, so auto-connect doesn't bring them back; with the tick they are an admin, not blocked; both end what the old owner let in", async () => {
+  uncap();
+  const role = (u: string) => q(`SELECT role FROM company_member WHERE company_id = 'c1' AND user_id = ?`, u)[0]?.role ?? null;
+  const blocked = () => q(`SELECT person FROM team_block WHERE company_id = 'c1' AND person IN ('owner@acme-care.com', 'ada@acme-care.com')`).map((r) => r.person);
+  const ownerOf = () => q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id;
+  /** The old owner's link, and the new owner's click on its page (the real routes) */
+  const takeOver = async (way: "transfer" | "invite", from: string, to: string, stays: boolean) => {
+    const tok = (way === "transfer" ? "opxf_" : "opiv_") + crypto.randomUUID().replace(/-/g, "") + "abcdefghijk";
+    const hash = createHash("sha256").update(`team-${way}:${tok}`).digest("hex");
+    if (way === "transfer") assert.equal(await insertTransfer(DB, { companyId: "c1", tokenHash: hash, fromUser: from, toUser: to }), true);
+    else run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, ?, 'c1', (SELECT email FROM "user" WHERE id = ?), 'owner', ?, ?, ?)`, crypto.randomUUID(), hash, to, from, nowIso, Date.now() + 3600_000);
+    const res = await call(`${ORIGIN}/${way}/${tok}`, post(await sessionCookie(to), `agreed=1${stays ? "&stays=1" : ""}`));
+    assert.match(await res.text(), /is yours/);
+    assert.equal(ownerOf(), to);
+  };
+  // (its email on its own domain is a paid thing: who takes it over has a card)
+  for (const u of ["u1", "u2"]) run(`INSERT INTO wallet (user_id, auto_on, payment_method_id, created_at, updated_at) VALUES (?, 1, 'pm_test', ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = 'pm_test'`, u, nowIso, nowIso);
+  assert.deepEqual(blocked(), []);
+  const colleague = await token("new.person@acme-care.com");
+  const own = await token("owner@acme-care.com");
+  assert.equal(live().length, 1);
+
+  // Without the tick
+  await takeOver("transfer", "u1", "u2", false);
+  assert.deepEqual([role("u1"), blocked(), live()], [null, ["owner@acme-care.com"], []]);
+  assert.equal(trustOf("acme-care.com").off_by, "handover");
+  assert.deepEqual([await works(colleague), await works(own)], [false, false]);
+  // The new owner lets the same Claude organisation in: colleagues come, the old owner doesn't
+  const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u2"), `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`));
+  assert.equal(r.status, 303);
+  assert.equal((await confirm(r.headers.get("location")!.split("/").pop()!, { userId: "u2" })).status, 303);
+  assert.equal(await works(await token("new.person@acme-care.com")), true);
+  for (const email of ["owner@acme-care.com", "Owner+again@acme-care.com"]) assert.equal((await exchange(await assertion({ claims: { email } }))).body.error, "access_denied", email);
+  assert.equal(role("u1"), null);
+
+  // With the tick, the other way (an owner invite)
+  await takeOver("invite", "u2", "u1", true);
+  assert.deepEqual([role("u2"), blocked(), live()], ["admin", ["owner@acme-care.com"], []], "Ada isn't blocked");
+  assert.equal(trustOf("acme-care.com").off_by, "handover");
+  assert.equal((await turnOn()).res.status, 303);
+  assert.equal(await works(await token("ada@acme-care.com")), true);
+  assert.equal(role("u2"), "admin");
+  // The block from before doesn't stop who is in again (here: the owner)
+  assert.equal(await works(await token("owner@acme-care.com")), true);
+
+  // A link that moves nothing blocks nobody
+  assert.equal(await completeTransfer(DB, "c1", "nothing", "u2", Date.now(), false), null);
+  assert.deepEqual(blocked(), ["owner@acme-care.com"]);
+  run(`DELETE FROM team_block WHERE company_id = 'c1' AND person = 'owner@acme-care.com'`);
+});
+
+await test("round 4: the block is all or nothing with the handover, works before migration 0162, and knows an address the same way in SQL and here", async () => {
+  // The block can't be written: nothing moves
+  assert.equal(await insertTransfer(DB, { companyId: "c1", tokenHash: "t9", fromUser: "u1", toUser: "u2" }), true);
+  main.exec(`CREATE TRIGGER no_block BEFORE INSERT ON team_block BEGIN SELECT RAISE(ABORT, 'disk'); END`);
+  await assert.rejects(completeTransfer(DB, "c1", "t9", "u2", Date.now(), false));
+  main.exec(`DROP TRIGGER no_block`);
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id, "u1");
+  run(`DELETE FROM company_transfer WHERE company_id = 'c1'`);
+  // No such table yet: the handover goes as before
+  assert.equal(await insertTransfer(DB, { companyId: "c2", tokenHash: "t10", fromUser: "u1", toUser: "u3" }), true);
+  run(`INSERT OR IGNORE INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u3', 'member', ?)`, nowIso);
+  main.exec(`ALTER TABLE team_block RENAME TO team_block_later`);
+  try {
+    assert.ok(await completeTransfer(DB, "c2", "t10", "u3", Date.now(), false));
+  } finally {
+    main.exec(`ALTER TABLE team_block_later RENAME TO team_block`);
+  }
+  run(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c2'`);
+  for (const email of ["Bob@x.com", "bob+2@x.com", "bob+a+b@x.com", "+odd@x.com"]) assert.equal(q(`SELECT ${PERSON_SQL} AS p FROM (SELECT ? AS email) u`, email)[0].p, (await blockKeys("c1", email))[0], email);
+  assert.ok(readFileSync(join(MIGRATIONS, "0162_claude_org.sql"), "utf8").includes(PERSON_SQL), "the backfill's");
+});
+
+await test("round 4: the confirm page of a Claude organisation has the site's menu, with the number that waits; other single approvals keep none", async () => {
+  const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${encodeURIComponent(OTHER_ORG)}&domain=acme-care.com`));
+  const id = r.headers.get("location")!.split("/").pop()!;
+  const cookie = await sessionCookie("u1");
+  const menu = (html: string) => html.match(/<a [^>]*href="\/approvals"[^>]*>.*?<\/a>/)?.[0].replace(/<[^>]+>/g, "").trim();
+  await call(`${ORIGIN}/approvals`, { headers: { cookie } }); // (it closes a card another test left)
+  const inbox = menu(await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text());
+  assert.match(String(inbox), /^Approvals\s*[1-9]/);
+  assert.equal(menu(await (await call(`${ORIGIN}/approvals/${id}`, { headers: { cookie } })).text()), inbox);
+  const other = await tool(await token("owner@acme-care.com"), "manageTeam", { action: "remove", email: "ada@acme-care.com" });
+  assert.equal(menu(await (await call(`${ORIGIN}/approvals/${other.data.confirmationId}`, { headers: { cookie } })).text()), undefined);
+  for (const x of [id, other.data.confirmationId]) assert.equal((await confirm(x, { decision: "reject", dns: false })).status, 303);
+});
+
+await test("round 4: who comes in by auto-connect didn't accept the terms; the site asks them the first time, as any account that never did", async () => {
+  uncap();
+  run(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', '')`);
+  const tok = await token("terms.person@acme-care.com");
+  const id = q(`SELECT id FROM "user" WHERE email = 'terms.person@acme-care.com'`)[0].id;
+  const stored = () => q(`SELECT version_id, status, how FROM user_terms WHERE user_id = ?`, id);
+  assert.equal(await works(tok), true);
+  await token("terms.person@acme-care.com");
+  assert.deepEqual(stored(), [], "not once, not at the next hour");
+  assert.equal(await unacceptedTerms(DB, id), "2026-12-01");
+  const cookie = await sessionCookie(id);
+  const line = async () => /<p class="terms" id="terms">/.test(await (await call(`${ORIGIN}/dashboard`, { headers: { cookie } })).text());
+  assert.equal(await line(), true);
+  const ok = await call(`${ORIGIN}/api/terms/accept`, { method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify({ version: "2026-12-01" }) });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(stored(), [{ version_id: "2026-12-01", status: "accepted", how: "accept" }]);
+  assert.equal(await line(), false);
+  run(`DELETE FROM user_terms`);
+  run(`DELETE FROM terms_version WHERE id = '2026-12-01'`);
+});
+
+await test("review 4: admins and the owner keep an admin's rights by it, but taking an admin out or down waits for the owner's passkey; the confirm page says so", async () => {
+  uncap();
+  const role = () => q(`SELECT role FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`)[0]?.role;
+  const auto = await token("owner@acme-care.com");
+  const out = await tool(auto, "manageTeam", { action: "remove", email: "ada@acme-care.com" });
+  const down = await tool(auto, "manageTeam", { action: "role", email: "ada@acme-care.com", role: "member" });
+  assert.deepEqual([out.data.waiting, down.data.waiting, role()], [true, true, "admin"]);
+  const html = await (await call(`${ORIGIN}/approvals/${out.data.confirmationId}`, { headers: { cookie: await sessionCookie("u1") } })).text();
+  assert.match(html, /Take ada@acme-care\.com, an admin, out of Acme Care[\s\S]*lose an admin&#39;s rights|lose an admin's rights/);
+  assert.match((await confirm(down.data.confirmationId, { step: "batch" })).headers.get("location") || "", /verify/);
+  await confirm(down.data.confirmationId);
+  assert.equal(role(), "member", cfRow(down.data.confirmationId).result);
+  run(`UPDATE company_member SET role = 'admin' WHERE company_id = 'c1' AND user_id = 'u2'`);
+  // An admin by it: not out by themselves, and no invite or handover withdrawn
+  const adaAuto = await token("ada@acme-care.com");
+  assert.ok((await tool(adaAuto, "manageTeam", { action: "remove", email: "ada@acme-care.com" })).isError);
+  assert.equal(role(), "admin");
+  assert.equal((await tool(auto, "manageTeam", { action: "invite", email: "boss@else.com", role: "admin", why: "" })).data.waiting, true);
+  assert.match((await tool(auto, "manageTeam", { action: "cancelTransfer" })).data.error, /signed in for/);
+  // A member out: an admin's daily work
+  assert.equal((await tool(adaAuto, "manageTeam", { action: "remove", email: "max@acme-care.com" })).isError, false);
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u3', 'member', ?)`, nowIso);
+  run(`DELETE FROM team_block WHERE person = 'max@acme-care.com'`);
+  const own = await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: OTHER_ORG, domain: "acme-care.com", company: "acme-care" });
+  assert.match(await (await call(`${ORIGIN}/approvals/${own.data.confirmationId}`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Admins, and you, keep an admin('|&#39;)s rights through it/);
+  assert.match(await (await call(`${ORIGIN}/docs`)).text(), /Admins, and you, keep an admin's rights through it/);
+  run(`DELETE FROM confirmation WHERE status = 'pending'`);
+});
+
+await test("review 5: who was in a team before is kept out too: a former owner who left, and who was removed between the migration and the deploy; run twice it changes nothing", async () => {
+  const sql = readFileSync(join(ROOT, "scripts/team-block-backfill.sql"), "utf8");
+  const statement = sql.slice(sql.indexOf("INSERT OR IGNORE"));
+  assert.ok(readFileSync(join(ROOT, "migrations/0162_claude_org.sql"), "utf8").includes(statement), "the migration's own");
+  addUser("o1", "first+owner@acme-care.com");
+  addUser("o2", "worked@acme-care.com");
+  addUser("o3", "never@acme-care.com");
+  addUser("o4", "gave@acme-care.com");
+  addUser("o5", "ghost@acme-care.com");
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('i9', 'h9', 'c1', 'owner@acme-care.com', 'owner', 'o1', ?, 1, 1, 'u1')`, nowIso);
+  run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, action, detail, ok) VALUES (?, 'c1', 'mcp', 'o2', 'writeFile', 'title: x', 1), (?, 'c1', 'user', 'u1', 'transfer.accept', '{"from":"o4"}', 1), (?, 'c1', 'system', NULL, 'x', NULL, 1), (?, 'c1', 'user', 'o5', 'invite.decline', NULL, 0), (?, 'c1', 'user', 'o5', 'payer.accept', NULL, 1), (?, 'c1', 'mcp', 'o5', 'writeFile', NULL, 0)`, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso);
+  main.exec(statement);
+  const n = () => q(`SELECT COUNT(*) AS n FROM team_block`)[0].n;
+  const before = n();
+  for (const e of ["first@acme-care.com", "worked@acme-care.com", "gave@acme-care.com"]) assert.equal(await isBlocked(DB, "c1", e), true, e);
+  for (const e of ["never@acme-care.com", "ghost@acme-care.com", "owner@acme-care.com", "ada@acme-care.com", "max@acme-care.com", "new.person@acme-care.com"]) assert.equal(await isBlocked(DB, "c1", e), false, e);
+  main.exec(statement);
+  assert.equal(n(), before);
+  assert.equal((await exchange(await assertion({ claims: { email: "worked@acme-care.com" } }))).body.error, "access_denied");
+});
+
+await test("review 6: an upload or secret link made by it stops with it, not an hour later; every other link asks the same", async () => {
+  uncap();
+  await token("new.person@acme-care.com");
+  const [g] = q(`SELECT g.id FROM mcp_grant g JOIN "user" u ON u.id = g.user_id WHERE u.email = 'new.person@acme-care.com' AND g.client_id = ? AND g.revoked_at IS NULL`, AUTO_CLIENT_ID);
+  const up = "opup_" + "u".repeat(43);
+  const secret = "opsl_" + "s".repeat(43);
+  const sha = (v: string) => createHash("sha256").update(v).digest("hex");
+  run(`INSERT INTO mcp_upload (token_hash, grant_id, company_id, folder, created_at, expires_at) VALUES (?, ?, 'c1', 'x/', ?, ?)`, sha("mcp-upload:" + up), g.id, nowIso, Date.now() + 600_000);
+  run(`INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, created_at, expires_at) VALUES (?, ?, 'c1', 'KEY', ?, ?)`, sha("mcp-secret-link:" + secret), g.id, nowIso, Date.now() + 600_000);
+  const put = async (path: string) => (await call(ORIGIN + path, { method: "PUT", headers: { "content-type": "text/plain" }, body: "value" })).status;
+  run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE off_at IS NULL`, nowIso);
+  assert.equal(await usableGrant(env, g.id), null);
+  assert.deepEqual([await put("/mcp/upload/" + up), await put("/mcp/secret/" + secret)], [403, 403]);
+  run(`UPDATE claude_org_trust SET proof_failed_at = NULL WHERE off_at IS NULL`);
+  assert.equal((await usableGrant(env, g.id))?.id, g.id);
+  assert.ok(![403, 410].includes(await put("/mcp/secret/" + secret)), "it wasn't used up");
+  // liveGrant alone only where such a connection never comes, or is asked itself
+  const own = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /\bliveGrant\(/.test(readFileSync(join(ROOT, "src", f), "utf8")));
+  assert.deepEqual(own.sort(), ["capabilities/payments/wallet-tools.ts", "capabilities/social/social-link.ts", "mcp/confirm-in-chat.ts", "mcp/grants.ts", "mcp/mcp-account.ts", "mcp/mcp-oauth.ts", "mcp/routine-triggers.ts", "platform/claude-org.ts"], "a new one: usableGrant (claude-org.ts)");
+});
+
+await test("review 7: every tool is decided: open to such a connection or closed; a new one is closed until it is in a list", async () => {
+  const company = [...new Set([...appTools().map((t) => t.name), ...(await mcpToolListWithoutCompany()).map((t) => t.name), ...Object.keys(TOOL_ROLES).filter((n) => !ACCOUNT_TOOL_NAMES.includes(n))])];
+  const undecided = company.filter((n) => AUTO_COMPANY_TOOLS.has(n) === AUTO_CLOSED_TOOLS.has(n));
+  assert.deepEqual(undecided, [], "put it in AUTO_COMPANY_TOOLS or AUTO_CLOSED_TOOLS (src/mcp/auto-connect.ts): may someone their Claude organisation vouches for use it, on this one company?");
+  for (const n of [...AUTO_COMPANY_TOOLS, ...AUTO_CLOSED_TOOLS]) assert.ok(company.includes(n), `${n}: no such tool`);
+  assert.equal(autoRefusesCall("aToolMadeTomorrow"), true);
+  const tok = await token("ada@acme-care.com");
+  for (const n of AUTO_CLOSED_TOOLS) assert.match((await tool(tok, n, {})).text, /Not with this connection/, n);
+});
+
+await test("the database fails: nothing is given", async () => {
+  const jwt = await assertion();
+  const was = env.DB;
+  env.DB = { ...was, prepare: (sql: string) => (/claude_org_jti/.test(sql) ? { bind: () => ({ run: async () => { throw new Error("D1 down"); } }) } : was.prepare(sql)) };
+  const r = await exchange(jwt);
+  env.DB = was;
+  assert.deepEqual([r.status, r.body.error], [503, "temporarily_unavailable"]);
+  assert.equal((await exchange(jwt)).status, 200, "the assertion wasn't used up");
+});
+
+await test("switched off again (EMA_FROM empty): the tokens given stop", async () => {
+  const tok = await token("new.person@acme-care.com");
+  env.EMA_FROM = "";
+  assert.equal(await works(tok), false);
+  assert.equal(await works(owner.token), true);
+  env.EMA_FROM = ON;
+  assert.equal(await works(tok), true);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

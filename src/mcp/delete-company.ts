@@ -266,7 +266,7 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
       payload: { with: f.get("with"), to: f.get("to"), seen: f.get("seen"), shown: asked.shown, client: who.client, origin: who.origin }
     });
     if ("error" in cf) return { error: `${cf.error} Nothing was deleted.` };
-    const inbox = await inboxLine(db, who.userId, who.origin);
+    const inbox = await inboxLine(db, who.userId, who.origin, who.grantId);
     const url = confirmUrl(who.origin, cf.id);
     return {
       deleted: false,

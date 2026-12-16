@@ -131,6 +131,13 @@ export interface Env {
    *  run first: /admin/api/app-trust/dry-run); unset or empty: they keep
    *  their secrets as before */
   APP_TRUST_FROM?: string;
+  /** From when (ISO time, UTC) a company's owner may let their Claude
+   *  organisation's people in without a sign-in here (Claude's auto-connect:
+   *  claude-org.ts, mcp/auto-connect.ts); unset or empty: off, not advertised */
+  EMA_FROM?: string;
+  /** ... for which companies: ids, comma-separated; "*": all; unset or empty:
+   *  none, so off */
+  EMA_COMPANIES?: string;
   /** Files from a chat straight to a tool, saveFile (mcp-file-transfer.ts):
    *  unset or empty: off; user ids (comma-separated): on, the tool only for
    *  them; "on": for everyone. Only once Anthropic approved our hosts */

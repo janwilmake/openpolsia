@@ -68,7 +68,8 @@ import {
   secretValueError,
   type SecretLevel
 } from "../platform/secrets";
-import { liveGrant, type Grant } from "./mcp-oauth";
+import type { Grant } from "./mcp-oauth";
+import { usableGrant, type AutoConnectEnv } from "../platform/claude-org";
 import { type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
 import { argsSummary } from "./mcp";
@@ -305,8 +306,9 @@ interface LinkOwner {
  *  still in the link's company (any role: members.ts). With the company's
  *  name, and the person the link is for (ownerId: the grant's user, who
  *  must be signed in for the page). */
-async function linkOwner(db: D1Database, link: LinkRow): Promise<LinkOwner | null> {
-  const grant = await liveGrant(db, link.grant_id);
+async function linkOwner(env: AutoConnectEnv, link: LinkRow): Promise<LinkOwner | null> {
+  const db = env.DB;
+  const grant = await usableGrant(env, link.grant_id);
   if (!grant) return null;
   const co = await companyWithRole<{ name: string; email: string | null }>(db, link.company_id, grant.user_id, "member", `c.name, (SELECT email FROM "user" WHERE id = ?2) AS email`);
   if (!co) return null;
@@ -331,10 +333,10 @@ export function saveSecretFromChat(env: Env, ctx: Pick<ExecutionContext, "waitUn
 
 /** What a link would save, or null when it can't be used now: unused, its
  *  connection live and its user still in the company. */
-export async function secretLinkView(db: D1Database, hash: string): Promise<{ grantId: string; userId: string; companyId: string; companyName: string; name: string; level: string | null; replaces: boolean } | null> {
-  const link = await db.prepare(`SELECT * FROM mcp_secret_link WHERE token_hash = ?`).bind(hash).first<LinkRow>();
+export async function secretLinkView(env: AutoConnectEnv, hash: string): Promise<{ grantId: string; userId: string; companyId: string; companyName: string; name: string; level: string | null; replaces: boolean } | null> {
+  const link = await env.DB.prepare(`SELECT * FROM mcp_secret_link WHERE token_hash = ?`).bind(hash).first<LinkRow>();
   if (!link || link.routine_events || link.used_at || Number(link.expires_at) <= Date.now()) return null;
-  const o = await linkOwner(db, link);
+  const o = await linkOwner(env, link);
   return o && { grantId: o.grant.id, userId: o.ownerId, companyId: link.company_id, companyName: o.companyName, name: link.name, level: link.level ? levelText(link.level as SecretLevel) : null, replaces: link.replace === 1 };
 }
 
@@ -379,7 +381,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const revoked = () => refuse(403, "Link revoked", "The connection that made this link was revoked, or it lost access to the company.");
   if (link.used_at) return used();
   if (Number(link.expires_at) <= Date.now()) return expired();
-  const owner = await linkOwner(env.DB, link);
+  const owner = await linkOwner(env, link);
   if (!owner) return revoked();
   // A value from a move kit says whose token sent it (move-kit.ts): a link
   // of another company refuses it, so a leaked token can't hand an old
@@ -447,7 +449,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   if (!taken) return Number(link.expires_at) <= now ? expired() : used();
   const giveBack = () => env.DB.prepare(`UPDATE mcp_secret_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(hash, now).run().catch(() => {});
   // The grant and the owner again, as they are now
-  const still = await linkOwner(env.DB, link);
+  const still = await linkOwner(env, link);
   if (!still || (isForm && still.ownerId !== owner.ownerId) || (link.level === "account" && still.role !== "owner")) {
     await giveBack();
     return revoked();

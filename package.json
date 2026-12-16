@@ -93,6 +93,7 @@
     "ai": "^6.0.339",
     "better-auth": "1.7.29",
     "es-module-lexer": "3.0.5",
+    "jose": "6.2.18",
     "kysely": "^0.28.14",
     "kysely-d1": "^0.4.0",
     "smol-toml": "1.6.1",

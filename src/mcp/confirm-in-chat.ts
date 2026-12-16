@@ -207,7 +207,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
   }
   switch (a.k) {
     case "secret": {
-      const s = await secretLinkView(env.DB, a.hash);
+      const s = await secretLinkView(env, a.hash);
       if (!s || s.grantId !== who.grant.id || s.userId !== who.id) return null;
       return { company: s.companyId, shown: `Save the secret ${flat(s.name)} for ${flat(s.companyName)}${s.level ? ` (level: ${s.level})` : ""}.${s.replaces ? " It replaces the value there is now." : ""}` };
     }

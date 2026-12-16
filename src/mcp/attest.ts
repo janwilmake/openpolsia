@@ -8,7 +8,7 @@ import { companyWithRole } from "../platform/members";
 import { signInRedirect } from "../platform/sign-in";
 import type { Auth } from "../platform/auth";
 import type { Env } from "../platform/types";
-import { liveGrant } from "./grants";
+import { usableGrant } from "../platform/claude-org";
 import { CONSENT_HEADERS, attestPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 
 const html = (body: string, status = 200) => new Response(body, { status, headers: CONSENT_HEADERS });
@@ -22,7 +22,7 @@ export async function handleAttest(request: Request, env: Env, url: URL, auth: A
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return signInRedirect(request, url.pathname + url.search);
   const grantId = url.searchParams.get("grant") || "";
-  const grant = grantId ? await liveGrant(env.DB, grantId) : null;
+  const grant = grantId ? await usableGrant(env, grantId) : null;
   // Only the connection's own person; another one's looks like none
   if (!grant || grant.user_id !== session.user.id) return message("Not this connection", "This link is for another connection, or the connection was revoked. Sign in as the person whose AI asked, or connect again.");
   const company = await companyWithRole<{ id: string; name: string }>(env.DB, companyId, session.user.id, "member", "c.id, c.name");

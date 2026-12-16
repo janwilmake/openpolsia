@@ -4,6 +4,7 @@
 // of its own: only the second part of the Worker needs it (late.ts).
 import { refusedBySharing, sharingBlocker } from "../capabilities/payments/stripe-sharing";
 import { forgetCompanyIdeas } from "./ideas/forget";
+import { PERSON_SQL } from "./claude-org";
 import { companyMembersMax } from "./members";
 
 // What a transfer may take along (the agency model, Jan, 8 Dec 2026:
@@ -124,7 +125,8 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
  *   new owner's verified email: the same as transferBlockers, checked in the
  *   same statement);
  * - the new owner's member row goes (if any); the old owner becomes an admin
- *   when the new one ticked it (stays), else they are out of the team at once;
+ *   when the new one ticked it (stays), else they are out of the team at once,
+ *   and auto-connect doesn't bring them back (team_block: claude-org.ts);
  * - the company's saved details (company-identity.ts: usually the old
  *   owner's own name, phone and address) go, unless they are the new
  *   owner's (their email: a client's details entered for them);
@@ -199,6 +201,11 @@ async function handOver(
   // Bind as many as the statement names (D1 refuses extra ones)
   const bind = (sql: string) => db.prepare(sql).bind(...params.slice(0, Math.max(...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])))));
   const here = `${MOVED} AND ${way.pending}`;
+  // Before migration 0162 there is no auto-connect, and no such table
+  const blocks = !v.stays && (await db.prepare(`SELECT 1 AS x FROM team_block LIMIT 1`).first().then(() => true, (e) => {
+    if (/no such table/i.test(String((e as Error)?.message ?? e))) return false;
+    throw e;
+  }));
   const [took] = await db.batch([
     bind(
       `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
@@ -209,6 +216,7 @@ async function handOver(
     v.stays
       ? bind(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT ?2, ?4, 'admin', ?1, ?3 WHERE ${here}`)
       : bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?4 AND ${here}`),
+    ...(blocks ? [bind(`INSERT OR IGNORE INTO team_block (company_id, person, at) SELECT ?2, ${PERSON_SQL}, ?3 FROM "user" u WHERE u.id = ?4 AND u.email IS NOT NULL AND ${here}`)] : []),
     bind(`DELETE FROM company_identity WHERE company_id = ?2 AND NOT COALESCE(lower(email) = ${TO_EMAIL_SQL}, 0) AND ${here}`),
     ...(legacy
       ? [bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND ${here}`)]

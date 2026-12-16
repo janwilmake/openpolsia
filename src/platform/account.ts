@@ -55,7 +55,7 @@ import { b64url, sha256Hex } from "./encode";
 import { alertOwner } from "./owner-alert";
 import { brandOf, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
-import { deleteMember } from "./members";
+import { forgetPerson, removeFromTeam } from "./claude-org";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
@@ -383,6 +383,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")
       },
       activity: await by("company_audit", "ORDER BY id"),
+      // The Claude organisations let in for its people (claude-org.ts)
+      autoConnect: await by("claude_org_trust", "ORDER BY created_at", ["set_by", "off_by"]),
       // The DPA accepted for it (company-dpa.ts)
       dpa: await by("company_dpa", "ORDER BY id"),
       ...data
@@ -459,6 +461,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       `SELECT c.name AS company, m.role, m.created_at FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE m.user_id = ?1 AND c.user_id != ?1`,
       userId
     ),
+    // Came in through a company's Claude organisation (claude-org.ts)
+    autoConnect: await rows(db, `SELECT c.name AS company, t.issuer, p.first_at, p.last_at FROM claude_org_person p JOIN claude_org_trust t ON t.id = p.trust_id LEFT JOIN "company" c ON c.id = p.company_id WHERE p.user_id = ? ORDER BY p.first_at`, userId),
     ...(paidFor.length ? { paidForOthers: paidFor } : {}),
     ...(attested.length ? { aiAttestations: attested } : {})
   };
@@ -684,7 +688,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     // They paid for it: it ends now (booked to their wallet, both told), the
     // owner's days start (payer.ts)
     await endPayer(env, t.id, "account", { userId });
-    await deleteMember(db, t.id, userId);
+    // (auto-connect doesn't bring them back: claude-org.ts)
+    await removeFromTeam(db, t.id, userId, { hidden: true });
     await teamShrank(env, t.id);
     // Their repo links and the preview addresses they knew (best effort: the account is gone)
     await teamLinksOff(env, t.id, true);
@@ -696,6 +701,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   await tryRun(db, `UPDATE company_invite SET email = '' WHERE accepted_by = ?`, userId);
   await tryRun(db, `UPDATE company_invite SET why = NULL, task = NULL WHERE accepted_by = ?`, userId);
   await tryRun(db, `DELETE FROM company_transfer WHERE to_user = ?`, userId);
+  // Teams they had left before: kept out of auto-connect still, without the address
+  await forgetPerson(db, userId, email);
 
   // 5. Own companies, for good, those in the trash too; the phone closed first (its last calls charged)
   const owned = await rows<{ id: string }>(db, `SELECT id FROM ${OWN}`, userId);

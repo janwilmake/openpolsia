@@ -108,7 +108,7 @@ import { recordAudit, recordGrantAudit } from "../../platform/audit";
 import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { argsSummary } from "../../mcp/mcp";
-import { liveGrant } from "../../mcp/mcp-oauth";
+import { usableGrant, type AutoConnectEnv } from "../../platform/claude-org";
 import { companyWithRole } from "../../platform/members";
 import { readCapped } from "../../mcp/mcp-secret";
 import { noteValue } from "../../mcp/mcp-tools";
@@ -252,8 +252,9 @@ interface Owner {
  *  still the owner or an admin of the link's company (members.ts: social
  *  accounts are the company's settings). ownerId: that person (they sign
  *  in for the page; an account they connect leaves with them). */
-async function linkOwner(db: D1Database, link: Pick<LinkRow, "grant_id" | "company_id">): Promise<Owner | null> {
-  const grant = await liveGrant(db, link.grant_id);
+async function linkOwner(env: AutoConnectEnv, link: Pick<LinkRow, "grant_id" | "company_id">): Promise<Owner | null> {
+  const db = env.DB;
+  const grant = await usableGrant(env, link.grant_id);
   if (!grant) return null;
   const co = await companyWithRole<{ name: string }>(db, link.company_id, grant.user_id, "admin", `c.name`);
   if (!co) return null;
@@ -328,7 +329,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     state("Link revoked", invited || contributor ? `The company's owner withdrew this ${invited ? "invite" : "link"}, or lost access to the company.` : "The connection that made this link was revoked, or it lost access to the company.", 403);
   if (link.used_at) return used();
   if (Number(link.expires_at) <= Date.now()) return expired();
-  const owner = await linkOwner(env.DB, link);
+  const owner = await linkOwner(env, link);
   if (!owner) return revoked();
   if (!socialAvailable(env, network)) return state("Not available yet", notAvailable(network), 503);
   const origin = connectOrigin(env, url);
@@ -518,7 +519,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .first<LinkRow>();
   if (!link || link.used_at) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
-  const owner = await linkOwner(env.DB, link);
+  const owner = await linkOwner(env, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   // From here on the page names the company the account was going to, and how to try again
   const retry = link.invite_id ? "Open the invite link again." : link.social_link_id ? "Open the social link again and click Connect." : again;
@@ -647,7 +648,7 @@ async function storeAccount(
     return page(410, `This link was used already: each works once. ${anew}`);
   }
   // The grant and the owner again, as they are now
-  const still = await linkOwner(env.DB, link);
+  const still = await linkOwner(env, link);
   if (!still || still.ownerId !== owner.ownerId) {
     await revokeUnstored(env, network, tokens, pds);
     return page(403, "The connection that made this link was revoked, or it lost access to the company.");
@@ -756,7 +757,7 @@ async function invitePage(request: Request, env: Env, url: URL, token: string): 
   if (!isInviteToken(token)) return state("Unknown link", "This isn't an invite link.", 404);
   const inv = await openInvite(env.DB, await inviteId(token));
   if ("error" in inv) return state(inv.status === 404 ? "Unknown link" : "Invite closed", inv.error, inv.status);
-  const owner = await linkOwner(env.DB, inv);
+  const owner = await linkOwner(env, inv);
   if (!owner) return state("Invite withdrawn", "The company's owner withdrew this invite, or lost access to the company.", 403);
   const origin = connectOrigin(env, url);
   if (!origin) return state("Not allowed", "Open this link on the address you were given.", 400);
@@ -932,7 +933,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   };
   if (!link || link.used_at || link.company_id !== row.company_id) return lost("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
   if (Number(link.expires_at) <= Date.now()) return lost("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
-  const owner = await linkOwner(env.DB, link);
+  const owner = await linkOwner(env, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return lost("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   if (loc) {
     const l = chosen as GbpLocation;
@@ -1013,7 +1014,7 @@ export function gbpPickTools(ctx: ToolContext) {
           .bind(row.link_hash)
           .first<LinkRow>();
         if (!link || link.used_at || link.company_id !== row.company_id || link.invite_id || link.social_link_id) return { error: "This connect link was used already. connectSocial gbp gives a new one." };
-        const owner = await linkOwner(env.DB, link);
+        const owner = await linkOwner(env, link);
         if (!owner || !actorMatches(link, owner, row.user_id, userId)) return { error: "The connection that made this link was revoked, or it lost access to the company." };
         const pending: Promise<unknown>[] = [];
         const r = await storeAccount(env, { waitUntil: (p) => void pending.push(p) }, link, owner, "gbp", gbpProfile(chosen), choice.tokens, chosen.maps);

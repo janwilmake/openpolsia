@@ -52,12 +52,16 @@
 // A "mail" sign-in may also be a claim (mail-claim): the zone check proves
 // the domain is the founder's, so another company's unverified claim on it
 // is taken over (createMailDomain with proven) before the records are made.
+// The code that shows a domain is the company's (domain-proof.ts; purpose
+// "team", startTeamConnect): the same sign-in and zone check, one TXT record.
 // The token is never stored in plain text, logged or returned; it's revoked
 // (best effort) when the records are done or the state row expires.
 // OAuth access tokens are sent like API tokens (Authorization: Bearer) to
 // https://api.cloudflare.com/client/v4, as Wrangler does with its OAuth tokens.
 
 import type { Env } from "../../platform/types";
+import { siteBrandOf } from "../../platform/brand";
+import type { DomainCode } from "../../platform/domain-proof";
 import { companyWithRole } from "../../platform/members";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { CNAME_TARGET } from "./domain-guide";
@@ -144,7 +148,8 @@ export function cloudflareConnectAvailable(env: Env): boolean {
   return !!env.CF_OAUTH_CLIENT_ID && !!env.CF_OAUTH_CLIENT_SECRET && !!env.BETTER_AUTH_SECRET;
 }
 
-function origin(env: Env): string {
+/** The site Cloudflare's sign-in comes back to */
+export function origin(env: Env): string {
   return (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
 }
 /** Must be exactly the redirect URI registered for the OAuth client. */
@@ -229,7 +234,7 @@ interface StateRow {
   hostname: string;
   /** authorize: before Cloudflare; replace: asking the founder; retry:
    *  Cloudflare refused, the token waits for "Try again" */
-  purpose: "authorize" | "replace" | "retry" | "mail";
+  purpose: "authorize" | "replace" | "retry" | "mail" | "team";
   verifier: string | null;
   token_enc: string | null;
   data: string | null;
@@ -737,10 +742,11 @@ export async function startConnect(
 /** GET /api/domains/cloudflare/callback (signed in). Returns where to send the founder. */
 export async function handleCallback(env: Env, url: URL, userId: string): Promise<string> {
   const state = url.searchParams.get("state") || "";
-  const st = (await takeState(env, state, "authorize", userId)) || (await takeState(env, state, "mail", userId));
+  const st = (await takeState(env, state, "authorize", userId)) || (await takeState(env, state, "mail", userId)) || (await takeState(env, state, "team", userId));
   if (!st) return `${origin(env)}/dashboard?domain_cf=expired`;
   // Email records: their own path (no Worker step, no replace question)
   if (st.purpose === "mail") return mailCallback(env, url, st, userId);
+  if (st.purpose === "team") return teamCallback(env, url, st, userId);
   const back = (code: CfResultCode) => backToDashboard(env, st.company_id, st.app_name, st.env, code);
   if (url.searchParams.get("error")) return back("denied");
   const code = url.searchParams.get("code") || "";
@@ -843,6 +849,56 @@ async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): P
       if (!made.ok) return back("claim_failed");
     }
     return back((await applyMailRecords(env, token, st.company_id, st.hostname)).code);
+  } finally {
+    await revokeToken(env, token);
+  }
+}
+
+// --- The code that shows a domain is the company's (claude-org.ts, purpose "team") ---
+
+/** GET /approvals/<id>/cloudflare (approvals.ts: their own ask, checked there). */
+export async function startTeamConnect(env: Env, userId: string, o: { companyId: string; domain: string; code: DomainCode; confirmation: string; host: string }): Promise<Response> {
+  const verifier = randomB64(48);
+  const state = await newState(env, {
+    user_id: userId,
+    company_id: o.companyId,
+    app_name: MAIN_APP,
+    env: "production",
+    hostname: o.domain,
+    purpose: "team",
+    verifier,
+    token_enc: null,
+    data: JSON.stringify({ name: o.code.name, value: o.code.value, confirmation: o.confirmation, host: o.host }),
+  });
+  const q = new URLSearchParams({
+    response_type: "code",
+    client_id: env.CF_OAUTH_CLIENT_ID!,
+    redirect_uri: redirectUri(env),
+    scope: SCOPES,
+    state,
+    code_challenge: await sha256b64(verifier),
+    code_challenge_method: "S256",
+  });
+  return Response.redirect(`${AUTHORIZE_URL}?${q}`, 302);
+}
+
+/** Back from Cloudflare: the one TXT record added in the domain's own zone,
+ *  nothing else read or changed there; then to the page it waits on, on the
+ *  brand's site it started from. The confirm asks the DNS itself. */
+async function teamCallback(env: Env, url: URL, st: StateRow, userId: string): Promise<string> {
+  const d = JSON.parse(st.data || "{}") as { name: string; value: string; confirmation: string; host: string };
+  const site = siteBrandOf(d.host) ? `https://${d.host}` : origin(env);
+  const back = (code: string) => `${site}/approvals/${d.confirmation}?dns=${code}`;
+  const code = url.searchParams.get("code") || "";
+  if (url.searchParams.get("error") || !code || code.length > 2048) return back("denied");
+  if (!(await companyWithRole(env.DB, st.company_id, userId, "owner", "c.id"))) return back("failed");
+  const token = await exchangeCode(env, code, st.verifier);
+  if (!token) return back("failed");
+  try {
+    const z = await mailZone(token, st.hostname);
+    if (!z.ok) return back(z.code === "zone_not_active" || z.code === "zone_not_found" ? "not_cloudflare" : "failed");
+    const r = await cfApi(token, "POST", `/zones/${encodeURIComponent(z.id)}/dns_records`, { type: "TXT", name: `${d.name}.${st.hostname}`, content: `"${d.value}"`, ttl: 60, comment: "Claude team" });
+    return back(r.ok ? "done" : "failed");
   } finally {
     await revokeToken(env, token);
   }
