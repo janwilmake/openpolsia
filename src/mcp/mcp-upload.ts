@@ -56,7 +56,8 @@ import { docFilePathError, docFiles, folderDocFileSizes, listDocFiles, moveDocsI
 import { MAX_TRASH_DOCUMENTS, addTrash, trashReplaced, type Trashed } from "../platform/trash";
 import { chatAt, chatNote } from "../platform/chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
-import { issuerOf, liveGrant } from "./mcp-oauth";
+import { issuerOf } from "./mcp-oauth";
+import { usableGrant } from "../platform/claude-org";
 import { actingAs, companyAccess } from "./mcp-account";
 import { trialGrantUsable } from "./mcp-trial";
 import { argsSummary, logMcpCall, redactError } from "./mcp";
@@ -296,7 +297,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   }
   // The grant as on every MCP request: live, its user still the owner of
   // the link's company
-  const grant = await liveGrant(env.DB, link.grant_id);
+  const grant = await usableGrant(env, link.grant_id);
   // ... and an agent trial's only while it is open
   // (mcp-trial.ts: the kill switch stops its links too)
   const owned = grant && (await trialGrantUsable(env, grant)) ? await companyAccess(env.DB, grant.user_id, link.company_id) : null;

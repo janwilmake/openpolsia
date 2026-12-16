@@ -7,6 +7,7 @@ import { endCompanyAds } from "../capabilities/ads/ads";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { forgetMembers } from "./members";
+import { forgetAutoConnect } from "./claude-org";
 import { forgetAudit } from "./audit";
 import { reserveDailyLimit } from "./caps";
 import { dailyLimit, isPaidAccount } from "./paid-limits";
@@ -221,6 +222,7 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await endPayer(env, companyId, "deleted", { tell: false }).catch((e) => console.log("payer end on company delete failed", String(e).slice(0, 120)));
   // ... and its team: members, invites, a transfer waiting (members.ts)
   await forgetMembers(env.DB, companyId).catch((e) => console.log("members forget on company delete failed", String(e).slice(0, 120)));
+  await forgetAutoConnect(env.DB, companyId).catch((e) => console.log("auto-connect forget on company delete failed", String(e).slice(0, 120)));
   // ... and everyone's placements of it and under it (company-tree.ts)
   await forgetCompanyParents(env.DB, companyId).catch((e) => console.log("company parents forget on company delete failed", String(e).slice(0, 120)));
   // ... and its activity (audit.ts)

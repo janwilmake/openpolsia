@@ -54,7 +54,7 @@ import { type Auth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
 import { b64url, sha256Hex } from "../../platform/encode";
-import { liveGrant } from "../../mcp/mcp-oauth";
+import { usableGrant } from "../../platform/claude-org";
 import { cardActionOf, markDecidedBy, type Card } from "../../platform/cards";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps } from "../../platform/founder-cards";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, ownerAccountPageHTML, sharedLinkPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
@@ -147,7 +147,7 @@ export async function makeApprovalLink(
   if (o.post) return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES };
   // It waits in the founder's inbox too (/approvals), for CONFIRM_TTL_MS
   await indexCard(db, { userId: o.userId, companyId: o.companyId, cardId: o.cardId, grantId: o.grantId }, now).catch((e) => console.error("confirmation not indexed", String(e).slice(0, 120)));
-  const approvals = await inboxLine(db, o.userId, o.origin).catch(() => undefined);
+  const approvals = await inboxLine(db, o.userId, o.origin, o.grantId).catch(() => undefined);
   return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES, ...(approvals ? { approvals } : {}) };
 }
 
@@ -255,7 +255,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
           .bind(source.hash, userId, now)
           .first<{ grant_id: string; company_id: string; card_id: string }>();
   if (!link) return why();
-  const grant = await liveGrant(env.DB, link.grant_id);
+  const grant = await usableGrant(env, link.grant_id);
   if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   // The founder still owns the company, now (a post: or is an admin in it)
   const company = await companyWithRole<{ id: string; slug: string; name: string }>(env.DB, link.company_id, userId, "admin", "c.id, c.slug, c.name").catch(() => null);
