@@ -1,19 +1,21 @@
 // The dashboard's Get paid button and its CSS (the page: get-paid.ts),
 // apart so the dashboard's page code stays light.
-import { countryName, stripeTakes } from "../../capabilities/payments/stripe-countries";
+import { countryName, type PayCountry } from "../../capabilities/payments/stripe-countries";
+export type { PayCountry };
 import { GET_PAID_PATH } from "../founder-step";
 import { escapeHtml } from "../types";
 
-/** "Stripe isn't in Cameroon yet.", or null */
-export const notInStripe = (country: string | null): string | null => (country && !stripeTakes(country) ? `Stripe isn't in ${countryName(country)} yet.` : null);
-
-/** The dashboard's header button; with a country Stripe doesn't take, it says so on it */
-export function getPaidButton(country: string | null): string {
-  const no = notInStripe(country)?.slice(0, -1) ?? "";
-  return `<a class="cta sec gp" href="${GET_PAID_PATH}"${no ? ` title="${escapeHtml(no)}"` : ""}>Get paid${no ? `<small>${escapeHtml(no)}</small>` : ""}</a>`;
+/** "Stripe account in Netherlands · change": the list only on that click */
+export function countryLine(c: PayCountry, pickHref = `${GET_PAID_PATH}?pick=1`): string {
+  return `<span class="gpc">Stripe account in ${escapeHtml(countryName(c.country))} · <a href="${escapeHtml(pickHref)}">change</a></span>`;
 }
-export const GET_PAID_CSS = `.cta.gp{display:inline-flex;flex-direction:column;align-items:flex-start;line-height:1.2}.cta.gp small{font-weight:400;font-size:12px;color:var(--muted)}
+
+/** The dashboard's header button, with its country line above it */
+export function getPaidButton(c: PayCountry | null): string {
+  return `<span class="gpb">${c ? countryLine(c) : ""}<a class="cta sec" href="${GET_PAID_PATH}">Get paid</a></span>`;
+}
+export const GET_PAID_CSS = `.gpb{display:inline-flex;flex-direction:column;align-items:flex-end;gap:2px}.gpc{font-size:12px;color:var(--muted)}.gpc a{color:var(--muted)}
 .gpf{display:grid;gap:12px;justify-items:start;padding:16px 0}.gpf label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
 .gpf select{font:15px var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:9px 12px;min-width:240px}
-.gpf .no{color:var(--red);max-width:560px}.gpf .no[hidden]{display:none}.gpf button[disabled]{opacity:.5;cursor:not-allowed}`;
+.gpf label small{font-size:12px}.gpn{margin:0 0 4px;text-align:right}.gpf .no{color:var(--red);max-width:560px}.gpf .no[hidden]{display:none}.gpf button[disabled]{opacity:.5;cursor:not-allowed}`;
 

@@ -61,7 +61,7 @@ import { localMethodsNote, localMethodsOn } from "./stripe-local-methods";
 import { isSharing, sharingBlocker } from "./stripe-sharing";
 import { makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, ownerAccountFor, runSharedRequest, sellerError, sharedOn, sharedRequest, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
-import { stripeCountryRefusal } from "./stripe-countries";
+import { countryName, stripeCountryFor, stripeCountryRefusal } from "./stripe-countries";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
@@ -856,9 +856,9 @@ export function stripeTools(c: StripeToolsContext) {
 
     setupPayments: tool({
       description:
-        `A card for the founder that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes), so live apps take real payments. For a client's business: for {email, name}: we email the client Stripe's link (${SETUP_LINK_DAYS} days) and the payments are in their name from day 1. Without for, they are the founder's own. See readSkill launch, payments.md.`,
+        `A card for the founder that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes), so live apps take real payments. Don't ask for the country first: without country it is where the founder signed up from (else NL); say it in the same message as the link, as the answer's say gives it. For a client's business: for {email, name}: we email the client Stripe's link (${SETUP_LINK_DAYS} days) and the payments are in their name from day 1. Without for, they are the founder's own. See readSkill launch, payments.md.`,
       inputSchema: z.object({
-        country: z.string().describe("The business's two-letter country (with for: the client's). Can't change later; ask"),
+        country: z.string().optional().describe("Only when the founder said it: where they live or the business is registered, two letters. With for: the client's, required (ask)"),
         for: z
           .object({
             email: z
@@ -898,13 +898,15 @@ export function stripeTools(c: StripeToolsContext) {
           const card = ownerAccountCard(c, STRIPE_OWNER_ACCOUNT_ACTION, "Use this Stripe account for all your companies", `Customers of every company only you are in then buy from ${name}, by payment link. This company has no account of its own afterwards.`, { seller: name, ...(phone ? { supportPhone: phone } : {}), _seller: name, _phone: phone });
           return "error" in card ? card : waitsForFounder(c, card, "Use this Stripe account for all the founder's companies");
         }
-        const cc = String(country || "").trim().toUpperCase();
-        if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
-        // Said before any card: a country Stripe doesn't take fails only after the founder's yes otherwise
-        const noStripe = stripeCountryRefusal(cc);
+        // The country: as said (checked before any card: one Stripe doesn't take failed only after the founder's yes before),
+        // or, without, where the owner signed up from, else NL (as Get paid: get-paid.ts stripeCountryFor)
+        const said = String(country ?? "").trim().toUpperCase();
+        if (said && !/^[A-Z]{2}$/.test(said)) return { error: "country must be two letters, like NL." };
+        const noStripe = said ? stripeCountryRefusal(said) : null;
         if (noStripe) return { error: noStripe };
         const who = client === undefined ? null : cleanClient(client);
         if (who && "error" in who) return { error: who.error };
+        if (who && !said) return { error: "country: the client's, two letters (where they live or their business is registered): ask them or the founder." };
         const row = await getAccount(env.DB, c.companyId, "live");
         const refusal = setupRefusal(row, who?.email ?? null);
         if (refusal) return { error: refusal };
@@ -913,6 +915,11 @@ export function stripeTools(c: StripeToolsContext) {
           const shared = await sharedView(env, c.sql, c.companyId);
           if (shared?.text) return { done: true, note: `Payments are ${shared.text}.` };
         }
+        const owned = said ? null : await stripeCountryFor(env.DB, (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(c.companyId).first<{ user_id: string }>().catch(() => null))?.user_id ?? "");
+        // Where they signed up from, and Stripe doesn't take it: no refusal for a guess, but a question this once
+        if (owned && !owned.taken) return { error: `Ask where the founder lives or where the business is registered (they signed up from ${countryName(owned.country)}, where Stripe doesn't take businesses yet), then setupPayments with that country.` };
+        const cc = said || owned!.country;
+        const say = `Your Stripe account will be in ${countryName(cc)} (where you live or your business is registered). Say so if that's wrong.`;
         if (who) {
           // Someone in the team or invited, at a mailbox outside OpenPolsia, not the founder's own
           const owner = await env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`).bind(c.companyId).first<{ email: string | null }>().catch(() => null);
@@ -943,14 +950,14 @@ export function stripeTools(c: StripeToolsContext) {
           return { done: true, note: live === "taking real payments" ? "This company already takes real payments." : `This company is ${live}` };
         }
         const open = [...c.sql.exec(`SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_ONBOARD_ACTION)][0] as any;
-        if (open) return { error: `The card is already waiting for the founder (${open.id}).` };
+        if (open) return { error: `The card is already waiting for the founder (${open.id}): to change the country, decideApproval reject it first.` };
         const out = createCard(
           c.sql,
           c.slug(),
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
+            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. ${say.replace(/ Say so if that's wrong\.$/, "")} OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",
@@ -958,7 +965,11 @@ export function stripeTools(c: StripeToolsContext) {
         );
         if ("error" in out) return out;
         c.onDataChange?.("card");
-        return { cardId: out.card.id, note: "The founder opens Stripe from the card. stripeStatus shows when it's done." };
+        return {
+          cardId: out.card.id,
+          say,
+          note: `The founder opens Stripe from the card. Say the say line in the same message as the link, not as a question before it${said ? "" : " (the country is where they signed up from)"}. Wrong country: decideApproval reject, then setupPayments with theirs. stripeStatus shows when it's done.`
+        };
       }
     }),
 

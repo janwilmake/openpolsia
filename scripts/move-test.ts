@@ -111,7 +111,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0070_company_identity"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -709,6 +709,32 @@ await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onbo
   assert.equal(out.status, 302);
   assert.equal(new URL((await viaGoogle(out)).headers.get("location") || "").hostname, "accounts.google.com");
   assert.equal((await call("/api/company/c1/stripe/onboard", { method: "POST", body: "{}" })).status, 401);
+});
+
+await test("Get paid's POST to Stripe's form: a country Stripe doesn't take is refused before anything; a company selling through its owner's own Stripe account gets no second one unless asked", async () => {
+  const post = (body: object) => call("/api/company/c1/stripe/onboard", { method: "POST", headers: { ...sameSite, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const no = await post({ country: "CM" });
+  assert.equal(no.status, 400);
+  assert.match(((await no.json()) as any).error, /Stripe doesn't take businesses in Cameroon yet/);
+  assert.match(((await (await post({ country: "PR" })).json()) as any).error, /For Puerto Rico, choose United States/);
+  assert.equal((await post({})).status, 400, "no country: none made");
+  assert.equal(q("SELECT * FROM stripe_account").length, 0);
+  // "Stripe once per founder": the company sells through the owner's own account
+  main.prepare("INSERT INTO stripe_owner_account (account_id, user_id, seller, first_company_id, charges_enabled, created_at, updated_at) VALUES ('acct_own', 'u1', 'Acme Ltd', 'c1', 1, ?, ?)").run(now, now);
+  main.prepare("INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at) VALUES ('c1', 'acct_own', 'u1', ?)").run(now);
+  const shared = await post({ country: "NL" });
+  assert.equal(shared.status, 409);
+  assert.match(((await shared.json()) as any).error, /takes payments through your own Stripe account/);
+  assert.equal(q("SELECT * FROM stripe_account").length, 0);
+  main.exec("DELETE FROM stripe_shared_company; DELETE FROM stripe_owner_account");
+  // One account for all companies they run alone: only the owner, only with their passkey (then back to Get paid)
+  const owner = (company: string) => call("/api/get-paid/owner", { method: "POST", headers: { ...sameSite, "content-type": "application/json" }, body: JSON.stringify({ company, seller: "Ada Founder" }) });
+  assert.equal((await owner("c2")).status, 404);
+  const ask = await owner("c1");
+  assert.equal(ask.status, 403);
+  assert.equal(((await ask.json()) as any).verify, "/approvals/verify?next=%2Fget-paid%3Fcompany%3Dc1");
+  const cross = await call("/api/get-paid/owner", { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site", "content-type": "application/json" }, body: JSON.stringify({ company: "c1", seller: "x" }) });
+  assert.deepEqual([cross.status, ((await cross.json()) as any).error], [403, "Cross-site request blocked"]);
 });
 
 await test("Connect with Cloudflare: an expired or unknown state comes back to /dashboard?domain_cf=expired, which says so", async () => {

@@ -2,7 +2,10 @@ import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { dashboardPlace, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
-import { founderCountry, getPaid, GET_PAID_PATH } from "./platform/get-paid";
+import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
+import { makeOwnerAccount } from "./capabilities/payments/stripe-owner";
+import { FOR_OWNER_ACCOUNT, STEPUP_CLEAR, useStepup, verifyHref } from "./platform/stepup";
+import { stripeCountryRefusal } from "./capabilities/payments/stripe-countries";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -984,12 +987,23 @@ const worker = {
         const r = await startLiveOnboarding(env, company.id, links).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 200), status: 502 }));
         return "url" in r ? Response.redirect(r.url, 302) : Response.redirect(`${paid}&payments=error`, 302);
       }
+      const body = await request.json<{ country?: unknown; own?: unknown }>().catch(() => ({}) as { country?: unknown; own?: unknown });
+      // Selling through the founder's own Stripe account: not a second one by
+      // accident (it would take the links over); only when asked for (get-paid.ts)
+      if (body.own !== true && (await sellsThroughOwner(env, company.id))) return Response.json({ error: OWNER_ACCOUNT_REFUSAL }, { status: 409 });
+      // A new account needs a country Stripe takes: checked before anything is retired
+      const country = typeof body.country === "string" ? body.country.trim().toUpperCase() : "";
+      const live = await getAccount(env.DB, company.id, "live");
+      if (!live || live.created_for_email) {
+        if (!/^[A-Z]{2}$/.test(country)) return Response.json({ error: "Choose the country of your business first." }, { status: 400 });
+        const no = stripeCountryRefusal(country);
+        if (no) return Response.json({ error: no }, { status: 400 });
+      }
       // In the founder's own name: read fresh; not over a client's form they
       // opened or Stripe verified; an account made for a client is replaced
       const own = await prepareOwnName(env, company.id);
       if ("error" in own) return Response.json({ error: own.error }, { status: own.status });
-      const body = await request.json<{ country?: unknown }>().catch(() => ({}) as { country?: unknown });
-      const r = await startLiveOnboarding(env, company.id, { ...links, country: typeof body.country === "string" ? body.country : undefined, email: session.user.email || undefined, replaces: own.replaces }).catch(
+      const r = await startLiveOnboarding(env, company.id, { ...links, country: country || undefined, email: session.user.email || undefined, replaces: own.replaces }).catch(
         (e) => ({ error: `Stripe isn't available right now: ${String((e as Error)?.message || e).slice(0, 200)}`, status: 502 })
       );
       return "url" in r ? Response.json({ url: r.url }) : Response.json({ error: r.error }, { status: r.status });
@@ -1077,10 +1091,25 @@ const worker = {
       if (!session) return signInRedirect(request, url.pathname + url.search);
       const brand = brandOfHost(hostname);
       const clients = await connectedClients(env.DB, session.user.id).catch(() => []);
-      const out = await getPaid(env, { userId: session.user.id, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) } });
+      const out = await getPaid(env, { userId: session.user.id, name: session.user.name, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) } });
       if ("redirect" in out) return new Response(null, { status: 302, headers: { Location: out.redirect, "Cache-Control": "no-store" } });
       const body = signedInPage({ title: "Get paid", brand, email: session.user.email, me: session.user, body: out.body, scripts: out.scripts, approvals: await pendingCount(env.DB, session.user.id) });
       return new Response(body, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
+    }
+
+    // --- Get paid: this company's verified account becomes the founder's
+    // for all companies they run alone (stripe-owner.ts makeOwnerAccount),
+    // by the owner, same-origin, with their passkey ---
+    if (url.pathname === GET_PAID_OWNER_API && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const body = await request.json<{ company?: unknown; seller?: unknown }>().catch(() => null);
+      const companyId = typeof body?.company === "string" ? body.company : "";
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<{ id: string }>();
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      if (!(await useStepup(request, env, session.user.id, FOR_OWNER_ACCOUNT))) return Response.json({ ok: false, error: "This needs your passkey.", verify: verifyHref(`${GET_PAID_PATH}?company=${company.id}`) }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      const r = await makeOwnerAccount(env, { companyId: company.id, userId: session.user.id, seller: String(body?.seller ?? ""), supportEmail: session.user.email });
+      return "error" in r ? Response.json({ ok: false, error: r.error }, { status: 400 }) : Response.json({ ok: true }, { headers: { "Set-Cookie": STEPUP_CLEAR } });
     }
 
     const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain|dpa))?)?\/?$/);
@@ -1162,7 +1191,7 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null),
         dashboardPlace(env, session.user.id),
-        founderCountry(env.DB, session.user.id)
+        stripeCountryFor(env.DB, session.user.id)
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;

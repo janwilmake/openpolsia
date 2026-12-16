@@ -20,6 +20,8 @@ export const STRIPE_COUNTRIES = [
   "IE", "IT", "JP", "LI", "LT", "LU", "LV", "MT", "MX", "MY", "NL", "NO", "NZ", "PL", "PT", "RO", "SE", "SG", "SI", "SK", "TH", "US"
 ] as const;
 
+/** US territories: a business there signs up with Stripe as United States */
+const US_TERRITORIES = new Set(["PR", "GU", "VI", "AS", "MP", "UM"]);
 /** Through Paystack, Stripe's company there (its own sign-up, not ours) */
 const PAYSTACK = new Set(["CI", "GH", "KE", "NG", "ZA"]);
 const SET = new Set<string>(STRIPE_COUNTRIES);
@@ -45,5 +47,28 @@ export function stripeCountryRefusal(cc: string | null | undefined): string | nu
   const c = String(cc || "").trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(c) || SET.has(c)) return null;
   const name = countryName(c);
+  if (US_TERRITORIES.has(c)) return `For ${name}, choose United States: Stripe takes businesses there as US ones.`;
   return `Stripe doesn't take businesses in ${name} yet (${STRIPE_SOURCE}), so payments can't be set up here for one there.${PAYSTACK.has(c) ? ` In ${name}, Stripe works through Paystack, which has its own sign-up.` : ""} A business registered in a country Stripe supports can use that country.`;
+}
+
+/** The country Stripe's form is opened for: taken, Stripe takes it (else
+ *  the founder picks one first, and only their own pick is refused) */
+export interface PayCountry {
+  country: string;
+  taken: boolean;
+}
+export const DEFAULT_PAY_COUNTRY = "NL";
+
+/** Where the founder signed up from (founder-country.ts: Cloudflare's guess;
+ *  we ask nobody for a country), else the Netherlands: Get paid and
+ *  setupPayments without a country. Never a page or a question just for it:
+ *  "change" opens the list, and what they pick is the Stripe account's
+ *  country (Jan, 16 Dec 2026: Stripe's own form only confirms the country,
+ *  docs.stripe.com/connect/express-accounts, so a wrong one means starting
+ *  over). A guess Stripe doesn't take is never refused: they pick first. */
+export async function stripeCountryFor(db: D1Database, userId: string): Promise<PayCountry> {
+  const r = await db.prepare(`SELECT country FROM "user" WHERE id = ?`).bind(userId).first<{ country: string | null }>().catch(() => null);
+  const v = String(r?.country ?? "").trim().toUpperCase();
+  const country = /^[A-Z]{2}$/.test(v) ? v : DEFAULT_PAY_COUNTRY;
+  return { country, taken: stripeTakes(country) };
 }
