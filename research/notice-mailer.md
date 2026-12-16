@@ -70,6 +70,8 @@ Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are n
 
 Changed on 12 December 2026 (the move has its own, earlier date: research/move-to-bv.md (Firmkit company files)): the BV's bullet became its own line with 15 January 2027, only for accounts that move; "Cancel before 1 February 2027 … after that date means you accept them" became "Cancel before the change … after it means you accept it", true for both dates. The line also says who sells what is bought before that date, and who holds the Stripe and phone accounts (the review of #471), so "Nothing else changes for you" became "The service stays the same". Also on 12 December 2026 (Jan: the flat fee starts that day): the line on the sales fee moved from the 1 February list to the top, with "now". The rest is as approved.
 
+Added on 16 December 2026 (the reviews of #680 and #686: no separate notice needed), for Jan's OK: the line on "Where you are in getting started" (the privacy page of 2027-02-01). The draft stored as `terms-2027-02` must be saved again with it before the dry run.
+
 **On the day** (signed 15 December 2026; admin token): deploy with `BV_FROM` = `2026-12-16T00:00:00Z`; publish the new sign-ups' version before that midnight (`post /admin/api/terms '{"id":"2026-12-16","effectiveAt":"2026-12-16T00:00:00Z","url":"/terms"}'`: it hashes the pages as they read from then) and `2027-02-01` again from the files; store the notice; after midnight the dry run; Jan says "send".
 
 The plan sentence: `{{#if paid}}` is an active subscription (it paid for its period: pricing v3 credits it, `v3-subscribers.ts`) and carries the credit; a live subscription that isn't paid (past due, unpaid, incomplete, paused) gets the same sentence without the credit (`{{#if unpaid}}`): v3 cancels it at the period's end but credits nothing.
@@ -95,6 +97,8 @@ Your Company plan stops at the end of the period that runs on 1 February 2027. N
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that.
 {{/if}}
 The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using {{brand}} after it means you accept it.
+
+The privacy page adds where you are in getting started: the first time you reached each step and the step you are on, to show you the next one: https://{{site}}/privacy/2027-02-01.
 
 Questions? Just reply.
 

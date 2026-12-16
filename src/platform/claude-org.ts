@@ -25,6 +25,7 @@
 // - People join as a member, never more; who left or was removed stays out
 //   (team_block) until an admin lets them back in or invites them.
 import { getDomain } from "tldts";
+import { AUTO_CLIENT_ID } from "../mcp/client-ids";
 import { liveGrant, revokeGrant, type Grant } from "../mcp/grants";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { isSharedMailDomain, sendPlatformEmail } from "../capabilities/email/mail";
@@ -39,7 +40,7 @@ import type { Env } from "./types";
 
 export type AutoConnectEnv = Pick<Env, "DB" | "EMA_FROM" | "EMA_COMPANIES">;
 /** The grant's client_id of a connection by auto-connect (mcp/auto-connect.ts) */
-export const AUTO_CLIENT_ID = "claude-auto-connect";
+export { AUTO_CLIENT_ID };
 export const isAutoGrant = (grant: { client_id: string }) => grant.client_id === AUTO_CLIENT_ID;
 
 /** Which companies may use it (EMA_COMPANIES): "*" all, else these ids */

@@ -101,6 +101,10 @@ await test("voice: after a tested form, for a week, in Claude or Grok Bot; at on
   assert.equal(go({ form: at(2) }, { ai: "ChatGPT" }), "choose");
   assert.equal(go({ form: at(2) }, { ai: "Claude Code" }), "choose");
   assert.equal(go({ form: at(2), voice: at(1) }), "choose");
+  // Said (or seen), Confirm in the chat off: the other half, without asking again
+  assert.equal(go({ form: at(2), allowSaid: at(1) }), "voiceConfirm");
+  assert.equal(go({ form: at(2), allowSeen: at(1) }, { ai: "Grok Bot" }), "voiceConfirm");
+  assert.equal(go({ form: at(2) }, { ai: "Grok" }), "choose", "Grok (not Bot): no voice step");
   assert.equal(go({ form: at(2) }, { paying: true }), "payForm", "never in the middle of Stripe's form");
   assert.equal(go({ form: undefined }), "form");
   // "It asks me every time": straight after the first tool, before the company
@@ -214,7 +218,10 @@ await test("an open invite to their verified address: accept it; an expired or o
 
 await test("voice from the tables: Always allow said or seen (3 calls in 10 s, said which), Confirm in the chat; ready while it is on", async () => {
   user("vic", 5), grant("vic", 4), company("vic", 4);
-  for (const s of [0, 4, 9]) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
+  // Three reads close together prove nothing (reads may run unasked); with a change among them, they do
+  for (const s of [0, 4, 9]) put("mcp_call", { id: ++calls, at: new Date(NOW - 3 * D + s * 1000).toISOString(), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: ["readSkill", "stripeStatus", "whoami"][s % 3], ok: 1, ms: 5 });
+  assert.equal((await step("vic")).milestones.allowSeen, undefined);
+  for (const [s, tool] of [[0, "whoami"], [4, "deployApp"], [9, "whoami"]] as const) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool, ok: 1, ms: 5 });
   put("mcp_call", { id: ++calls, at: at(3), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
   let v = await step("vic");
   assert.equal(v.milestones.allowSeen, new Date(NOW - 2 * D + 9000).toISOString());
@@ -225,13 +232,17 @@ await test("voice from the tables: Always allow said or seen (3 calls in 10 s, s
   main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('vic', 'x', ?)`).run(at(1));
   v = await step("vic");
   assert.deepEqual([v.milestones.confirmOn, v.milestones.voice], [at(1.5), at(1.5)]);
+  // A connection that only calls itself Claude proves nothing
+  user("zed", 5), grant("zed", 4, { client_id: "https://evil.example/claude.json" });
+  for (const [s, tool] of [[0, "whoami"], [4, "deployApp"], [9, "whoami"]] as const) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-zed", grant_id: "g-zed", client_name: "Claude", tool, ok: 1, ms: 5 });
+  assert.equal((await step("zed")).milestones.allowSeen, undefined);
   // Too slow for no question in between: not seen; said on the dashboard instead
   user("wes", 5), grant("wes", 4);
   for (const s of [0, 30, 60]) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-wes", grant_id: "g-wes", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
   assert.equal((await step("wes")).milestones.allowSeen, undefined);
   put("funnel_event", { user_id: "wes", kind: "voice", feature: "allow", first_at: at(1), last_at: at(1), hits: 1 });
   assert.equal((await step("wes")).milestones.allowSaid, at(1));
-  main.exec(`DELETE FROM mcp_call WHERE grant_id IN ('g-vic', 'g-wes'); DELETE FROM mcp_grant WHERE user_id IN ('vic', 'wes'); DELETE FROM confirm_in_chat; DELETE FROM funnel_event WHERE kind = 'voice'; DELETE FROM "company" WHERE id = 'c-vic'; DELETE FROM "user" WHERE id IN ('vic', 'wes')`);
+  main.exec(`DELETE FROM mcp_call WHERE grant_id IN ('g-vic', 'g-wes', 'g-zed'); DELETE FROM mcp_grant WHERE user_id IN ('vic', 'wes', 'zed'); DELETE FROM confirm_in_chat; DELETE FROM funnel_event WHERE kind = 'voice'; DELETE FROM "company" WHERE id = 'c-vic'; DELETE FROM "user" WHERE id IN ('vic', 'wes', 'zed')`);
 });
 
 await test("a table that isn't there is left out; the rest still counts", async () => {
@@ -274,6 +285,8 @@ await test("the dashboard says the one next step, with a button; none when there
   // Voice: their AI's help, and "Always allow is on", which only they can tell us
   assert.ok(dash("voice").includes('href="/help?ai=claude#voice">Show me</a>') && dash("voice").includes('action="/api/step/said"') && dash("voice").includes(">Always allow is on</button>"));
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-voice.html"), dash("voice"));
+  // After "Always allow is on": the other half, and no second ask
+  assert.ok(dash("voiceConfirm").includes("Now turn on Confirm in the chat.") && dash("voiceConfirm").includes('href="/account">Turn it on</a>') && !dash("voiceConfirm").includes("/api/step/said"));
   assert.ok(dash("live", [{ ref: null, name: "Grok", host: "" }]).includes('data-copy="Use OpenPolsia: show me my website'));
   for (const s of [null, "ideas", "wait", "nonsense"]) assert.ok(!dash(s).includes('<div class="next">'), String(s));
   // An AI connected, no company yet: the step instead of Get started

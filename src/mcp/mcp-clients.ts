@@ -15,7 +15,7 @@
 // Everything else keeps its own name, as text, with the host it connects
 // from next to it; one that uses a known app's name shows only the host.
 import { redirectHostOf } from "./mcp-oauth";
-import { AUTO_CLIENT_ID, CLAUDE_CLIENT_ID } from "./auto-connect";
+import { CLAUDE_APP_IDS } from "./client-ids";
 import { CHATGPT_CLIENT_ID } from "./mcp-chatgpt";
 
 export type AppRef = "claude" | "claude-code" | "chatgpt" | "cursor" | "perplexity" | "pally" | "poke";
@@ -34,7 +34,7 @@ const APPS: KnownApp[] = [
     ref: "claude",
     name: "Claude",
     // (and a colleague's by their Claude organisation: auto-connect.ts)
-    ids: [CLAUDE_CLIENT_ID, AUTO_CLIENT_ID],
+    ids: [...CLAUDE_APP_IDS],
     callbacks: ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
   },
   { ref: "claude-code", name: "Claude Code", ids: ["https://claude.ai/oauth/claude-code-client-metadata"] },

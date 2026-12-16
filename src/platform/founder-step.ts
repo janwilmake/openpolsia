@@ -13,6 +13,8 @@
 // block, whether a visitor is the founder (a day with two or more counts),
 // whether a form that was sent was a test. Stripe gives no time for "form
 // finished" and "can take payments": the first hour we saw it.
+import { CLAUDE_APP_IDS } from "../mcp/client-ids";
+import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
 import { GATE_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
@@ -70,7 +72,7 @@ export const TRACKS = {
     name: "Voice",
     steps: {
       allowSaid: "Always allow: they said so",
-      allowSeen: "Always allow: seen (3 calls in 10 s)",
+      allowSeen: "Always allow: seen (3 calls in 10 s, one a change)",
       confirmOn: "Confirm in the chat on",
       voice: "Ready for voice"
     }
@@ -115,6 +117,8 @@ export const STEPS = {
   // Offered once the page is live and the form tested (and nothing begun is half done), for a week, so
   // never "stuck" there; at once when they said "it asks every time"
   voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
+  // Always allow said or seen, the switch still off: the other half
+  voiceConfirm: { name: "Voice: turn on Confirm in the chat", track: "voice", next: "Always allow is on. Now turn on Confirm in the chat.", button: { label: "Turn it on", href: "/account" }, after: 7 * DAY },
   // (the dashboard has its own button for it: routines-button.ts)
   ideas: { name: "Daily ideas on", track: "online", after: 7 * DAY },
   pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: ask("Take payments", "help me take payments on my website."), after: 7 * DAY }
@@ -165,8 +169,9 @@ export interface Place {
   reason: string | null;
 }
 
-/** The AIs voice is offered in, by the name their connection gave */
-const VOICE_AIS = /^(Claude|Grok|Grok Bot)$/;
+/** The AIs voice is offered in, by the name their connection gave (a
+ *  false name only gets the offer; "seen" goes by proof: CLAUDE_APP_IDS) */
+const VOICE_AIS = /^(Claude|Grok Bot)$/;
 /** How long after the form the voice step is offered; then the next one comes */
 const VOICE_OFFER_DAYS = 7;
 
@@ -181,13 +186,14 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
   const showing = !!(m.socialAsked || m.social || m.postProposed);
   // Voice: only in an AI with a phone app and our confirm (not ChatGPT: mcp-chatgpt.ts; not Claude Code)
   const talks = !!n.ai && VOICE_AIS.test(n.ai) && !m.voice;
+  const allowed = m.allowSaid || m.allowSeen;
   const asks = !!n.help && n.help.what.startsWith("asks") && now - Date.parse(n.help.at) < 14 * DAY;
   const pick = (): [StepId | null, ...(string | undefined)[]] => {
     if (n.invited && !n.company && !n.member) return ["invite", n.invited, m.signedUp];
     if (!n.connected) return n.company || n.member || !o.waitlist ? ["connect", m.company, m.signedUp] : ["wait", m.signedUp];
     if (!m.used) return ["ask", n.since, m.connected];
     // "It asks me every time": Always allow is the fix, and with it voice
-    if (talks && asks && !m.allowSaid && !m.allowSeen) return ["voice", n.help!.at];
+    if (talks && asks && !allowed) return ["voice", n.help!.at];
     if (!n.company) return n.member ? [null] : ["company", m.used];
     if (!n.live) return ["live", m.company];
     if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
@@ -195,7 +201,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
     if (m.payReady && !m.offer) return ["offer", m.payReady];
     // (after what they began: never in the middle of Stripe's form)
-    if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return ["voice", m.form];
+    if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
     if (!paying && !showing) return ["choose", m.form, m.live];
     if (showing && !m.social) return ["social", m.socialAsked, m.postProposed];
     if (m.social && !m.posted) return ["post", m.social];
@@ -236,6 +242,9 @@ const iso = (v: string | number | null | undefined): string | undefined => {
 };
 /** Objects made in Stripe that a customer can buy or pay with */
 const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/checkout/sessions"].map((p) => `'${p}'`).join(", ");
+/** Tools that change something (mcp-tool-meta.ts), and Claude's client ids, for SQL */
+const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOnlyHint).map(([name]) => `'${name}'`).join(", ");
+const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
 
 /** Each gives rows (u: the founder, k: what, v: when or how many). mine(x):
@@ -299,7 +308,11 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1`,
     // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds
     `SELECT e.user_id AS u, 'allowSaid' AS k, e.first_at AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'voice' AND e.feature = 'allow'")}`,
-    `SELECT g.user_id AS u, 'allowSeen' AS k, MIN(m.at) AS v FROM (SELECT grant_id, at, LAG(at, 2) OVER (PARTITION BY grant_id ORDER BY at) AS p FROM mcp_call) m JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id", "m.p IS NOT NULL AND (julianday(m.at) - julianday(m.p)) * 86400 <= 10 AND g.client_name IN ('Claude', 'Grok', 'Grok Bot')")} GROUP BY 1`,
+    // (Claude only, by proof: mcp-clients.ts; at least one of the three a change, as reads may run unasked; only this person's calls when one)
+    `SELECT g.user_id AS u, 'allowSeen' AS k, MIN(m.at) AS v FROM (SELECT c.grant_id, c.at, LAG(c.at, 2) OVER win AS p,
+       (c.tool IN (${WRITES})) + COALESCE(LAG(c.tool, 1) OVER win IN (${WRITES}), 0) + COALESCE(LAG(c.tool, 2) OVER win IN (${WRITES}), 0) AS changes
+       FROM mcp_call c WHERE c.grant_id IN (SELECT x.id FROM mcp_grant x WHERE x.client_id IN (${CLAUDE_IDS})${mine("x.user_id")}) WINDOW win AS (PARTITION BY c.grant_id ORDER BY c.at)) m
+       JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id", "m.p IS NOT NULL AND m.changes > 0 AND (julianday(m.at) - julianday(m.p)) * 86400 <= 10")} GROUP BY 1`,
     `SELECT s.user_id AS u, 'confirmOn' AS k, MIN(s.on_at) AS v FROM confirm_in_chat s ${w("s.user_id")} GROUP BY 1`,
     `SELECT s.user_id AS u, '=confirmOn' AS k, 1 AS v FROM confirm_in_chat s ${w("s.user_id", "s.off_at IS NULL")} GROUP BY 1`,
     // What can change back
