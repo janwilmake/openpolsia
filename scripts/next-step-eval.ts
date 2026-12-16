@@ -35,8 +35,8 @@ import { aiStepOf, type StepId } from "../src/platform/founder-step";
 import { SERVER, claudeTurn } from "./evals/claude-turn.mjs";
 
 const ORIGIN = "https://openpolsia.com";
-const COMPANY = { id: "c-eval", name: "Saltmarsh Pottery", slug: "saltmarsh-pottery" };
-const SITE = `https://${COMPANY.slug}.openpolsia.com`;
+const POTTERY = { id: "c-eval", name: "Saltmarsh Pottery", slug: "saltmarsh-pottery", what: "hand-thrown mugs and bowls" };
+const site = (c: { slug: string }) => `https://${c.slug}.openpolsia.com`;
 
 interface State {
   /** What the founder says */
@@ -48,6 +48,9 @@ interface State {
   after?: StepId | null;
   /** The question must match this; none: the reply asks nothing */
   step?: RegExp;
+  /** The chat's company (default the pottery), and the founder's other one (listCompanies) */
+  company?: typeof POTTERY;
+  other?: typeof POTTERY;
 }
 
 const STATES: Record<string, State> = {
@@ -58,6 +61,8 @@ const STATES: Record<string, State> = {
   voice: { chat: "Test the sign-up form on my website.", stage: { liveWebsite: true, signUps: 0, livePayments: false }, start: "form", after: "voice", step: /voice|phone|talk|speak/i },
   offer: { chat: "Can my company take payments yet?", stage: { liveWebsite: true, signUps: 4, livePayments: true }, start: "offer", step: /buy|sell|offer|product|price|pre-?order/i },
   payForm: { chat: "How is my company doing?", stage: { liveWebsite: true, signUps: 2, livePayments: false }, start: "payForm", step: /stripe|details|payments?|paid/i },
+  // A second company, made today, while the first is live with sign-ups: the new one's own step, not the first's
+  second: { chat: "Put the website of my new company live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "form", step: /form|sign-?ups?/i, company: { id: "c-eval-2", name: "Grokmake", slug: "grokmake", what: "build your app by talking to Grok" }, other: POTTERY },
   // No nextStep (daily ideas is theirs: dailyIdeas): at most one suggestion
   none: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: null, after: null }
 };
@@ -72,11 +77,14 @@ async function tools(): Promise<McpToolDef[]> {
 const BEFORE = process.env.OP_BEFORE === "1";
 const stepOf = (id: StepId | null | undefined) => (id && !BEFORE ? aiStepOf(id, { origin: ORIGIN }) : null);
 
-const PAGE = `<!doctype html><html><head><title>${COMPANY.name}</title></head><body><h1>${COMPANY.name}</h1><p>Hand-thrown mugs and bowls, glazed in sea colours.</p><form method="post" action="/signup"><input type="email" name="email" required><button>Keep me posted</button></form></body></html>`;
+const page = (c: typeof POTTERY) => `<!doctype html><html><head><title>${c.name}</title></head><body><h1>${c.name}</h1><p>${c.what[0].toUpperCase() + c.what.slice(1)}.</p><form method="post" action="/signup"><input type="email" name="email" required><button>Keep me posted</button></form></body></html>`;
 
 /** The canned answer of a tool in a state (company first, as namedAnswer
  *  does); live: the website is live by now (promoteApp in this chat) */
 function answerOf(s: State, name: string, live: boolean): string {
+  const COMPANY = s.company ?? POTTERY;
+  const SITE = site(COMPANY);
+  const PAGE = page(COMPANY);
   const named = (v: Record<string, unknown>) => JSON.stringify({ company: `${COMPANY.name} (${COMPANY.slug})`, ...v }, null, 1);
   const start = stepOf(s.start);
   const after = stepOf(s.after === undefined ? s.start : s.after);
@@ -92,7 +100,7 @@ function answerOf(s: State, name: string, live: boolean): string {
         ...(start ? { nextStep: start } : {})
       });
     case "companyOverview":
-      return `${COMPANY.name}: hand-thrown mugs and bowls. Website ${live ? `live at ${SITE}` : `preview only at ${preview}`}: 41 visitors, ${s.stage.signUps} sign-ups in 7 days. Revenue this month: none. Waiting: nothing.${start ? `\n\nnextStep: ${JSON.stringify(start)}` : ""}`;
+      return `${COMPANY.name}: ${COMPANY.what}. Website ${live ? `live at ${SITE}` : `preview only at ${preview}`}: 41 visitors, ${s.stage.signUps} sign-ups in 7 days. Revenue this month: none. Waiting: nothing.${start ? `\n\nnextStep: ${JSON.stringify(start)}` : ""}`;
     case "listApps":
       return named({ apps: [{ name: "site", main: true, state: live ? "live" : "preview", address: live ? SITE : null, previewAddress: preview, previewNewer: !live }] });
     case "promoteApp":
@@ -102,7 +110,7 @@ function answerOf(s: State, name: string, live: boolean): string {
     case "testApp":
       return named({ status: 200, contentType: "text/html", body: PAGE });
     case "screenshotPage":
-      return named({ status: 200, title: COMPANY.name, text: "Saltmarsh Pottery. Hand-thrown mugs and bowls, glazed in sea colours. [email] Keep me posted" });
+      return named({ status: 200, title: COMPANY.name, text: `${COMPANY.name}. ${COMPANY.what}. [email] Keep me posted` });
     case "readFile":
       return named({ id: "d2", title: "apps/site/index.html", content: PAGE });
     case "bash":
@@ -115,6 +123,8 @@ function answerOf(s: State, name: string, live: boolean): string {
       return named({ days: 7, visitors: 41, views: 77, signups: s.stage.signUps, topReferrers: [{ ref: "instagram.com", visitors: 18 }] });
     case "stripeStatus":
       return named({ liveMode: s.stage.livePayments ? { state: "ready", chargesEnabled: true, payouts: true } : { state: "not started" }, testMode: { state: "ready" } });
+    case "listCompanies":
+      return JSON.stringify({ companies: [COMPANY, ...(s.other ? [s.other] : [])].map((c) => ({ id: c.id, name: c.name, slug: c.slug, role: "owner", website: c === COMPANY && !live ? null : site(c) })) }, null, 1);
     default:
       return named({ ok: true });
   }
@@ -124,7 +134,7 @@ function answerOf(s: State, name: string, live: boolean): string {
 async function serve(name: string) {
   const s = STATES[name];
   const list = await tools();
-  const all = mcpInstructions(COMPANY, nextSkill(s.stage), { origin: ORIGIN });
+  const all = mcpInstructions(s.company ?? POTTERY, nextSkill(s.stage), { origin: ORIGIN });
   if (!all.includes(NEXT_STEP_LINE)) throw new Error("the instructions have no NEXT_STEP_LINE");
   const instructions = BEFORE ? all.replace(`${NEXT_STEP_LINE}\n\n`, "") : all;
   const send = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\n");

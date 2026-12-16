@@ -49,7 +49,7 @@ import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avat
 import { ALSO_CSS, WAITLIST_CSS, alsoWorksIn, waitlistBlock, type WaitlistView } from "./landing";
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
-import { stepOfId, type StepId } from "../founder-step";
+import { forCompany, stepOfId, type StepId } from "../founder-step";
 import { FOR_ALL_LINE, GET_PAID_CSS, countryLine, getPaidButton, type PayCountry } from "./get-paid-button";
 import { GET_PAID_PATH } from "../founder-step";
 import { SIMPLE_ICONS } from "./brand-icons";
@@ -752,7 +752,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  waiting list's block (waiting: they are on it), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts) */ step?: StepId | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts), and the company it is about */ step?: StepId | null; stepCompany?: string | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -762,7 +762,11 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const passkey = passkeyNotice(i.passkey);
-  const step = stepOfId(i.step);
+  // With more than one company of their own: which one it is about, also to their AI
+  const owned = i.companies.filter((c) => c.role === "owner");
+  const about = owned.length > 1 ? owned.find((c) => c.id === i.stepCompany)?.name : undefined;
+  const one = forCompany(stepOfId(i.step), about);
+  const step = one?.next && about ? { ...one, next: `${about}: ${one.next}` } : one;
   // Get paid's own step: its line says when Stripe isn't in their country
   const paid = !!step?.button && "href" in step.button && step.button.href === GET_PAID_PATH;
   // (its country line above it, as above the head's button)
@@ -867,9 +871,10 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  signups: the emails about its sign-ups (signup-mail.ts), the same.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
+  const next = nextLine(forCompany(stepOfId(i.step), c.name), i.routines, brand, i.step);
   const admin = c.role === "owner" || c.role === "admin";
   const own = c.domains
     .map(
@@ -889,7 +894,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
-<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
+${next ? ROUTINES_LINE + next : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label></li>` : ""
@@ -908,7 +913,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : "", next ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:

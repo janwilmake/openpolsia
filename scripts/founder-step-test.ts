@@ -5,11 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { aiStepOf, alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { aiStepOf, alive, dashboardPlace, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
 import { mcpInstructions, NEXT_STEP_LINE } from "../src/mcp/mcp";
 import { recordFunnel } from "../src/platform/paywall";
 import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
-import { dashboardHTML } from "../src/platform/pages/account-pages";
+import { companyPageHTML, dashboardHTML } from "../src/platform/pages/account-pages";
 import { companyFunnelFacts } from "../src/platform/source-funnel";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -279,6 +279,52 @@ await test("/admin/stuck: totals per milestone, the last 30 days apart, stuck fi
   assert.ok(html.includes("&lt;b&gt;Wim") && !html.includes("<b>Wim") && html.includes("Waiting for Jan") && html.includes("asks:claude") && html.includes("First real payment: 2026-12-20") && html.includes("<th>Voice</th>") && html.includes("Ready for voice"));
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "admin.html"), html);
   assert.ok(adminStuckHTML(null).includes("0164"));
+});
+
+await test("steps per company: a second company starts at its own first step; nothing of it in the first; the founder's is the company their AI used last", async () => {
+  // Max: company A live, its form tested, a month ago; today company B, nothing live yet
+  user("max", 30), grant("max", 29), company("max", 28), live("max", 27), call("max", "testAppWrite", 26);
+  put("company", { id: "c-max2", user_id: "max", name: "Grokmake", method: "describe", slug: "grokmake", created_at: at(1), last_used_at: at(0.5) });
+  main.exec(`UPDATE "company" SET last_used_at = '${at(2)}' WHERE id = 'c-max'`);
+  put("company_app", { company_id: "c-max2", name: "site", live: 0 });
+  put("social_account", { company_id: "c-max2", network: "x", account_id: "2", token_enc: "x", connected_at: at(0.8), updated_at: at(0.8) });
+  let f = await step("max");
+  const [a, b] = [f.companies.get("c-max")!, f.companies.get("c-max2")!];
+  assert.deepEqual([a.place.step, b.place.step], ["choose", "live"]);
+  // The founder's own milestones in both; a company's only in its own
+  assert.deepEqual([a.milestones.connected, b.milestones.connected], [at(29), at(29)]);
+  assert.deepEqual([a.milestones.form, b.milestones.form, b.milestones.live, a.milestones.social, b.milestones.social], [at(26), undefined, undefined, undefined, at(0.8)]);
+  assert.deepEqual([a.now.live, b.now.live, a.now.company, b.now.company], [true, false, true, true]);
+  // The founder's step: the company their AI used last (B); the milestones of all together
+  assert.deepEqual([f.company, f.place.step, f.milestones.form, f.milestones.social], ["c-max2", "live", at(26), at(0.8)]);
+  // The dashboard and their AI: each company its own; another's company none
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW, "c-ann")], ["choose", "live", null]);
+  assert.equal((await dashboardPlace(env, "max", NOW))?.company, "c-max2");
+  // Kept per company: the form test forgotten by the tables, A is still past it
+  await founderStepTick(env, NOW);
+  main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-max'`);
+  f = await step("max");
+  assert.deepEqual([f.companies.get("c-max")!.place.step, f.companies.get("c-max2")!.place.step], ["choose", "live"]);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW)], ["choose", "live", "live"]);
+  // B goes live: B's step moves on, A's stays
+  main.exec(`UPDATE company_app SET live = 1 WHERE company_id = 'c-max2'`);
+  await refreshStep(env, "max", NOW);
+  assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2")], ["choose", "form"]);
+  // A row from before 0170: what was kept goes to their first company, not to a newer one
+  main.exec(`UPDATE founder_step SET companies = NULL WHERE user_id = 'max'`);
+  f = await step("max");
+  assert.deepEqual([f.companies.get("c-max")!.milestones.form, f.companies.get("c-max2")!.milestones.form], [at(26), undefined]);
+  // The pages: the list names the company (also to their AI) when they have more than one; its own page has its step
+  const co = (id: string, name: string) => ({ id, name, slug: id, role: "owner", appsHost: `${id}.openpolsia.app`, address: "x", apps: [], domains: [], parked: [], repos: [], people: [], site: null }) as any;
+  const routines = { clients: [{ ref: "claude", name: "Claude", host: "" }], lang: "en", phone: false } as any;
+  const list = dashboardHTML({ email: "max@example.com", companies: [co("c-max", "Max co"), co("c-max2", "Grokmake")], approvals: 0, step: "live", stepCompany: "c-max2", routines });
+  assert.ok(list.includes("<b>Next:</b> Grokmake: Your website") && list.includes("Use%20OpenPolsia%3A%20for%20Grokmake%2C%20show%20me%20my%20website"), list);
+  const alone = dashboardHTML({ email: "max@example.com", companies: [co("c-max2", "Grokmake")], approvals: 0, step: "live", stepCompany: "c-max2", routines });
+  assert.ok(alone.includes("<b>Next:</b> Your website") && alone.includes("Use%20OpenPolsia%3A%20show%20me"));
+  const page = companyPageHTML({ email: "max@example.com", company: co("c-max2", "Grokmake"), approvals: 0, step: "live", routines });
+  assert.ok(page.includes("<b>Next:</b> Your website") && page.includes("for%20Grokmake%2C%20show%20me") && page.includes('id="copied"'));
+  assert.ok(!companyPageHTML({ email: "max@example.com", company: co("c-max2", "Grokmake"), approvals: 0, step: null, routines }).includes('class="next"'));
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'max'; DELETE FROM social_account WHERE company_id = 'c-max2'; DELETE FROM funnel_event WHERE user_id = 'max'; DELETE FROM company_app WHERE company_id IN ('c-max', 'c-max2'); DELETE FROM mcp_grant WHERE user_id = 'max'; DELETE FROM "company" WHERE user_id = 'max'; DELETE FROM "user" WHERE id = 'max'`);
 });
 
 await test("posts: from the company's own cards; only one that went out counts as out", () => {

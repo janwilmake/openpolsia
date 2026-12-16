@@ -1041,25 +1041,21 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         error: ok ? null : errorSummary(answer, asked, thrown, (askedArgs as Record<string, unknown> | null)?.value)
       });
       ctx.waitUntil(logged);
-      // The founder's one next step (founder-step.ts, the dashboard's Next
-      // line), for the owner's own AI in a chat: with whoami and the
-      // overview the hourly row; after a page put live or a form tested (or
-      // a row from before their AI's first call) made again first, which
-      // moves the dashboard on too. Only while they own one company: the
-      // step is the founder's, not a company's. One question at a time: not
-      // beside the daily ideas' offer or the intro's question. How to offer
-      // it: NEXT_STEP_LINE
+      // The founder's one next step in the company the call names
+      // (founder-step.ts, the dashboard's Next line), for the owner's own AI
+      // in a chat: with whoami and the overview the hourly row; after a page
+      // put live or a form tested (or a row from before their AI's first
+      // call) made again first, which moves the dashboard on too. One
+      // question at a time: not beside the daily ideas' offer or the intro's
+      // question. How to offer it: NEXT_STEP_LINE
       if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || wentLive || name === "testAppWrite")) {
         const userId = grant.user_id;
-        const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), dashboardStep(env, userId));
-        const [one, running, kept] = await Promise.all([
-          env.DB.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = ?`).bind(userId).first<{ n: number }>().then((r) => r?.n === 1).catch(() => false),
-          inRun(env.DB, grant.id),
-          wentLive || name === "testAppWrite" ? fresh() : dashboardStep(env, userId)
-        ]);
+        const kept = () => dashboardStep(env, userId, Date.now(), companyId);
+        const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), kept());
+        const [running, was] = await Promise.all([inRun(env.DB, grant.id), wentLive || name === "testAppWrite" ? fresh() : kept()]);
         // "Connect" or "first message" can't be true while their AI calls: from before it did
-        const id = kept === "connect" || kept === "ask" ? await fresh() : kept;
-        const step = one && !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
+        const id = was === "connect" || was === "ask" ? await fresh() : was;
+        const step = !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
         if (step) answer = withLine(answer, "nextStep", step);
       }
       ctx.waitUntil(

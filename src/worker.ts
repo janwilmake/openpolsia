@@ -1,6 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { countryOf, recordCountry } from "./platform/founder-country";
-import { dashboardPlace, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
+import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
 import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, formIsForAll, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
@@ -1224,7 +1224,9 @@ const worker = {
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
           .catch(() => null);
-        return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, forward, signups, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // Its one next step (founder-step.ts), for the owner: the Next line, in the AI they used last
+        const [step, clients] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => [])]) : [null, []];
+        return html(companyPageHTML({ ...page, company, step, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, forward, signups, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1252,7 +1254,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---
@@ -1261,7 +1263,9 @@ const worker = {
       if (!session) return signInRedirect(request, "/dashboard");
       const step = String((await request.formData().catch(() => null))?.get("step") || "");
       await stepLater(env.DB, session.user.id, step).catch((e) => console.error("step later not kept", String(e).slice(0, 120)));
-      return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
+      // Back to the page it was on (a company's has its own Next line)
+      const from = URL.canParse(request.headers.get("referer") || "") ? new URL(request.headers.get("referer")!) : null;
+      return new Response(null, { status: 303, headers: { Location: from?.origin === url.origin && /^\/dashboard(\/[^/]+)?$/.test(from.pathname) ? from.pathname : "/dashboard", "Cache-Control": "no-store" } });
     }
 
     // --- The Next line's quiet answer: "Always allow is on", which we can't
