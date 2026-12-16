@@ -1,6 +1,6 @@
 ---
 name: start-my-business
-description: "Start the founder's business on OpenPolsia, fast: from one answer (their website, Instagram or LinkedIn, or an idea in one sentence) to a company with a live landing page that collects sign-ups within minutes, then the company's FIRM.md (what it is, for whom, its stage), the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
+description: "Start the founder's business on OpenPolsia, fast: from one answer (their website or LinkedIn or another social, or an idea in one sentence) to a company with a live landing page that collects sign-ups within minutes, then the company's FIRM.md (what it is, for whom, its stage), the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
 ---
 
 # Start my business
@@ -24,7 +24,7 @@ Call `whoami`. No company: do what it says to do now (usually step 1's question)
 
 ## 1. The first question
 
-No company yet: ask one short question, nothing before it: "What's your website, Instagram or LinkedIn? Or tell me your idea in one sentence."
+No company yet: ask one short question, nothing before it: "What's your website or LinkedIn (or another social)? Or tell me your idea in one sentence."
 
 - **A link.** Look at that public page only. Their business: `createCompany` method "existing", text: the business in a line, link: the link (kept with their profile, so we can look at it too). Don't invent a new business: you grow the one they have. A page about them, not a business: ask in one line what they want to start.
 - **An idea.** `createCompany` method "idea", text: their sentence.

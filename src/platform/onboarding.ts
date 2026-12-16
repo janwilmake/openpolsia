@@ -17,7 +17,7 @@
 // No imports: the pages and mcp.ts use it as it is.
 
 /** The one question a founder without a company is asked, in the chat */
-export const FIRST_QUESTION = "What's your website, Instagram or LinkedIn? Or tell me your idea in one sentence.";
+export const FIRST_QUESTION = "What's your website or LinkedIn (or another social)? Or tell me your idea in one sentence.";
 
 /** What the agent does first for a founder with no company and nothing
  *  stored, said the same in whoami and the server instructions. (The next
