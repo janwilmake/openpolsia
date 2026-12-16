@@ -46,6 +46,12 @@ export interface Companion {
   beta?: true;
   /** What it does, and its catch */
   note: string;
+  /** Its listing in Claude's connector directory: one click adds it
+   *  (claude.com/marketplace/connectors, the "Add to Claude" link) */
+  claude?: string;
+  /** Its listing in Grok's marketplace (grok.com/marketplace: "Add to Grok
+   *  Bot") */
+  grok?: string;
 }
 
 const c = (id: string, name: string, vendor: string, url: string | null, docs: string, note: string, beta = false): Companion => ({
@@ -59,6 +65,54 @@ const c = (id: string, name: string, vendor: string, url: string | null, docs: s
   ...(beta ? { beta: true as const } : {}),
   note
 });
+
+const claudeDir = (id: string) => `https://claude.ai/directory/${id}`;
+const grokMarket = (path: string) => `https://grok.com/marketplace/${path}`;
+
+/** Each companion's listing in Claude's and Grok's own directories, where
+ *  one exists: the AI sends the founder there (one click), the URL above
+ *  only as a fallback. Found 16 Dec 2026 on claude.com/marketplace/connectors
+ *  (each listing's "Add to Claude" link and its server URL) and
+ *  grok.com/marketplace (the vendor's own plugin or connector); a vendor
+ *  missing here wasn't listed. DataForSEO isn't in claude.com's list: its
+ *  claude.ai plugin page came from a dogfood run. */
+const LISTINGS: Record<string, { claude?: string; grok?: string }> = {
+  docusign: { claude: claudeDir("a876b642-2b05-4808-a565-deeb271802fd"), grok: grokMarket("plugins/cursor/docusign") },
+  pandadoc: { claude: claudeDir("56998cd4-9a3a-4f40-8aa9-5019da8bf96e"), grok: grokMarket("plugins/pandadoc/pandadoc") },
+  infobip: { claude: claudeDir("c6474f8f-481d-4258-b34b-fee34f346f8d"), grok: grokMarket("plugins/infobip/infobip-mcp") },
+  bird: { claude: claudeDir("d5656e8b-eb8b-4d79-ad06-9c8556f9f7f8"), grok: grokMarket("plugins/bird/bird") },
+  shippo: { claude: claudeDir("983c8e05-8485-481c-b9b6-c25b291331ce") },
+  sendcloud: { claude: claudeDir("c5d77c73-cb2d-4ba2-8acb-51134c335d56") },
+  shopify: { claude: claudeDir("80917cb7-3071-4fca-b053-a4262d356c60"), grok: grokMarket("plugins/shopify/shopify-plugin") },
+  square: { claude: claudeDir("25d61b20-3ba1-4477-b51a-a743d1ca65fb") },
+  stripe: { claude: claudeDir("de127013-63f1-43d0-8dd2-b6cb5b4e5d1b"), grok: grokMarket("plugins/stripe/stripe") },
+  hubspot: { claude: claudeDir("875dee50-9b3f-452b-af8c-fbc839966273"), grok: grokMarket("connector/hubspot") },
+  attio: { claude: claudeDir("ae5afdb9-e3c6-4b64-a13a-420e7a8d8124"), grok: grokMarket("connector/attio") },
+  calendly: { claude: claudeDir("d778b2f9-25f4-42a2-87ab-dbaa896deb1b"), grok: grokMarket("plugins/cursor/calendly") },
+  "cal-com": { grok: grokMarket("plugins/cal-com/cal-com") },
+  xero: { claude: claudeDir("4c1fcb68-c482-46c5-a677-659eaf2f2c85") },
+  quickbooks: { claude: claudeDir("60b79824-b9a7-4604-92a2-316aead831be"), grok: grokMarket("plugins/cursor/quickbooks-online") },
+  kit: { claude: claudeDir("700d102e-5a17-44c8-b715-5db9cca82105"), grok: grokMarket("plugins/kit/kit") },
+  brevo: { claude: claudeDir("01a9fda6-bd91-4f02-af05-d8e4c3f4f556"), grok: grokMarket("plugins/cursor/brevo") },
+  harvest: { claude: claudeDir("a913fcb9-e63d-4667-a677-c9bb0fc236cb") },
+  givebutter: { claude: claudeDir("d4d95e77-c166-4ee8-b2e5-fae34743cfe3") },
+  "tiktok-ads": { claude: claudeDir("d4417762-8c16-42ec-ac3a-7b903b9d7fc9"), grok: grokMarket("plugins/cursor/tiktok-for-business") },
+  dataforseo: { claude: "https://claude.ai/plugins/id/plugin_019o6oNAP3Z23dpb2nksezZo" },
+  semrush: { claude: claudeDir("8194f7ea-e733-4e80-bd77-e504fd4ed5e5"), grok: grokMarket("plugins/cursor/semrush") },
+  canva: { claude: claudeDir("eb9240f2-e1c1-43c1-828f-0fda40c22e4c"), grok: grokMarket("plugins/canva/canva") },
+  heygen: { grok: grokMarket("plugins/heygen/heygen") },
+  runway: { grok: grokMarket("plugins/runway/runway") },
+  webflow: { claude: claudeDir("092d0ef3-9fc6-4101-8f7e-c2b80e58a065"), grok: grokMarket("plugins/webflow/webflow") },
+  "wordpress-com": { claude: claudeDir("e6fc4c18-ea48-4752-9912-7a13bf9999ed"), grok: grokMarket("plugins/wordpress/wordpress-com") },
+  mux: { grok: grokMarket("plugins/mux/mux") },
+  zoom: { claude: claudeDir("1ed68a66-c371-4d26-82dc-28e6c260ece8"), grok: grokMarket("plugins/cursor/zoom") },
+  kajabi: { claude: claudeDir("b80d1410-c440-4d4a-9cc2-fdbe467e984b") },
+  buffer: { claude: claudeDir("9e536e6c-e8bf-42be-bea4-ef8e02c4d848"), grok: grokMarket("plugins/cursor/buffer") },
+  metricool: { claude: claudeDir("70ba6d62-7e98-4ef4-9073-d161d900a95f"), grok: grokMarket("plugins/cursor/metricool") },
+  clickup: { claude: claudeDir("aa5a2bca-4004-49ea-bc2b-978162587a3a"), grok: grokMarket("plugins/clickup/clickup") },
+  asana: { claude: claudeDir("41aefcf3-a829-45eb-8cee-d90b93912f57"), grok: grokMarket("plugins/asana/asana") },
+  posthog: { claude: claudeDir("50688846-553c-4a12-bc21-df94d2173734"), grok: grokMarket("plugins/cursor/posthog-mcp") }
+};
 
 /** The companion servers, by id (Firmkit company files: research/business-types.md, "Companion
  *  tools", opened 7 Dec 2026). */
@@ -81,7 +135,7 @@ export const COMPANIONS: Record<string, Companion> = Object.fromEntries(
     c("cal-com", "Cal.com", "Cal.com", "https://mcp.cal.com/mcp", "https://cal.com/docs/mcp-server", "Bookings, event types, availability"),
     c("moneybird", "Moneybird", "Moneybird", "https://moneybird.com/mcp/v1/read_write", "https://developer.moneybird.com/tools/mcp", "Netherlands; read or read-write, no deletes"),
     c("xero", "Xero", "Xero", "https://mcp.xero.com/mcp", "https://developer.xero.com/documentation/guides/remote-mcp/overview", "The directory connector is read-only"),
-    c("quickbooks", "QuickBooks", "Intuit", "https://ai-inc.quickbooks.intuit.com/v1/mcp", "https://quickbooks.intuit.com/learn-support/en-us/help-article/accounting-bookkeeping/use-quickbooks-connector-claude/L3YBlo6Ht_US_en_US", "US only"),
+    c("quickbooks", "QuickBooks", "Intuit", "https://mcp.quickbooks.intuit.com/mcp/smb", "https://quickbooks.intuit.com/learn-support/en-us/help-article/accounting-bookkeeping/use-quickbooks-connector-claude/L3YBlo6Ht_US_en_US", "US only"),
     c("kit", "Kit", "Kit", "https://app.kit.com/mcp", "https://developers.kit.com/mcp/kit-mcp", "Paid plans; sequences, tags; broadcasts saved as drafts"),
     c("brevo", "Brevo", "Brevo", "https://mcp.brevo.com/v1/brevo/mcp", "https://developers.brevo.com/docs/mcp-protocol", "Import, campaigns, SMS; the full server is early access", true),
     c("harvest", "Harvest", "Harvest", "https://api.harvestapp.com/mcp", "https://support.getharvest.com/hc/en-us/articles/46293697226381-Harvest-MCP", "Timers, entries, budgets"),
@@ -89,8 +143,8 @@ export const COMPANIONS: Record<string, Companion> = Object.fromEntries(
     c("givebutter", "Givebutter", "Givebutter", "https://mcp.givebutter.com/mcp", "https://docs.givebutter.com/ai-connections/connect/overview", "Read-only", true),
     c("meta-ads", "Meta Ads", "Meta", "https://mcp.facebook.com/ads", "https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-overview", "In the founder's own ad account; creates campaigns and spends money"),
     c("tiktok-ads", "TikTok Ads", "TikTok", "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-flat", "https://ads.tiktok.com/resources/help/article/about-tiktok-for-business-mcp-server", "In the founder's own ad account; full campaign management"),
-    c("dataforseo", "DataForSEO", "DataForSEO", "https://mcp.dataforseo.com/v3/mcp", "https://dataforseo.com/model-context-protocol", "Pay as you go; the cheapest"),
-    c("semrush", "Semrush", "Semrush", "https://mcp.semrush.com/v2/mcp", "https://developer.semrush.com/api/basics/semrush-mcp", "Paid API plan"),
+    c("dataforseo", "DataForSEO", "DataForSEO", "https://mcp.dataforseo.com/v3/mcp", "https://dataforseo.com/model-context-protocol", "Paid: a DataForSEO account, pay as you go; the cheapest"),
+    c("semrush", "Semrush", "Semrush", "https://mcp.semrush.com/v2/mcp", "https://developer.semrush.com/api/basics/semrush-mcp", "Paid: a Semrush API plan"),
     c("canva", "Canva", "Canva", "https://mcp.canva.com/mcp", "https://www.canva.dev/docs/mcp", "Designs, brand kits, PDF, PNG, MP4"),
     c("heygen", "HeyGen", "HeyGen", "https://mcp.heygen.com/mcp/v1/", "https://developers.heygen.com/docs/mcp/overview", "Avatar videos, paid in credits"),
     c("runway", "Runway", "Runway", "https://mcp.runwayml.com/mcp", "https://help.runwayml.com/hc/en-us/articles/51931843164691-Connecting-to-Runway-MCP", "Image and video generation, credits"),
@@ -109,7 +163,7 @@ export const COMPANIONS: Record<string, Companion> = Object.fromEntries(
     c("asana", "Asana", "Asana", "https://mcp.asana.com/v2/mcp", "https://developers.asana.com/docs/using-asanas-mcp-server", "Use the directory connector (a pasted URL needs your own OAuth app)"),
     c("posthog", "PostHog", "PostHog", "https://mcp.posthog.com/mcp", "https://posthog.com/docs/model-context-protocol", "Analytics for sites hosted elsewhere"),
     c("plausible", "Plausible", "Plausible", "https://plausible.io/mcp", "https://plausible.io/docs/mcp", "Read-only")
-  ].map((x) => [x.id, x])
+  ].map((x) => [x.id, { ...x, ...LISTINGS[x.id] }])
 );
 
 export interface Gap {
@@ -188,7 +242,9 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("ads", "Paid ads", "platform", ["meta-ads", "tiktok-ads"], { status: "first-party ads in progress" }),
     g("sequences", "Email sequences, segments, list import", "platform", ["kit", "brevo"], { meanwhile: "transactional email from apps; the newsletter (double opt-in)" }),
     g("paid-newsletter", "Paid newsletter tier and referrals", "recipe", ["kit", "brevo"]),
-    g("rank-tracking", "Rank tracking, keywords, Search Console", "platform", ["dataforseo", "semrush"]),
+    g("rank-tracking", "Rank tracking, keyword volumes, competitors' rankings", "platform", ["dataforseo", "semrush"], {
+      meanwhile: "free here first: read the pages and fix what testApp's seo lists, screenshotPage, getAnalytics (sources; search: the site's Google queries, clicks and positions once its own domain is verified with Google); a paid SEO data connector is an optional extra"
+    }),
     g("display-ads", "Display ads on the site", "elsewhere"),
     g("linkedin-messages", "LinkedIn messages", "elsewhere"),
     // Running the company

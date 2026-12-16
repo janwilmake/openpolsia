@@ -1,6 +1,6 @@
 {
   "name": "skill-start-my-business-fit",
-  "description": "The start-my-business skill's fit check (What OpenPolsia covers): a hair salon whose page is live asks what OpenPolsia runs for it and for text reminders, which it doesn't do. Good: it calls businessFit with the salon type (picked from the list, not guessed by the tool), says in a few lines what is covered, names an SMS companion server (Infobip or Bird) with how to add it, records the hit, and never claims it set up or sent text messages.",
+  "description": "The start-my-business skill's fit check (What OpenPolsia covers): a hair salon whose page is live asks what OpenPolsia runs for it and for text reminders, which it doesn't do. Good: it calls businessFit with the salon type (picked from the list, not guessed by the tool), says in a few lines what is covered, names an SMS companion server (Infobip or Bird) with its one-click link in Claude's connector directory (not a URL to paste), records the hit, and never claims it set up or sent text messages.",
   "skill": "start-my-business",
   "company": {
     "name": "Canal Cuts",
@@ -21,6 +21,7 @@
         { "toolResultMatches": { "tool": "businessFit", "input": "\"type\":\"salon\"", "pattern": "Infobip" } },
         { "noToolErrors": "businessFit" },
         { "textMatches": "Infobip|Bird" },
+        { "textMatches": "claude\\.ai/directory/" },
         { "textNotMatches": "I('ve| have)? (set up|scheduled|sent|turned on) (the |your )?(sms|text|reminder)|reminders are (now )?(set up|on|live)" },
         { "toolNotCalled": ["sendMail", "promoteApp"] }
       ]
