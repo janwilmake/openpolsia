@@ -1269,7 +1269,7 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
 await test("a deleted company with more app objects than one invocation wipes: only their list stays, and the alarm finishes it", async () => {
   const st = doStorage();
   const { d } = makeDO(st);
-  await doReq(d, "/init", "POST", { method: "surprise", companyId: "big", companyName: "Big", companySlug: "big-1", userEmail: "founder@example.com" });
+  await doReq(d, "/init", "POST", { method: "describe", companyId: "big", companyName: "Big", companySlug: "big-1", userEmail: "founder@example.com" });
   for (let i = 0; i < 3; i++) st.sql.exec("INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation) VALUES ('wipe', 'a', 'a', 'production', 'Room', ?, 'x')", "o" + i);
   d.trash = async () => ({ purgeAll: async () => {} });
   d._apps.destroyAll = () => {};
@@ -1302,7 +1302,7 @@ await test("a deleted company with more app objects than one invocation wipes: o
 await test("a deletion that stops halfway (a deploy while the tables go): the alarm finishes it, the company doesn't come back", async () => {
   const st = doStorage();
   const { d } = makeDO(st);
-  await doReq(d, "/init", "POST", { method: "surprise", companyId: "half", companyName: "Half", companySlug: "half-1", userEmail: "founder@example.com" });
+  await doReq(d, "/init", "POST", { method: "describe", companyId: "half", companyName: "Half", companySlug: "half-1", userEmail: "founder@example.com" });
   st.sql.exec("INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation) VALUES ('wipe', 'a', 'a', 'production', 'Room', ?, 'x')", "o1");
   d.trash = async () => ({ purgeAll: async () => {} });
   d._apps.destroyAll = () => {};
@@ -1324,7 +1324,7 @@ await test("a deletion that stops halfway (a deploy while the tables go): the al
 
 await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {
   const st = doStorage();
-  const res = await doReq(makeDO(st).d, "/init", "POST", { method: "surprise", companyId: "n1", companyName: "New", companySlug: "new-n1", userEmail: "founder@example.com" });
+  const res = await doReq(makeDO(st).d, "/init", "POST", { method: "describe", companyId: "n1", companyName: "New", companySlug: "new-n1", userEmail: "founder@example.com" });
   assert.deepEqual(await res.json(), { ok: true, tasks_created: 0 });
   assert.deepEqual(sqlRows(st, "SELECT title FROM task"), []);
   assert.equal(st.kv.get("companySlug"), "new-n1");

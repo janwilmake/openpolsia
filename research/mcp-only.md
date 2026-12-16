@@ -18,7 +18,7 @@ Plan of 6 December 2026. OpenPolsia becomes one thing: an MCP server that a foun
 | Today (dashboard or company AI) | MCP only |
 |---|---|
 | Sign up, pick a company on the consent page | Sign in only. Per session: the latest paid and active company. `listCompanies`, `switchCompany` |
-| New company: idea, existing business or "surprise me" (`/api/companies`, `public/new.html`) | `createCompany`, then the **start-my-business** skill |
+| New company: an idea or an existing business (`/api/companies`, `public/new.html`) | `createCompany`, then the **start-my-business** skill |
 | Setup tasks: business profile, growth plan, landing page, welcome email | **start-my-business** skill, done with the founder in their Claude |
 | Chat with the company AI | The founder's own Claude |
 | Founder emails the company address and the AI answers (`/inbound/founder-email`) | Event trigger to the founder's Claude routine (step 6); meanwhile the mail shows in `listMail` |

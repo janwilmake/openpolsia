@@ -88,22 +88,7 @@ export const fr: Strings = {
     english: "Ces pages sont en anglais :"
   },
   start: {
-    choose: "Que voulez-vous faire ?",
-    chooseNew: "Créer une entreprise",
-    chooseGrow: "Développer mon entreprise",
-    idea: "Quelle est votre idée ?",
-    ideaHint: "Une ligne suffit",
-    build: "Créer mon idée",
-    or: "ou",
-    surprise: "Surprenez-moi",
-    grow: "Quelle entreprise ?",
-    growHint: "Son nom ou son site, et ce qu'elle fait",
-    next: "Continuer",
-    empty: "Écrivez d'abord une ligne.",
-    long: "500 caractères au maximum.",
-    many: "Cela fait beaucoup de nouvelles entreprises en un jour. Continuez demain, ou depuis votre tableau de bord.",
-    back: "Retour",
-    skip: "Passer"
+    back: "Retour"
   },
   ai: {
     title: "Quelle IA utilisez-vous ?",
@@ -172,10 +157,6 @@ export const fr: Strings = {
     allowSafe: "Les vrais paiements et remboursements attendent toujours votre clic. Les e-mails partent tout de suite. Avant de publier, Claude doit vous demander.",
     paste: "Envoyez maintenant ceci à {ai} :",
     firstNew: "Utilise {brand} pour créer mon entreprise.",
-    firstGrow: "Utilise {brand} pour développer mon entreprise.",
-    ready: "Votre nouvelle entreprise est prête",
-    newIdea: "Utilise {brand} pour créer mon entreprise {company} et mets son site en ligne.",
-    newSurprise: "Utilise {brand} pour me surprendre : choisis une activité qui me correspond et crée-la dans mon entreprise {company}.",
     growThis: "Utilise {brand} pour développer mon entreprise {company}.",
     open: "Ouvrir {ai}",
     claudeNote: "Ça ne marche pas ? Dans le chat : *+*, *Connectors*, activez {brand}.",
@@ -222,7 +203,6 @@ export const fr: Strings = {
     signsOut: "Vous êtes connecté en tant que {email} : ce compte sera déconnecté.",
     inAppTitle: "Ouvrez ceci dans {browser}",
     inAppWhy: "La connexion avec Google ne marche pas dans {app}.",
-    inAppIdea: "Votre idée vous suit.",
     inAppIos: "Touchez *•••* en haut, puis *Ouvrir dans Safari* ou *Ouvrir dans le navigateur*.",
     inAppAndroid: "Ou touchez *⋮* en haut, puis *Ouvrir dans le navigateur*.",
     inAppOpen: "Ouvrir dans Chrome",

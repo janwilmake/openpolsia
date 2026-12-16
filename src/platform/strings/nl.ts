@@ -88,22 +88,7 @@ export const nl: Strings = {
     english: "Deze pagina's zijn in het Engels:"
   },
   start: {
-    choose: "Wat wil je doen?",
-    chooseNew: "Een nieuw bedrijf starten",
-    chooseGrow: "Mijn bedrijf laten groeien",
-    idea: "Wat is je idee?",
-    ideaHint: "Eén regel is genoeg",
-    build: "Bouw mijn idee",
-    or: "of",
-    surprise: "Verras me",
-    grow: "Welk bedrijf?",
-    growHint: "De naam of website, en wat het doet",
-    next: "Verder",
-    empty: "Schrijf eerst één regel.",
-    long: "Maximaal 500 tekens.",
-    many: "Dat zijn veel nieuwe bedrijven op één dag. Ga morgen verder, of via je dashboard.",
-    back: "Terug",
-    skip: "Overslaan"
+    back: "Terug"
   },
   ai: {
     title: "Welke AI gebruik je?",
@@ -172,10 +157,6 @@ export const nl: Strings = {
     allowSafe: "Echte betalingen en terugbetalingen wachten nog op jouw klik. E-mail gaat meteen de deur uit. Voor een post moet Claude het je eerst vragen.",
     paste: "Stuur dit nu naar {ai}:",
     firstNew: "Gebruik {brand} om mijn bedrijf te starten.",
-    firstGrow: "Gebruik {brand} om mijn bedrijf te laten groeien.",
-    ready: "Je nieuwe bedrijf staat klaar",
-    newIdea: "Gebruik {brand} om mijn bedrijf {company} te bouwen en zet de website live.",
-    newSurprise: "Gebruik {brand} om me te verrassen: kies een bedrijf dat bij me past en bouw het in mijn bedrijf {company}.",
     growThis: "Gebruik {brand} om mijn bedrijf {company} te laten groeien.",
     open: "Open {ai}",
     claudeNote: "Werkt het niet? In de chat: *+*, *Connectors*, zet {brand} aan.",
@@ -222,7 +203,6 @@ export const nl: Strings = {
     signsOut: "Je bent ingelogd als {email}: dat account wordt uitgelogd.",
     inAppTitle: "Open dit in {browser}",
     inAppWhy: "Inloggen met Google werkt niet in {app}.",
-    inAppIdea: "Je idee gaat mee.",
     inAppIos: "Tik bovenaan op *•••* en dan op *Open in Safari* of *Open in browser*.",
     inAppAndroid: "Of tik bovenaan op *⋮* en dan op *Open in browser*.",
     inAppOpen: "Open in Chrome",

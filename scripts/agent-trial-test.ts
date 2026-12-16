@@ -273,9 +273,9 @@ await test("POST /trial: a placeholder user, its company, a grant and a token; t
   assert.equal(init!.body.userEmail, undefined);
   // The token is stored as a hash only
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_token WHERE token_hash = ?`, first.token)[0].n, 0);
-  // Without an idea: a surprise company
+  // Without an idea: a company with a plain name, for the agent to name
   const s = await startTrial({});
-  assert.match(s.company.name, /^Surprise Co\./);
+  assert.equal(s.company.name, "My Company");
   // A long client name is cut
   const long = await startTrial({ client: "x".repeat(200) });
   assert.ok(long.token);

@@ -2,6 +2,11 @@
 // version" (start-build.ts). null: the flow runs without one. What a hook
 // returns is optional everywhere: nothing back, or an error, is the same as
 // no hook.
+//
+// offer, gone, agree and start belonged to the questions' pages (/start/new
+// and /start/grow), gone since 16 December 2026: no page calls them now, so
+// nobody can choose Jan any more (it was off: JAN_BUILDS_PER_DAY 0). The
+// steps' hooks (panel, firstMessage, plan) still show a build that waits.
 import type { Brand } from "./brand";
 import type { Onboarding } from "./onboarding";
 import { START_BUILD } from "./start-build";
@@ -35,8 +40,8 @@ export interface StartDraftHooks {
    *  once: the draft is made in the background. The company's id, if it
    *  made one. */
   start(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, user: StartUser, answer: Onboarding, o: { lang: Lang; brand: Brand; build?: boolean }): Promise<string | undefined>;
-  /** The two buttons on /start/new and /start/grow, or null: the page's own
-   *  button. userId: signed in already */
+  /** The two buttons the questions' pages had, or null. userId: signed in
+   *  already */
   offer?(env: Env, o: { lang: Lang; brand: Brand; userId?: string }): Promise<StartOffer | null>;
   /** Chosen, but not offered (any more): what the page says, or null when
    *  this user's company is being made or built already (a second click) */

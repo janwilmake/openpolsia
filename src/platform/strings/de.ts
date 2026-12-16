@@ -88,22 +88,7 @@ export const de: Strings = {
     english: "Diese Seiten sind auf Englisch:"
   },
   start: {
-    choose: "Was möchtest du tun?",
-    chooseNew: "Eine neue Firma starten",
-    chooseGrow: "Meine Firma voranbringen",
-    idea: "Was ist deine Idee?",
-    ideaHint: "Eine Zeile reicht",
-    build: "Meine Idee umsetzen",
-    or: "oder",
-    surprise: "Überrasch mich",
-    grow: "Welche Firma?",
-    growHint: "Name oder Website, und was sie macht",
-    next: "Weiter",
-    empty: "Schreib zuerst eine Zeile.",
-    long: "Höchstens 500 Zeichen.",
-    many: "Das sind viele neue Firmen an einem Tag. Mach morgen weiter oder in deinem Dashboard.",
-    back: "Zurück",
-    skip: "Überspringen"
+    back: "Zurück"
   },
   ai: {
     title: "Welche KI nutzt du?",
@@ -172,10 +157,6 @@ export const de: Strings = {
     allowSafe: "Echte Zahlungen und Erstattungen warten weiter auf deinen Klick. E-Mails gehen sofort raus. Vor einem Post soll Claude dich fragen.",
     paste: "Schick das jetzt an {ai}:",
     firstNew: "Nutze {brand}, um meine Firma zu starten.",
-    firstGrow: "Nutze {brand}, um meine Firma voranzubringen.",
-    ready: "Deine neue Firma ist bereit",
-    newIdea: "Nutze {brand}, um meine Firma {company} aufzubauen, und stell ihre Website live.",
-    newSurprise: "Nutze {brand}, um mich zu überraschen: Wähle ein Geschäft, das zu mir passt, und baue es in meiner Firma {company} auf.",
     growThis: "Nutze {brand}, um meine Firma {company} voranzubringen.",
     open: "{ai} öffnen",
     claudeNote: "Geht nicht? Im Chat: *+*, *Connectors*, {brand} einschalten.",
@@ -222,7 +203,6 @@ export const de: Strings = {
     signsOut: "Du bist als {email} angemeldet: Dieses Konto wird abgemeldet.",
     inAppTitle: "Öffne das in {browser}",
     inAppWhy: "Die Anmeldung mit Google funktioniert nicht in {app}.",
-    inAppIdea: "Deine Idee kommt mit.",
     inAppIos: "Tippe oben auf *•••* und dann auf *In Safari öffnen* oder *Im Browser öffnen*.",
     inAppAndroid: "Oder tippe oben auf *⋮* und dann auf *Im Browser öffnen*.",
     inAppOpen: "In Chrome öffnen",

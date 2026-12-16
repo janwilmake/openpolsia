@@ -59,7 +59,8 @@ export function newCompanyName(method: string, sourceInput: string | undefined, 
     const host = input.match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i)?.[1];
     return host || input.slice(0, 60) || "My Business";
   }
-  return "Surprise Co. #" + id.slice(0, 4);
+  // ("surprise", which an old tool list may still send: createCompany)
+  return "My Company";
 }
 
 /**

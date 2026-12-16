@@ -2,7 +2,9 @@
 // they give on purpose, for ideas that fit them. It comes only from their
 // answer to our one question (founderIntro, then saveFounderIntro:
 // mcp-founder-intro.ts) or the form on /account, and they approve the text
-// before it is saved.
+// before it is saved. Links also from the waiting list (waitlist.ts) and
+// from the link createCompany gets with their answer to the first question
+// (mcp-account.ts, onboarding.ts firstCompanyStep): added to theirs.
 // Nothing here is worked out from their chats or their use of the service.
 //
 // It is the person's, not a company's: read by user id only, never shown to

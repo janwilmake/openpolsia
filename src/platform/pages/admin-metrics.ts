@@ -213,8 +213,7 @@ export function signupSourcesSection(r: SignupSourceReport | null): string {
 
 const START_WORDS: Record<StartStepName, [name: string, title: string]> = {
   seen: ["Page seen", "The landing page opened, not from one of our own pages. Views, not people; bots left out"],
-  start: ["Get started", "A browser's first time on /start in 7 days"],
-  choice: ["Choice", "New company, surprise me or grow mine"],
+  start: ["Get started", "/start opened signed out"],
   signin: ["Sign-in", "Google, Microsoft or an email link asked for"],
   signedUp: ["Signed up", "A new account that came through /start"],
   ai: ["AI chosen", "People, once each"],
@@ -402,7 +401,7 @@ export function startFunnelSection(r: StartFunnelReport | null): string {
     .map((d) => `<tr><td>${DEVICE_WORDS[d.device]}</td>${DEVICE_STEPS.map((s, i) => `<td>${d[s]}${i && d[DEVICE_STEPS[i - 1]] ? ` <small>${Math.round((100 * d[s]) / d[DEVICE_STEPS[i - 1]])}%</small>` : ""}</td>`).join("")}</tr>`)
     .join("");
   return `${head}
-<p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No choices yet"}.${r.langs.length ? ` Seen → signed up per language: ${r.langs.map((l) => `${esc(l.lang)} ${l.seen} → ${l.signedUp}`).join(" · ")}.` : ""} JSON: /admin/api/start-funnel</p>
+<p class="note">${r.details.map((d) => `${esc(d.detail)} ${d.n}`).join(" · ") || "No sign-ins yet"}.${r.langs.length ? ` Seen → signed up per language: ${r.langs.map((l) => `${esc(l.lang)} ${l.seen} → ${l.signedUp}`).join(" · ")}.` : ""} JSON: /admin/api/start-funnel</p>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody><tr><td><strong>All</strong></td>${all}</tr>${days}</tbody></table></div>
 <div class="box"><table><thead><tr><th>AI</th><th>Chosen</th><th>Install</th><th>Connected</th><th>Asked</th><th>Built</th></tr></thead><tbody>${ais || '<tr><td colspan="6">None yet</td></tr>'}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Browser</th>${DEVICE_STEPS.map((s) => `<th title="${esc(DEVICE_STEP_WORDS[s][1])}">${DEVICE_STEP_WORDS[s][0]}</th>`).join("")}</tr></thead><tbody>${devices || `<tr><td colspan="${DEVICE_STEPS.length + 1}">None yet (counted since migration 0138)</td></tr>`}</tbody></table></div>`;
@@ -422,8 +421,7 @@ const DEVICE_WORDS: Record<StartDevice, string> = {
 };
 const DEVICE_STEP_WORDS: Record<DeviceStep, [name: string, title: string]> = {
   seen: ["Page seen", "The landing page opened, not from one of our own pages"],
-  start: ["Get started", "A browser's first time on /start"],
-  choice: ["Form filled in", "New company, surprise me or grow mine"],
+  start: ["Get started", "/start opened signed out"],
   in: ["Signed in", "The first page of the flow signed in"],
   ai: ["AI chosen", "Clicks, not people"]
 };

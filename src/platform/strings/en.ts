@@ -95,22 +95,7 @@ export const en = {
     english: "These pages are in English:"
   },
   start: {
-    choose: "What do you want to do?",
-    chooseNew: "Start a new company",
-    chooseGrow: "Grow my company",
-    idea: "What's your idea?",
-    ideaHint: "One line is enough",
-    build: "Build my idea",
-    or: "or",
-    surprise: "Surprise me",
-    grow: "Which company?",
-    growHint: "Its name or website, and what it does",
-    next: "Continue",
-    empty: "Write one line first.",
-    long: "At most 500 characters.",
-    many: "That's many new companies for one day. Go on tomorrow, or from your dashboard.",
-    back: "Back",
-    skip: "Skip"
+    back: "Back"
   },
   ai: {
     title: "Which AI do you use?",
@@ -179,10 +164,6 @@ export const en = {
     allowSafe: "Live payments and refunds still wait for your click. Email goes out at once. Before it posts, Claude is told to ask you.",
     paste: "Now send this to {ai}:",
     firstNew: "Use {brand} to start my company.",
-    firstGrow: "Use {brand} to grow my company.",
-    ready: "Your new company is ready",
-    newIdea: "Use {brand} to build my company {company} and put its website live.",
-    newSurprise: "Use {brand} to surprise me: pick a business that fits me and build it in my company {company}.",
     growThis: "Use {brand} to grow my company {company}.",
     open: "Open {ai}",
     claudeNote: "Not working? In the chat: *+*, *Connectors*, turn on {brand}.",
@@ -233,7 +214,6 @@ export const en = {
     // In an app's browser (X, Instagram ...), where Google refuses to sign in: start-flow.ts carryToBrowser. {browser}: Safari, Chrome or yourBrowser; {app}: the app's name or thisApp
     inAppTitle: "Open this in {browser}",
     inAppWhy: "Google sign-in doesn't work inside {app}.",
-    inAppIdea: "Your idea comes along.",
     inAppIos: "Tap *•••* at the top, then *Open in Safari* or *Open in browser*.",
     inAppAndroid: "Or tap *⋮* at the top, then *Open in browser*.",
     inAppOpen: "Open in Chrome",
