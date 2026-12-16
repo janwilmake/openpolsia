@@ -146,6 +146,8 @@ function introSave(form) {
 export const CONFIRM_LABEL = "Confirm in the chat";
 export const CONFIRM_RISK =
   "Your AI can do what now needs your click (payments, limits, keys, handovers) once you say yes in the chat. At your own risk: an AI can get it wrong or be tricked.";
+/** What stays out of it, in one line (beside the switch, /help's voice) */
+export const CONFIRM_STILL = "Still in the browser: rules, your first card, Stripe's identity check, connecting accounts and deleting your account.";
 const CONFIRM_SCRIPT = `function confirmInChat(box) {
   var on = box.checked;
   box.disabled = true;
@@ -957,7 +959,7 @@ export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intr
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${aboutCard(i.intro ?? null)}
-<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)}</span></div></div>
+<div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}</span></div></div>
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="mail-steps-line"${i.mailSteps ? " checked" : ""} onchange="mailSteps(this)">${MAIL_STEPS_LABEL}</label><span class="hint" id="mail-steps-line">${escapeHtml(mailStepsHint(brand.name))}</span></div></div>
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>

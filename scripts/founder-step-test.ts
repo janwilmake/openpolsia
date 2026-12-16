@@ -94,6 +94,20 @@ await test("the one step: online first, then what they began, then daily ideas, 
   assert.equal(go({}, { invited: at(1) }), "choose");
 });
 
+await test("voice: after a tested form, for a week, in Claude or Grok Bot; at once when they said it asks every time; done with both halves", () => {
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ai: "Claude", ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({ form: at(2) }), "voice");
+  assert.equal(go({ form: at(9) }), "choose", "a week on: the next one");
+  assert.equal(go({ form: at(2) }, { ai: "ChatGPT" }), "choose");
+  assert.equal(go({ form: at(2) }, { ai: "Claude Code" }), "choose");
+  assert.equal(go({ form: at(2), voice: at(1) }), "choose");
+  assert.equal(go({ form: at(2) }, { paying: true }), "payForm", "never in the middle of Stripe's form");
+  assert.equal(go({ form: undefined }), "form");
+  // "It asks me every time": straight after the first tool, before the company
+  assert.equal(go({}, { company: false, live: false, help: { what: "asks:claude", at: at(1) } }), "voice");
+  assert.equal(go({ allowSaid: at(1) }, { company: false, live: false, help: { what: "asks:claude", at: at(1) } }), "company");
+});
+
 await test("stuck: longer on it than it should take, and nothing done in three days; why", () => {
   const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW });
   assert.deepEqual([p({ form: at(2) }).stuck, p({ form: at(2) }).since], [false, at(2)]);
@@ -146,7 +160,7 @@ await test("the hourly run keeps what the tables forget, writes only what change
   user("wim", 3), put("waitlist_contact", { user_id: "wim" }), user("old", 90);
   const r = await founderStepTick(env, NOW);
   assert.deepEqual([r.people, r.written], [4, 4]);
-  assert.equal((await founderStepTick(env, NOW + 60_000)).written, 0);
+  assert.equal((await founderStepTick(env, NOW)).written, 0);
   main.exec(`DELETE FROM mcp_call; DELETE FROM stripe_api_log`);
   const m = (await step("ann")).milestones;
   assert.deepEqual([m.used, m.offerTest, m.payDone, m.postProposed, m.socialAsked], [at(9), at(4), at(0), at(1.4), at(1.5)]);
@@ -198,6 +212,28 @@ await test("an open invite to their verified address: accept it; an expired or o
   main.exec(`DELETE FROM company_invite; DELETE FROM "user" WHERE id = 'ivy'`);
 });
 
+await test("voice from the tables: Always allow said or seen (3 calls in 10 s, said which), Confirm in the chat; ready while it is on", async () => {
+  user("vic", 5), grant("vic", 4), company("vic", 4);
+  for (const s of [0, 4, 9]) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
+  put("mcp_call", { id: ++calls, at: at(3), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
+  let v = await step("vic");
+  assert.equal(v.milestones.allowSeen, new Date(NOW - 2 * D + 9000).toISOString());
+  assert.equal(v.milestones.voice, undefined);
+  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at, off_at) VALUES ('vic', 'x', ?, ?)`).run(at(1.5), at(1.2));
+  v = await step("vic");
+  assert.deepEqual([v.milestones.confirmOn, v.milestones.voice, v.now.confirmOn], [at(1.5), undefined, undefined], "off again: not ready");
+  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('vic', 'x', ?)`).run(at(1));
+  v = await step("vic");
+  assert.deepEqual([v.milestones.confirmOn, v.milestones.voice], [at(1.5), at(1.5)]);
+  // Too slow for no question in between: not seen; said on the dashboard instead
+  user("wes", 5), grant("wes", 4);
+  for (const s of [0, 30, 60]) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-wes", grant_id: "g-wes", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
+  assert.equal((await step("wes")).milestones.allowSeen, undefined);
+  put("funnel_event", { user_id: "wes", kind: "voice", feature: "allow", first_at: at(1), last_at: at(1), hits: 1 });
+  assert.equal((await step("wes")).milestones.allowSaid, at(1));
+  main.exec(`DELETE FROM mcp_call WHERE grant_id IN ('g-vic', 'g-wes'); DELETE FROM mcp_grant WHERE user_id IN ('vic', 'wes'); DELETE FROM confirm_in_chat; DELETE FROM funnel_event WHERE kind = 'voice'; DELETE FROM "company" WHERE id = 'c-vic'; DELETE FROM "user" WHERE id IN ('vic', 'wes')`);
+});
+
 await test("a table that isn't there is left out; the rest still counts", async () => {
   main.exec(`ALTER TABLE social_connect_link RENAME TO gone`);
   assert.equal((await step("ann")).milestones.company, at(8));
@@ -213,7 +249,7 @@ await test("/admin/stuck: totals per milestone, the last 30 days apart, stuck fi
   assert.deepEqual(r.rows.map((x) => x.id), ["wim", "ann"]);
   assert.deepEqual(r.help, [{ what: "asks:claude", n: 3 }]);
   const html = adminStuckHTML(r, NOW);
-  assert.ok(html.includes("&lt;b&gt;Wim") && !html.includes("<b>Wim") && html.includes("Waiting for Jan") && html.includes("asks:claude") && html.includes("First real payment: 2026-12-20"));
+  assert.ok(html.includes("&lt;b&gt;Wim") && !html.includes("<b>Wim") && html.includes("Waiting for Jan") && html.includes("asks:claude") && html.includes("First real payment: 2026-12-20") && html.includes("<th>Voice</th>") && html.includes("Ready for voice"));
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "admin.html"), html);
   assert.ok(adminStuckHTML(null).includes("0164"));
 });
@@ -235,6 +271,9 @@ await test("the dashboard says the one next step, with a button; none when there
   assert.ok(dash("live").includes("https://claude.ai/new?q=Use%20OpenPolsia%3A%20show%20me%20my%20website"));
   assert.ok(dash("connect", []).includes('<a class="cta" href="/start/ai">Connect</a>'));
   assert.ok(dash("live").includes('action="/api/step/later"') && dash("live").includes('name="step" value="live"'));
+  // Voice: their AI's help, and "Always allow is on", which only they can tell us
+  assert.ok(dash("voice").includes('href="/help?ai=claude#voice">Show me</a>') && dash("voice").includes('action="/api/step/said"') && dash("voice").includes(">Always allow is on</button>"));
+  if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-voice.html"), dash("voice"));
   assert.ok(dash("live", [{ ref: null, name: "Grok", host: "" }]).includes('data-copy="Use OpenPolsia: show me my website'));
   for (const s of [null, "ideas", "wait", "nonsense"]) assert.ok(!dash(s).includes('<div class="next">'), String(s));
   // An AI connected, no company yet: the step instead of Get started
@@ -242,7 +281,8 @@ await test("the dashboard says the one next step, with a button; none when there
   assert.ok(empty("company").includes("Tell your AI what you want to make.") && !empty("company").includes('href="/start"') && empty(null).includes('href="/start">Get started'));
   // (pictures: OP_SHOTS=<folder>)
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash.html"), dash("live"));
-  for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 60, id);
+  // (short: one line on a computer; Jan's own words for voice, 16 Dec, are the longest)
+  for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 70, id);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

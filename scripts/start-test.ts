@@ -1521,6 +1521,15 @@ await test("/help: \"Still stuck?\" counts the stop and the AI, on the founder t
   assert.ok((await (await s.get("/start/connect/claude")).text()).includes('href="/help?ai=claude#admin"'));
   grant("stuck@example.com", "Claude");
   assert.ok((await (await s.get("/start/done")).text()).includes('href="/help?ai=claude#nothing"'));
+  // Voice: the two settings, and what Confirm in the chat leaves in the browser
+  const help = await (await b.get("/help")).text();
+  assert.ok(help.includes('id="voice"') && help.includes("I want to use it by voice") && help.includes("Still in the browser: rules, your first card"));
+  // "Always allow is on": theirs to say, on the dashboard's Next line; only that answer, only from our own pages
+  await s.post("/api/step/said", { what: "evil" });
+  await s.post("/api/step/said", { what: "allow" }, { "sec-fetch-site": "cross-site" });
+  assert.equal(q("SELECT * FROM funnel_event WHERE kind = 'voice'").length, 0);
+  await s.post("/api/step/said", { what: "allow" });
+  assert.deepEqual(q("SELECT user_id, feature FROM funnel_event WHERE kind = 'voice'").map((r) => ({ ...r })), [{ user_id: userId("stuck@example.com"), feature: "allow" }]);
 });
 
 await test("counted: people's steps, not bots, prefetches or our own links; the numbers per day and per AI", async () => {

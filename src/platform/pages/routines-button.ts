@@ -119,6 +119,8 @@ export function promptMenu(o: { message: string; label: string; summary: string;
 
 /** POST {step}: the dashboard's "later" (worker.ts) */
 export const STEP_LATER_PATH = "/api/step/later";
+/** POST {what}: the dashboard's quiet answer, "Always allow is on" (worker.ts) */
+export const STEP_SAID_PATH = "/api/step/said";
 
 /** A link that fills the message in, or a button that copies it */
 function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string, label: string): string {
@@ -139,12 +141,17 @@ export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand
   if (!step?.next || !step.button) return "";
   const { label } = step.button;
   const client = b?.clients[0] ?? YOUR_AI;
+  // /help opens with their AI picked (help.ts reads ?ai=)
+  const ai = client.ref === "claude" ? "claude" : /^grok bot$/i.test(client.name) ? "grok-bot" : client.ref === "chatgpt" ? "chatgpt" : null;
+  const href = (h: string) => (ai && h.startsWith("/help") ? h.replace(/^\/help/, `/help?ai=${ai}`) : h);
   const button = "href" in step.button
-    ? `<a class="cta" href="${escapeHtml(step.button.href)}">${escapeHtml(label)}</a>`
+    ? `<a class="cta" href="${escapeHtml(href(step.button.href))}">${escapeHtml(label)}</a>`
     : b && opener(client, b, brandText(step.button.say, brand), "cta", escapeHtml(label));
   // "later": hidden for a few weeks (founder-step.ts stepLater)
   const hide = later ? `<form method="post" action="${STEP_LATER_PATH}" class="later"><input type="hidden" name="step" value="${escapeHtml(later)}"><button type="submit">later</button></form>` : "";
-  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}</span><span class="acts">${hide}${button}</span></div>` : "";
+  // A quiet answer that is theirs to give (founder-step.ts Step.said)
+  const said = step.said ? `<form method="post" action="${STEP_SAID_PATH}" class="later"><input type="hidden" name="what" value="${escapeHtml(step.said.what)}"><button type="submit">${escapeHtml(step.said.label)}</button></form>` : "";
+  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}</span><span class="acts">${hide}${said}${button}</span></div>` : "";
 }
 
 export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()): string {

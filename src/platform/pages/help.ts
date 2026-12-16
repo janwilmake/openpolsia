@@ -14,6 +14,7 @@
 // cursor.com/docs/grok-bot/teams; docs.x.ai/grok/connector-management. They
 // don't say what a new connector starts with, so the text says what to set.
 import { CLAUDE_CONNECTORS_URL } from "./clients";
+import { CONFIRM_STILL } from "./account-pages";
 import { BY_NAME, LINKS } from "./routines-button";
 import { MCP_URL, SITE, appLd, claudeAddUrl, esc, faqLd, icon, page, plain, urlFor, type FooterLinks } from "./site-kit";
 
@@ -128,6 +129,25 @@ export const HELP_STOPS: HelpStop[] = [
       chatgpt: ["ChatGPT asks before changes. Confirm to go on.", 'At work, <a href="#admin">your admin</a> sets what it may do.'],
       other: ["When it asks, choose the option that says always.", "None? Look in its settings, at OpenPolsia."]
     }
+  },
+  {
+    // Jan, 16 Dec 2026: voice works well once both are set (founder-step.ts, the voice track)
+    id: "voice",
+    q: "I want to use it by voice",
+    see: "Talk to it from your phone. Two settings, one minute.",
+    steps: (() => {
+      const confirm = `${button("/account", "Turn on Confirm in the chat")}<span>On your Account page, with your passkey. Then your yes in the chat does what now needs a click (payments, limits, keys, handovers). ${esc(CONFIRM_STILL)}</span>`;
+      return {
+        claude: [
+          `${button(CLAUDE_CONNECTORS_URL, "Open Claude's connectors")}<span>Pick OpenPolsia, set each group to <strong>Always allow</strong>. On a phone: in the browser, not the app.</span>`,
+          confirm,
+          "In the Claude app, talk to it: voice mode, or your keyboard's dictation."
+        ],
+        "grok-bot": ["The first time it asks, choose <strong>Always allow</strong> on its card.", confirm, "Then talk to it in its app."],
+        chatgpt: ["ChatGPT confirms each change itself, and Confirm in the chat isn't for ChatGPT (OpenAI's rules).", "For voice, use Claude or Grok Bot."],
+        other: ["When it asks, choose the option that says always.", confirm, "Then talk to it."]
+      };
+    })()
   },
   {
     id: "admin",
