@@ -23,7 +23,8 @@
 // The links are ours, chosen by what the connection proved (appOf), never
 // by the name a client gave itself.
 import type { AppRef, NamedClient } from "../../mcp/mcp-clients";
-import type { Brand } from "../brand";
+import { brandText, type Brand } from "../brand";
+import type { Step } from "../founder-step";
 import { fill, isLang, stringsOf, type Lang } from "../strings";
 import { daysToEmail, justOn, type IdeasStatus, type LastIdeas } from "../ideas/state";
 import { escapeHtml } from "../types";
@@ -127,6 +128,19 @@ function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string,
   return `<a class="${cls}" href="${escapeHtml(href)}"${href.startsWith("https:") ? ' target="_blank" rel="noopener"' : ""}${copy}>${label}</a>`;
 }
 
+/** The dashboard's one next step (founder-step.ts): what it is, and the
+ *  button: the AI they used last opened with the message, or a page. None
+ *  for a step with its own button here (daily ideas) or nothing to do. */
+export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand: Brand): string {
+  if (!step?.next || !step.button) return "";
+  const { label } = step.button;
+  const client = b?.clients[0] ?? YOUR_AI;
+  const button = "href" in step.button
+    ? `<a class="cta" href="${escapeHtml(step.button.href)}">${escapeHtml(label)}</a>`
+    : b && opener(client, b, brandText(step.button.say, brand), "cta", escapeHtml(label));
+  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}</span>${button}</div>` : "";
+}
+
 export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()): string {
   const s = b.ideas;
   // Just turned on: not asked again, not called on yet, and when the next email can come
@@ -150,6 +164,7 @@ export const ROUTINES_CSS = `
 .acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .cta.sec{background:transparent;color:var(--ink);border:1px solid var(--rule);padding:8px 17px;cursor:pointer;font:600 14px var(--sans)}
 .cta.sec:hover{border-color:var(--muted)}
+.next{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:14px 18px;background:var(--leaf);border-radius:14px;font-size:15px}
 .ideas-on{font-size:14px;color:var(--muted)}
 div.ideas-on{display:flex;align-items:center;gap:6px}
 .ideas-on summary{display:inline-flex;align-items:center;gap:2px;color:var(--ink);cursor:pointer;text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}

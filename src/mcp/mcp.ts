@@ -603,6 +603,18 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       env.DB.prepare(`UPDATE mcp_grant SET last_used_at = ? WHERE id = ?`).bind(new Date().toISOString(), grant.id).run().catch(() => {})
     );
 
+  // Their AI reached us, also without a session or a tool call: once an hour
+  // (founder-step.ts: connected, came back, never used a tool)
+  const seen = () => {
+    const now = Date.now();
+    ctx.waitUntil(
+      env.DB.prepare(`UPDATE mcp_grant SET seen_at = ?1 WHERE id = ?2 AND (seen_at IS NULL OR seen_at < ?3)`)
+        .bind(new Date(now).toISOString(), grant.id, new Date(now - 3600_000).toISOString())
+        .run()
+        .catch(() => {})
+    );
+  };
+
   // A result: a modern one says it is complete, who answers, and (lists,
   // reads) how long it may be kept. The result's own _meta stays (uploadFiles
   // hands its view the upload token there).
@@ -713,6 +725,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
 
   switch (msg.method) {
     case "server/discover": {
+      seen();
       // With file uploads on, Claude wants an answer within two seconds and
       // never an error (it then leaves them off for a day): past the limit,
       // or with a slow company, the instructions just don't name its stage
@@ -727,6 +740,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       );
     }
     case "tools/list": {
+      seen();
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones

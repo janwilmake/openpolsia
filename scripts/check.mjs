@@ -116,6 +116,7 @@ const TESTS = {
   survey: ["survey-test"], // the grow skill's forms and surveys recipe, deployed and run
   "short-links": ["short-links-test"], // the grow skill's short links + QR recipe (the go app and its QR encoder), deployed and run
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts)
+  "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "weekly-review": ["weekly-review-test"], // the older weekly review: detection, sendWeeklyUpdate; the reminder to connect an AI, its stop link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite

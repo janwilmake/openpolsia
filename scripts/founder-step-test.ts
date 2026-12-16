@@ -1,0 +1,197 @@
+// founder-step.ts: the milestones from what other tables hold, the one next
+// step, the hourly run, /admin/stuck and the dashboard's "Next" line. D1 on
+// Node's SQLite with the real migrations.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { founderStepTick, founders, placeNow, placeOf, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
+import { dashboardHTML } from "../src/platform/pages/account-pages";
+import { companyFunnelFacts } from "../src/platform/source-funnel";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+const main = new DatabaseSync(":memory:");
+let asked = 0;
+const conv = (a: unknown) => (a === undefined ? null : a);
+const stmt = (q: string, args: any[] = []): any => ({
+  bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+  first: async () => ((r) => (r ? { ...r } : null))((main.prepare(q).all(...args) as any[])[0]),
+  all: async () => (asked++, { results: (main.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: {} }),
+  run: async () => ({ success: true, results: [], meta: { changes: Number(main.prepare(q).run(...args).changes) } })
+});
+const DB = { prepare: (q: string) => stmt(q), batch: async (s: any[]) => Promise.all(s.map((x) => x.all())) } as unknown as D1Database;
+for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+const facts: Record<string, object> = {};
+const env = { DB, COMPANY_DO: { idFromName: (id: string) => id, get: (id: string) => ({ funnelFacts: async () => facts[id] ?? { live: false, signup: false } }) } } as any;
+
+const NOW = Date.parse("2026-12-20T12:00:00Z");
+const D = 86400_000;
+const at = (days: number) => new Date(NOW - days * D).toISOString();
+/** A row with what it needs: NOT NULL columns not given get "" or 0 */
+function put(table: string, row: Record<string, unknown>) {
+  const cols = main.prepare(`PRAGMA table_info("${table}")`).all() as any[];
+  const all: Record<string, unknown> = {};
+  for (const c of cols) if (c.name in row) all[c.name] = row[c.name];
+    else if (c.notnull && c.dflt_value === null && !(c.pk && /INT/i.test(c.type))) all[c.name] = /INT|REAL/i.test(c.type) ? 0 : "";
+  for (const k of Object.keys(row)) assert.ok(k in all, `${table}.${k}`);
+  main.prepare(`INSERT INTO "${table}" (${Object.keys(all).map((k) => `"${k}"`).join(", ")}) VALUES (${Object.keys(all).map(() => "?").join(", ")})`).run(...(Object.values(all) as any[]));
+}
+const user = (id: string, days: number) => put("user", { id, name: id.toUpperCase(), email: `${id}@example.com`, createdAt: at(days), updatedAt: at(days) });
+const grant = (u: string, days: number, o: object = {}) => put("mcp_grant", { id: `g-${u}`, user_id: u, preset: "full", client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude", created_at: at(days), ...o });
+let calls = 0;
+const call = (u: string, tool: string, days: number, o: object = {}) => put("mcp_call", { id: ++calls, at: at(days), company_id: `c-${u}`, grant_id: `g-${u}`, client_name: "Claude", tool, ok: 1, ms: 5, ...o });
+const company = (u: string, days: number) => put("company", { id: `c-${u}`, user_id: u, name: `${u} co`, method: "describe", slug: u, created_at: at(days) });
+const live = (u: string, days: number) => (put("funnel_event", { user_id: u, kind: "site_live", feature: "site", first_at: at(days), last_at: at(days), hits: 1 }), put("company_app", { company_id: `c-${u}`, name: "site", live: 1 }));
+const step = async (u: string) => (await founders(env, { user: u, now: NOW })).get(u)!;
+
+const none: Now = { connected: true, company: true, live: true, listed: false, member: false, paying: false, card: false, visitors: 5, ideasStopped: false };
+const all: Milestones = { signedUp: at(20), connected: at(19), used: at(19), company: at(19), live: at(18), form: at(17) };
+
+await test("the one step: online first, then what they began, then daily ideas, then the other", () => {
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({}, { connected: false }), "connect");
+  assert.equal(go({}, { connected: false, company: false, live: false }), "wait");
+  assert.equal(placeOf(all, { ...none, connected: false, company: false }, { now: NOW, waitlist: false }).step, "connect");
+  assert.equal(go({ used: undefined }), "ask");
+  assert.equal(go({}, { company: false, live: false }), "company");
+  assert.equal(go({}, { company: false, live: false, member: true }), null);
+  assert.equal(go({}, { live: false }), "live");
+  assert.equal(go({ form: undefined }), "form");
+  assert.equal(go({}), "choose");
+  assert.equal(go({}, { paying: true }), "payForm");
+  assert.equal(go({ payForm: at(5) }), "payForm");
+  // Stripe is checking: nothing for them to do there
+  assert.equal(go({ payForm: at(5), payDone: at(4) }), "ideas");
+  assert.equal(go({ payForm: at(5), payDone: at(4), payReady: at(4) }), "offer");
+  assert.equal(go({ payForm: at(5), payDone: at(4), payReady: at(4), offer: at(3) }), "ideas");
+  assert.equal(go({ payForm: at(5), payDone: at(4), payReady: at(4), offer: at(3), ideasOn: at(1) }), "social");
+  assert.equal(go({ socialAsked: at(5) }), "social");
+  assert.equal(go({ socialAsked: at(5), social: at(4) }), "post");
+  assert.equal(go({ socialAsked: at(5), social: at(4), postProposed: at(4), posted: at(3) }), "ideas");
+  assert.equal(go({ social: at(4), posted: at(3) }, { ideasStopped: true }), "pay");
+  assert.equal(go({ social: at(4), posted: at(3), ideasOn: at(2), payForm: at(2), payDone: at(2), payReady: at(2), offer: at(1) }), null);
+  // Asking what payments are isn't starting them
+  assert.equal(go({ payAsked: at(5) }), "choose");
+  assert.equal(go({}, { paywall: at(2) }), "card");
+  assert.equal(go({}, { paywall: at(2), card: true }), "choose");
+  assert.equal(go({}, { paywall: at(40) }), "choose");
+});
+
+await test("stuck: longer on it than it should take, and nothing done in three days; why", () => {
+  const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW });
+  assert.deepEqual([p({ form: at(2) }).stuck, p({ form: at(2) }).since], [false, at(2)]);
+  assert.equal(p({ form: at(9) }).stuck, true);
+  assert.equal(p({ form: at(9) }, { did: at(1) }).stuck, false);
+  assert.match(p({ form: at(9) }, { visitors: 0 }).reason!, /nobody has seen/);
+  const ask = (n: Partial<Now>) => p({ used: undefined }, { since: at(2), ...n }).reason!;
+  assert.match(ask({}), /never came back/);
+  assert.match(ask({ seen: at(1) }), /came back, no tool used/);
+  assert.match(p({ form: at(9) }, { help: { what: "asks:claude", at: at(1) } }).reason!, /they said: it asks every time/);
+  assert.match(p({ form: at(9) }, { error: "deployApp" }).reason!, /same error again and again: deployApp/);
+});
+
+await test("from the tables: each milestone on the day it first happened, the company's on its owner", async () => {
+  user("ann", 10), grant("ann", 9, { seen_at: at(1) });
+  call("ann", "whoami", 9), call("ann", "whoami", 3), company("ann", 8), live("ann", 7);
+  put("company_traffic_day", { company_id: "c-ann", day: at(6).slice(0, 10), visitors: 1, signups: 0, updated_at: at(6) });
+  put("company_traffic_day", { company_id: "c-ann", day: at(5).slice(0, 10), visitors: 4, signups: 1, updated_at: at(5) });
+  call("ann", "stripeStatus", 6), call("ann", "setupPayments", 5);
+  put("stripe_account", { company_id: "c-ann", mode: "live", account_id: "acct_1", created_at: at(4.5), updated_at: at(4) });
+  put("stripe_account", { company_id: "c-ann", mode: "test", account_id: "acct_2", details_submitted: 1, charges_enabled: 1, created_at: at(4.5), updated_at: at(4) });
+  for (const [mode, path, status, d] of [["test", "/v1/products", 200, 4], ["live", "/v1/payment_links", 400, 3], ["live", "/v1/customers", 200, 3]] as const) put("stripe_api_log", { company_id: "c-ann", mode, holder: "app", method: "POST", path, status, ms: 1, at: at(d) });
+  // Someone in her team connects and calls too: not hers to do, but her company's
+  user("ben", 4), grant("ben", 3), put("company_member", { company_id: "c-ann", user_id: "ben", role: "member", created_at: at(3) });
+  put("mcp_call", { id: ++calls, at: at(2), company_id: "c-ann", grant_id: "g-ben", client_name: "Claude", tool: "connectSocial", ok: 1, ms: 5 });
+  const a = await step("ann");
+  const day = (d: number) => at(d).slice(0, 10) + "T00:00:00.000Z";
+  assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4), socialAsked: at(2) });
+  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["payForm", at(4.5), true]);
+  assert.deepEqual([a.now.ai, a.now.seen, a.now.visitors, a.now.paying], ["Claude", at(1), 5, true]);
+  const b = await step("ben");
+  assert.deepEqual([b.place.step, b.milestones.company, b.milestones.socialAsked], [null, undefined, undefined]);
+  // Verified, with both kinds of account
+  main.exec(`UPDATE stripe_account SET details_submitted = 1, charges_enabled = 1 WHERE account_id = 'acct_1'`);
+  put("stripe_shared_link", { ref: "r", company_id: "c-ann", account_id: "acct_9", url: "https://buy.stripe.com/x", name: "Tea", amount: 500, max_sales: 1, params: "{}", state: "on", created_at: at(1) });
+  put("stripe_charge", { charge_id: "ch_1", company_id: "c-ann", mode: "live", currency: "eur", captured: 500, created_at: at(0.5), updated_at: at(0.5) });
+  const c = (await step("ann")).milestones;
+  assert.deepEqual([c.payDone, c.payReady, c.offer, c.paid], [at(0), at(0), at(1), at(0.5)]);
+});
+
+await test("the hourly run keeps what the tables forget, writes only what changed, skips evals and trials", async () => {
+  put("social_account", { company_id: "c-ann", network: "x", account_id: "1", token_enc: "x", connected_at: at(1.5), updated_at: at(1) });
+  facts["c-ann"] = { live: true, signup: true, postAt: at(1.4), postedAt: null };
+  user("eva", 2), main.exec(`UPDATE "user" SET email = 'trial-1@trial.invalid' WHERE id = 'eva'`);
+  user("wim", 3), put("waitlist_contact", { user_id: "wim" }), user("old", 90);
+  const r = await founderStepTick(env, NOW);
+  assert.deepEqual([r.people, r.written], [4, 4]);
+  assert.equal((await founderStepTick(env, NOW + 60_000)).written, 0);
+  main.exec(`DELETE FROM mcp_call; DELETE FROM stripe_api_log`);
+  const m = (await step("ann")).milestones;
+  assert.deepEqual([m.used, m.offerTest, m.payDone, m.postProposed, m.socialAsked], [at(9), at(4), at(0), at(1.4), at(2)]);
+  assert.equal((await step("wim")).place.step, "wait");
+  assert.equal((await step("wim")).place.reason, null);
+  assert.match((await step("old")).place.reason!, /never saw the waiting list/);
+});
+
+await test("a table that isn't there is left out; the rest still counts", async () => {
+  main.exec(`ALTER TABLE social_connect_link RENAME TO gone`);
+  assert.equal((await step("ann")).milestones.company, at(8));
+  main.exec(`ALTER TABLE gone RENAME TO social_connect_link`);
+  assert.equal((await placeNow(env, "nobody")), null);
+});
+
+await test("/admin/stuck: totals per milestone, the last 30 days apart, stuck first; text escaped", async () => {
+  main.exec(`UPDATE "user" SET name = '<b>Wim' WHERE id = 'wim'`);
+  put("start_count", { day: at(1).slice(0, 10), step: "stuck", detail: "asks:claude", brand: "firmkit", n: 3 });
+  const r = await stuckReport(DB, ["ben@example.com"], NOW);
+  assert.deepEqual([r.people, r.totals.signedUp, r.totals.live, r.totals.paid], [{ all: 3, recent: 2 }, { all: 3, recent: 2 }, { all: 1, recent: 1 }, { all: 1, recent: 1 }]);
+  assert.deepEqual(r.rows.map((x) => x.id), ["wim", "ann"]);
+  assert.deepEqual(r.help, [{ what: "asks:claude", n: 3 }]);
+  const html = adminStuckHTML(r, NOW);
+  assert.ok(html.includes("&lt;b&gt;Wim") && !html.includes("<b>Wim") && html.includes("Waiting for Jan") && html.includes("asks:claude") && html.includes("First real payment: 2026-12-20"));
+  if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "admin.html"), html);
+  assert.ok(adminStuckHTML(null).includes("0164"));
+});
+
+await test("posts: from the company's own cards; only one that went out counts as out", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE card (id TEXT, kind TEXT, payload TEXT, created_at TEXT, decided_at TEXT)`);
+  const sql = { exec: (q: string, ...b: any[]) => ({ toArray: () => db.prepare(q).all(...b) as any[] }) };
+  assert.equal(companyFunnelFacts(sql).postAt, undefined);
+  db.exec(`INSERT INTO card VALUES ('1', 'email_reply', '{}', '2026-12-01', NULL), ('2', 'post', '{"_posted":{}}', '2026-12-02', '2026-12-03'), ('3', 'post', '{"_posted":{"x":"https://x.com/1"}}', '2026-12-04', '2026-12-05'), ('4', 'post', 'no json', '2026-12-06', NULL)`);
+  const f = companyFunnelFacts(sql);
+  assert.deepEqual([f.postAt, f.postedAt], ["2026-12-02", "2026-12-05"]);
+});
+
+await test("the dashboard says the one next step, with a button; none when there is nothing to do or daily ideas has its own", () => {
+  const co = { id: "c1", name: "Rose Bakery", slug: "rose", role: "owner", appsHost: "rose.openpolsia.app", address: "rose@openpolsia.app", apps: [], domains: [], parked: [], repos: [], people: [], site: null } as any;
+  const dash = (step: any, clients: any[] = [{ ref: "claude", name: "Claude", host: "" }]) => dashboardHTML({ email: "a@example.com", companies: [co], approvals: 0, step, routines: { clients, lang: "en", phone: false } });
+  assert.match(dash("live"), /<b>Next:<\/b> Your website isn&#39;t live yet\.|<b>Next:<\/b> Your website isn't live yet\./);
+  assert.ok(dash("live").includes("https://claude.ai/new?q=Use%20OpenPolsia%3A%20show%20me%20my%20website"));
+  assert.ok(dash("connect", []).includes('<a class="cta" href="/start/ai">Connect</a>'));
+  assert.ok(dash("live", [{ ref: null, name: "Grok", host: "" }]).includes('data-copy="Use OpenPolsia: show me my website'));
+  for (const s of [null, "ideas", "wait", "nonsense"]) assert.ok(!dash(s).includes('<div class="next">'), String(s));
+  // An AI connected, no company yet: the step instead of Get started
+  const empty = (step: any) => dashboardHTML({ email: "a@example.com", companies: [], approvals: 0, step, routines: { clients: [{ ref: "claude", name: "Claude", host: "" }], lang: "en", phone: false } });
+  assert.ok(empty("company").includes("Tell your AI what you want to make.") && !empty("company").includes('href="/start"') && empty(null).includes('href="/start">Get started'));
+  // (pictures: OP_SHOTS=<folder>)
+  if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash.html"), dash("live"));
+  for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 60, id);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

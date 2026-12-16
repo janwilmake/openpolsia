@@ -1,0 +1,467 @@
+// Where a founder stands: the first time each milestone happened, in three
+// tracks, and from those the one next step. One source: /admin/stuck, the
+// dashboard's "Next" line, and what comes after it (the AI's suggestion, the
+// emails: Firmkit company files, plans/never-stuck.md).
+//
+// Read from what other tables hold already (SOURCES below), for everyone
+// (the hourly cron) or for one person (the dashboard). Kept in founder_step
+// (migration 0164), since those tables forget: a milestone, once seen, stays.
+// Dates and our own keys only. A company's milestones are its owner's; who
+// is only in someone else's company has no step.
+//
+// What can't be known: a tool question nobody answered in Claude, an admin's
+// block, whether a visitor is the founder (a day with two or more counts),
+// whether a form that was sent was a test. Stripe gives no time for "form
+// finished" and "can take payments": the first hour we saw it.
+import { notEvalUser } from "./evals";
+import { GATE_SQL } from "./pricing";
+import type { CompanyFacts } from "./source-funnel";
+import { waitlistOn, type Env } from "./types";
+
+const DAY = 86400_000;
+const HOUR = 3600_000;
+
+// ---------- The milestones ----------
+
+export const TRACKS = {
+  online: {
+    name: "Online",
+    steps: {
+      signedUp: "Signed up",
+      connected: "AI connected",
+      used: "First tool used",
+      company: "Company",
+      live: "Page live",
+      form: "Form sent (a test or a visitor)",
+      visitor: "A day with 2+ visitors",
+      domain: "Own domain",
+      ideasOffered: "Daily ideas offered",
+      ideasTried: "Daily ideas tried",
+      ideasOn: "Daily ideas on"
+    }
+  },
+  paid: {
+    name: "Get paid",
+    steps: {
+      payAsked: "Asked for payments",
+      payForm: "Stripe's form started",
+      payDone: "Form finished",
+      payReady: "Can take payments",
+      offerTest: "Something to buy, in test",
+      offer: "Something to buy",
+      paid: "First real payment"
+    }
+  },
+  seen: {
+    name: "Get seen",
+    steps: {
+      socialAsked: "Asked to connect a social",
+      socialOpened: "Link opened",
+      social: "First social connected",
+      postProposed: "First post proposed",
+      posted: "First post out"
+    }
+  }
+} as const;
+export type Track = keyof typeof TRACKS;
+export type Milestone = { [T in Track]: keyof (typeof TRACKS)[T]["steps"] }[Track];
+export const MILESTONES = Object.values(TRACKS).flatMap((t) => Object.keys(t.steps)) as Milestone[];
+export type Milestones = Partial<Record<Milestone, string>>;
+
+// ---------- The steps ----------
+
+export interface Step {
+  /** In /admin/stuck */
+  name: string;
+  track: Track;
+  /** The founder's line on the dashboard; none: nothing for them to do there */
+  next?: string;
+  /** The button: a message to their AI, or a page */
+  button?: { label: string; say: string } | { label: string; href: string };
+  /** On it longer than this: stuck */
+  after: number;
+}
+const ask = (label: string, say: string) => ({ label, say: `Use OpenPolsia: ${say}` });
+export const STEPS = {
+  wait: { name: "Waiting for Jan", track: "online", after: 2 * DAY },
+  connect: { name: "Connect an AI", track: "online", next: "Connect your AI.", button: { label: "Connect", href: "/start/ai" }, after: DAY },
+  ask: { name: "First message", track: "online", next: "Your AI is ready: send it your first message.", button: ask("Start", "show me what you can do for my business, and start."), after: HOUR },
+  company: { name: "Make a company", track: "online", next: "Tell your AI what you want to make.", button: ask("Start", "start a company with me."), after: DAY },
+  live: { name: "Put the page live", track: "online", next: "Your website isn't live yet.", button: ask("Put it live", "show me my website, then put it live when I say yes."), after: DAY },
+  card: { name: "Add a card", track: "online", next: "What you asked for needs a card.", button: { label: "Add your card", href: "/billing" }, after: DAY },
+  form: { name: "Test the form", track: "online", next: "Check that your form saves sign-ups.", button: ask("Test it", "test the form on my website, fix it if it doesn't save, and show me my sign-ups. No form yet? Add one."), after: 3 * DAY },
+  choose: { name: "Choose: get paid or get seen", track: "online", next: "Take payments, or tell people about it?", button: ask("Choose", "my website is live. Shall we take payments, or tell people about it? Ask me which, then start."), after: 3 * DAY },
+  payForm: { name: "Finish Stripe's form", track: "paid", next: "Stripe still needs a few details.", button: ask("Finish it", "open Stripe's form again where I stopped."), after: DAY },
+  offer: { name: "Make something to buy", track: "paid", next: "You can take payments. Make something to buy.", button: ask("Make it", "make something people can buy on my website."), after: 3 * DAY },
+  social: { name: "Connect a social", track: "seen", next: "Tell people: connect one of your socials.", button: ask("Connect", "help me connect one of my socials, so I can tell people about my business."), after: 3 * DAY },
+  post: { name: "First post", track: "seen", next: "Your social is connected. Write the first post.", button: ask("Write it", "write a first post about my business for me to approve."), after: 3 * DAY },
+  // (the dashboard has its own button for it: routines-button.ts)
+  ideas: { name: "Daily ideas on", track: "online", after: 7 * DAY },
+  pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: ask("Take payments", "help me take payments on my website."), after: 7 * DAY }
+} satisfies Record<string, Step>;
+export type StepId = keyof typeof STEPS;
+export const stepOfId = (id: string | null | undefined): Step | null => (id && Object.hasOwn(STEPS, id) ? STEPS[id as StepId] : null);
+
+/** What isn't a milestone: it can change back */
+export interface Now {
+  /** A connection that isn't revoked */
+  connected: boolean;
+  /** A company of their own, and one with an app live */
+  company: boolean;
+  live: boolean;
+  /** On the waiting list's page, so in Jan's list (waitlist.ts) */
+  listed: boolean;
+  /** In someone else's company */
+  member: boolean;
+  /** Payments were asked for with setupPayments (stripeStatus alone only looks) */
+  paying: boolean;
+  /** Their AI's last change in a company, in the last week, ISO */
+  did?: string;
+  /** Their AI's last contact, ISO, and when its connection was made */
+  seen?: string;
+  since?: string;
+  ai?: string;
+  /** A tool asked for a card (the last time), and there is none */
+  paywall?: string;
+  card: boolean;
+  visitors: number;
+  /** Their last "Still stuck?" on /help: "asks:claude", and when */
+  help?: { what: string; at: string };
+  /** A tool that failed with the same error 3 times or more in a day */
+  error?: string;
+  ideasStopped: boolean;
+}
+
+export interface Place {
+  step: StepId | null;
+  since: string | null;
+  stuck: boolean;
+  reason: string | null;
+}
+
+const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy" };
+
+/** The one step: online first, then get paid or get seen, whichever they
+ *  began; then daily ideas, then the other one. Pure: the checks and the
+ *  callers share it. */
+export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
+  const now = o.now ?? Date.now();
+  const paying = !!(n.paying || m.payForm || m.payReady || m.offer);
+  const showing = !!(m.socialAsked || m.social || m.postProposed);
+  const pick = (): [StepId | null, ...(string | undefined)[]] => {
+    if (!n.connected) return n.company || n.member || !o.waitlist ? ["connect", m.company, m.signedUp] : ["wait", m.signedUp];
+    if (!m.used) return ["ask", n.since, m.connected];
+    if (!n.company) return n.member ? [null] : ["company", m.used];
+    if (!n.live) return ["live", m.company];
+    if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
+    if (!m.form) return ["form", m.live];
+    if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
+    if (m.payReady && !m.offer) return ["offer", m.payReady];
+    if (!paying && !showing) return ["choose", m.form, m.live];
+    if (showing && !m.social) return ["social", m.socialAsked, m.postProposed];
+    if (m.social && !m.posted) return ["post", m.social];
+    if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.posted, m.offer];
+    if (!paying) return ["pay", m.ideasOn, m.posted];
+    if (!showing) return ["social", m.ideasOn, m.offer];
+    return [null];
+  };
+  const [step, ...dates] = pick();
+  if (!step) return { step: null, since: null, stuck: false, reason: null };
+  // Since the step before it was done: the latest of what came before it
+  const since = dates.filter((d): d is string => !!d).sort().at(-1) ?? null;
+  const quiet = !n.did || now - Date.parse(n.did) > 3 * DAY;
+  const stuck = !!since && now - Date.parse(since) > STEPS[step].after && quiet;
+  const back = !!n.seen && !!n.since && Date.parse(n.seen) - Date.parse(n.since) > 10 * 60_000;
+  const said = n.help && now - Date.parse(n.help.at) < 14 * DAY ? n.help.what.split(":") : null;
+  const reason =
+    said ? `they said: ${HELP_SAID[said[0]] ?? said[0]}`
+    : step === "ask" ? (back ? "their AI came back, no tool used: a question not answered, the connector off, or an admin" : "their AI never came back after connecting")
+    : step === "wait" && !n.listed ? "never saw the waiting list: not in Jan's list"
+    : n.error ? `the same error again and again: ${n.error}`
+    : step === "live" && n.did ? "their AI works on it, nothing live"
+    : step === "choose" && !n.visitors ? "nobody has seen the page"
+    : null;
+  return { step, since, stuck, reason };
+}
+
+// ---------- Where it comes from ----------
+
+type Row = { u: string; k: string; v: string | number | null };
+const iso = (v: string | number | null | undefined): string | undefined => {
+  if (v === null || v === undefined || v === "") return undefined;
+  const t = typeof v === "number" ? v : /^\d{4}-\d{2}-\d{2}/.test(v) ? Date.parse(v) : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+};
+/** Objects made in Stripe that a customer can buy or pay with */
+const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/checkout/sessions"].map((p) => `'${p}'`).join(", ");
+const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
+
+/** Each gives rows (u: the founder, k: what, v: when or how many). mine(x):
+ *  the part of WHERE that keeps it to one person. Milestones are k = their
+ *  name; what can change back starts with "=". */
+function sources(mine: (col: string) => string): string[] {
+  const own = `JOIN "company" c ON c.id = {t}.company_id AND c.id NOT IN (SELECT id FROM eval_company)`;
+  const of = (t: string) => own.replace("{t}", t);
+  const w = (col: string, rest = "1") => `WHERE ${rest}${mine(col)}`;
+  return [
+    `SELECT u.id AS u, 'signedUp' AS k, u."createdAt" AS v FROM "user" u ${w("u.id", notEvalUser("u.id"))}`,
+    `SELECT g.user_id AS u, 'connected' AS k, MIN(g.created_at) AS v FROM mcp_grant g ${w("g.user_id", "g.client_id <> 'agent-trial'")} GROUP BY 1`,
+    // The live connection used last, or else the newest
+    `SELECT g.user_id AS u, '=grant' AS k, MAX(COALESCE(g.last_used_at, g.created_at)) || '|' || g.created_at || '|' || g.client_name AS v FROM mcp_grant g ${w("g.user_id", "g.client_id <> 'agent-trial' AND g.revoked_at IS NULL")} GROUP BY 1`,
+    `SELECT g.user_id AS u, '=seen' AS k, MAX(MAX(COALESCE(g.seen_at, ''), COALESCE(g.last_used_at, ''))) AS v FROM mcp_grant g ${w("g.user_id", "g.revoked_at IS NULL")} GROUP BY 1`,
+    `SELECT g.user_id AS u, 'used' AS k, MIN(m.at) AS v FROM mcp_call m JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'company' AS k, MIN(c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1`,
+    `SELECT c.user_id AS u, '=company' AS k, 1 AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1`,
+    `SELECT c.user_id AS u, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live = 1")} GROUP BY 1`,
+    `SELECT l.user_id AS u, '=listed' AS k, 1 AS v FROM waitlist_contact l ${w("l.user_id")}`,
+    `SELECT cm.user_id AS u, '=member' AS k, 1 AS v FROM company_member cm ${w("cm.user_id")} GROUP BY 1`,
+    `SELECT e.user_id AS u, 'live' AS k, MIN(e.first_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'site_live'")} GROUP BY 1`,
+    // Live, but from before it was recorded: from now on
+    `SELECT c.user_id AS u, 'live' AS k, 'now' AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live = 1")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'form' AS k, MIN(t.day) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id", "t.signups > 0")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'form' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${w("c.user_id", `m.ok = 1 AND ${called("testAppWrite")}`)} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'visitor' AS k, MIN(t.day) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id", "t.visitors >= 2")} GROUP BY 1`,
+    `SELECT c.user_id AS u, '=visitors' AS k, SUM(t.visitors) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'domain' AS k, MIN(d.active_at) AS v FROM custom_domain d ${of("d")} ${w("c.user_id", "d.active_at IS NOT NULL AND d.added_by IS NULL")} GROUP BY 1`,
+    // Daily ideas: on is the second day it ran by itself (ideas/state.ts)
+    `SELECT s.user_id AS u, 'ideasOffered' AS k, s.first_offered_at AS v FROM ideas_state s ${w("s.user_id")}`,
+    `SELECT s.user_id AS u, '=ideasStopped' AS k, 1 AS v FROM ideas_state s ${w("s.user_id", "s.stopped_at IS NOT NULL")}`,
+    `SELECT r.user_id AS u, 'ideasTried' AS k, MIN(r.at) AS v FROM ideas_run r ${w("r.user_id")} GROUP BY 1`,
+    `SELECT r.user_id AS u, 'ideasOn' AS k, MIN(r.at) AS v FROM ideas_run r ${w("r.user_id", "r.asked = 0 AND r.day > (SELECT MIN(x.day) FROM ideas_run x WHERE x.user_id = r.user_id AND x.asked = 0)")} GROUP BY 1`,
+    // Get paid: the company's own account, or the founder's shared one (stripe-owner.ts)
+    `SELECT c.user_id AS u, 'payAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${w("c.user_id", called("setupPayments", "stripeStatus"))} GROUP BY 1`,
+    `SELECT c.user_id AS u, '=paying' AS k, 1 AS v FROM mcp_call m ${of("m")} ${w("c.user_id", `m.ok = 1 AND ${called("setupPayments")}`)} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'payForm' AS k, MIN(CASE WHEN s.onboarding_for_email IS NULL THEN s.created_at ELSE s.onboarding_opened_at END) AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live'")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'payDone' AS k, 'now' AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.details_submitted = 1")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'payReady' AS k, 'now' AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.charges_enabled = 1")} GROUP BY 1`,
+    `SELECT s.user_id AS u, 'payForm' AS k, s.created_at AS v FROM stripe_owner_account s ${w("s.user_id")}`,
+    `SELECT s.user_id AS u, 'payDone' AS k, 'now' AS v FROM stripe_owner_account s ${w("s.user_id", "s.details_submitted = 1")}`,
+    `SELECT s.user_id AS u, 'payReady' AS k, 'now' AS v FROM stripe_owner_account s ${w("s.user_id", "s.charges_enabled = 1")}`,
+    `SELECT c.user_id AS u, CASE l.mode WHEN 'live' THEN 'offer' ELSE 'offerTest' END AS k, MIN(l.at) AS v FROM stripe_api_log l ${of("l")} ${w("c.user_id", `l.method = 'POST' AND l.status BETWEEN 200 AND 299 AND l.path IN (${OFFER_PATHS})`)} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, 'offer' AS k, MIN(l.created_at) AS v FROM stripe_shared_link l ${of("l")} ${w("c.user_id", "l.url IS NOT NULL")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_charge s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.captured > 0")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_shared_charge s ${of("s")} ${w("c.user_id")} GROUP BY 1`,
+    // Get seen
+    `SELECT c.user_id AS u, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${w("c.user_id", called("connectSocial", "connectUnipile", "inviteSocial"))} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1`,
+    `SELECT c.user_id AS u, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1`,
+    // What can change back
+    `SELECT a.actor_id AS u, '=did' AS k, MAX(a.at) AS v FROM company_audit a ${w("a.actor_id", "a.at > {week} AND a.actor_kind = 'mcp' AND a.ok = 1")} GROUP BY 1`,
+    `SELECT e.user_id AS u, '=paywall' AS k, MAX(e.last_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'paywall'")} GROUP BY 1`,
+    `SELECT e.user_id AS u, '=card' AS k, 1 AS v FROM funnel_event e ${w("e.user_id", `e.kind = 'paywall' AND ${GATE_SQL("e.user_id")}`)} GROUP BY 1`,
+    `SELECT e.user_id AS u, '=help' AS k, MAX(e.last_at) || '|' || e.feature AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'stuck'")} GROUP BY 1`,
+    `SELECT g.user_id AS u, '=error' AS k, m.tool AS v FROM mcp_call m JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id", "m.ok = 0 AND m.error IS NOT NULL AND m.at > {day}")} GROUP BY g.user_id, m.tool, m.error HAVING COUNT(*) >= 3`
+  ];
+}
+
+export interface Founder {
+  id: string;
+  milestones: Milestones;
+  now: Now;
+  place: Place;
+}
+
+/** Everyone (user: one person), from the sources and what was kept before.
+ *  A source whose table isn't there (a migration not applied) is left out. */
+export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: string; now?: number; posts?: Map<string, PostFacts> } = {}): Promise<Map<string, Founder>> {
+  const db = env.DB;
+  const now = o.now ?? Date.now();
+  const at = new Date(now).toISOString();
+  const list = sources((col) => (o.user ? ` AND ${col} = ?1` : "")).map((q) => q.replace("{day}", `'${new Date(now - DAY).toISOString()}'`).replace("{week}", `'${new Date(now - 7 * DAY).toISOString()}'`));
+  const bind = (q: string) => (o.user ? db.prepare(q).bind(o.user) : db.prepare(q));
+  // In one request; a table that isn't there (a migration not applied) fails
+  // them all, so then one by one, without it
+  const answers: Row[][] = await db
+    .batch<Row>(list.map(bind))
+    .then((rs) => rs.map((r) => r.results ?? []))
+    .catch(() =>
+      Promise.all(
+        list.map((q, i) =>
+          bind(q)
+            .all<Row>()
+            .then((r) => r.results ?? [])
+            .catch((e) => (console.error("founder step source failed", i, String((e as Error)?.message || e).slice(0, 120)), [] as Row[]))
+        )
+      )
+    );
+  const kept = await (o.user ? db.prepare(`SELECT user_id AS u, milestones AS v FROM founder_step WHERE user_id = ?1`).bind(o.user) : db.prepare(`SELECT user_id AS u, milestones AS v FROM founder_step`))
+    .all<{ u: string; v: string }>()
+    .then((r) => r.results ?? [])
+    .catch(() => []);
+  const people = new Map<string, { m: Milestones; n: Now }>();
+  // Only who has an account (and no eval or trial user): the first source
+  for (const r of answers[0]) people.set(r.u, { m: {}, n: { connected: false, company: false, live: false, listed: false, member: false, paying: false, card: false, visitors: 0, ideasStopped: false } });
+  for (const r of kept) {
+    const p = people.get(r.u);
+    if (!p) continue;
+    try {
+      for (const [k, v] of Object.entries(JSON.parse(r.v))) if (MILESTONES.includes(k as Milestone) && typeof v === "string") p.m[k as Milestone] = v;
+    } catch {}
+  }
+  const first = (m: Milestones, k: Milestone, v: string | undefined) => {
+    if (v && (!m[k] || v < m[k]!)) m[k] = v;
+  };
+  for (const rows of answers) {
+    for (const r of rows) {
+      const p = people.get(r.u);
+      if (!p || r.v === null) continue;
+      if (!r.k.startsWith("=")) {
+        // "now": true now, no date known: the first hour we saw it
+        if (r.v === "now") p.m[r.k as Milestone] ??= at;
+        else first(p.m, r.k as Milestone, iso(r.v));
+        continue;
+      }
+      const n = p.n;
+      const [a = "", b = "", ...c] = String(r.v).split("|");
+      if (r.k === "=grant") (n.connected = true), (n.since = iso(b)), (n.ai = c.join("|").slice(0, 40));
+      else if (r.k === "=seen") n.seen = iso(r.v);
+      else if (r.k === "=company") n.company = true;
+      else if (r.k === "=live") n.live = true;
+      else if (r.k === "=paying") n.paying = true;
+      else if (r.k === "=listed") n.listed = true;
+      else if (r.k === "=member") n.member = true;
+      else if (r.k === "=visitors") n.visitors = Number(r.v) || 0;
+      else if (r.k === "=ideasStopped") n.ideasStopped = true;
+      else if (r.k === "=did") n.did = iso(r.v);
+      else if (r.k === "=paywall") n.paywall = iso(r.v);
+      else if (r.k === "=card") n.card = true;
+      else if (r.k === "=help") n.help = { what: b, at: a };
+      else if (r.k === "=error") n.error = String(r.v).slice(0, 40);
+    }
+  }
+  const out = new Map<string, Founder>();
+  for (const [id, { m, n }] of people) {
+    const f = o.posts?.get(id);
+    if (f) first(m, "postProposed", iso(f.proposedAt)), first(m, "posted", iso(f.postedAt));
+    // A later one means the ones it can't be without, also where we didn't see them
+    if (m.social) first(m, "socialOpened", m.social), first(m, "socialAsked", m.social);
+    if (m.payForm) first(m, "payAsked", m.payForm);
+    out.set(id, { id, milestones: m, now: n, place: placeOf(m, n, { now, waitlist: waitlistOn(env) }) });
+  }
+  return out;
+}
+
+/** The one step of one person, now (the dashboard); null: it can't be read */
+export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Place | null> =>
+  (await founders(env, { user: userId }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId)?.place ?? null;
+
+// ---------- Posts: in the company's own database ----------
+
+export interface PostFacts {
+  proposedAt?: string | null;
+  postedAt?: string | null;
+}
+/** Companies asked in a run */
+const ASK_COMPANIES = 50;
+
+/** The first post proposed and the first one out, per founder: asked of the
+ *  companies that connected a social or added a card (their cards are in
+ *  their own database). */
+async function readPostFacts(env: Pick<Env, "DB" | "COMPANY_DO">): Promise<Map<string, PostFacts>> {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.user_id FROM "company" c WHERE c.id NOT IN (SELECT id FROM eval_company) AND (c.id IN (SELECT company_id FROM social_account) OR c.id IN (SELECT company_id FROM unipile_account)
+       OR c.id IN (SELECT m.company_id FROM mcp_call m WHERE ${called("requestApproval", "proposeCard")})) LIMIT ${ASK_COMPANIES}`
+  ).all<{ id: string; user_id: string }>();
+  const out = new Map<string, PostFacts>();
+  const least = (a?: string | null, b?: string | null) => (a && b ? (a < b ? a : b) : a || b || null);
+  await Promise.all(
+    (results ?? []).map(async (c) => {
+      const f = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts().catch(() => null);
+      const had = out.get(c.user_id);
+      if (f) out.set(c.user_id, { proposedAt: least(had?.proposedAt, f.postAt), postedAt: least(had?.postedAt, f.postedAt) });
+    })
+  );
+  return out;
+}
+
+// ---------- The hourly run ----------
+
+/** Rows written at once */
+const BATCH = 50;
+
+/** Everyone's place, kept. Only rows that changed are written. */
+export async function founderStepTick(env: Pick<Env, "DB" | "WAITLIST" | "COMPANY_DO">, now = Date.now()): Promise<{ people: number; stuck: number; written: number }> {
+  const posts = await readPostFacts(env).catch(() => undefined);
+  const all = await founders(env, { now, posts });
+  const before = new Map(
+    ((await env.DB.prepare(`SELECT user_id, step, since, reason, stuck, milestones FROM founder_step`).all<{ user_id: string; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string }>()).results ?? []).map((r) => [r.user_id, r])
+  );
+  const at = new Date(now).toISOString();
+  const writes: D1PreparedStatement[] = [];
+  let stuck = 0;
+  for (const f of all.values()) {
+    const { place } = f;
+    if (place.stuck) stuck++;
+    const milestones = JSON.stringify(Object.fromEntries(MILESTONES.filter((k) => f.milestones[k]).map((k) => [k, f.milestones[k]])));
+    const b = before.get(f.id);
+    if (b && b.step === place.step && b.since === place.since && b.reason === place.reason && !!b.stuck === place.stuck && b.milestones === milestones) continue;
+    // (only for who still has an account: one deleted meanwhile doesn't come back)
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO founder_step (user_id, step, since, reason, stuck, milestones, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM "user" WHERE id = ?1)
+         ON CONFLICT(user_id) DO UPDATE SET step = excluded.step, since = excluded.since, reason = excluded.reason, stuck = excluded.stuck, milestones = excluded.milestones, updated_at = excluded.updated_at`
+      ).bind(f.id, place.step, place.since, place.reason, place.stuck ? 1 : 0, milestones, at)
+    );
+  }
+  for (let i = 0; i < writes.length; i += BATCH) await env.DB.batch(writes.slice(i, i + BATCH));
+  return { people: all.size, stuck, written: writes.length };
+}
+
+// ---------- The report (/admin/stuck) ----------
+
+export interface StuckRow {
+  id: string;
+  email: string | null;
+  name: string | null;
+  step: StepId | null;
+  since: string | null;
+  stuck: boolean;
+  reason: string | null;
+  ai: string | null;
+  milestones: Milestones;
+}
+export interface StuckReport {
+  /** The last hourly run, ISO; null: it never ran */
+  at: string | null;
+  /** Milestone: how many people, all time, and of who signed up in the last 30 days */
+  totals: Record<Milestone, { all: number; recent: number }>;
+  people: { all: number; recent: number };
+  /** Who shows: a sign of life in the last 30 days. Stuck first, the longest on top */
+  rows: StuckRow[];
+  /** "Still stuck?" on /help, last 30 days: stop:ai and how often (signed in or not) */
+  help: { what: string; n: number }[];
+}
+
+/** leaveOut: the owner's addresses (adminEmails), lowercase */
+export async function stuckReport(db: D1Database, leaveOut: string[] = [], now = Date.now()): Promise<StuckReport> {
+  const from = new Date(now - 30 * DAY).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT s.*, u.email, u.name, (SELECT g.client_name FROM mcp_grant g WHERE g.user_id = s.user_id AND g.revoked_at IS NULL ORDER BY COALESCE(g.last_used_at, g.created_at) DESC LIMIT 1) AS ai
+         FROM founder_step s JOIN "user" u ON u.id = s.user_id WHERE ${notEvalUser("s.user_id")}`
+    )
+    .all<{ user_id: string; email: string | null; name: string | null; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string; updated_at: string; ai: string | null }>();
+  const totals = Object.fromEntries(MILESTONES.map((k) => [k, { all: 0, recent: 0 }])) as StuckReport["totals"];
+  const people = { all: 0, recent: 0 };
+  const rows: StuckRow[] = [];
+  let at: string | null = null;
+  for (const r of results ?? []) {
+    if (!at || r.updated_at > at) at = r.updated_at;
+    if (leaveOut.includes(String(r.email || "").toLowerCase())) continue;
+    let m: Milestones = {};
+    try {
+      m = JSON.parse(r.milestones);
+    } catch {}
+    const recent = !!m.signedUp && m.signedUp >= from;
+    people.all++;
+    if (recent) people.recent++;
+    for (const k of MILESTONES) if (m[k]) totals[k].all++, recent && totals[k].recent++;
+    if (Object.values(m).some((d) => d! >= from)) rows.push({ id: r.user_id, email: r.email, name: r.name, step: stepOfId(r.step) ? (r.step as StepId) : null, since: r.since, stuck: !!r.stuck, reason: r.reason, ai: r.ai, milestones: m });
+  }
+  rows.sort((a, b) => Number(b.stuck) - Number(a.stuck) || (a.since ?? "9").localeCompare(b.since ?? "9"));
+  const help = ((await db.prepare(`SELECT detail AS what, SUM(n) AS n FROM start_count WHERE step = 'stuck' AND day >= ? GROUP BY detail ORDER BY n DESC`).bind(from.slice(0, 10)).all<{ what: string; n: number }>().catch(() => ({ results: [] }))).results ?? []).map((h) => ({ what: h.what, n: Number(h.n) }));
+  return { at, totals, people, rows, help };
+}

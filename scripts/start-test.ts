@@ -1415,6 +1415,7 @@ await test("/help: \"Still stuck?\" counts the stop and the AI, on the founder t
   await s.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
   await s.post("/start/ai", { ai: "claude" });
   assert.ok((await (await s.get("/start/connect/claude")).text()).includes('href="/help?ai=claude#connect"'));
+  assert.ok((await (await s.get("/start/connect/claude")).text()).includes('href="/help?ai=claude#admin"'));
   grant("stuck@example.com", "Claude");
   assert.ok((await (await s.get("/start/done")).text()).includes('href="/help?ai=claude#nothing"'));
 });

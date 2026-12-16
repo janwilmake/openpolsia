@@ -670,6 +670,7 @@ ${ideasFunnelSection(ideas)}
 ${more("Start flow per day, AI and browser", startFunnelSection(start))}
 ${more("Where founders come from", signupSourcesSection(sources) + sourceFunnelSection(funnelBySource) + countrySection(countries))}
 ${more("Gaps founders hit", gapSection(gaps))}
+<p class="note"><a href="/admin/stuck">Stuck</a>: every founder's step, since when and why, and the milestones in three tracks.</p>
 <p class="note"><a href="/admin/context">Company context</a>: every company's one line, stage, KPIs and momentum.</p>
 ${more("AI connections", mcpSection(mcp) + skillUseSection(skillUse) + trialSection(agentTrials))}
 ${more("Wallets", walletSection(wallets))}

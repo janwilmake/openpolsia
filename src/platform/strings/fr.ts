@@ -159,7 +159,8 @@ export const fr: Strings = {
     check: "Vérifier à nouveau",
     connected: "Connecté",
     another: "Utiliser une autre IA",
-    stuck: "Vous êtes bloqué ?"
+    stuck: "Vous êtes bloqué ?",
+    atWork: "Au travail ? Envoyez ce texte à votre administrateur."
   },
   done: {
     title: "{ai} est connecté",
