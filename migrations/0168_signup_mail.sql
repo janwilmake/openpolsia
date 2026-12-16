@@ -1,6 +1,6 @@
 -- "You got your first sign-up", then at most one summary a day, to a
 -- company's owner (src/platform/signup-mail.ts). Additive only. Until it is
--- applied nothing is sent. 0166 is old_forms (#676).
+-- applied nothing is sent. 0166 is old_forms (#676), 0167 mail_steps (#679).
 CREATE TABLE IF NOT EXISTS signup_mail (
   company_id TEXT PRIMARY KEY,
   first_at TEXT,                      -- the first email ("You got your first sign-up"); NULL: the company had sign-ups before these emails began

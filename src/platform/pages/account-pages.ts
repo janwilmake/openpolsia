@@ -184,13 +184,14 @@ const CUSTOMER_DATA_SCRIPT = `function customerData(box) {
     .catch(function() { box.checked = !on; box.disabled = false; });
 }`;
 
-// The company page's switch under its email address (POST
-// /api/company/<id>/owner-mail, worker.ts; email/owner-mail.ts)
+// The company page's switches under its email address (POST
+// /api/company/<id>/owner-mail, email/owner-mail.ts; /signup-mail with
+// data-what, signup-mail.ts; worker.ts)
 const OWNER_MAIL_SCRIPT = `function ownerMail(box) {
   var on = box.checked;
   box.disabled = true;
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
-  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/owner-mail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
+  fetch('/api/company/' + encodeURIComponent(box.getAttribute('data-company')) + '/' + (box.getAttribute('data-what') || 'owner-mail'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
     .then(function(r) { return r.json(); })
     .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
     .catch(back);
@@ -854,10 +855,11 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
- *  forward: its email also goes to the owner's own mailbox, for the owner.
+ *  forward: its email also goes to the owner's own mailbox, for the owner;
+ *  signups: the emails about its sign-ups (signup-mail.ts), the same.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string } | null; signups?: { on: boolean } | null; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -884,6 +886,8 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     .join("")}${c.site?.live ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li>${
     i.forward ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}"${i.forward.on ? " checked" : ""} onchange="ownerMail(this)"><span>Forward to ${escapeHtml(i.forward.to)}</span></label></li>` : ""
   }${
+    i.signups ? `<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="${escapeHtml(c.id)}" data-what="signup-mail"${i.signups.on ? " checked" : ""} onchange="ownerMail(this)"><span>Email me about sign-ups</span></label></li>` : ""
+  }${
     i.mail ? `<li><span class="name">Email, 30 days</span><span class="end mail">${escapeHtml(i.mail)}</span></li>` : ""
   }</ul></div>${
     c.apps.length
@@ -896,7 +900,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward ? OWNER_MAIL_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""], approvals: i.approvals });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", i.forward || i.signups ? OWNER_MAIL_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:

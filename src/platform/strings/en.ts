@@ -261,7 +261,7 @@ export const en = {
     stopAsk: "Stop the emails about {company}'s sign-ups?",
     stopNow: "Stop these emails",
     stopped: "Stopped",
-    stoppedLine: "The sign-ups are still saved, and your AI still sees them."
+    stoppedLine: "The sign-ups are still saved, and your AI still sees them. Want these emails back? Turn them on on the company's page, or ask your AI."
   },
   ownerMail: {
     follow: "Use {brand} to follow up on email {code}, sent to my company {company}.",

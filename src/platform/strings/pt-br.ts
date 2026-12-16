@@ -244,7 +244,7 @@ export const ptBr: Strings = {
     stopAsk: "Parar os e-mails sobre os cadastros de {company}?",
     stopNow: "Parar estes e-mails",
     stopped: "Pronto",
-    stoppedLine: "Os cadastros continuam sendo salvos, e a sua IA continua vendo."
+    stoppedLine: "Os cadastros continuam sendo salvos, e a sua IA continua vendo. Quer estes e-mails de volta? Ative na página da empresa ou peça à sua IA."
   },
   ownerMail: {
     follow: "Me ajude com o {brand} a dar andamento ao e-mail {code}, enviado para a minha empresa {company}.",

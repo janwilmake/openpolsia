@@ -190,6 +190,14 @@ const check = (name, ok, detail) => {
         fwd(true).includes("function ownerMail(box)") &&
         !companyHtml.includes("ownerMail")
     );
+    // ... and the emails about its sign-ups (signup-mail.ts), the same script to its own address
+    const sw = (on) => m.companyPageHTML({ email, company, signups: { on } });
+    check(
+      "company page: the switch for the emails about its sign-ups, for the owner, with the script; none without it",
+      sw(true).includes('<li><label class="sw fwd"><input type="checkbox" role="switch" data-company="c1" data-what="signup-mail" checked onchange="ownerMail(this)"><span>Email me about sign-ups</span></label></li>') &&
+        sw(false).includes('data-what="signup-mail" onchange="ownerMail(this)"') &&
+        sw(true).includes("(box.getAttribute('data-what') || 'owner-mail')")
+    );
   }
   check(
     "dashboard: the owner's row ends with the bin's menu (Open in Claude, Open in Grok, Copy prompt) asking to delete it by name and slug, escaped; none for an admin or a member; no delete page",

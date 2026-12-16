@@ -244,7 +244,7 @@ export const nl: Strings = {
     stopAsk: "Geen mails meer over de aanmeldingen van {company}?",
     stopNow: "Stop deze mails",
     stopped: "Gestopt",
-    stoppedLine: "De aanmeldingen worden nog steeds bewaard, en je AI ziet ze nog."
+    stoppedLine: "De aanmeldingen worden nog steeds bewaard, en je AI ziet ze nog. Toch weer deze mails? Zet ze aan op de pagina van het bedrijf, of vraag het je AI."
   },
   ownerMail: {
     follow: "Help me met {brand} verder met e-mail {code}, gestuurd aan mijn bedrijf {company}.",

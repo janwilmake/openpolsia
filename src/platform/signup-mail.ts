@@ -17,10 +17,11 @@
 // the last email (sendSignupSummaries).
 //
 // Off by the link in each (signed for that company and owner; a GET only
-// shows the button, a mail app's one-click POST works). signup_mail.off_by
-// is the owner who stopped them (migration 0167), so a next owner starts
-// with them on.
-import { recordAudit } from "./audit";
+// shows the button, a mail app's one-click POST works), and off or on again
+// by the owner on the company's page or through their AI (updateCompany
+// signupMail), as forwarding (owner-mail.ts). signup_mail.off_by is the owner
+// who stopped them (migration 0168), so a next owner starts with them on.
+import { recordAudit, type AuditActorKind } from "./audit";
 import { brandOf, brandOfHost, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { oneLine } from "./ideas/email";
@@ -94,14 +95,37 @@ export async function handleSignupStop(request: Request, env: Pick<Env, "DB" | "
   const lang = langOf(request);
   const s = stringsOf(lang).signupMail;
   if (request.method !== "POST") return page(brand, langTag(lang), 200, fill(s.stopAsk, { company: c.name }), `<form method="post"><button>${escapeHtml(s.stopNow)}</button></form>`);
+  const out = await setSignupMail(env.DB, c.id, false, { kind: "user", userId: c.user_id, label: c.email, via: "email link" });
+  if ("error" in out) return gone();
+  return page(brand, langTag(lang), 200, s.stopped, `<p>${escapeHtml(s.stoppedLine)}</p>`);
+}
+
+// ---------- The switch ----------
+
+/** On or off for the company's owner of now; null: before migration 0168 */
+export async function signupMailSwitch(db: D1Database, companyId: string): Promise<{ on: boolean } | null> {
   try {
-    await env.DB.prepare(`INSERT INTO signup_mail (company_id, sent_at, off_by) VALUES (?1, '', ?2) ON CONFLICT(company_id) DO UPDATE SET off_by = ?2`).bind(c.id, c.user_id).run();
+    const r = await db.prepare(`SELECT c.user_id, s.off_by FROM "company" c LEFT JOIN signup_mail s ON s.company_id = c.id WHERE c.id = ?`).bind(companyId).first<{ user_id: string; off_by: string | null }>();
+    return r ? { on: r.off_by !== r.user_id } : null;
   } catch (e) {
-    if (notYet(e)) return gone();
+    if (notYet(e)) return null;
     throw e;
   }
-  await recordAudit(env.DB, { companyId: c.id, kind: "user", actorId: c.user_id, label: c.email, via: "email link", action: "company.signupMail", detail: "off" });
-  return page(brand, langTag(lang), 200, s.stopped, `<p>${escapeHtml(s.stoppedLine)}</p>`);
+}
+
+/** Turn them on or off for the company's owner (the caller checked that it
+ *  is them). On without a row adds none: the first sign-up still gets its
+ *  "first" email */
+export async function setSignupMail(db: D1Database, companyId: string, on: boolean, who: { kind: AuditActorKind; userId: string | null; label?: string | null; via: string }): Promise<{ on: boolean } | { error: string }> {
+  const now = await signupMailSwitch(db, companyId);
+  if (!now) return { error: "This setting isn't available yet. Try again later." };
+  if (now.on !== on) {
+    // (a row only the stop made, before any sign-up, goes: the first still gets its "first")
+    if (on) await db.batch([db.prepare(`DELETE FROM signup_mail WHERE company_id = ?1 AND first_at IS NULL AND sent_at = '' AND pending = 0`).bind(companyId), db.prepare(`UPDATE signup_mail SET off_by = NULL WHERE company_id = ?`).bind(companyId)]);
+    else await db.prepare(`INSERT INTO signup_mail (company_id, sent_at, off_by) SELECT id, '', user_id FROM "company" WHERE id = ?1 ON CONFLICT(company_id) DO UPDATE SET off_by = excluded.off_by`).bind(companyId).run();
+    await recordAudit(db, { companyId, kind: who.kind, actorId: who.userId, label: who.label ?? null, via: who.via, action: "company.signupMail", detail: on ? "on" : "off" });
+  }
+  return { on };
 }
 
 // ---------- The emails ----------

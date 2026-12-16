@@ -15,7 +15,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { NEXT_PATH, STOP_PATH, SUMMARY_GAP_MS, liveSignupTotal, nextUrl, noteSignup, sendSignupSummaries, stopUrl } from "../src/platform/signup-mail";
+import { NEXT_PATH, STOP_PATH, SUMMARY_GAP_MS, liveSignupTotal, nextUrl, noteSignup, sendSignupSummaries, setSignupMail, signupMailSwitch, stopUrl } from "../src/platform/signup-mail";
+import { toolRole } from "../src/platform/tool-roles";
 import { handleStaticSignup } from "../src/capabilities/hosting/static-signups";
 import { BRANDS } from "../src/platform/brand";
 
@@ -178,6 +179,28 @@ await test("stop: GET only asks, POST (also a mail app's one-click) stops the su
   } finally {
     run(`UPDATE "company" SET user_id = 'ann' WHERE id = 'bakery'`);
   }
+});
+
+await test("on again: on the company's page or through their AI (updateCompany signupMail, the owner's alone), as forwarding; summaries go again", async () => {
+  mails = [];
+  assert.deepEqual(await signupMailSwitch(DB, "bakery"), { on: false }, "stopped above");
+  assert.equal(toolRole("updateCompany", { signupMail: true }), "owner");
+  assert.match(readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8"), /signupMail: z\s*\.boolean\(\)/, "one more field on updateCompany, no new tool");
+  const r = await open(`${ORIGIN}/api/company/bakery/signup-mail`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ on: true }) });
+  assert.equal(r.status, 401, "the page's switch needs the owner signed in");
+  assert.deepEqual(await setSignupMail(DB, "bakery", true, { kind: "mcp", userId: "ann", via: "mcp" }), { on: true });
+  assert.equal(q(`SELECT detail FROM company_audit WHERE company_id = 'bakery' AND action = 'company.signupMail' ORDER BY rowid DESC LIMIT 1`)[0].detail, "on");
+  await noteSignup(env, "bakery", one);
+  assert.equal(await sendSignupSummaries(env, T0 + 20 * SUMMARY_GAP_MS), 1);
+  assert.deepEqual(mails.at(-1)!.body.to, ["ann@owner.example"]);
+  // Off before any sign-up, on again: no row stays behind, so the first still gets its "first"
+  assert.deepEqual(await setSignupMail(DB, "bobco", false, { kind: "user", userId: "bob", via: "page" }), { on: false });
+  assert.deepEqual(await setSignupMail(DB, "bobco", true, { kind: "user", userId: "bob", via: "page" }), { on: true });
+  assert.deepEqual(await signupMailSwitch(DB, "bobco"), { on: true });
+  assert.equal(q(`SELECT COUNT(*) AS n FROM signup_mail WHERE company_id = 'bobco'`)[0].n, 0);
+  mails = [];
+  assert.equal(await noteSignup(env, "bobco", one), "first: sent");
+  assert.equal(await signupMailSwitch(DB, "nope"), null);
 });
 
 await test("the first counts every live app's sign-ups", async () => {
