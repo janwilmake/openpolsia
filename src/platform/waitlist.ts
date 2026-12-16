@@ -27,7 +27,8 @@
 //   started", and /start sends them there (start-flow.ts). With a company,
 //   a team or an AI both are as they were.
 // - with an open invite (to a team, or to take a company over) the
-//   dashboard shows that instead: never on the list, no welcome, no note;
+//   dashboard shows that instead (an admin's or the owner's opens only by
+//   the link in their mailbox): never on the list, no welcome, no note;
 // - who came by an emailed link on the way to a page of their own, an AI
 //   app's consent first of all (own in its address, sign-in.ts), reads
 //   there to go back to it, once; nothing of the list.
@@ -111,6 +112,10 @@ const WELCOME_AGAIN_MS = [30 * 60_000, 2 * 3600_000, 8 * 3600_000];
 const WELCOME_TRIES = WELCOME_AGAIN_MS.length + 1;
 /** How old an account may be for its tries */
 const WELCOME_WITHIN_MS = 2 * WELCOME_NEW_MS;
+/** No account made before this ever gets the welcome or makes a note here,
+ *  whatever else is so: they had a mail of their own, or none. Not before
+ *  the deploy of this version */
+export const WELCOME_FROM = "2026-12-16T12:00:00Z";
 /** At most this many waiting-list notes to the admins a day (sign-ups and first numbers) */
 export const ADMIN_NOTES_PER_DAY = 200;
 /** At most this many numbers one person leaves a day */
@@ -321,7 +326,8 @@ export async function seenWaiting(env: WaitlistEnv, user: WaitlistUser, brand: B
  *  its time (notified_at) is what the welcome waits from (waitlistTick).
  *  Never throws. */
 export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
-  if (!(now - new Date(user.createdAt).getTime() <= WELCOME_NEW_MS)) return;
+  const made = new Date(user.createdAt).getTime();
+  if (!(now - made <= WELCOME_NEW_MS) || made < Date.parse(WELCOME_FROM)) return;
   const at = new Date(now).toISOString();
   const links = await linksOf(env.DB, user.id);
   if (await claimNote(env.DB, user.id, at)) {
@@ -364,7 +370,7 @@ const IN_SQL = (u: string) => `(EXISTS (SELECT 1 FROM "company" c WHERE c.user_i
               OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = ${u} AND g.revoked_at IS NULL))`;
 /** Open invites to their verified address (a team, or a company to take over) */
 const INVITES_SQL = (u: string) => `company_invite i JOIN "user" iu ON iu.id = ${u} AND iu.emailVerified = 1 AND i.email = lower(iu.email)
-              WHERE i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000`;
+              WHERE i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${Date.now()}`;
 const WAITING_SQL = (u: string) => `NOT ${IN_SQL(u)} AND NOT EXISTS (SELECT 1 FROM ${INVITES_SQL(u)})`;
 
 /** The 15-minute cron: Jan's welcomes, and the notes about first links that
@@ -378,7 +384,7 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
     (await env.DB.prepare(`SELECT u.id, u.email, u.name, u.brand, w.phone, w.welcome_claim_at AS claimed, w.welcome_tries AS tries FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id WHERE ${where} LIMIT 50`).bind(...args).all<Due>()).results ?? [];
   let welcomes = 0;
   if (env.RESEND_API_KEY) {
-    const unsent = `w.welcome_at IS NULL AND w.notified_at <= ?1 AND u."createdAt" > ?2 AND ${WAITING_SQL("u.id")}`;
+    const unsent = `w.welcome_at IS NULL AND w.notified_at <= ?1 AND u."createdAt" > ?2 AND julianday(u."createdAt") >= julianday('${WELCOME_FROM}') AND ${WAITING_SQL("u.id")}`;
     const again = WELCOME_AGAIN_MS.map((ms, i) => `(w.welcome_tries = ${i + 1} AND w.welcome_claim_at <= '${ago(ms)}')`).join(" OR ");
     for (const u of await list(`${unsent} AND (w.welcome_tries = 0 OR ${again})`, settled, ago(WELCOME_WITHIN_MS))) {
       const r = await tryWelcome(env, u, at).catch((e) => (console.error("waitlist welcome not sent", String((e as Error)?.message || e).slice(0, 120)), "not" as const));
@@ -497,14 +503,16 @@ const elsewhere = async (db: D1Database, userId: string): Promise<boolean> => {
 /** For /dashboard and /start. No waiting list, or a failed read: "in" (as they were) */
 export const standing = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Standing> => (waitlistOn(env) && (await readStanding(env.DB, userId))) || "in";
 
-/** Their open invites, for the dashboard: its link is /invite/<id>, for
- *  them signed in (mcp-members.ts handleInviteLink) */
-export async function invitesOf(db: D1Database, userId: string): Promise<{ id: string; company: string; owner: boolean }[]> {
+/** An open invite, as the dashboard shows it. A member's opens there, at
+ *  /invite/<id>; an admin's or the owner's only by the link in the mailbox,
+ *  which can be sent there again (mcp-members.ts ownInvite) */
+export type DashboardInvite = { id: string; company: string; role: "member" | "admin" | "owner"; by: string | null };
+export async function invitesOf(db: D1Database, userId: string): Promise<DashboardInvite[]> {
   const { results } = await db
-    .prepare(`SELECT i.id, (SELECT name FROM "company" WHERE id = i.company_id) AS company, i.role FROM ${INVITES_SQL("?1")} ORDER BY i.expires_at DESC LIMIT 10`)
+    .prepare(`SELECT i.id, (SELECT name FROM "company" WHERE id = i.company_id) AS company, (SELECT email FROM "user" WHERE id = i.invited_by) AS inviter, i.role FROM ${INVITES_SQL("?1")} ORDER BY i.expires_at DESC LIMIT 10`)
     .bind(userId)
-    .all<{ id: string; company: string | null; role: string }>();
-  return (results ?? []).map((r) => ({ id: r.id, company: r.company || "a company", owner: r.role === "owner" }));
+    .all<{ id: string; company: string | null; inviter: string | null; role: string }>();
+  return (results ?? []).map((r) => ({ id: r.id, company: r.company || "a company", role: r.role === "member" || r.role === "admin" ? r.role : "owner", by: r.inviter }));
 }
 
 /** What the block shows them */

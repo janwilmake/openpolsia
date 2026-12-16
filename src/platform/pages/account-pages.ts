@@ -38,6 +38,7 @@
 // accepted them (from before sign-in asked; it blocks nothing). The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
 import type { PasskeyLine } from "../stepup";
+import type { DashboardInvite } from "../waitlist";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
@@ -727,7 +728,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  waiting list's block (waiting: they are on it), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: { id: string; company: string; owner: boolean }[]; passing?: boolean }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -747,7 +748,12 @@ ${ROUTINES_LINE}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.co
     : i.invites?.length || i.passing
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty">${(i.invites ?? [])
-        .map((v) => `<span>You're invited to ${v.owner ? "take over" : "join"} <strong>${escapeHtml(v.company)}</strong>.</span><a class="cta big" href="/invite/${escapeHtml(v.id)}">Open the invite</a>`)
+        .map((v) => {
+          const what = `<span>${v.by ? `${escapeHtml(v.by)} invites you` : "You're invited"} to ${v.role === "owner" ? "take over" : "join"} <strong>${escapeHtml(v.company)}</strong>${v.role === "admin" ? " as an admin" : ""}.`;
+          return v.role === "member"
+            ? `${what}</span><a class="cta big" href="/invite/${escapeHtml(v.id)}">Open the invite</a>`
+            : `${what} Open the link in our email to <strong>${escapeHtml(i.email)}</strong>.</span><form class="other" method="post" action="/invite/${escapeHtml(v.id)}"><button type="submit" name="intent" value="send-again">Send it again</button></form>`;
+        })
         .join("")}${who}</div>${loose}`
     : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;

@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { BUILT_TOOLS, CARRY_MINUTES, CARRY_PER_IP_HOUR, deviceOf, inAppOf, readStartCookie, startFunnel } from "../src/platform/start-flow";
 import { classifyAgent } from "../src/capabilities/analytics/analytics";
@@ -44,6 +45,7 @@ import { linkNext } from "../src/platform/sign-in";
 import { appOf, connectedClients, connectionApp, nameClient } from "../src/mcp/mcp-clients";
 import { routinesButton, turnOnMessage, turnOnUrl } from "../src/platform/pages/routines-button";
 
+setClock(false);
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;

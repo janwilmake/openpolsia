@@ -12,15 +12,17 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setClock } from "./test-clock";
 import worker from "../src/worker";
 import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { LINKS_MAX } from "../src/platform/founder-intro";
-import { SETTLE_MS, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
+import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
 import { waitlistBlock } from "../src/platform/pages/landing";
 import { BRANDS } from "../src/platform/brand";
 import { LANGS, LANG_CODES } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
 
+setClock(true);
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
 let failed = 0;
@@ -225,7 +227,7 @@ await test("connecting an AI by an emailed link: the dashboard says to go back t
   assert.equal((await b.get("/sign-in/link?token=" + "a".repeat(32) + "&next=%2Fdashboard&own=//evil.example")).status, 410);
 });
 
-await test("an open invite (member, admin, or to take a company over) to their verified address: the dashboard shows it, its page works from there; not on the list, no note, no welcome; withdrawn or run out: they wait", async () => {
+await test("an open invite (member, admin, or to take a company over) to their verified address: the dashboard shows it, a member's page works from there; not on the list, no note, no welcome; withdrawn or run out: they wait", async () => {
   run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-inviter', 'Ina', 'ina@example.com', 1, ?, ?)`, new Date().toISOString(), new Date().toISOString());
   run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c-inv', 'u-inviter', 'Lamps & Co', 'lamps', 'describe', ?, 1)`, new Date().toISOString());
   const invite = (id: string, email: string, role: string) => run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, ?, 'c-inv', ?, ?, 'u-inviter', ?, ?)`, id, "h-" + id, email, role, new Date().toISOString(), Date.now() + 86400_000);
@@ -240,13 +242,14 @@ await test("an open invite (member, admin, or to take a company over) to their v
     assert.equal(at(await b.get("/waitlist/thanks")), "/dashboard");
     assert.equal(at(await b.get("/start")), "/dashboard");
     const html = plain(await (await b.get("/dashboard")).text());
-    assert.ok(html.includes(`You're invited to ${role === "owner" ? "take over" : "join"} <strong>Lamps & Co</strong>.`) && html.includes(`href="/invite/${id}"`) && !html.includes(LIST) && !html.includes("Get started"), role);
+    assert.ok(html.includes(`ina@example.com invites you to ${role === "owner" ? "take over" : "join"} <strong>Lamps & Co</strong>${role === "admin" ? " as an admin" : ""}.`) && !html.includes(LIST) && !html.includes("Get started"), role);
+    assert.equal(html.includes(`<a class="cta big" href="/invite/${id}">Open the invite</a>`), role === "member");
+    assert.equal(html.includes(`Open the link in our email to <strong>${email}</strong>.`), role !== "member");
     await waitlistTick(env, later(SETTLE_MS + 1000));
     assert.equal(to(email, m).length + to("admin@example.com", m).length, 0, role);
     assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === email));
     // The page behind it: theirs only
-    const page = plain(await (await b.get("/invite/" + id)).text());
-    assert.ok(page.includes(role === "owner" ? "Take over Lamps & Co?" : "Join Lamps & Co?"), role + page.replace(/<style>[^]*<\/style>/, ""));
+    if (role === "member") assert.ok(plain(await (await b.get("/invite/" + id)).text()).includes("Join Lamps & Co?"));
     assert.equal((await (await signIn("stranger@example.com", "google")).b.get("/invite/" + id)).status, 404, "an id is no key");
     assert.equal(at(await new Browser().get("/invite/" + id)), "/sign-in?next=%2Finvite%2F" + id);
     assert.equal((await b.post("/invite/" + id, {}, { "sec-fetch-site": "cross-site" })).status, 403);
@@ -272,6 +275,68 @@ await test("an open invite (member, admin, or to take a company over) to their v
   run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u-unproved'`);
   assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "not proved");
   assert.equal((await b.get("/invite/inv_unproved")).status, 404);
+});
+
+await test("an admin's or the owner's invite is never accepted from the dashboard, with a session from months ago: whatever is posted; only the link in the mailbox does, which can be sent there again", async () => {
+  for (const role of ["admin", "owner"]) {
+    const email = `old-${role}@example.com`, id = `inv_old${role}`, uid = `u-old-${role}`, company = `c-old-${role}`;
+    oldUser(uid, email);
+    const { b } = await signIn(email, "email");
+    run(`UPDATE session SET createdAt = '2026-09-01T00:00:00.000Z', updatedAt = '2026-09-01T00:00:00.000Z' WHERE userId = ?`, uid);
+    run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, 'u-inviter', 'Old Lamps', ?, 'describe', ?, 1)`, company, company, new Date().toISOString());
+    const expires = Date.now() + 5 * 86400_000 + 60_000;
+    run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, 'h-old', ?, ?, ?, 'u-inviter', ?, ?)`, id, company, email, role, new Date().toISOString(), expires);
+    const row = () => q(`SELECT token_hash, accepted_at, expires_at FROM company_invite WHERE id = ?`, id)[0];
+    const untouched = (why: string) => {
+      assert.deepEqual(row(), { token_hash: "h-old", accepted_at: null, expires_at: expires }, why);
+      assert.equal(q(`SELECT user_id FROM "company" WHERE id = ?`, company)[0].user_id, "u-inviter", why);
+      assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = ?`, company)[0].n, 0, why);
+    };
+    const page = await b.get("/invite/" + id);
+    const html = plain(await page.text());
+    assert.ok(html.includes(`Open the link in our email to ${email}.`) && html.includes(">Send it again<") && !html.includes('name="agreed"') && !html.includes('name="stays"'), role);
+    for (const body of [{}, { agreed: "1" }, { agreed: "1", stays: "1" }, { intent: "" }, { intent: "google" }, { intent: "switch" }, { intent: "email-link" }, { intent: "email-signin", link: "a".repeat(32) }] as Record<string, string>[]) {
+      const res = await b.post("/invite/" + id, body);
+      assert.equal(res.status, 403, `${role} ${JSON.stringify(body)}`);
+      untouched(`${role} ${JSON.stringify(body)}`);
+    }
+    assert.equal(q(`SELECT COUNT(*) AS n FROM user_terms WHERE user_id = ? AND how = 'takeover'`, uid)[0].n, 0);
+    // The mail can't go out: the link there is keeps working
+    resendDown = true;
+    assert.equal((await b.post("/invite/" + id, { intent: "send-again" })).status, 503);
+    resendDown = false;
+    untouched("not sent");
+    // Another site, someone else
+    assert.equal((await b.post("/invite/" + id, { intent: "send-again" }, { "sec-fetch-site": "cross-site" })).status, 403);
+    assert.equal((await (await signIn("stranger@example.com", "google")).b.post("/invite/" + id, { intent: "send-again" })).status, 404);
+    // Sent again: to the invited address only, a new link in place of the old one, until the same time; never on the page
+    const m = mails.length;
+    const again = await b.post("/invite/" + id, { intent: "send-again", email: "thief@example.com", to: "thief@example.com" });
+    assert.equal(again.status, 200);
+    const said = await again.text();
+    assert.deepEqual(mails.slice(m).map((x) => x.to), [email]);
+    const mail = mails[m].text;
+    const path = mail.match(/https:\/\/firmkit\.ai(\/invite\/opiv_[A-Za-z0-9_-]{43})/)![1];
+    assert.ok(!said.includes("opiv_"));
+    assert.match(mail, /The link works 5 days\./);
+    assert.match(mail, role === "owner" ? /wants to hand Old Lamps over to you/ : /Old Lamps/);
+    assert.notEqual(row().token_hash, "h-old");
+    assert.equal(row().expires_at, expires);
+    // That link, from the mailbox, works as ever
+    const real = plain(await (await b.get(path)).text());
+    assert.ok(real.includes(role === "owner" ? "Take over Old Lamps?" : "Join Old Lamps?"));
+    // A few a day: two more tries of its five (one didn't go out)
+    for (let i = 0; i < 3; i++) assert.equal((await b.post("/invite/" + id, { intent: "send-again" })).status, 200);
+    assert.equal((await b.post("/invite/" + id, { intent: "send-again" })).status, 429);
+    assert.equal(mails.slice(m).length, 4);
+    // Its inviter isn't the owner any more; withdrawn
+    run(`DELETE FROM daily_cap WHERE kind LIKE 'invite_again%'`);
+    run(`UPDATE "company" SET user_id = ? WHERE id = ?`, idOf("stranger@example.com"), company);
+    assert.equal((await b.post("/invite/" + id, { intent: "send-again" })).status, 410);
+    run(`UPDATE company_invite SET revoked_at = ? WHERE id = ?`, Date.now(), id);
+    assert.equal((await b.post("/invite/" + id, { intent: "send-again" })).status, 410);
+    assert.equal(mails.slice(m).length, 4);
+  }
 });
 
 // ---------- The dashboard and /start ----------
@@ -435,6 +500,28 @@ await test("an account from before: the block on the dashboard and a place in th
 
 const welcomesToday = () => Number(q(`SELECT COALESCE(SUM(n), 0) AS n FROM daily_cap WHERE kind = 'waitlist_welcome_email'`)[0].n);
 const MIN = 60_000;
+
+await test("no account from before WELCOME_FROM is ever welcomed or noted: one a minute older whose earlier welcome failed, and one under a day old that opens the dashboard; one made right then is", async () => {
+  const made = (id: string, email: string, ms: number) => run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, 'Kim', ?, 1, ?, ?)`, id, email, new Date(ms).toISOString(), new Date(ms).toISOString());
+  const from = Date.parse(WELCOME_FROM), before = new Date(from - 30_000).toISOString();
+  assert.ok(Date.now() - (from - MIN) < 86400_000, "under a day old");
+  made("u-floor-failed", "floor-failed@example.com", from - MIN);
+  run(`INSERT INTO waitlist_contact (user_id, notified_at) VALUES ('u-floor-failed', ?)`, before);
+  made("u-floor-tried", "floor-tried@example.com", from - MIN);
+  run(`INSERT INTO waitlist_contact (user_id, notified_at, welcome_claim_at, welcome_tries, welcome_link) VALUES ('u-floor-tried', ?, ?, 1, '')`, before, before);
+  made("u-floor-opens", "floor-opens@example.com", from - MIN);
+  made("u-floor-new", "floor-new@example.com", from);
+  const m = mails.length;
+  for (const email of ["floor-opens@example.com", "floor-new@example.com"]) {
+    const { b } = await signIn(email, "email");
+    for (const p of ["/dashboard", "/waitlist/thanks"]) assert.ok(plain(await (await b.get(p)).text()).includes(LIST));
+    await b.post("/waitlist/links", { links: "floor.example" });
+  }
+  for (const min of [11, 60, 300, 900, 1300]) await waitlistTick(env, later(min * MIN));
+  for (const who of ["failed", "tried", "opens"]) assert.equal(to(`floor-${who}@example.com`, m).length, 0, who);
+  assert.equal(to("floor-new@example.com", m).length, 1);
+  assert.deepEqual(mails.slice(m).filter((x) => x.to === "admin@example.com").map((x) => x.subject), ["Waiting list: floor-new@example.com", "Waiting list: floor-new@example.com added links"]);
+});
 
 await test("a welcome that fails: tried again after half an hour, two hours and eight, never more; the day's cap counts only what went out; then the owner hears it, once", async () => {
   const { b } = await signIn("down@example.com", "google");
