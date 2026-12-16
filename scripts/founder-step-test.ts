@@ -63,7 +63,7 @@ const step = async (u: string) => (await founders(env, { user: u, now: NOW })).g
 const none: Now = { connected: true, company: true, live: true, listed: false, member: false, paying: false, card: false, visitors: 5, ideasStopped: false };
 const all: Milestones = { signedUp: at(20), connected: at(19), used: at(19), company: at(19), live: at(18), form: at(17) };
 
-await test("the one step: online first, then what they began, then daily ideas, then the other", () => {
+await test("the one step: online first, then get seen (the accounts, the first posts), the form, what they began, daily ideas, payments", () => {
   const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW, waitlist: true }).step;
   assert.equal(go({}, { connected: false }), "connect");
   assert.equal(go({}, { connected: false, company: false, live: false }), "wait");
@@ -72,41 +72,48 @@ await test("the one step: online first, then what they began, then daily ideas, 
   assert.equal(go({}, { company: false, live: false }), "company");
   assert.equal(go({}, { company: false, live: false, member: true }), null);
   assert.equal(go({}, { live: false }), "live");
-  assert.equal(go({ form: undefined }), "form");
-  assert.equal(go({}), "choose");
-  assert.equal(go({}, { paying: true }), "payForm");
-  assert.equal(go({ payForm: at(5) }), "payForm");
-  // Stripe is checking: nothing for them to do there
-  assert.equal(go({ payForm: at(5), payDone: at(4) }), "ideas");
-  assert.equal(go({ payForm: at(5), payDone: at(4), payReady: at(4) }), "offer");
-  assert.equal(go({ payForm: at(5), payDone: at(4), payReady: at(4), offer: at(3) }), "ideas");
-  assert.equal(go({ payForm: at(5), payDone: at(4), payReady: at(4), offer: at(3), ideasOn: at(1) }), "social");
+  // Live: the social accounts first (Jan, 16 Dec 2026), before the form and payments
+  assert.equal(go({ form: undefined }), "social");
+  assert.equal(go({}), "social");
+  assert.equal(go({}, { paying: true }), "social");
+  assert.equal(go({ payForm: at(5) }), "social");
   assert.equal(go({ socialAsked: at(5) }), "social");
+  // Connected: the first posts
   assert.equal(go({ socialAsked: at(5), social: at(4) }), "post");
-  assert.equal(go({ socialAsked: at(5), social: at(4), postProposed: at(4), posted: at(3) }), "ideas");
-  assert.equal(go({ social: at(4), posted: at(3) }, { ideasStopped: true }), "pay");
-  assert.equal(go({ social: at(4), posted: at(3), ideasOn: at(2), payForm: at(2), payDone: at(2), payReady: at(2), offer: at(1) }), null);
+  assert.equal(go({ social: at(4), postProposed: at(4) }), "post");
+  const seen: Milestones = { social: at(16), posted: at(15) };
+  assert.equal(go({ ...seen, form: undefined }), "form");
+  assert.equal(go(seen), "ideas");
+  assert.equal(go(seen, { paying: true }), "payForm");
+  assert.equal(go({ ...seen, payForm: at(5) }), "payForm");
+  // Stripe is checking: nothing for them to do there
+  assert.equal(go({ ...seen, payForm: at(5), payDone: at(4) }), "ideas");
+  assert.equal(go({ ...seen, payForm: at(5), payDone: at(4), payReady: at(4) }), "offer");
+  assert.equal(go({ ...seen, payForm: at(5), payDone: at(4), payReady: at(4), offer: at(3) }), "ideas");
+  assert.equal(go({ ...seen, ideasOn: at(1) }), "pay");
+  assert.equal(go(seen, { ideasStopped: true }), "pay");
+  assert.equal(go({ ...seen, ideasOn: at(2), payForm: at(2), payDone: at(2), payReady: at(2), offer: at(1) }), null);
   // Asking what payments are isn't starting them
-  assert.equal(go({ payAsked: at(5) }), "choose");
+  assert.equal(go({ ...seen, payAsked: at(5) }), "ideas");
   assert.equal(go({}, { paywall: at(2) }), "card");
-  assert.equal(go({}, { paywall: at(2), card: true }), "choose");
-  assert.equal(go({}, { paywall: at(40) }), "choose");
+  assert.equal(go({}, { paywall: at(2), card: true }), "social");
+  assert.equal(go({}, { paywall: at(40) }), "social");
   // An open invite and nothing of their own: accept it first
   assert.equal(go({}, { connected: false, company: false, live: false, invited: at(1) }), "invite");
-  assert.equal(go({}, { invited: at(1) }), "choose");
+  assert.equal(go({}, { invited: at(1) }), "social");
 });
 
 await test("voice: after a tested form, for a week, in Claude or Grok Bot; at once when they said it asks every time; done with both halves", () => {
-  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ai: "Claude", ...n }, { now: NOW, waitlist: true }).step;
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(19), posted: at(18), ...m }, { ...none, ai: "Claude", ...n }, { now: NOW, waitlist: true }).step;
   assert.equal(go({ form: at(2) }), "voice");
-  assert.equal(go({ form: at(9) }), "choose", "a week on: the next one");
-  assert.equal(go({ form: at(2) }, { ai: "ChatGPT" }), "choose");
-  assert.equal(go({ form: at(2) }, { ai: "Claude Code" }), "choose");
-  assert.equal(go({ form: at(2), voice: at(1) }), "choose");
+  assert.equal(go({ form: at(9) }), "ideas", "a week on: the next one");
+  assert.equal(go({ form: at(2) }, { ai: "ChatGPT" }), "ideas");
+  assert.equal(go({ form: at(2) }, { ai: "Claude Code" }), "ideas");
+  assert.equal(go({ form: at(2), voice: at(1) }), "ideas");
   // Said (or seen), Confirm in the chat off: the other half, without asking again
   assert.equal(go({ form: at(2), allowSaid: at(1) }), "voiceConfirm");
   assert.equal(go({ form: at(2), allowSeen: at(1) }, { ai: "Grok Bot" }), "voiceConfirm");
-  assert.equal(go({ form: at(2) }, { ai: "Grok" }), "choose", "Grok (not Bot): no voice step");
+  assert.equal(go({ form: at(2) }, { ai: "Grok" }), "ideas", "Grok (not Bot): no voice step");
   assert.equal(go({ form: at(2) }, { paying: true }), "payForm", "never in the middle of Stripe's form");
   assert.equal(go({ form: undefined }), "form");
   // "It asks me every time": straight after the first tool, before the company
@@ -115,20 +122,23 @@ await test("voice: after a tested form, for a week, in Claude or Grok Bot; at on
 });
 
 await test("stuck: longer on it than it should take, and nothing done in three days; why", () => {
-  const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW });
-  assert.deepEqual([p({ form: at(2) }).stuck, p({ form: at(2) }).since], [false, at(2)]);
-  assert.equal(p({ form: at(9) }).stuck, true);
-  assert.equal(p({ form: at(9) }, { did: at(1) }).stuck, false);
+  // Connected, no post yet (post), or the first post out (form): since then
+  const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(19), form: undefined, ...m }, { ...none, ...n }, { now: NOW });
+  assert.deepEqual([p({ posted: at(2) }).step, p({ posted: at(2) }).stuck, p({ posted: at(2) }).since], ["form", false, at(2)]);
+  assert.equal(p({ posted: at(9) }).stuck, true);
+  assert.equal(p({ posted: at(9) }, { did: at(1) }).stuck, false);
   // Any tool call ends it, and "since" is the later of the step before and the last call or connection
-  assert.deepEqual([p({ form: at(9) }, { called: at(1) }).stuck, p({ form: at(9) }, { called: at(5) }).since], [false, at(5)]);
-  assert.equal(p({ form: at(9) }, { called: at(5) }).stuck, true);
-  assert.equal(p({ form: at(9) }, { since: at(4) }).since, at(4));
-  assert.match(p({ form: at(9) }, { visitors: 0 }).reason!, /nobody has seen/);
+  assert.deepEqual([p({ posted: at(9) }, { called: at(1) }).stuck, p({ posted: at(9) }, { called: at(5) }).since], [false, at(5)]);
+  assert.equal(p({ posted: at(9) }, { called: at(5) }).stuck, true);
+  assert.equal(p({ posted: at(9) }, { since: at(4) }).since, at(4));
+  assert.deepEqual([p({}, { visitors: 0 }).step, p({}, { visitors: 0 }).stuck], ["post", true]);
+  assert.match(p({}, { visitors: 0 }).reason!, /nobody has seen/);
+  assert.equal(p({ posted: at(9) }, { visitors: 0 }).reason, null);
   const ask = (n: Partial<Now>) => p({ used: undefined }, { since: at(2), ...n }).reason!;
   assert.match(ask({}), /never came back/);
   assert.match(ask({ seen: at(1) }), /came back, no tool used/);
-  assert.match(p({ form: at(9) }, { help: { what: "asks:claude", at: at(1) } }).reason!, /they said: it asks every time/);
-  assert.match(p({ form: at(9) }, { error: "deployApp" }).reason!, /same error again and again: deployApp/);
+  assert.match(p({ posted: at(9) }, { help: { what: "asks:claude", at: at(1) } }).reason!, /they said: it asks every time/);
+  assert.match(p({ posted: at(9) }, { error: "deployApp" }).reason!, /same error again and again: deployApp/);
 });
 
 await test("from the tables: each milestone on the day it first happened, the company's on its owner", async () => {
@@ -147,7 +157,8 @@ await test("from the tables: each milestone on the day it first happened, the co
   const day = (d: number) => at(d).slice(0, 10) + "T00:00:00.000Z";
   assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4) });
   // Her last call was 3 days ago: since then, and not stuck yet
-  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["payForm", at(3), false]);
+  // Live, no social account yet: that first, also with payments begun
+  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["social", at(3), false]);
   assert.deepEqual([a.now.ai, a.now.seen, a.now.visitors, a.now.paying], ["Claude", at(1), 5, true]);
   const b = await step("ben");
   assert.deepEqual([b.place.step, b.milestones.company, b.milestones.socialAsked], [null, undefined, undefined]);
@@ -221,7 +232,8 @@ await test("an open invite to their verified address: accept it; an expired or o
 await test("\"Always allow is on\" moves the dashboard on: what the route does (the answer kept, the step made again) shows the other half at once", async () => {
   user("ivo", 10), grant("ivo", 9), call("ivo", "whoami", 1), company("ivo", 8), live("ivo", 7);
   put("company_traffic_day", { company_id: "c-ivo", day: at(3).slice(0, 10), visitors: 2, signups: 1, updated_at: at(3) });
-  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('ivo', 'voice', '{}', ?)`).run(at(0.1));
+  // Seen already (kept milestones): an account connected, a first post out
+  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('ivo', 'voice', ?, ?)`).run(JSON.stringify({ social: at(6), posted: at(5) }), at(0.1));
   assert.equal(await dashboardStep(env, "ivo", NOW), "voice");
   // POST /api/step/said {what: allow} (worker.ts): recordFunnel, then refreshStep
   await recordFunnel(DB, "ivo", "voice", { feature: "allow", at: at(0.05) });

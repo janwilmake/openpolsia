@@ -26,6 +26,8 @@
 //   paymentsSummary, storedDomainSummaries, getPlan).
 // - uploadFiles: a drop zone for files and folders from the founder's
 //   computer, for chats without a shell (mcp-upload-files.ts).
+// - connectSocial alone: the company's social accounts, a button each that
+//   opens the social link (social-app.ts).
 // - deleteCompany (an account tool, mcp-account.ts): what goes, Delete and
 //   Keep it, then Undo (delete-company.ts). Only its view is here.
 //
@@ -103,6 +105,8 @@ import uploadHTML from "./mcp-apps/upload.html";
 import deleteCompanyHTML from "./mcp-apps/delete-company.html";
 import unipileHTML from "./mcp-apps/unipile.html";
 import { CONNECT_UNIPILE_TOOL, UNIPILE_URI, connectUnipileCall } from "../capabilities/social/unipile-app";
+import socialHTML from "./mcp-apps/social.html";
+import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall } from "../capabilities/social/social-app";
 import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
 
@@ -149,7 +153,8 @@ const RESOURCES = [
   { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false, media: false },
   { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false },
   { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false },
-  { uri: UNIPILE_URI, name: "connectUnipile", title: "Connect through Unipile", description: "The risk to accept, then Unipile's sign-in", html: unipileHTML, connect: false, media: false }
+  { uri: UNIPILE_URI, name: "connectUnipile", title: "Connect through Unipile", description: "The risk to accept, then Unipile's sign-in", html: unipileHTML, connect: false, media: false },
+  { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialHTML, connect: false, media: false }
 ];
 type ViewReach = { connect: boolean; media: boolean };
 
@@ -459,7 +464,8 @@ const TOOLS: McpToolDef[] = [
     _meta: uiMeta(OVERVIEW_URI)
   },
   UPLOAD_FILES_TOOL,
-  CONNECT_UNIPILE_TOOL
+  CONNECT_UNIPILE_TOOL,
+  SOCIAL_APP_TOOL
 ];
 
 export const APP_TOOL_NAMES = TOOLS.map((t) => t.name);
@@ -1130,6 +1136,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       return uploadFilesCall({ db: x.env.DB, grantId: x.grantId, origin: x.origin, companyId: company.id }, a);
     case "connectUnipile":
       return connectUnipileCall(x.env, { userId: x.userId, grantId: x.grantId, origin: x.origin, companyId: company.id, panel: !!x.panel, fromView: !!x.fromView }, a);
+    case SOCIAL_APP_NAME:
+      return socialAppCall(x.env, { company, panel: !!x.panel });
   }
   return null;
 }

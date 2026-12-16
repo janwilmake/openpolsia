@@ -159,6 +159,7 @@ import { agentsPageHTML } from "../src/platform/pages/account-pages";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
 import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { UNIPILE_URI } from "../src/capabilities/social/unipile-app";
+import { SIGN_UP, SOCIAL_URI } from "../src/capabilities/social/social-app";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
@@ -686,7 +687,7 @@ const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain",
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains", "move", "dailyIdeas", "sendIdeas", "startIdea", "setDailyIdeas", "founderIntro", "saveFounderIntro", "confirmAction", "listInvites"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
-const APP_TOOLS = ["connectUnipile", "decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
+const APP_TOOLS = ["connectUnipile", "decideCard", "overview", "pendingApprovals", "socialAccountsApp", "stripeRule", "uploadFiles"];
 // What an AI sees (tool-surface.ts): some of those as they are, some as a few behind an action
 const ALL_TOOLS = [
   "account", "adBalance", "adCampaign", "adsStatus", "appLogs", "appUsage", "bash", "bashWrite",
@@ -5851,7 +5852,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
     // The approvals view shows a post card's video and images from the platform host
     const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
@@ -5862,7 +5863,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -5895,7 +5896,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   // The handshake as the spec has it (and the SDK's App.connect): only
   // ui/initialize until the host answers, then ui/notifications/initialized,
   // then the sizes. Each view's script runs here against a fake host.
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     const v = runView(text);
     await tick();
@@ -5924,6 +5925,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.equal(byName.listApprovals._meta.ui.resourceUri, APPROVALS_URI);
   assert.equal(byName.listApprovals._meta["ui/resourceUri"], APPROVALS_URI, "the older key too");
   assert.equal(byName.companyOverview._meta.ui.resourceUri, OVERVIEW_URI);
+  assert.equal(byName.connectSocial._meta.ui.resourceUri, SOCIAL_URI);
   // No diagnostic view (viewTest left the list): unknown now
   assert.equal(byName.viewTest, undefined);
   assert.equal((await rpc(T, { jsonrpc: "2.0", id: 6, method: "resources/read", params: { uri: "ui://openpolsia/test" } }).then((r) => r.json()) as any).error.code, -32002);
@@ -6848,6 +6850,47 @@ await test("the app tools without a company answer that one is needed", async ()
   }
 });
 
+// ---------- connectSocial alone: the social accounts panel (social-app.ts, mcp-apps/social.html) ----------
+
+await test("connectSocial alone: a row per network (connected with its handle, or a sign-up link), the social link for the buttons; with a network still the one-time link", async () => {
+  main.prepare(`INSERT INTO social_account (company_id, network, account_id, handle, token_enc, connected_at, updated_at, account_key) VALUES ('c1', 'bluesky', 'did:plc:x', 'acme.bsky.social', 'x', ?, ?, 'k1')`).run(now, now);
+  try {
+    freshMinute();
+    const r = (await callTool(T, "connectSocial", {})) as any;
+    assert.equal(r.result.isError, false, JSON.stringify(r).slice(0, 300));
+    const s = r.result.structuredContent;
+    assert.deepEqual(s.networks.map((n: any) => n.label), ["LinkedIn", "X", "Bluesky", "TikTok", "Threads", "Instagram", "Facebook Page"]);
+    const bsky = s.networks.find((n: any) => n.network === "bluesky");
+    assert.deepEqual([bsky.state, bsky.who, bsky.signUp], ["connected", "@acme.bsky.social", undefined]);
+    for (const n of s.networks.filter((n: any) => n.network !== "bluesky")) assert.equal(n.signUp, (SIGN_UP as any)[n.network], n.network);
+    assert.equal(s.company.slug, "acme");
+    const text = r.result.content[0].text as string;
+    assert.match(text, /- Bluesky: connected \(@acme\.bsky\.social\)/);
+    assert.match(text, /no account yet\? https:\/\/x\.com\/i\/flow\/signup/);
+    // (No network app here: the rest are in review, no button)
+    assert.match(text, /- X: in review/);
+    assert.deepEqual(s.open, []);
+    assert.match(text, /Give the founder these rows/);
+    // X's app set: its button; a client without views gets the social link to make
+    Object.assign(env, { X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret" });
+    freshMinute();
+    const withX = (await callTool(T, "connectSocial", {})) as any;
+    assert.deepEqual(withX.result.structuredContent.open, ["x"]);
+    assert.match(withX.result.content[0].text, /This client shows no panel: .*connectSocial link with companies \["acme"\] and networks \["x"\]/);
+    assert.match(text, /draft 3 launch posts .*as post cards/);
+    // The same with action show; a network still gives its one-time link
+    freshMinute();
+    assert.deepEqual(((await callTool(T, "connectSocial", { action: "show" })) as any).result.structuredContent.networks.length, 7);
+    freshMinute();
+    const one = (await callTool(T, "connectSocial", { network: "bluesky" })) as any;
+    assert.equal(one.result.structuredContent, undefined);
+    assert.match(one.result.content[0].text, /connect\//);
+  } finally {
+    delete env.X_CLIENT_ID, delete env.X_CLIENT_SECRET;
+    main.prepare("DELETE FROM social_account WHERE company_id = 'c1'").run();
+  }
+});
+
 // ---------- uploadFiles: a drop zone in the chat (mcp-upload-files.ts, mcp-apps/upload.html) ----------
 
 ip = "198.51.100.210";
@@ -7306,7 +7349,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_500 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 117_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

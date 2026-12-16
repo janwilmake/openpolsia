@@ -294,7 +294,7 @@ export const CAPABILITIES: Capability[] = [
       ]
     },
     can: [
-      ["Connect your accounts", "A one-time link: you sign in at the network in your browser. Tokens are never shown, not even to your AI.", ["connectSocial", "socialMedia"]],
+      ["Connect your accounts", "See which are connected, then connect or create the rest from one page, on any device, or send it to whoever sets them up. Tokens are never shown, not even to your AI.", ["connectSocial", "socialMedia"]],
       ["Your team's accounts", "Several accounts per network. A colleague connects their own by an invite link and approves posts for it by email, or you do.", ["connectSocial", "socialMedia"]],
       ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it (or by your AI, on the networks you let it), and the post's link is kept.", ["requestApproval", "listApprovals", "decideApproval"]],
       ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["changePost"]],

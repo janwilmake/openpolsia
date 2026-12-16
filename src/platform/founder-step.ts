@@ -123,12 +123,14 @@ export const STEPS = {
   live: { name: "Put the page live", track: "online", next: "Your website isn't live yet.", button: ask("Put it live", "show me my website, then put it live when I say yes."), after: DAY },
   card: { name: "Add a card", track: "online", next: "What you asked for needs a card.", button: { label: "Add your card", href: "/billing" }, after: DAY },
   form: { name: "Test the form", track: "online", next: "Check that your form saves sign-ups.", button: ask("Test it", "test the form on my website, fix it if it doesn't save, and show me my sign-ups. No form yet? Add one."), after: 3 * DAY },
+  // (not picked since 16 Dec 2026, get seen comes first: kept for rows stored before)
   choose: { name: "Choose: get paid or get seen", track: "online", next: "Take payments, or tell people about it?", button: ask("Choose", "my website is live. Shall we take payments, or tell people about it? Ask me which, then start."), after: 3 * DAY },
   // Get paid: straight to Stripe's form, or back into it (get-paid.ts); the dashboard's own "Get paid" then hides
   payForm: { name: "Finish Stripe's form", track: "paid", next: "Stripe still needs a few details.", button: { label: "Finish it", href: GET_PAID_PATH }, after: DAY },
   offer: { name: "Make something to buy", track: "paid", next: "You can take payments. Make something to buy.", button: ask("Make it", "make something people can buy on my website."), after: 3 * DAY },
-  social: { name: "Connect a social", track: "seen", next: "Tell people: connect one of your socials.", button: ask("Connect", "help me connect one of my socials, so I can tell people about my business."), after: 3 * DAY },
-  post: { name: "First post", track: "seen", next: "Your social is connected. Write the first post.", button: ask("Write it", "write a first post about my business for me to approve."), after: 3 * DAY },
+  // The first step once the page is live (Jan, 16 Dec 2026): the accounts first, then the first posts
+  social: { name: "Connect a social", track: "seen", next: "Connect your social accounts so people can find your business.", button: ask("Connect", "show me which social accounts I can connect or create, so people can find my business."), after: 3 * DAY },
+  post: { name: "First post", track: "seen", next: "Your socials are connected. Draft your first 3 launch posts.", button: ask("Draft them", "draft 3 launch posts about my business as post cards for me to approve, one at a time."), after: 3 * DAY },
   // Offered once the page is live and the form tested (and nothing begun is half done), for a week, so
   // never "stuck" there; at once when they said "it asks every time"
   voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
@@ -192,13 +194,12 @@ const VOICE_OFFER_DAYS = 7;
 
 const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy", voice: "wants to use it by voice" };
 
-/** The one step: online first, then get paid or get seen, whichever they
- *  began; then daily ideas, then the other one. Pure: the checks and the
- *  callers share it. */
+/** The one step: online first, then get seen (the accounts, the first
+ *  posts), the form, then get paid when they began it; then daily ideas,
+ *  then payments. Pure: the checks and the callers share it. */
 export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
   const now = o.now ?? Date.now();
   const paying = !!(n.paying || m.payForm || m.payReady || m.offer);
-  const showing = !!(m.socialAsked || m.social || m.postProposed);
   // Voice: only in an AI with a phone app and our confirm (not ChatGPT: mcp-chatgpt.ts; not Claude Code)
   const talks = !!n.ai && VOICE_AIS.test(n.ai) && !m.voice;
   const allowed = m.allowSaid || m.allowSeen;
@@ -212,17 +213,17 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (!n.company) return n.member ? [null] : ["company", m.used];
     if (!n.live) return ["live", m.company];
     if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
-    if (!m.form) return ["form", m.live];
+    // Get seen first (Jan, 16 Dec 2026): connect or make the accounts, then
+    // the first posts; then the form and payments
+    if (!m.social) return ["social", m.live, m.socialAsked];
+    if (!m.posted) return ["post", m.social, m.postProposed];
+    if (!m.form) return ["form", m.posted];
     if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
     if (m.payReady && !m.offer) return ["offer", m.payReady];
     // (after what they began: never in the middle of Stripe's form)
     if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
-    if (!paying && !showing) return ["choose", m.form, m.live];
-    if (showing && !m.social) return ["social", m.socialAsked, m.postProposed];
-    if (m.social && !m.posted) return ["post", m.social];
     if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.posted, m.offer];
     if (!paying) return ["pay", m.ideasOn, m.posted];
-    if (!showing) return ["social", m.ideasOn, m.offer];
     return [null];
   };
   const [step, ...dates] = pick();
@@ -242,7 +243,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     : step === "wait" && !n.listed ? "never saw the waiting list: not in Jan's list"
     : n.error ? `the same error again and again: ${n.error}`
     : step === "live" && n.did ? "their AI works on it, nothing live"
-    : step === "choose" && !n.visitors ? "nobody has seen the page"
+    : (step === "social" || step === "post") && !n.visitors ? "nobody has seen the page"
     : null;
   return { step, since, stuck, reason };
 }

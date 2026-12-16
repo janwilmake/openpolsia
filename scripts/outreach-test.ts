@@ -137,7 +137,7 @@ function setup(env: Record<string, string> = {}) {
   forgetPaidAccounts();
   const main = new DatabaseSync(":memory:");
   main.exec(`
-    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, created_at TEXT, brand TEXT);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE company_member (company_id TEXT, user_id TEXT, role TEXT);
@@ -405,6 +405,18 @@ await test("the company's own people always get mail: its DNS-verified domains, 
   assert.equal(await refused("other@colleague.example"), true, "another company's colleague");
   assert.equal(await refused("kim@colleague.example"), false);
   assert.equal(await refused("unproven@colleague.example"), true);
+});
+
+await test("the founder's own verified account address: sendMail from their AI goes there, though it is neither the owner's nor a member's; unverified, or from no AI, it doesn't", async () => {
+  const t = setup();
+  t.main.prepare(`INSERT INTO "user" (id, email, name, emailVerified) VALUES ('u3', 'Me+news@Own.example', 'Me', 1), ('u4', 'typed@own.example', 'Typed', 0)`).run();
+  const from = (userId?: string) => ({ ...t.c.sender, ...(userId ? { mcp: { userId } } : {}) });
+  const to = (address: string, userId?: string) => (t.quota(), sendCompanyEmail(from(userId), { to: address, subject: "Hello", body: "A note to myself." }));
+  assert.equal(r(await to("me@own.example", "u3")).sent, true);
+  cold(await to("me@own.example"), "no AI sending: nobody's own address");
+  cold(await to("me@own.example", "u2"), "another person's AI");
+  cold(await to("typed@own.example", "u4"), "an address not verified");
+  assert.equal(places(t), 0);
 });
 
 await test("sign-ups OpenPolsia stored (the static site's form, an unconfirmed newsletter box): mail with a link to stop and one-click headers; not after they bounced or while the breaker is on; a sign-up of a preview doesn't count", async () => {

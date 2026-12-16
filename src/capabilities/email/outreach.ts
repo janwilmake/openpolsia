@@ -186,6 +186,8 @@ export interface OutreachSender {
   db?: D1Database;
   companyId?: string;
   userEmail?: string;
+  /** sendMail's caller (the founder's AI): their own verified address goes */
+  mcp?: { userId?: string };
   env?: OutreachEnv;
 }
 
@@ -299,9 +301,10 @@ async function owner(s: OutreachSender): Promise<{ userId: string; email: string
 /** Whether this is the company's own or its team's address: an address on
  *  one of this company's DNS-verified own email domains (never a shared apps
  *  domain), the founder, its members (they accepted signed in with that
- *  address), and colleagues who confirmed their address from the
- *  inviteSocial email (a confirmed, unrevoked invite or a connected account
- *  with a verified email). Only from what the platform verified. */
+ *  address), the verified account address of the person whose AI sends it,
+ *  and colleagues who confirmed their address from the inviteSocial email
+ *  (a confirmed, unrevoked invite or a connected account with a verified
+ *  email). Only from what the platform verified. */
 async function ownOrTeam(s: OutreachSender, key: string, founder: string): Promise<boolean> {
   if (founder && addressKey(founder) === key) return true;
   if (s.userEmail && addressKey(s.userEmail) === key) return true;
@@ -314,6 +317,11 @@ async function ownOrTeam(s: OutreachSender, key: string, founder: string): Promi
     .first()
     .catch(() => null);
   if (own) return true;
+  // The sender's own account address, verified at sign-in: mail to themselves
+  const me = s.mcp?.userId
+    ? await db.prepare(`SELECT email FROM "user" WHERE id = ? AND "emailVerified" = 1`).bind(s.mcp.userId).first<{ email: string | null }>().catch(() => null)
+    : null;
+  if (me?.email && addressKey(singleAddress(me.email) || "") === key) return true;
   const verified = async (q: string) => {
     const { results } = await db
       .prepare(q)
