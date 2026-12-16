@@ -227,7 +227,7 @@ Your Company plan stops at the end of the period that runs on 1 February 2027. N
 
 The new terms: https://firmkit.ai/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using Firmkit after it means you accept it.
 
-The privacy page adds where you are in getting started: the first time you reached each step and the step you are on, to show you the next one: https://firmkit.ai/privacy/2027-02-01.
+The privacy page adds where you are in getting started (https://firmkit.ai/privacy/2027-02-01): the first time you reached each step and the step you are on, to show you the next one.
 
 Questions? Just reply.
 

@@ -98,7 +98,7 @@ Your Company plan stops at the end of the period that runs on 1 February 2027. N
 {{/if}}
 The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before the change and we refund your unused credit; using {{brand}} after it means you accept it.
 
-The privacy page adds where you are in getting started: the first time you reached each step and the step you are on, to show you the next one: https://{{site}}/privacy/2027-02-01.
+The privacy page adds [where you are in getting started](https://{{site}}/privacy/2027-02-01): the first time you reached each step and the step you are on, to show you the next one.
 
 Questions? Just reply.
 
