@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { recordFunnel } from "../src/platform/paywall";
 import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
 import { dashboardHTML } from "../src/platform/pages/account-pages";
 import { companyFunnelFacts } from "../src/platform/source-funnel";
@@ -214,6 +215,20 @@ await test("an open invite to their verified address: accept it; an expired or o
   inv("i3", "ivy@example.com", NOW + 86400_000);
   assert.deepEqual([(await step("ivy")).place.step, (await step("ivy")).now.invited], ["invite", at(0.5)]);
   main.exec(`DELETE FROM company_invite; DELETE FROM "user" WHERE id = 'ivy'`);
+});
+
+await test("\"Always allow is on\" moves the dashboard on: what the route does (the answer kept, the step made again) shows the other half at once", async () => {
+  user("ivo", 10), grant("ivo", 9), call("ivo", "whoami", 1), company("ivo", 8), live("ivo", 7);
+  put("company_traffic_day", { company_id: "c-ivo", day: at(3).slice(0, 10), visitors: 2, signups: 1, updated_at: at(3) });
+  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('ivo', 'voice', '{}', ?)`).run(at(0.1));
+  assert.equal(await dashboardStep(env, "ivo", NOW), "voice");
+  // POST /api/step/said {what: allow} (worker.ts): recordFunnel, then refreshStep
+  await recordFunnel(DB, "ivo", "voice", { feature: "allow", at: at(0.05) });
+  await refreshStep(env, "ivo", NOW);
+  assert.equal(await dashboardStep(env, "ivo", NOW), "voiceConfirm");
+  const html = dashboardHTML({ email: "a@example.com", companies: [{ id: "c-ivo", name: "Ivo", slug: "ivo", role: "owner", appsHost: "ivo.openpolsia.app", address: "x", apps: [], domains: [], parked: [], repos: [], people: [], site: null } as any], approvals: 0, step: await dashboardStep(env, "ivo", NOW), routines: { clients: [{ ref: "claude", name: "Claude", host: "" }], lang: "en", phone: false } as any });
+  assert.ok(html.includes("Now turn on Confirm in the chat.") && !html.includes("Always allow is on</button>"));
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'ivo'; DELETE FROM funnel_event WHERE user_id = 'ivo'; DELETE FROM company_traffic_day WHERE company_id = 'c-ivo'; DELETE FROM company_app WHERE company_id = 'c-ivo'; DELETE FROM mcp_call WHERE grant_id = 'g-ivo'; DELETE FROM mcp_grant WHERE user_id = 'ivo'; DELETE FROM "company" WHERE id = 'c-ivo'; DELETE FROM "user" WHERE id = 'ivo'`);
 });
 
 await test("voice from the tables: Always allow said or seen (3 calls in 10 s, said which), Confirm in the chat; ready while it is on", async () => {

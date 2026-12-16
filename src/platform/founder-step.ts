@@ -455,9 +455,9 @@ export async function stepLater(db: D1Database, userId: string, step: string, no
 
 /** One person's kept step made again now (after an answer of theirs on the
  *  dashboard), so the dashboard moves on without waiting for the hour */
-export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<void> {
-  const p = await placeNow(env, userId);
-  if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, new Date().toISOString(), userId).run();
+export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<void> {
+  const p = (await founders(env, { user: userId, now }))?.get(userId)?.place;
+  if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, new Date(now).toISOString(), userId).run();
 }
 
 /** The one step of one person, now; null: it can't be read */
