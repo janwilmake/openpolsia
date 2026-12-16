@@ -2302,7 +2302,7 @@ await smallJobTest("a background move is refused while an import into the app ru
   (c1.apps as any).doImportBusy.delete("big");
   const tier = c1.apps.tier;
   (c1.apps as any).tier = async () => "free";
-  assert.match((await w.move({ name: "big" })).body.error, /read-only on the free plan/);
+  assert.match((await w.move({ name: "big" })).body.error, /read-only without a saved card/);
   (c1.apps as any).tier = tier;
   assert.equal(jobsIn(c1), 0);
 });

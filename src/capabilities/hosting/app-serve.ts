@@ -1170,11 +1170,11 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     // The website stays readable without the subscription: its files are
     // served as a static app would (forms and APIs pause)
     if (rec.main && read && v.files.includes("index.html")) {
-      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true, oldForms: rec.oldForms }), kind: "static", error: "Worker apps need the trial or subscription: served as static files.", lines };
+      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true, oldForms: rec.oldForms }), kind: "static", error: "Worker apps need a saved card with a monthly top-up or auto-recharge: served as static files.", lines };
     }
     return {
       response: page(503, "App paused", "This app is paused. Please come back later."),
-      error: "Worker apps need the trial or subscription; this company has neither now.",
+      error: "Worker apps need a saved card with a monthly top-up or auto-recharge; the owner has none now.",
       kind: "worker",
       lines
     };

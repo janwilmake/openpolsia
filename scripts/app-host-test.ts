@@ -363,7 +363,7 @@ await test("limits: objects per company (App \"main\" free; none else on the fre
     const spec = await t.visitorSpec();
     (t.c.apps as any).o.isPaid = async () => false;
     (t.c.apps as any).paidCache = null;
-    assert.match(String(((await t.c.apps.registerObject("objs", "preview", "Room", "new-one", app.created_at)) as any).error), /need the trial or subscription/);
+    assert.match(String(((await t.c.apps.registerObject("objs", "preview", "Room", "new-one", app.created_at)) as any).error), /need a saved card with a monthly top-up or auto-recharge/);
     const room = hostStub(t.c.workerEnv, spec, "Room", "r1");
     const roomSpec = { ...spec, cls: "Room", name: "r1", tier: "free" as const };
     const w = await room.fetch(withSpec(new Request("https://x/r1", { method: "POST" }), roomSpec));

@@ -24,8 +24,9 @@
 //   mail from one address also go to that address (mail.ts).
 // Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
 //
-// The domain and email tools need the Company plan and an active company,
-// as the routes do (companyPassesGate); reading a
+// Email on an own domain needs the gate (a saved card with a monthly top-up
+// or auto-recharge, or an old subscription still running), as the routes
+// do (companyPassesGate); an own domain needs neither; reading a
 // status works on any plan (the routes only don't refresh it then). Every
 // tool works on this session's company only: rows of another company are
 // never found. Each write is a note in the company chat (DASHBOARD_NOTES).
@@ -45,7 +46,7 @@ import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
-import { ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
+import { mailDomainOfHost, ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
 import { companyBrand, linkSite } from "../platform/brand";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
@@ -105,13 +106,19 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
 };
 
 /** The domain and email routes' rule (pricing.ts): an own domain for every
- *  company; email on it behind the gate. refusal: the tool's answer, with
- *  its paywall (paywall.ts). */
-async function planOf(ctx: ToolContext, feature: "own_domain" | "mail_domain" = "own_domain"): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
+ *  company (companyFound); email on it behind the gate. refusal: the tool's
+ *  answer, with its paywall (paywall.ts). */
+async function mailGate(ctx: ToolContext): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
   const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
-  const eligible = !!company && (feature === "own_domain" || (await companyPassesGate(ctx.env!, ctx.companyId, company.user_id)));
-  return { eligible, refusal: paywallError(feature) };
+  const eligible = !!company && (await companyPassesGate(ctx.env!, ctx.companyId, company.user_id));
+  return { eligible, refusal: paywallError("mail_domain") };
 }
+
+/** The company is still there (an own domain needs nothing more). */
+async function companyFound(ctx: ToolContext): Promise<boolean> {
+  return !!(await ctx.db.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(ctx.companyId).first());
+}
+const NOT_FOUND = { error: "This company wasn't found." };
 
 /** A domain as typed: lowercase, no scheme, path or trailing dot. "*." is
  *  kept (removeDomain tells "*" apart). */
@@ -150,7 +157,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const d = cleanDomain(input);
   if (!d) return { error: "Give a domain, e.g. example.com or www.example.com." };
   const host = d.replace(/^\*\./, "");
-  const { eligible } = await planOf(ctx);
+  const eligible = await companyFound(ctx);
   const origin = ctx.mcp?.origin || "https://openpolsia.com";
   const cf = cloudflareConnectAvailable(env) && eligible;
   // Its addresses: the hostname itself, every address in the zone, or the
@@ -283,6 +290,26 @@ async function ownDomainAddressOf(ctx: ToolContext): Promise<string> {
   return (await ownDomainAddress(ctx.db, ctx.companyId)) || companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
 }
 
+/** The live apps that send from each email domain (mail.ts appMailRows:
+ *  an app sends from the verified email domain it is served from, else from
+ *  the default), for setupEmail and emailSetupStatus: as the send path
+ *  counts, the verified domains and the one shown (so a new one lists the
+ *  apps it will take once verified). */
+async function appSenders(ctx: ToolContext): Promise<(domain: string) => string[]> {
+  const [verified, hosts] = await Promise.all([
+    verifiedMailDomains(ctx.db, ctx.companyId).then((rows) => rows.map((r) => r.domain)),
+    ctx.db
+      .prepare(
+        `SELECT hostname, COALESCE(app_name, 'site') AS app FROM custom_domain WHERE company_id = ? AND COALESCE(env, 'production') = 'production' AND status IN ('active', 'active_redeploying') AND added_by IS NULL LIMIT 200`
+      )
+      .bind(ctx.companyId)
+      .all<{ hostname: string; app: string }>()
+      .then((r) => r.results ?? [])
+      .catch(() => [] as { hostname: string; app: string }[])
+  ]);
+  return (domain) => [...new Set(hosts.filter((h) => mailDomainOfHost(h.hostname, [...new Set([...verified, domain])]) === domain).map((h) => h.app))].sort();
+}
+
 async function mailView(ctx: ToolContext, row: MailDomainRow) {
   const v = await mailDomainView(row, ctx.companySlug, await mailRemoveOn(ctx.db, ctx.companyId));
   return {
@@ -384,8 +411,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ app, domain, env: version, www, bare, preview, wildcard, email, primary, firmkitDns }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx);
-        if (!p.eligible) return p.refusal;
+        if (!(await companyFound(ctx))) return NOT_FOUND;
         if (firmkitDns) {
           const m = await startDnsMove(ctx.env, ctx.companyId, domain, { actor: ctx.runBy || "chat" });
           if (!m.ok) return { error: m.error };
@@ -462,7 +488,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Once the founder adds the records at their provider (emailSetupStatus checks), the company sends and receives at every address there; the first domain is the default. Set up: localPart, makeDefault change it.",
+        "Once the founder adds the records at their provider (emailSetupStatus checks), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),
@@ -470,7 +496,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ domain, localPart, makeDefault }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx, "mail_domain");
+        const p = await mailGate(ctx);
         if (!p.eligible) return p.refusal;
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
@@ -485,7 +511,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
             if (!r.ok) return { error: r.error };
           }
           const now = (await getMailDomain(ctx.db, ctx.companyId, mine.domain))!;
-          return { ...(localPart !== undefined ? { localPartChanged: true } : {}), ...(makeDefault ? { madeDefault: true } : {}), ...(await mailView(ctx, now)) };
+          const view = await mailView(ctx, now);
+          return { ...(localPart !== undefined ? { localPartChanged: true } : {}), ...(makeDefault ? { madeDefault: true } : {}), ...view, apps: (await appSenders(ctx))(view.domain) };
         }
         const r = await createMailDomain(ctx.env, ctx.companyId, { domain, localPart });
         if (r.ok && makeDefault) await setDefaultMailDomain(ctx.db, ctx.companyId, r.row.domain);
@@ -500,14 +527,16 @@ export function mcpDashboardTools(ctx: ToolContext) {
         // A domain bought here: its zone is ours, the records are made now (domain-sales.ts)
         const bought = await mailRecordsForBought(ctx.env, ctx.companyId, r.row.domain);
         const fresh = (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row;
-        if (bought) return { ...(await mailView(ctx, fresh)), recordsAdded: bought.done ? "all" : bought.error || `${bought.left} left` };
-        return mailView(ctx, fresh);
+        const view = await mailView(ctx, fresh);
+        const apps = (await appSenders(ctx))(view.domain);
+        if (bought) return { ...view, apps, recordsAdded: bought.done ? "all" : bought.error || `${bought.left} left` };
+        return { ...view, apps };
       }
     }),
 
     mailDomainStatus: tool({
       description:
-        "Each email domain: verified and receiving or not, each record the founder adds (ok or not), its default address, and the address mail goes out from by default.",
+        "Each email domain: verified and receiving or not, each record the founder adds (ok or not), its default address, the live apps that send from it (apps), and the address mail goes out from by default.",
       inputSchema: z.object({ domain: z.string().optional().describe("One domain, e.g. example.com; leave out for all") }),
       execute: async ({ domain }) => {
         if (!ctx.env) return noEnv;
@@ -517,16 +546,19 @@ export function mcpDashboardTools(ctx: ToolContext) {
         if (!rows.length) {
           return want
             ? { error: `${want} isn't one of this company's email domains (emailSetupStatus without a domain lists them).` }
-            : { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupEmail domain sets one up (Company plan)." };
+            : { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupEmail domain sets one up (it needs a saved card with a monthly top-up or auto-recharge)." };
         }
-        const { eligible } = await planOf(ctx);
+        const eligible = await companyFound(ctx);
+        const senders = await appSenders(ctx);
         const out = [];
         for (let row of rows.slice(0, 10)) {
           // At most every 20 seconds (the mail provider's rate limit is for the whole account)
           if (!row.last_checked_at || Date.now() - Date.parse(row.last_checked_at) > 20_000) row = (await checkMailDomain(env, row)) || row;
           const cf = eligible && row.status === "pending" && !!row.resend_domain_id && cloudflareConnectAvailable(env);
+          const view = await mailView(ctx, row);
           out.push({
-            ...(await mailView(ctx, row)),
+            ...view,
+            apps: senders(view.domain),
             ...(cf ? { connectWithCloudflare: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: ctx.companyId, domain: row.domain })}` } : {})
           });
         }
@@ -571,8 +603,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ domain, address, action, forwardTo }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx);
-        if (!p.eligible) return { error: p.refusal };
+        if (!(await companyFound(ctx))) return NOT_FOUND;
         const r = await setMailRoute(ctx.env, ctx.companyId, { domain, address, action, forwardTo });
         if (!r.ok) return { error: r.error };
         const { ok: _ok, ...rest } = r;
@@ -588,8 +619,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         on: z.boolean().describe("true: replies also go there; false: only the company inbox")
       }),
       execute: async ({ address, on }) => {
-        const p = await planOf(ctx);
-        if (!p.eligible) return p.refusal;
+        if (!(await companyFound(ctx))) return NOT_FOUND;
         const r = setReplyCopy(ctx.sql, ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), address, on, await companyBrand(ctx.db, ctx.companyId));
         return "error" in r ? r : { ...r, all: replyCopyList(ctx.sql) };
       }

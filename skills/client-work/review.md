@@ -4,7 +4,7 @@ A preview's address (`deployApp` gives it) is a secret link: anyone who has it c
 
 Share the preview address only with the client. On the company's own domain, when the founder wants a nicer name: `setupDomain` {domain: "test.example.com", app, env: "preview"}; anyone who knows that name sees the preview. It stays the same across deploys and doesn't expire; there is no tool yet to make a new one. To stop taking comments, set `open: false` and deploy.
 
-Needs a worker app (the trial or the Company plan). For the website, "site" becomes one; sign-ups keep working.
+Needs a worker app (a saved card with a monthly top-up or auto-recharge). For the website, "site" becomes one; sign-ups keep working.
 
 ## 1. Build it
 

@@ -8,7 +8,8 @@
 // domains is verified at Resend (mail-domain.ts; the default domain, else
 // the oldest verified one), else the address on its brand's mail domain
 // (brand.ts brandMail): <slug>@openpolsia.app, or <slug>@firmkit.cloud for
-// a Firmkit company. A `from` may be any address on one of the company's
+// a Firmkit company. An app's default is on the domain it is served from
+// when that is one of the verified domains (appMailRows). A `from` may be any address on one of the company's
 // verified own domains (checkLocalPart: a plain ASCII subset, no reserved
 // or platform names), or one of the company's own brand addresses
 // (<slug>@openpolsia.app, <slug>@firmkit.cloud: both receive); never
@@ -190,6 +191,30 @@ export function resolveFrom(
   const lp = checkLocalPart(a.slice(0, at));
   if ("error" in lp) return lp;
   return { address: `${lp.localPart}@${row.domain}`, replyTo: row.receiving === 1 ? null : platform, custom: true };
+}
+
+/** The most specific of `domains` that `host` is or is under
+ *  (www.grokmake.com: grokmake.com), or null. */
+export function mailDomainOfHost(host: string, domains: readonly string[]): string | null {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  let best: string | null = null;
+  for (const d of domains) if ((h === d || h.endsWith("." + d)) && (!best || d.length > best.length)) best = d;
+  return best;
+}
+
+/** An app sends from the domain it is served from: `rows` (verifiedMailDomains)
+ *  with the verified domain one of the app's hostnames is on first (of
+ *  several, the one that came first: the default, then the oldest), so
+ *  resolveFrom's default is <its address>@<that domain>; unchanged when
+ *  the app has none (the company's default domain). */
+export function appMailRows(rows: VerifiedMailDomains, hosts: readonly string[]): VerifiedMailDomains {
+  if (rows.length < 2 || !hosts.length) return rows;
+  const domains = rows.map((r) => r.domain);
+  const its = new Set(hosts.map((h) => mailDomainOfHost(h, domains)));
+  const i = rows.findIndex((r) => its.has(r.domain));
+  if (i <= 0) return rows;
+  // (A paused company has no rows: nothing to keep)
+  return [rows[i], ...rows.slice(0, i), ...rows.slice(i + 1)];
 }
 
 /** The company's verified own domains, the default first (the default

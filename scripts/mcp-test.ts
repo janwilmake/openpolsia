@@ -5464,11 +5464,16 @@ await test("several email domains: any address on a verified one (sendMail from)
   ins.run("c1", "acme-shop.com", "hello", 1, "verified", at, at, "rd_a");
   ins.run("c1", "acme-two.com", "team", 0, "verified", at, at, "rd_b");
   ins.run("c2", "other-co.com", "hi", 1, "verified", at, at, "rd_c2");
+  // The live app "shop" is served from www.acme-two.com: it sends from there (mail.ts appMailRows)
+  main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, status, created_at, updated_at) VALUES ('www.acme-two.com', 'c1', 'tok', 'shop', 'production', 'acme-two.com', 'cloudflare', 'active', ?1, ?1)`).run(at);
+  main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, status, created_at, updated_at, added_by) VALUES ('crm.acme-shop.com', 'c1', 'tok', 'crm', 'production', 'acme-shop.com', 'cloudflare', 'active', ?1, ?1, 'user-1')`).run(at);
   await withNet(async () => {
     await withPlan("active", 1, async () => {
       const st = await s7("mailDomainStatus");
       assert.deepEqual(st.json.domains.map((d: any) => [d.domain, d.default]), [["acme-shop.com", true], ["acme-two.com", false]]);
       assert.equal(st.json.sendsFrom, "hello@acme-shop.com");
+      // The live apps that send from each domain (an app's users' own hostname doesn't count)
+      assert.deepEqual(Object.fromEntries(st.json.domains.map((d: any) => [d.domain, d.apps])), { "acme-shop.com": [], "acme-two.com": ["shop"] });
       assert.doesNotMatch(JSON.stringify(st.json), /other-co/);
       // Any address on a verified own domain; the default without from (the
       // check's companies are dry runs: the email is stored with its From)
@@ -5495,6 +5500,7 @@ await test("several email domains: any address on a verified one (sendMail from)
       // The default domain changes
       const d = await s7("setupMailDomain", { domain: "acme-two.com", makeDefault: true });
       assert.equal(d.json.default, true);
+      assert.deepEqual(d.json.apps, ["shop"]);
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) made `acme-two.com` the company's email domain (`team@acme-two.com`).)");
       assert.equal((await s7("mailDomainStatus")).json.sendsFrom, "team@acme-two.com");
       // Routing rules: drop one address, the catch-all forwards (waits for the confirmation)
@@ -5526,6 +5532,7 @@ await test("several email domains: any address on a verified one (sendMail from)
   main.prepare(`DELETE FROM mail_domain`).run();
   main.prepare(`DELETE FROM mail_route`).run();
   main.prepare(`DELETE FROM mail_forward_dest`).run();
+  main.prepare(`DELETE FROM custom_domain WHERE hostname IN ('www.acme-two.com', 'crm.acme-shop.com')`).run();
 });
 
 await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner and grant checked), deleteFile into the trash; another company's files unreachable", async () => {

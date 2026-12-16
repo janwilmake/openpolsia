@@ -241,6 +241,6 @@ async function jobRefusal(apps: CompanyApps, name: string, objects: number): Pro
     if ([...apps.moveOut.p.sql.exec("SELECT 1 FROM app_import_job WHERE app = ? AND status IN ('running', 'paused') LIMIT 1", name)].length)
       return `A bulk import into ${name} is running or stopped half-way (importAppData): finish or cancel it first, then move.`;
   } catch {}
-  if (objects > 1 && (await apps.tier()) !== "paid") return `${name}'s Durable Objects besides its main one are read-only on the free plan, so they can't be copied in the background. Add the card with a monthly top-up or auto-recharge first (whoami autoCharge says how), then move.`;
+  if (objects > 1 && (await apps.tier()) !== "paid") return `${name}'s Durable Objects besides its main one are read-only without a saved card, so they can't be copied in the background. Add the card with a monthly top-up or auto-recharge first (whoami autoCharge says how), then move.`;
   return null;
 }

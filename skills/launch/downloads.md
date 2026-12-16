@@ -12,7 +12,7 @@ It goes into the company files first: `uploadLink` for products/ and `curl -sS -
 
 ## 3. The app
 
-Three files in apps/shop/ (a worker app: the trial or a subscription). Only the lines under "What you sell" change, and the text of index.html.
+Three files in apps/shop/ (a worker app: a saved card with a monthly top-up or auto-recharge). Only the lines under "What you sell" change, and the text of index.html.
 
 `apps/shop/openpolsia.json`:
 

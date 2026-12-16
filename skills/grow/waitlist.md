@@ -8,7 +8,7 @@ Rules:
 - A place counts only once its address is confirmed (the link in the email), and so does a friend's referral, so made-up addresses move nobody up.
 - The list is for the launch: the invite and the confirmation are the only emails it sends. A newsletter needs its own consent (list.md). Everyone can leave the list from their own page, and their row is deleted.
 - `boost` and `invite` change places: change them only with the founder's yes, and never move one person by hand.
-- Worker app: the trial or the Company plan (`deployApp`'s paywall answer says how).
+- Worker app: needs a saved card with a monthly top-up or auto-recharge (`deployApp`'s paywall answer says how).
 
 ## Build and test
 

@@ -1058,7 +1058,7 @@ await test("AppBrowser (env.BROWSER): pdf and screenshot answer bytes; errors as
 
 await test("screenshotPage: an app's preview or live address, or any public page; the image as MCP image content, metered for the company", async () => {
   const desc = String((screenshotPageTool({} as any, null) as any).description);
-  assert.match(desc, /10 on the free plan, 200 on a paid plan, shared with the company's apps/);
+  assert.match(desc, /10 without a saved card, 200 with one, shared with the company's apps/);
   assert.deepEqual(TOOL_META.screenshotPage.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   const { d1 } = fakeD1();
   const added: any[] = [];

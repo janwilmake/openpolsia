@@ -36,7 +36,7 @@ import {
   eventTags
 } from "../src/capabilities/email/app-mail";
 import { handleResendInbound } from "../src/capabilities/email/inbound-mail";
-import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL, appMailRows, mailDomainOfHost } from "../src/capabilities/email/mail";
 import { outreachSuppress, recordContact } from "../src/capabilities/email/outreach";
 import { recordEvent } from "../src/capabilities/email/mail-record";
 import { forgetPaidAccounts, withoutPayLines } from "../src/platform/paid-limits";
@@ -548,6 +548,64 @@ await test("from: any address on the company's verified own domains is used as a
   } finally {
     t.c.cleanup();
   }
+});
+
+await test("an app without from sends from the domain it is served from when that is set up for mail (www.grokmake.com: team@grokmake.com); other apps from the default; from still wins", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    const at = "2026-01-01";
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at, verified_at) VALUES ('c1', 'acme.com', 'hello', 1, 'verified', 1, ?, ?)`).run(at, at);
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at, verified_at) VALUES ('c1', 'grokmake.com', 'team', 0, 'verified', 1, '2026-02-01', '2026-02-01')`).run();
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'book.example', 'hi', 0, 'pending', 0, ?)`).run(at);
+    const dom = t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, created_at) VALUES (?, 'c1', ?, ?, ?, ?)`);
+    dom.run("www.grokmake.com", "grokmake", "production", "active", at);
+    dom.run("www.book.example", "book", "production", "active", at);
+    dom.run("www.beta-grok.com", "grokmake", "production", "active", at);
+    // A hostname the site's own users added (app-user-domains) is not the site's domain
+    t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, created_at, added_by) VALUES ('mail.grokmake.com', 'c1', 'site', 'production', 'active', ?, 'user-1')`).run(at);
+    t.c.write("apps/grokmake/index.js", MAIL_APP);
+    t.c.write("apps/grokmake/openpolsia.json", `{"email": true}`);
+    const out = await t.c.apps.deploy({ name: "grokmake" }, "acme");
+    assert.ok(!out.error, String(out.error));
+    assert.equal((out as any).email.from, "team@grokmake.com", "deployApp's note says the app's address");
+    assert.ok(!t.c.apps.promote("grokmake", "acme").error);
+    t.c.write("apps/book/index.js", MAIL_APP);
+    t.c.write("apps/book/openpolsia.json", `{"email": true}`);
+    assert.ok(!(await t.c.apps.deploy({ name: "book" }, "acme")).error);
+    assert.ok(!t.c.apps.promote("book", "acme").error);
+    let i = 0;
+    const from = async (app: string, env: "preview" | "production", f?: string) => {
+      t.c.sql.exec("DELETE FROM app_mail_rcpt");
+      const r = await t.send(t.gateway(app, env), email({ from: f, to: `g${i++}@example.com` }));
+      assert.equal(r.status, 200, `${app} ${env} ${f}`);
+      return String(lastCall().body.from).replace(/^.*<|>$/g, "");
+    };
+    assert.equal(await from("grokmake", "production"), "team@grokmake.com", "no from: its own domain's address");
+    assert.equal(await from("grokmake", "preview"), "team@grokmake.com", "its preview too");
+    assert.equal(await from("grokmake", "production", "Grok <hi@other.example>"), "team@grokmake.com", "a from it may not use: its own domain's address");
+    assert.equal(await from("grokmake", "production", "billing@acme.com"), "billing@acme.com", "from wins");
+    assert.equal(await from("site", "production"), "hello@acme.com", "an app without a domain of its own: the default");
+    assert.equal(await from("book", "production"), "hello@acme.com", "its domain isn't verified yet: the default");
+    // Not served from it any more: the default again
+    t.db.prepare(`UPDATE custom_domain SET status = 'pending' WHERE hostname = 'www.grokmake.com'`).run();
+    assert.equal(await from("grokmake", "production"), "hello@acme.com");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("appMailRows, mailDomainOfHost: the most specific verified domain a hostname is on first; unchanged without one", () => {
+  const row = (domain: string) => ({ domain, local_part: "hello", status: "verified", receiving: 1 });
+  const rows = [row("acme.com"), row("shop.acme.com"), row("grokmake.com")];
+  assert.equal(mailDomainOfHost("www.shop.acme.com", rows.map((r) => r.domain)), "shop.acme.com");
+  assert.equal(mailDomainOfHost("WWW.Grokmake.com.", rows.map((r) => r.domain)), "grokmake.com");
+  assert.equal(mailDomainOfHost("notgrokmake.com", rows.map((r) => r.domain)), null);
+  assert.deepEqual(appMailRows(rows, ["www.grokmake.com"]).map((r) => r.domain), ["grokmake.com", "acme.com", "shop.acme.com"]);
+  assert.deepEqual(appMailRows(rows, ["app.shop.acme.com"]).map((r) => r.domain), ["shop.acme.com", "acme.com", "grokmake.com"]);
+  assert.equal(appMailRows(rows, ["www.acme.com"]), rows, "already the default");
+  assert.equal(appMailRows(rows, ["acme.firmkit.cloud"]), rows);
+  assert.deepEqual(appMailRows(rows, ["www.grokmake.com", "shop.acme.com"]).map((r) => r.domain)[0], "shop.acme.com", "of several: the one that came first");
 });
 
 // ---------- Limits ----------

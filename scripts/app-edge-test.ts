@@ -189,7 +189,7 @@ await test("favicon: an app without its own gets OpenPolsia's mark (no 404 in it
   try {
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
     const first = await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
-    assert.match(String(first.plan), /free trial adds .*AI in the app \(env\.AI/, "Free: deployApp says what the trial adds");
+    assert.match(String(first.plan), /saved card adds .*AI in the app \(env\.AI/, "Free: deployApp says what a saved card adds");
     const draft = await t.deploy("draft", { "index.html": "draft" }, false);
     assert.match(String(draft.notLive), /preview address is secret/, "no live version: deployApp says so");
     assert.match(String((t.c.apps.list(SLUG) as any[]).find((a) => a.name === "draft")?.notLive), /Nothing is live yet/, "... and so does the app list");

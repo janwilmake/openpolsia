@@ -29,7 +29,6 @@ export const PAYWALL_WHY = {
   server_code: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.",
   database: "An app with its own database needs a saved card with a monthly top-up or auto-recharge.",
   payments: "Taking payments in an app needs a saved card with a monthly top-up or auto-recharge.",
-  own_domain: "Your own domain needs a saved card with a monthly top-up or auto-recharge.",
   mail_domain: "Email on your own domain needs a saved card with a monthly top-up or auto-recharge.",
   more_apps: "More than three apps (the website is one) need a saved card with a monthly top-up or auto-recharge.",
   crons: "Scheduled jobs need a saved card with a monthly top-up or auto-recharge.",

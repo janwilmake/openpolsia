@@ -11,7 +11,7 @@ Rules:
 
 - Ask before you build, and show the founder the preview before anything goes live.
 - Only the founder's facts: hours, price, place, cancel and refund policy. No made-up reviews, client counts or guarantees; never promise a refund the founder didn't state.
-- Worker apps need the Company plan (`whoami` shows the plan). On the free plan, offer the 3-day trial (or, once the founder's trial is used, the plan) with the link `deployApp` answers with (paywall); until then, a mailto: link to the company address is the booking button.
+- Worker apps need a saved card with a monthly top-up or auto-recharge (`whoami` autoCharge shows it). Without one, `deployApp` answers with paywall: ask the founder once to add one, as that answer says; until then, a mailto: link to the company address is the booking button.
 
 ## 1. The facts
 
