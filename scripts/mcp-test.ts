@@ -7422,7 +7422,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       // For someone else, then hand it over (for-someone-else.md)
       /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`manageTeam` action "invite" with role "owner"/,
       // Recipe batch B: the brand kit
-      /Original work only/, /never copy or imitate another company's logo/, /search their country's trademark register/, /at least 4\.5 to 1/, /Fix a "too low" pair before you show the founder/, /no AI image generation/, /no claims, numbers or reviews they didn't give/],
+      /Original work only/, /never copy or imitate another company's logo/, /search their country's trademark register/, /at least 4\.5 to 1/, /Fix a "too low" pair before you show the founder/, /No AI images here/, /no claims, numbers or reviews they didn't give/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listApprovals` with decided: true first/i, /founder's own address/, /`companyOverview` first/, /`listApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /OpenPolsia sends no cold email/, /the founder's \(or the salesperson's\) own mailbox/, /Never send it through an app's email instead/, /Never invent numbers/,
       // Recipe batch A (Firmkit company files: research/tools-roi.md): short links + QR
