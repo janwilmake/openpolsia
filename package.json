@@ -24,6 +24,7 @@
     "check:funnel": "node scripts/check.mjs funnel",
     "check:app-logs": "node scripts/check.mjs app-logs",
     "check:app-edge": "node scripts/check.mjs app-edge",
+    "check:old-forms": "node scripts/check.mjs old-forms",
     "check:app-host": "node scripts/check.mjs app-host",
     "check:app-stores": "node scripts/check.mjs app-stores",
     "check:app-cache": "node scripts/check.mjs app-cache",

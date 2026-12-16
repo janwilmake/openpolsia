@@ -152,7 +152,7 @@ import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
-import { handleStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { handleStaticSignup, withSavedForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
@@ -836,6 +836,7 @@ export class AppEdge {
             crashed = res.headers.has(FRONT_CRASHED);
             return res;
           },
+          forms: (html, page) => withSavedForms(env, target.env, html, page),
           signup: (req) =>
             handleStaticSignup(req, {
               env,

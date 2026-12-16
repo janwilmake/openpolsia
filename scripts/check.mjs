@@ -34,6 +34,7 @@ const TESTS = {
   "do-import": ["do-import-test"], // the move kit (packages/firmkit-move) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing; also in app-wrangler
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test", "seo-reach-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check; seo-reach-test: missing pages, redirects, llms.txt, AI crawlers
+  "old-forms": ["old-forms-workerd-test"], // old sign-up forms that post to their own page (old-forms.ts), in workerd: served pointed at /signup and saved, every form that stays as it is, /signup's limits, Turnstile
   "app-host": ["app-host-test"],
   "app-entry": ["app-entry-test"], // "entry": "default": with class App, the default export answers at the edge and reaches the same App "main" (same data) through env.OBJECTS.App; the platform's checks first, queries, scripts and crons on App "main", isolation, the cache in front and ctx.cache.purge()
   "check-release": ["check-release-test"], // the check around a deploy (check-release.mjs) against a pretended Cloudflare: 0% of the traffic, which release answered, the old one back after

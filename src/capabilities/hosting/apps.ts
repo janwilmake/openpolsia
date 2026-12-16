@@ -370,7 +370,7 @@ import {
 } from "./app-scripts";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
-import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, withSavedForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import type { buildApp } from "./app-build";
@@ -6536,6 +6536,7 @@ export class CompanyApps {
         ran = (!v.has_app_class || this.entryDefault(v)) && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       },
+      forms: (html, page) => withSavedForms(this.o.env, env, html, page),
       // A sign-up on a site served from files (static-signups.ts)
       signup: async (req) =>
         handleStaticSignup(req, {

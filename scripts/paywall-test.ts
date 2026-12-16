@@ -446,6 +446,11 @@ await test("handleStaticSignup: with our widget on the host every live sign-up p
     assert.equal((await post("email=b%40x.co", "www.acme.com")).status, 200);
     assert.equal((await post("email=p%40x.co", "site--preview-t--acme.openpolsia.app", "preview")).status, 200);
     assert.equal(tokens.length, n, "no check there");
+    // Only the field kept as the name (or message) is left out of the others
+    await post("business_name=Kites%20Ltd&name=Ann&last_name=Lee&email=n%40x.co&message=Hi&comments=Later&email_updates=no", "www.acme.com");
+    assert.deepEqual([stored.at(-1)!.name, stored.at(-1)!.message, stored.at(-1)!.fields], ["Ann", "Hi", { business_name: "Kites Ltd", last_name: "Lee", comments: "Later", email_updates: "no" }]);
+    await post("first_name=Ann&email=o%40x.co", "www.acme.com");
+    assert.deepEqual([stored.at(-1)!.name, stored.at(-1)!.fields], ["Ann", {}]);
     // At most 4 KB of extra fields
     const big = Array.from({ length: 20 }, (_, i) => `f${i}=${"x".repeat(400)}`).join("&");
     assert.equal((await post(`email=d%40x.co&${big}`, "www.acme.com")).status, 200);

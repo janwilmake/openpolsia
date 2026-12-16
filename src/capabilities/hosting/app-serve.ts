@@ -839,6 +839,9 @@ export interface ServeDeps {
   run(request: Request): Promise<Response>;
   /** POST /signup on a site served from files (static-signups.ts) */
   signup?(request: Request): Promise<Response>;
+  /** A page of a site served from files: its old sign-up forms, that save
+   *  nothing, pointed at /signup (old-forms.ts); else the same text */
+  forms?(html: string, page: { url: URL; isPage(pathname: string): boolean }): Promise<string>;
 }
 
 export interface ServeOutcome {
@@ -919,31 +922,50 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
   } catch {
     return page(400, "Bad request", "This address isn't valid.");
   }
-  let file: string | null;
   let status = 200;
-  if (v.assets) {
-    // The assets folder (app-assets.ts): its files, not_found_handling
-    const has = (p: string) => isAsset(v, p);
-    file = findAsset(pathname, v.assets, has);
-    const nf = file ? null : notFoundAsset(pathname, v.assets, has);
+  const has = (p: string) => isAsset(v, p);
+  const servable = (p: string) => v.files.includes(p) && !isPrivateFile(p) && !(opts.filesOnly && v.serverModules.includes(p));
+  const find = (pathname: string, path: string) =>
+    v.assets
+      ? // The assets folder (app-assets.ts)
+        findAsset(pathname, v.assets, has)
+      : (!path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"]).find(servable) || null;
+  let file = find(pathname, path);
+  if (!file && v.assets) {
+    // Its not_found_handling
+    const nf = notFoundAsset(pathname, v.assets, has);
     if (nf) [file, status] = [nf.path, nf.status];
-  } else {
-    const candidates = !path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
-    const servable = (p: string) => v.files.includes(p) && !isPrivateFile(p) && !(opts.filesOnly && v.serverModules.includes(p));
-    file = candidates.find(servable) || null;
-    if (!file && servable("404.html")) [file, status] = ["404.html", 404];
-  }
+  } else if (!file && servable("404.html")) [file, status] = ["404.html", 404];
   // A form of the old website that sends with GET (no method): the email
   // would only end up in the address bar, so say it wasn't sent. The query
   // isn't logged or counted.
-  if (opts.main && file && status === 200 && /\.html?$/i.test(file) && new URL(request.url).searchParams.has("email")) {
+  if (opts.main && file && status === 200 && isHtml(file) && new URL(request.url).searchParams.has("email")) {
     const res = page(200, "This form can't be sent", "This form can't be sent yet. Your email address was not saved; please try again later.");
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
     return res;
   }
   if (!file) return page(404, "Page not found", "This page doesn't exist.");
-  return fileResponse(v, file, status, request, deps);
+  const url = new URL(request.url);
+  const saves = deps.forms && isHtml(file) && !movesSignup(v, url);
+  const isPage = (pathname: string) => {
+    const path = safeDecode(pathname);
+    return path !== null && isHtml(find(pathname, path.replace(/^\/+/, "")) || "");
+  };
+  return fileResponse(v, file, status, request, deps, saves ? (html) => deps.forms!(html, { url, isPage }) : undefined);
 }
+
+/** The site sends /signup on to another address ("redirects"): that comes
+ *  first, so nothing is saved there. */
+function movesSignup(v: RecordVersion, url: URL): boolean {
+  if (!v.redirects?.length) return false;
+  try {
+    return !!redirectsResponse(v.redirects, new Request(new URL("/signup", url), { method: "POST" }));
+  } catch {
+    return false; // can't be read: not followed either (serveRecord)
+  }
+}
+
+const isHtml = (file: string) => /\.html?$/i.test(file);
 
 function safeDecode(pathname: string): string | null {
   try {
@@ -966,8 +988,9 @@ function redirectResponse(to: string, request: Request): Response {
   return new Response(null, { status: keep ? 301 : 308, headers: { Location: location, "Cache-Control": "public, max-age=3600" } });
 }
 
-/** One file of a version as the answer (an image decoded). */
-async function fileResponse(v: RecordVersion, file: string, status: number, request: Request, deps: ServeDeps): Promise<Response> {
+/** One file of a version as the answer (an image decoded); `change`: its
+ *  text as it is sent. */
+async function fileResponse(v: RecordVersion, file: string, status: number, request: Request, deps: ServeDeps, change?: (text: string) => Promise<string>): Promise<Response> {
   const method = request.method;
   if (isBase64Title(file)) {
     const img = await imageOf(v, file, deps, status === 200 ? request.headers.get("Range") : null);
@@ -975,7 +998,7 @@ async function fileResponse(v: RecordVersion, file: string, status: number, requ
   }
   const content = await deps.file(v, file);
   if (content === null) return page(404, "Page not found", "This page doesn't exist.");
-  return new Response(method === "HEAD" ? null : content, {
+  return new Response(method === "HEAD" ? null : change ? await change(content) : content, {
     status,
     headers: {
       "Content-Type": contentType(file),
