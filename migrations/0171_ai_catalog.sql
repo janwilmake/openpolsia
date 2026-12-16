@@ -9,10 +9,13 @@ CREATE TABLE IF NOT EXISTS ai_catalog (
   at INTEGER NOT NULL    -- when it was read (ms)
 );
 
--- Workers AI models without a catalog price that reported no neurons for a
--- call: they can't be billed, so they are refused until the catalog prices
--- them (app-ai.ts).
+-- Calls to a Workers AI model without a catalog price that reported no
+-- neurons: they can't be billed, so after 3 from 2 companies in 24 hours
+-- the model is refused for a day (app-ai-catalog.ts). Rows older than 24
+-- hours are deleted.
 CREATE TABLE IF NOT EXISTS ai_unmetered (
-  model TEXT PRIMARY KEY,
+  model TEXT NOT NULL,
+  company_id TEXT NOT NULL,
   at INTEGER NOT NULL    -- when (ms)
 );
+CREATE INDEX IF NOT EXISTS ai_unmetered_at ON ai_unmetered (at);

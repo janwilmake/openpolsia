@@ -87,7 +87,11 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
 /** The day apps may send their data to "ai-makers" (the makers of
  *  models in Cloudflare's catalog other than Anthropic, OpenAI and Google,
  *  app-ai.ts), and the day they are on /security (subprocessor-list.ts):
- *  null until the 30 days' notice is sent. */
+ *  null until the 30 days' notice is sent.
+ *  TODO before setting it: bill the reasoning tokens of these makers'
+ *  answers (xAI, DeepSeek, ...): app-ai-wire.ts UsageMeter reads them only
+ *  in OpenAI's, Anthropic's and Google's usage fields, so a reasoning
+ *  model of another maker would be billed below cost. */
 export const AI_MAKERS_FROM: string | null = null;
 
 export function subprocessor(id: SubprocessorId): { name: string; dpa: boolean } {

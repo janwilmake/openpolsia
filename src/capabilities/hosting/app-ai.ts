@@ -27,8 +27,9 @@
 // (CompanyApps.aiHold), so many calls at once can't run past either: a text
 // call's whole prompt and max_tokens (capped: checkWorkersText,
 // app-ai-wire.ts checkChat) at the catalog's dearest token price; another
-// kind's catalog price for its inputs (app-ai-price.ts mostUsd); where the
-// catalog doesn't say, AI_HOLD_USD. After it, it is billed what it cost, in
+// kind's catalog price for its inputs (app-ai-price.ts mostUsd); where a
+// Workers AI model's price doesn't say, AI_HOLD_USD (a gateway model whose
+// price we can't read is refused: modelRefusal). After it, it is billed what it cost, in
 // neurons ($0.011 per 1,000; usage.ts ai_neurons, where the wallet adds its
 // 10%): Workers AI's neurons for the call (usage.neurons, or the
 // cf-ai-neurons header), else its tokens or inputs at the catalog price; a
@@ -62,10 +63,9 @@ export const NEURON_USD = 0.011 / 1000;
  *  200,000, about $2.20). The monthly budget (usage.ts) still applies. */
 export const AI_DAILY_NEURONS: Record<Tier, number> = { free: 10_000, paid: 200_000 };
 
-/** What a call holds of the day and the budget until its cost is known,
- *  by kind (USD), where the catalog's price doesn't tell the most it can
- *  cost (app-ai-price.ts). A video call is more than any company's day
- *  unless its model's price says less. */
+/** What a Workers AI call holds of the day and the budget until its cost
+ *  is known, by kind (USD), where the catalog's price doesn't tell the most
+ *  it can cost (app-ai-price.ts). Video is refused (modelRefusal). */
 export const AI_HOLD_USD: Record<AiKind, number> = { text: 0.01, other: 0.001, speech: 0.01, audio: 0.02, image: 0.25, video: 5 };
 
 /** Output tokens of a text call on Workers AI: when it names none, and the
@@ -148,14 +148,18 @@ export function aiProcessor(m: Pick<AiModelInfo, "via" | "maker">): Subprocessor
   return m.via === "workers-ai" ? null : MAKER_PROCESSOR[m.maker] ?? "ai-makers";
 }
 
+/** Inputs of every kind, to see whether a model's price can be read at all */
+const PRICE_PROBE = { prompt: "x", text: "x", audio: "AAAA" };
 const noPrice = (id: string, why: string) => `No price known for ${id} yet: ${why}, so it can't be billed. Use another model (env.AI.models() lists them with prices).`;
 
 /** Why no app may call this model now (our words), or null. A Workers AI
  *  model without a price runs as long as it reports its neurons. */
 export function modelRefusal(m: AiModelInfo, gateway: boolean, now = Date.now()): string | null {
   if (LICENCE_EXCLUDED.test(m.id)) return `Meta's licence doesn't grant ${m.id} to companies in the EU, and our AI runs on a Dutch company's account: use another model (env.AI.models() lists them).`;
+  // One video (veo: $0.60 a second) costs more than a paid company's day
+  if (m.kind === "video") return `Video isn't available yet: one video costs more than a company's daily AI limit. It comes later; use an image model meanwhile (env.AI.models() lists them).`;
   if (m.via === "workers-ai") return m.price || !m.unmetered ? null : noPrice(m.id, "Cloudflare's catalog gives none and the model doesn't report its cost");
-  if (m.kind === "text" && !tokenPrices(m.price, "most")) return noPrice(m.id, "Cloudflare's catalog gives no token price for it");
+  if (m.kind === "text" ? !tokenPrices(m.price, "most") : mostUsd(m, PRICE_PROBE, 1) === null) return noPrice(m.id, "Cloudflare's catalog gives no price for it that we can read");
   if (!gateway) return `${m.id} isn't available right now: models of other makers than Cloudflare need the AI Gateway, which is off.`;
   if (aiProcessor(m) === "ai-makers" && !(AI_MAKERS_FROM && Date.parse(AI_MAKERS_FROM) <= now)) {
     return `${m.maker}'s models aren't available yet: customers are told about a new kind of AI maker first. Models of Cloudflare (@cf/...), ${dpaMakers()} are.`;
@@ -223,8 +227,8 @@ export interface AiDeps {
   waitUntil?: (p: Promise<unknown>) => void;
   /** A pause before reading the gateway's log (tests: none) */
   wait?: (ms: number) => Promise<void>;
-  /** A Workers AI model without a price reported no neurons: refuse it from now on */
-  unmetered?(model: string): Promise<void>;
+  /** A Workers AI model without a price answered without its neurons (app-ai-catalog.ts markUnmetered) */
+  unmetered?(model: string, companyId: string): Promise<void>;
 }
 
 export interface AiBudget {
@@ -257,7 +261,7 @@ export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier:
   const day = capDay(deps.now?.());
   const reserved = Math.max(1, Math.ceil(most));
   const usd = (n: number) => `$${(n * NEURON_USD).toFixed(2)}`;
-  if (reserved > limit) throw new AiError(`This call could cost up to ${reserved.toLocaleString("en-US")} neurons (about ${usd(reserved)}), more than this company's daily AI limit of ${limit.toLocaleString("en-US")} (${usd(limit)}): send less, ask for less (max_tokens, fewer or smaller images, a shorter video), or use a cheaper model.`, 402, "daily_limit");
+  if (reserved > limit) throw new AiError(`This call could cost up to ${reserved.toLocaleString("en-US")} neurons (about ${usd(reserved)}), more than this company's daily AI limit of ${limit.toLocaleString("en-US")} (${usd(limit)}): send less, ask for less (max_tokens, fewer or smaller images), or use a cheaper model.`, 402, "daily_limit");
   if (!(await reserveDailyAmount(deps.db, key, reserved, limit, day))) {
     throw new AiError(`The company's daily AI limit (${limit.toLocaleString("en-US")} neurons, about ${usd(limit)}) is reached. It resets at 00:00 UTC.`, 429, "daily_limit");
   }
@@ -386,7 +390,7 @@ function catalogNeurons(m: AiModelInfo, out: unknown, inputs: Record<string, unk
     const meter = new UsageMeter("workers-ai");
     meter.add(out);
     const use = meter.use(inTokens);
-    const p = tokenPrices(m.price, use.input + use.cacheRead);
+    const p = tokenPrices(m.price, use.input + use.cacheRead, m.id);
     return p ? tokensUsd(p, use) / NEURON_USD : null;
   }
   const usd = mostUsd(m, inputs, inTokens);
@@ -491,6 +495,7 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
       inTokens = 0;
     }
     most = mostUsd(m, inputs, inTokens);
+    if (most === null && m.via === "gateway") throw new AiError(`${m.id}: what this call can cost can't be told from its inputs, so it can't be billed. Send the audio as bytes or base64 (not a stream).`);
   }
   const held = await reserveAi(deps, caller, holdNeurons(m, most), m.id);
   const meta = { companyId: caller.companyId, app: caller.app || "" };
@@ -506,7 +511,7 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
     }
     // (an answer that can't be read: its prompt at least)
     const neurons = r.neurons ?? catalogNeurons(m, r.unread ? {} : r.out, inputs, inTokens);
-    if (neurons === null && !m.price && !r.unread) await deps.unmetered?.(m.id);
+    if (neurons === null && !m.price && !r.unread) await deps.unmetered?.(m.id, caller.companyId);
     await held.settle(neurons);
     if (r.unread) throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
     return shapeOutput(deps, m, r.out);
@@ -595,7 +600,7 @@ export function aiDeps(env: Env, p: AppAIProps, waitUntil: (p: Promise<unknown>)
     },
     gateway: gatewayConfig(env),
     waitUntil,
-    unmetered: (model) => markUnmetered(env.DB, model)
+    unmetered: (model, companyId) => markUnmetered(env.DB, model, companyId)
   };
 }
 

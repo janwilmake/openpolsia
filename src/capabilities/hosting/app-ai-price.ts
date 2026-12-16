@@ -18,24 +18,36 @@ export interface TokenPrices {
   cacheWriteLong: number;
 }
 
-/** Where the catalog prices a long prompt apart (Claude's and Gemini's 200k) */
-const LONG_PROMPT = 200_000;
+/** Where a "Long-context" price starts. The catalog doesn't say, so it is
+ *  the maker's own start when known (Claude Haiku 100k, OpenAI 272k), else
+ *  the lowest any maker uses (100k): a long prompt is never billed below
+ *  cost. Labels with a number ("<=200k", ">512k") keep their own. */
+const LONG_FROM: [RegExp, number][] = [
+  [/haiku/i, 100_000],
+  [/^openai\//i, 272_000]
+];
+const LONG_FROM_LOWEST = 100_000;
 
-type Tier = { long: boolean; from: number } | null;
+/** A price for prompts past `from` (long) or up to it; `atFrom`: whether a
+ *  prompt of exactly `from` tokens is long */
+type Tier = { long: boolean; from: number; atFrom: boolean } | null;
 
-function tierOf(label: string): Tier {
-  const n = /[<>]=?\s*(\d+)k/.exec(label);
-  if (/long-context/.test(label)) return { long: true, from: LONG_PROMPT };
-  if (/short-context/.test(label)) return { long: false, from: LONG_PROMPT };
-  if (n) return { long: label.includes(">"), from: Number(n[1]) * 1000 };
+function tierOf(label: string, model: string): Tier {
+  const n = /([<>]=?)\s*(\d+)k/.exec(label);
+  const from = LONG_FROM.find(([re]) => re.test(model))?.[1] ?? LONG_FROM_LOWEST;
+  if (/long-context/.test(label)) return { long: true, from, atFrom: true };
+  if (/short-context/.test(label)) return { long: false, from, atFrom: true };
+  // "<=200k" and ">200k": 200k is short; "<200k" and ">=200k": long
+  if (n) return { long: n[1][0] === ">", from: Number(n[2]) * 1000, atFrom: n[1] === "<" || n[1] === ">=" };
   return null;
 }
+const isLong = (t: NonNullable<Tier>, tokens: number) => tokens > t.from || (tokens === t.from && t.atFrom);
 
 /** A text model's USD per token from its catalog price: the tier of a
- *  prompt of this many tokens, or ("most") the dearest of every tier. null:
- *  no input price, so it can't be billed by its tokens. An output price
- *  the catalog doesn't give is taken at the input's. */
-export function tokenPrices(price: Record<string, number> | undefined, promptTokens: number | "most"): TokenPrices | null {
+ *  prompt of this many tokens (of `model`, whose long tier may start apart),
+ *  or ("most") the dearest of every tier. null: no input or no output
+ *  price, so it can't be billed by its tokens. */
+export function tokenPrices(price: Record<string, number> | undefined, promptTokens: number | "most", model = ""): TokenPrices | null {
   const best: Partial<Record<keyof TokenPrices, number>> = {};
   for (const [key, usd] of Object.entries(price || {})) {
     const label = key.toLowerCase();
@@ -43,14 +55,14 @@ export function tokenPrices(price: Record<string, number> | undefined, promptTok
     if (!/per m\b|per 1m|tokens/.test(label) || /image|audio|video/.test(label)) continue;
     const kind: keyof TokenPrices | null = /cache (creation|write)/.test(label) ? "cacheWrite" : /cached/.test(label) ? "cacheRead" : /output|reasoning/.test(label) ? "output" : /input/.test(label) ? "input" : null;
     if (!kind) continue;
-    const tier = tierOf(label);
-    if (tier && promptTokens !== "most" && tier.long !== promptTokens > tier.from) continue;
+    const tier = tierOf(label, model);
+    if (tier && promptTokens !== "most" && tier.long !== isLong(tier, promptTokens)) continue;
     best[kind] = Math.max(best[kind] ?? 0, usd / 1e6);
   }
-  if (best.input === undefined) return null;
-  const input = best.input;
+  if (best.input === undefined || best.output === undefined) return null;
+  const { input, output } = best;
   const cacheWrite = best.cacheWrite ?? input;
-  return { input, output: best.output ?? input, cacheRead: best.cacheRead ?? input, cacheWrite, cacheWriteLong: Math.max(cacheWrite, 2 * input) };
+  return { input, output, cacheRead: best.cacheRead ?? input, cacheWrite, cacheWriteLong: Math.max(cacheWrite, 2 * input) };
 }
 
 /** USD of what a text call used, by the provider's counts. */
@@ -79,15 +91,20 @@ const IMAGE_STEPS = 50;
 /** Bytes of audio a minute, at the least (8 kbit/s): the most minutes a recording can be */
 const AUDIO_BYTES_PER_MINUTE = 60_000;
 
+/** The first positive number among these, also given as a string ("8", "8s") */
 const num = (...vs: unknown[]): number | undefined => {
-  for (const v of vs) if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+  for (const v of vs) {
+    const n = typeof v === "string" ? parseFloat(v) : v;
+    if (typeof n === "number" && Number.isFinite(n) && n > 0) return n;
+  }
   return undefined;
 };
 const words = (v: unknown): string => (typeof v === "string" ? v : Array.isArray(v) ? v.filter((x) => typeof x === "string").join(" ") : "");
 
 /** The most a call of another kind than text can cost with these inputs
  *  (USD), from its model's catalog price; null: the price doesn't say
- *  (app-ai.ts holds a fixed amount by kind then). `inTokens`: the inputs'
+ *  (app-ai.ts then holds a fixed amount by kind for Workers AI, and
+ *  refuses a gateway model). `inTokens`: the inputs'
  *  tokens, estimated. */
 export function mostUsd(m: Pick<AiModelInfo, "kind" | "price">, inputs: Record<string, unknown>, inTokens: number): number | null {
   const entries = Object.entries(m.price || {}).map(([k, v]) => [k.toLowerCase(), v] as const);

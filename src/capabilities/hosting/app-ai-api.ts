@@ -114,7 +114,7 @@ export type WireAnswer = { stream: ReadableStream<Uint8Array> } | { json: Obj };
 /** What a text call used, in neurons: its tokens at the catalog's price
  *  (a gateway call's with Unified Billing's fee); null: no token price. */
 export function tokenNeurons(m: AiModelInfo, use: TokenUse): number | null {
-  const p = tokenPrices(m.price, use.input + use.cacheRead + use.cacheWrite + use.cacheWriteLong);
+  const p = tokenPrices(m.price, use.input + use.cacheRead + use.cacheWrite + use.cacheWriteLong, m.id);
   return p ? (tokensUsd(p, use) * (m.via === "gateway" ? 1 + UNIFIED_BILLING_FEE : 1)) / NEURON_USD : null;
 }
 
@@ -170,7 +170,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
   const settle = async (use: TokenUse, neurons: number | null, whole = true) => {
     const billed = neurons ?? tokenNeurons(m, use);
     // (a whole answer without neurons: a stream cut off says nothing)
-    if (billed === null && whole && provider === "workers-ai" && !m.price) await deps.unmetered?.(model);
+    if (billed === null && whole && provider === "workers-ai" && !m.price) await deps.unmetered?.(model, caller.companyId);
     await held.settle(billed);
     if (provider !== "workers-ai" && logId && billed !== null) {
       const check = gatewayCrossCheck(deps.gateway!, doFetch, logId, billed, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))), { model, company: caller.companyId }).catch(() => {});

@@ -7,8 +7,8 @@
 //   ("per M input tokens", "per audio minute", "per 512 by 512 tile"). A
 //   call is billed the neurons Cloudflare reports for it (app-ai.ts); one
 //   that reports none at the catalog price. A model with neither can't be
-//   billed: its first call is billed its hold, and it is refused from then
-//   on (ai_unmetered).
+//   billed: such a call is billed its hold, and after 3 of them from 2
+//   companies in 24 hours the model is refused for a day (ai_unmetered).
 // - AI Gateway (GET /accounts/{id}/ai/models): every maker's models that
 //   Unified Billing pays for (OpenAI, Google, Anthropic, xAI, Black Forest
 //   Labs, ...), with their modality and prices per unit ("Input tokens
@@ -25,6 +25,7 @@
 import type { Env } from "../../platform/types";
 import { gatewayConfig } from "./app-ai-gateway";
 import { tokenPrices } from "./app-ai-price";
+import { alertAdmins } from "../../platform/owner-alert";
 
 /** What a call is, for what it holds before it runs (app-ai.ts AI_HOLD_USD)
  *  and what its answer is. speech: speech to text; audio: speech, sound or
@@ -145,15 +146,17 @@ export async function fetchAiCatalog(env: Pick<Env, "AI_GATEWAY_ID" | "AI_GATEWA
 export const CATALOG_MIN_SHARE = 0.7;
 const priced = (ms: AiModelInfo[]) => ms.filter((m) => m.price && (m.kind !== "text" || tokenPrices(m.price, "most"))).length;
 
-type CatalogEnv = Pick<Env, "DB" | "AI_GATEWAY_ID" | "AI_GATEWAY_ACCOUNT_ID" | "AI_GATEWAY_TOKEN">;
+type CatalogEnv = Pick<Env, "DB" | "AI_GATEWAY_ID" | "AI_GATEWAY_ACCOUNT_ID" | "AI_GATEWAY_TOKEN" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
 
 /** The daily cron: the catalog read and kept. When it fails, or reads far
- *  fewer priced models than the stored one, the stored one stays. */
+ *  fewer priced models than the stored one, the stored one stays (the
+ *  latter also emailed to the admins: new models and prices wait). */
 export async function refreshAiCatalog(env: CatalogEnv, doFetch: typeof fetch = fetch, now = Date.now()): Promise<AiModelInfo[]> {
   const models = await fetchAiCatalog(env, doFetch);
   const before = await storedCatalog(env).catch(() => null);
   if (before && priced(models) < CATALOG_MIN_SHARE * priced(before)) {
     console.error(JSON.stringify({ ai_catalog_shrunk: priced(models), before: priced(before) }));
+    await alertAdmins(env, "env.AI: Cloudflare's model catalog came back short", `<p>The daily read found ${priced(models)} priced models; the stored catalog has ${priced(before)}. The stored one stays, so new models and prices wait until a read looks whole again. Check Cloudflare's /ai/models/search and /ai/models answers (app-ai-catalog.ts).</p>`);
     throw new Error(`the catalog came back with ${priced(models)} priced models, the stored one has ${priced(before)}: kept the stored one`);
   }
   await env.DB.prepare("INSERT OR REPLACE INTO ai_catalog (id, models, at) VALUES (1, ?, ?)").bind(JSON.stringify(models), now).run();
@@ -209,7 +212,8 @@ export async function aiCatalog(env: CatalogEnv, now = Date.now(), doFetch: type
     else list = BUILT_IN;
     until = now + BUILT_IN_MS;
   }
-  const unmetered = await env.DB.prepare("SELECT model FROM ai_unmetered")
+  const unmetered = await env.DB.prepare(UNMETERED_SQL)
+    .bind(now - UNMETERED_MS)
     .all<{ model: string }>()
     .then((r) => new Set((r.results || []).map((x) => x.model)))
     .catch(() => new Set<string>());
@@ -218,11 +222,25 @@ export async function aiCatalog(env: CatalogEnv, now = Date.now(), doFetch: type
   return models;
 }
 
-/** A Workers AI model without a price that reported no neurons: refused
- *  from now on (until the catalog prices it). */
-export async function markUnmetered(db: D1Database, model: string, now = Date.now()): Promise<void> {
-  console.error(JSON.stringify({ ai_model_unmetered: model }));
-  const m = cached?.models.get(model);
-  if (m) cached!.models.set(model, { ...m, unmetered: true });
-  await db.prepare("INSERT OR IGNORE INTO ai_unmetered (model, at) VALUES (?, ?)").bind(model, now).run().catch((e) => console.error("ai_unmetered not written", String(e).slice(0, 200)));
+/** Refused: a Workers AI model without a price whose answers reported no
+ *  neurons 3 times from 2 companies in the last 24 hours (one app alone
+ *  can't switch a model off for everyone, and none is off for longer than
+ *  a day after its last such answer) */
+const UNMETERED_MS = 24 * 3600_000;
+const UNMETERED_SQL = "SELECT model FROM ai_unmetered WHERE at > ? GROUP BY model HAVING COUNT(*) >= 3 AND COUNT(DISTINCT company_id) >= 2";
+
+/** A Workers AI model without a price answered without its neurons. */
+export async function markUnmetered(db: D1Database, model: string, companyId: string, now = Date.now()): Promise<void> {
+  console.error(JSON.stringify({ ai_model_unmetered: model, company: companyId }));
+  try {
+    await db.batch([
+      db.prepare("DELETE FROM ai_unmetered WHERE at <= ?").bind(now - UNMETERED_MS),
+      db.prepare("INSERT INTO ai_unmetered (model, company_id, at) VALUES (?, ?, ?)").bind(model, companyId, now)
+    ]);
+    const off = await db.prepare(UNMETERED_SQL.replace("WHERE", "WHERE model = ? AND")).bind(model, now - UNMETERED_MS).first();
+    const m = cached?.models.get(model);
+    if (off && m) cached!.models.set(model, { ...m, unmetered: true });
+  } catch (e) {
+    console.error("ai_unmetered not written", String(e).slice(0, 200));
+  }
 }

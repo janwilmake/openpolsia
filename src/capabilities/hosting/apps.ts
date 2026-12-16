@@ -506,7 +506,7 @@ const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
 const TEST_BODY_BYTES = 2048;
 /** deployApp: the old model ids (AI_ALIASES) an app's code names, and what runs in their place */
-export function aiAliasNote(files: { path: string; content: string }[]): { aiModels?: string } {
+function aiAliasNote(files: { path: string; content: string }[]): { aiModels?: string } {
   const found = [...new Set(files.filter((f) => /\.(m?[jt]s|json)$/i.test(f.path)).flatMap((f) => aliasesIn(f.content)))];
   return found.length ? { aiModels: `Cloudflare no longer lists ${found.length > 1 ? "these models" : "this model"}, so another runs in its place, at its own price: ${found.join("; ")}. Name the new one in the code.` } : {};
 }
