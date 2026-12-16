@@ -78,12 +78,19 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
 /** What a handover to toUser takes along in their name (set up for them
  *  from day 1): live payments (verified, or a set-up link sent to them) and
  *  registered domains. An owner invite to someone without an account yet:
- *  inviteEmail. Empty before migration 0073, or on a failed read. */
-export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[] }> {
+ *  inviteEmail. Empty before migration 0073, or on a failed read.
+ *  phone: it has a number (where calls go is in its app's code); ownKeys: its
+ *  owner keeps account secrets, which stop reaching it (secrets.ts). */
+export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[]; phone: boolean; ownKeys: boolean }> {
+  const has = (sql: string) => db.prepare(sql).bind(companyId).first().then((r) => !!r, () => false);
+  const [phone, ownKeys] = await Promise.all([
+    has(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND released_at IS NULL LIMIT 1`),
+    has(`SELECT 1 AS x FROM account_secret s JOIN "company" c ON c.user_id = s.user_id WHERE c.id = ? LIMIT 1`)
+  ]);
   try {
     const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
     const email = to?.email || inviteEmail?.toLowerCase() || null;
-    if (!email) return { payments: null, domains: [] };
+    if (!email) return { payments: null, domains: [], phone, ownKeys };
     const acct = await db
       .prepare(`SELECT lower(onboarded_by_email) AS who, lower(onboarding_for_email) AS sent FROM stripe_account WHERE company_id = ? AND mode = 'live'`)
       .bind(companyId)
@@ -92,9 +99,9 @@ export async function transferCarries(db: D1Database, companyId: string, toUser:
       .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND lower(registrant_email) = ? ORDER BY domain`)
       .bind(companyId, email)
       .all<{ domain: string }>();
-    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain) };
+    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain), phone, ownKeys };
   } catch {
-    return { payments: null, domains: [] };
+    return { payments: null, domains: [], phone, ownKeys };
   }
 }
 
@@ -128,11 +135,22 @@ const HANDOVER_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)
  *   or sandbox) are theirs: renewals and emails go to them, and the old
  *   owner's saved card is cleared, so it is never charged again (the new
  *   owner adds one: domain-sales.ts);
+ * - the activity says who handed it to whom (audit): the proof that what the
+ *   old owner put live was the owner's (app-trust.ts), so never without the
+ *   move, and no move without it;
  * - any other open handover of the company goes; the link is used up.
  * The caller does the rest (the DO, the wallet, the emails: mcp-members.ts
  * afterTransfer). Before migration 0073: the same as before it (any live
  * payments or real domain blocks; nothing of the client's to keep).
  */
+/** The new owner's click, for the activity (company_audit) */
+export interface HandoverAudit {
+  label: string;
+  via: string;
+  /** Beside from (the old owner) and stays */
+  detail: Record<string, unknown>;
+}
+
 interface HandoverWay {
   /** SQL: this very handover's link is still open */
   pending: string;
@@ -167,7 +185,7 @@ const WAYS: Record<"transfer" | "invite", HandoverWay> = {
 async function handOver(
   db: D1Database,
   way: HandoverWay,
-  v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number; stays: boolean },
+  v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number; stays: boolean; audit?: HandoverAudit },
   legacy: boolean
 ): Promise<{ fromUser: string; at: string } | null> {
   // The steps after the move check only that ?1 owns it now (MOVED) and
@@ -207,6 +225,16 @@ async function handOver(
     // Any other handover of the company (the old owner's) goes
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
     bind(`UPDATE company_invite SET revoked_at = ?6 WHERE company_id = ?2 AND role = 'owner' AND token_hash != ?5 AND accepted_at IS NULL AND revoked_at IS NULL AND ${here}`),
+    ...(v.audit
+      ? [
+          db
+            .prepare(
+              `INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok)
+               SELECT ?3, ?2, 'user', ?1, ?7, ?8, 'transfer.accept', ?9, 1 WHERE ${here}`
+            )
+            .bind(...params.slice(0, 6), v.audit.label.slice(0, 320), v.audit.via, JSON.stringify({ from: v.fromUser, ...v.audit.detail, stays: v.stays }).slice(0, 400))
+        ]
+      : []),
     bind(way.consume)
   ]);
   return Number(took?.meta?.changes) > 0 ? { fromUser: v.fromUser, at } : null;
@@ -235,14 +263,15 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: Parameters<typeo
 }
 
 /** Complete a transfer (members transfer, /transfer/<token>), once: see handOver.
- *  stays: the old owner stays as an admin, else they leave the team. */
-export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now(), stays = true): Promise<{ fromUser: string; at: string } | null> {
+ *  stays: the old owner stays as an admin, else they leave the team. audit:
+ *  for the activity, in the same batch. */
+export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now(), stays = true, audit?: HandoverAudit): Promise<{ fromUser: string; at: string } | null> {
   const t = await db
     .prepare(`SELECT from_user, to_user FROM company_transfer WHERE company_id = ? AND token_hash = ? AND expires_at > ?`)
     .bind(companyId, tokenHash, now)
     .first<{ from_user: string; to_user: string }>();
   if (!t || t.to_user !== toUser) return null;
-  return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now, stays });
+  return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now, stays, audit });
 }
 
 /** Accept an owner invite (manageTeam invite with role owner, /invite/<token>),
@@ -250,12 +279,12 @@ export async function completeTransfer(db: D1Database, companyId: string, tokenH
  *  invite's, its inviter still the owner, a seat free for the inviter as an
  *  admin (also when they leave: the same check). stays: as completeTransfer.
  *  See handOver. */
-export async function completeOwnerInvite(db: D1Database, tokenHash: string, toUser: string, now = Date.now(), stays = true): Promise<{ companyId: string; fromUser: string; at: string } | null> {
+export async function completeOwnerInvite(db: D1Database, tokenHash: string, toUser: string, now = Date.now(), stays = true, audit?: HandoverAudit): Promise<{ companyId: string; fromUser: string; at: string } | null> {
   const i = await db
     .prepare(`SELECT company_id, invited_by FROM company_invite WHERE token_hash = ? AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
     .bind(tokenHash, now)
     .first<{ company_id: string; invited_by: string }>();
   if (!i) return null;
-  const done = await handOverAny(db, WAYS.invite, { companyId: i.company_id, fromUser: i.invited_by, toUser, tokenHash, now, stays });
+  const done = await handOverAny(db, WAYS.invite, { companyId: i.company_id, fromUser: i.invited_by, toUser, tokenHash, now, stays, audit });
   return done ? { companyId: i.company_id, ...done } : null;
 }

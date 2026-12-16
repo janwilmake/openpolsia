@@ -62,7 +62,10 @@
 //   when they don't (as anyone's who leaves).
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
-// - The phone: its number and where calls go stay as set.
+// - The phone: its number and where calls go (its app's code) stay as set;
+//   the page says they may still ring the old owner.
+// - Secrets on the old owner's account (secrets.ts) stop reaching its apps;
+//   the page says so when they have any.
 // - The company's own emails (weekly review, alerts) go to the new owner.
 import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
 import { requireDpa } from "../platform/subprocessors";
@@ -117,7 +120,7 @@ import {
   type MemberRow,
   type Role
 } from "../platform/members";
-import { completeOwnerInvite, completeTransfer, transferBlockers, transferCarries } from "../platform/handover";
+import { completeOwnerInvite, completeTransfer, transferBlockers, transferCarries, type HandoverAudit } from "../platform/handover";
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { isPaidCompany, payLifts } from "../platform/paid-limits";
@@ -235,6 +238,7 @@ function movesForOwner(c: HandoverCarries, origin: string) {
     ...(c.domains.length
       ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
       : {}),
+    ...(c.ownKeys ? { secrets: "Secrets on your account (not the company's) stop reaching its apps." } : {}),
     you: "The new owner chooses on that page whether you stay as an admin. If not, you leave the team when they accept, and the social accounts you connected here are disconnected."
   };
 }
@@ -245,7 +249,8 @@ const named = (from: string) => (from === "the owner" ? "The owner" : from);
 /** What moves, for the new owner (the email and the page), one line each. */
 function movesForNew(c: HandoverCarries, from: string, origin: string): string[] {
   return [
-    "Its apps, documents, email, domains, files and repos stay as they are.",
+    `Its apps, documents, email, domains, files and repos stay as they are${c.ownKeys ? `; keys on ${from}'s own account stop working in its apps` : ""}.`,
+    ...(c.phone ? [`Calls to its phone may still ring ${from}'s mobile: ask your AI to change it.`] : []),
     planLine("new", origin),
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
@@ -1004,7 +1009,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
         from: r.inviter || "the owner",
         user,
         fromUser: r.invited_by,
-        complete: (stays) => completeOwnerInvite(env.DB, hash, user.id, Date.now(), stays),
+        complete: (stays, audit) => completeOwnerInvite(env.DB, hash, user.id, Date.now(), stays, audit),
         detail: { invite: true },
         form,
         via: chat ? "chat" : "link"
@@ -1125,7 +1130,7 @@ export async function transferPage(request: Request, env: Env, ctx: Pick<Executi
     from: t.from_email || "the owner",
     user,
     fromUser: t.from_user,
-    complete: (stays) => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now(), stays),
+    complete: (stays, audit) => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now(), stays, audit),
     detail: {},
     form: request.method === "POST" ? await request.formData().catch(() => null) : null,
     via
@@ -1145,7 +1150,7 @@ async function handoverPage(
   env: Env,
   ctx: Pick<ExecutionContext, "waitUntil">,
   url: URL,
-  v: { companyId: string; name: string; from: string; fromUser: string; user: { id: string; email: string; name: string | null }; complete: (stays: boolean) => Promise<{ fromUser: string } | null>; detail: Record<string, unknown>; form: FormData | null; via: "link" | "chat" }
+  v: { companyId: string; name: string; from: string; fromUser: string; user: { id: string; email: string; name: string | null }; complete: (stays: boolean, audit: HandoverAudit) => Promise<{ fromUser: string } | null>; detail: Record<string, unknown>; form: FormData | null; via: "link" | "chat" }
 ): Promise<Response> {
   const { companyId, name, from, user } = v;
   const chat = v.via === "chat";
@@ -1189,15 +1194,14 @@ async function handoverPage(
     .bind(companyId)
     .first<{ account_id: string }>()
     .catch(() => null);
-  // One batch: nothing moved when it fails
-  const done = await v.complete(stays).catch((e) => {
+  // One batch, the activity's row in it: nothing moved when it fails
+  const done = await v.complete(stays, { label: user.email, via: v.via, detail: v.detail }).catch((e) => {
     console.error("handover failed", String((e as Error)?.message || e).slice(0, 200));
     return "error" as const;
   });
   if (done === "error") return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   if (!done) return pageOf("Not done", "Something changed in the meantime: open the link again.", 409);
   ctx.waitUntil(afterTransfer(env, companyId, name, done.fromUser, user, stays));
-  ctx.waitUntil(recordAudit(env.DB, { companyId, kind: "user", actorId: user.id, label: user.email, via: v.via, action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser, ...v.detail, stays }) }));
   if (unfinished) {
     ctx.waitUntil(
       env.DB.prepare(`SELECT 1 AS x FROM stripe_account WHERE account_id = ?`)
@@ -1218,7 +1222,8 @@ const STAYS = "stays";
  *  Stripe cards; the wallet's month is booked and closed (the old owner's
  *  hold back), and only then its cap reset; the log and the old owner are
  *  told. stays: the old owner is an admin now; else the batch took them out
- *  of the team, and what they held stops here as at any removal. A step that
+ *  of the team, and what they held stops here as at any removal, before the
+ *  slow steps (the wallet, ads, the social networks). A step that
  *  fails is tried once more; still failing, the ops alert says which, for
  *  the company (never silently). */
 export async function afterTransfer(env: Env, companyId: string, name: string, fromUser: string, to: { id: string; email: string; name: string | null }, stays = true): Promise<string[]> {
@@ -1237,18 +1242,18 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
     failed.push(what);
     return false;
   };
-  await step("the company's owner address", () => stub.teamOwner(to.email, to.name || ""));
-  await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards([...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION], "Closed: the company changed owner. The new owner asks again if they want it."));
-  // The old owner's posting rule (post-rule.ts) goes, so it can't come back after a hand-back
-  await step("deleting the old owner's posting rule", () => forgetPostRule(db, companyId));
-  // Ads the old owner confirmed or paid for stop (what they didn't use goes back to them)
-  await step("stopping the old owner's ad campaigns", () => stopForTransfer(env as any, companyId));
-  const booked = await step("booking the wallet's month", () => stub.appWalletFinal());
-  const closed = booked && (await step("closing the wallet's month", () => closeCompanyWalletStatement(db, companyId).run()));
-  // The cap only once the month is closed: else the company's next draws
-  // would come from the old owner's wallet at the default cap
-  if (closed) await step("resetting the wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
-  else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
+  let told = 0;
+  const alertFailed = async (key: string) => {
+    const list = failed.slice(told);
+    told = failed.length;
+    await alertOwner(
+      env,
+      `team-transfer-${key}:${companyId}`,
+      `Ownership transfer: steps failed for company ${companyId}`,
+      `<p>Company <code>${escapeHtml(companyId)}</code> moved to its new owner, but these steps failed (tried twice):</p><ul>${list.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul><p>Do them by hand (mcp-members.ts afterTransfer).</p>`,
+      0
+    ).catch((e) => console.error("transfer alert failed", String(e).slice(0, 120)));
+  };
   const from = await userOf(db, fromUser).catch(() => null);
   // Who is out of the team now: what they held stops, as at any removal (the
   // members tool's remove). The old owner, unless the new one let them stay
@@ -1262,7 +1267,6 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
     out.push({ id: jan, who: "Jan" });
   }
   if ((jan && jan !== fromUser) || (!stays && from?.email === BUILDER_EMAIL)) await endBuilderAccess(env, companyId);
-  for (const o of out) await step(`disconnecting ${o.who}'s social accounts`, () => disconnectTheirAccounts(env, companyId, o.id));
   if (out.length) {
     await step(`revoking repo links and preview addresses ${out.map((o) => o.who).join(" and ")} had`, async () => {
       if (!(await teamLinksOff(env, companyId, true))) throw new Error(LINKS_LATER);
@@ -1273,6 +1277,21 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   await step("ending the company passes of its apps", async () => {
     if (!(await teamShrank(env, companyId))) throw new Error(PASSES_LATER);
   });
+  // Access first, and what of it failed told at once: the calls below can
+  // take long, and this runs after the page's answer
+  if (failed.length) await alertFailed("access");
+  await step("the company's owner address", () => stub.teamOwner(to.email, to.name || ""));
+  await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards([...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION], "Closed: the company changed owner. The new owner asks again if they want it."));
+  // The old owner's posting rule (post-rule.ts) goes, so it can't come back after a hand-back
+  await step("deleting the old owner's posting rule", () => forgetPostRule(db, companyId));
+  // Ads the old owner confirmed or paid for stop (what they didn't use goes back to them)
+  await step("stopping the old owner's ad campaigns", () => stopForTransfer(env as any, companyId));
+  const booked = await step("booking the wallet's month", () => stub.appWalletFinal());
+  const closed = booked && (await step("closing the wallet's month", () => closeCompanyWalletStatement(db, companyId).run()));
+  // The cap only once the month is closed: else the company's next draws
+  // would come from the old owner's wallet at the default cap
+  if (closed) await step("resetting the wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
+  else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
   // Someone in the team paid for the old owner: no longer (the month is closed first)
   await step("ending who paid for it", () => payerGone(env, companyId));
   await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they ${stays ? "are an admin now" : "left the team"}.`));
@@ -1307,15 +1326,9 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
       )
     );
   }
-  if (failed.length) {
-    await alertOwner(
-      env,
-      `team-transfer:${companyId}`,
-      `Ownership transfer: steps failed for company ${companyId}`,
-      `<p>Company <code>${escapeHtml(companyId)}</code> moved to its new owner, but these steps failed (tried twice):</p><ul>${failed.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul><p>Do them by hand (mcp-members.ts afterTransfer).</p>`,
-      0
-    ).catch((e) => console.error("transfer alert failed", String(e).slice(0, 120)));
-  }
+  // Their own social accounts, last: the networks can be slow
+  for (const o of out) await step(`disconnecting ${o.who}'s social accounts`, () => disconnectTheirAccounts(env, companyId, o.id));
+  if (failed.length > told) await alertFailed("steps");
   console.log(JSON.stringify({ team: "transferred", failed: failed.length }));
   return failed;
 }

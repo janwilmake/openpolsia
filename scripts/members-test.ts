@@ -50,7 +50,7 @@ import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { POST_RULE_ACTION } from "../src/capabilities/social/post-rule";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
-import { trustedAt, verdict, versionCall } from "../src/capabilities/hosting/app-trust";
+import { makerCalls, trustedAt, verdict, versionCall } from "../src/capabilities/hosting/app-trust";
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
 import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
@@ -1759,6 +1759,64 @@ await test("takeover of a member's transfer, not ticked: the old owner leaves, t
   main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c32', 'u3', 'member', ?)`).run(nowIso);
   assert.equal((await takeOver(path, await sessionCookie("u131"), false)).status, 200);
   assert.deepEqual([ownerOf("c32"), teamOf("c32")], ["u131", [{ user_id: "u3", role: "member" }]]);
+});
+
+await test("takeover: the activity's row is in the same step as the move: what the old owner put live stays the owner's after they left; no row, no move", async () => {
+  const path = await handedOver("c35", "mike", "transfer");
+  const cookie = await sessionCookie("u131");
+  const live = new Date(Date.now() - 60_000).toISOString();
+  main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'c35', ?, 'Claude', 'promoteApp', '{"app":"site"}', 1, 10)`).run(live, maker.grant);
+  // The row can't be written: nothing moves
+  main.exec(`CREATE TRIGGER no_audit BEFORE INSERT ON company_audit WHEN NEW.action = 'transfer.accept' BEGIN SELECT RAISE(ABORT, 'audit down'); END`);
+  const failed = await takeOver(path, cookie, false);
+  main.exec(`DROP TRIGGER no_audit`);
+  assert.equal(failed.status, 503);
+  assert.match(await failed.text(), /nothing moved/);
+  assert.equal(ownerOf("c35"), "u130");
+  // The page's answer is all that runs (what comes after it is cut off): the row is there
+  const { waitUntil } = ctx;
+  (ctx as any).waitUntil = () => {};
+  const done = await takeOver(path, cookie, false);
+  (ctx as any).waitUntil = waitUntil;
+  assert.equal(done.status, 200);
+  assert.deepEqual([ownerOf("c35"), teamOf("c35")], ["u131", []]);
+  const rows = q(`SELECT actor_id, actor_label, via, detail, ok FROM company_audit WHERE company_id = 'c35' AND action = 'transfer.accept'`);
+  assert.deepEqual(rows, [{ actor_id: "u131", actor_label: "noor@example.com", via: "link", detail: JSON.stringify({ from: "u130", stays: false }), ok: 1 }], "once");
+  const [call] = await makerCalls(DB, "c35");
+  assert.equal(call.trusted, true, "put live by the owner of then: it keeps its secrets and live key");
+});
+
+await test("takeover page and email: keys on the old owner's own account and a phone that may ring them are said, only when there are any", async () => {
+  const path = await handedOver("c36", "november");
+  const cookie = await sessionCookie("u131");
+  const page = async () => (await (await call(ORIGIN + path, { headers: { cookie } })).text()).replaceAll("&#39;", "'");
+  assert.match(await page(), /repos stay as they are\.<\/li><li>Companies are free/);
+  for (const m of ["0100_account_secrets", "0080_phone"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  main.prepare(`INSERT INTO account_secret (user_id, name, value_enc, created_at, updated_at) VALUES ('u130', 'OPENAI_KEY', 'x', ?, ?)`).run(nowIso, nowIso);
+  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c36', '+31970', 'NL', 'mobile', 1, ?, ?, ?)`).run(nowIso, nowIso, nowIso);
+  const html = await page();
+  assert.match(html, /repos stay as they are; keys on maker@example\.com's own account stop working in its apps\.<\/li><li>Calls to its phone may still ring maker@example\.com's mobile: ask your AI to change it\.<\/li>/);
+  assert.doesNotMatch(html, /OPENAI_KEY/);
+  main.exec(`DROP TABLE phone_number; DROP TABLE phone_account; DROP TABLE phone_usage_day; DROP TABLE phone_compliance`);
+});
+
+await test("after a takeover: the old owner's access ends before anything slow, and what of it failed is told before that", async () => {
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c37', 'u131', 'Oscar', 'oscar', 'describe', ?)`).run(nowIso);
+  const order: string[] = [];
+  const real = COMPANY_DO.get("c37");
+  const said = (name: string, fails = false) => async () => {
+    order.push(name);
+    if (fails) throw new Error("down");
+  };
+  const e = { ...env, ADMIN_EMAILS: "ops@example.com", COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...real, teamLinksOff: said("links", true), teamOwner: said("owner"), teamCloseCards: said("cards"), appWalletFinal: said("wallet") }) } };
+  mails.length = 0;
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: RequestInit) => (String(init?.body).includes("steps failed") && order.push("alert"), before(i, init))) as typeof fetch;
+  const failed = await afterTransfer(e, "c37", "Oscar", "u130", { id: "u131", email: "noor@example.com", name: "Noor" }, false);
+  globalThis.fetch = before;
+  assert.deepEqual(order, ["links", "links", "alert", "owner", "cards", "wallet"]);
+  assert.deepEqual(failed, ["revoking repo links and preview addresses the old owner had"]);
+  assert.equal(mails.filter((m) => m.to === "ops@example.com").length, 1);
 });
 
 await test("takeover from Jan (who builds first versions) as the old owner: he stays when ticked, and is out when not", async () => {
