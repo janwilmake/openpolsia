@@ -77,8 +77,8 @@
 // In the admins' list: everyone waiting who saw the block or gave a link.
 // The form (pages/join.ts), what it takes besides an address:
 // - "@name": that Instagram (instagramOf);
-// - an email address: never a link, never kept or logged; the page again,
-//   with a button that goes on with it (POST /sign-in via=other).
+// - an email address: refused, never a link, never kept or logged; the page
+//   again, red: "We need a website or social, no email" (no way on with it).
 // With Accept: application/json (the page's script, before it opens the
 // sign-in window) the same answers as JSON: ok (the cookie is set), go
 // (signed in already), email, or error. Counted per day without an address
@@ -689,7 +689,8 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   const typed = raw.trim();
   if (EMAIL_TYPED.test(typed) && typed.length <= 254) {
     await count("email");
-    return json ? answer({ email: true }, 400) : landingPage(request, url, lang, { mail: typed.replace(/^mailto:/i, "") });
+    const error = stringsOf(lang).landing.isEmail;
+    return json ? answer({ email: true, error }, 400) : landingPage(request, url, lang, { error, url: typed });
   }
   const link = waitlistUrl(raw);
   const error = stringsOf(lang).landing.badUrl;

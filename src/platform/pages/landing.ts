@@ -1,6 +1,6 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
 // promise, the AIs it works with, and the waiting list's form with its
-// sign-in window (join.ts): a website or Instagram and GO (POST /waitlist,
+// sign-in window (join.ts): a website or social URL (LinkedIn first) and GO (POST /waitlist,
 // waitlist.ts: sign in, then the thank-you page; no AI to connect yet, Jan onboards people one by one);
 // under it a chat that shows what it does. /start stays for invites,
 // MCP sign-ups and the links people have. Its texts
@@ -59,8 +59,6 @@ const head = (lang: Lang, title: string, description: string) => `<link rel="can
 export interface LandingForm {
   error?: string;
   url?: string;
-  /** An email address, sent where the website goes: the way on with that */
-  mail?: string;
 }
 
 /** An app as on a phone's home screen (its icon, a rounded square), inside
@@ -146,8 +144,9 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   DEMO_PRICES.forEach((p, i) => (parts[`price${i + 1}`] = esc(eur.format(p))));
   parts.siteLabel = esc(DEMO_SITE.label);
   // The URL field's example per scene: the demo's site, then a profile on each
-  const phs = [DEMO_SITE.label, `instagram.com/${s.phName}`, `linkedin.com/in/${s.phName}`];
-  parts.joinForm = joinForm(lang, { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error, mail: form?.mail });
+  // LinkedIn first (Jan, 16 Dec 2026), then a website, then Instagram
+  const phs = [`linkedin.com/in/${s.phName}`, DEMO_SITE.label, `instagram.com/${s.phName}`];
+  parts.joinForm = joinForm(lang, { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error });
   parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
   parts.signInWindow = signInWindow(lang);
   parts.joinScript = JOIN_SCRIPT;
@@ -283,9 +282,9 @@ export function landingServer(page: string): (request: Request, url: URL, lang: 
     const key = lang + microsoft;
     if (form) {
       // What they typed goes in after the brand's names: never rewritten with them
-      const [URL_AT, MAIL_AT] = ["\uE000u\uE000", "\uE000m\uE000"];
-      const shown = withMicrosoft(landingHTML(page, lang, { ...form, url: form.url && URL_AT, mail: form.mail && MAIL_AT }), microsoft);
-      const html = sitePage(shown, brandOfHost(url.hostname), landingPath(lang)).replace(URL_AT, () => esc(form.url!)).replace(MAIL_AT, () => esc(form.mail!));
+      const URL_AT = "\uE000u\uE000";
+      const shown = withMicrosoft(landingHTML(page, lang, { ...form, url: form.url && URL_AT }), microsoft);
+      const html = sitePage(shown, brandOfHost(url.hostname), landingPath(lang)).replace(URL_AT, () => esc(form.url!));
       return new Response(html, { status: 400, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store" } });
     }
     if (!pages.has(key)) pages.set(key, withMicrosoft(landingHTML(page, lang), microsoft));

@@ -137,7 +137,7 @@ function doors(inbox: string[]): Door[] {
       h1: "Your socials, every week.",
       lead: "Your business shows up every week, without you thinking about it. We handle it; you run your business.",
       bullets: ["Customers keep seeing you, every week", "Posts about what you really sell, in your voice", "Nothing goes out without your OK"],
-      placeholder: "instagram.com/yourbusiness",
+      placeholder: "linkedin.com/company/yourbusiness",
       starter: "A social kickoff: your voice and what to post, worked out from your business; a month of posts ready for your OK; your profiles set up right.",
       gets: [
         "A plan for the week, made for your business.",

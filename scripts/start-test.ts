@@ -258,11 +258,11 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
   assert.equal((html.match(/class="cta"/g) || []).length, 1);
   assert.ok(html.includes('<form class="join" method="post" action="/waitlist" novalidate>') && html.includes('<button class="cta" type="submit">GO<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>'));
   const join = html.match(/<form class="join"[\s\S]*?<\/form>/)![0];
-  assert.ok(join.includes('name="url" type="url" inputmode="url" autocomplete="off"') && !join.includes('type="email"') && join.includes('<label for="w-url">Your website or Instagram</label>') && join.includes('placeholder="rosebakery.com" data-ph="rosebakery.com|instagram.com/yourname|linkedin.com/in/yourname"'), "a label people see; no email field");
+  assert.ok(join.includes('name="url" type="url" inputmode="url" autocomplete="off"') && !join.includes('type="email"') && join.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>') && join.includes('placeholder="linkedin.com/in/yourname" data-ph="linkedin.com/in/yourname|rosebakery.com|instagram.com/yourname"'), "a label people see, LinkedIn first; no email field");
   assert.ok(!html.includes("Free to start") && html.includes('<div class="device">') && html.includes("Reply to Claude"), "the Claude app on a phone");
   assert.ok(!html.includes('href="/start"') && !html.includes("we-built-cloudflare") && !html.includes("How we built it"), "no Get started, no story link");
   assert.ok(html.includes("<h1>AI that runs your company <em>while you sleep</em></h1>"));
-  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Paste your Instagram or LinkedIn. You'll shape your idea with your AI after signing in.</p>"));
+  assert.ok(html.includes("<p class=\"nobiz\">No business yet? Paste your LinkedIn. You'll shape your idea with your AI after signing in.</p>"));
   // The two apps as on a phone: their icons
   assert.match(html, /<p class="sub">Works with your <span class="app"><span class="ic" style="background:#000"><svg [^>]+><path [^>]+><\/svg><\/span>Grok Bot<\/span> or <span class="app"><span class="ic" style="background:#D97757"><svg [^>]+><path [^>]+><\/svg><\/span>Claude<\/span>\. Ready in minutes\.<\/p>/);
   assert.ok(html.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
@@ -572,7 +572,7 @@ await test("waiting list: social profiles and http are taken as https; nonsense 
     const res = await go(new Browser(), url);
     assert.equal(res.status, 400, url);
     const html = await res.text();
-    assert.ok(html.includes(`<p class="err" id="w-err" role="alert">${en.landing.badUrl}</p>`), url);
+    assert.ok(html.includes(`<p class="err" id="w-err" role="alert" data-email="${en.landing.isEmail}">${en.landing.badUrl}</p>`), url);
     assert.equal(res.headers.get("set-cookie"), null, url);
   }
   // Checked as sent, never cut first: 300 characters that would pass cut are refused
@@ -599,7 +599,7 @@ await test("waiting list: social profiles and http are taken as https; nonsense 
 
 const INSTAGRAM = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 400.0.0.0";
 
-await test("the website field: an email address is never a link, never kept, never in an address; the page says so with the way on; counted without it", async () => {
+await test("the website field: an email address is refused (no way on with it), never a link, never kept, never in an address; the page says so in red; counted without it", async () => {
   main.prepare(`DELETE FROM start_count WHERE step = 'field'`).run();
   const mail = "rose.baker@example.com";
   for (const typed of [mail, " " + mail + " ", "mailto:" + mail]) {
@@ -608,19 +608,21 @@ await test("the website field: an email address is never a link, never kept, nev
     assert.equal(res.status, 400);
     assert.deepEqual([res.headers.get("location"), res.headers.get("set-cookie")], [null, null]);
     const html = await res.text();
-    const on = html.match(/<form class="w-mail"[\s\S]*?<\/form>/)![0];
-    assert.ok(on.startsWith('<form class="w-mail" id="w-mail" method="post" action="/sign-in">') && on.includes(`name="email" value="${mail}"`) && on.includes('name="next" value="/waitlist/thanks"') && on.includes(LANGS.nl.landing.isEmail) && on.includes(`value="other">${LANGS.nl.landing.useEmail}</button>`), "shown, with the way on");
-    assert.ok(html.includes('id="w-err" role="alert" hidden') && /<input id="w-url"[^>]* value=""/.test(html), "no error; the field empty for the link");
+    assert.ok(html.includes(`<p class="err" id="w-err" role="alert" data-email="${LANGS.nl.landing.isEmail}">${LANGS.nl.landing.isEmail}</p>`), "refused, in their language");
+    assert.ok(new RegExp(`<input id="w-url"[^>]* value="${typed.trim()}" aria-invalid="true"`).test(html) && html.includes('name="was" value="counted"'), "red, with what they typed");
+    assert.ok(!html.includes("w-mail") && !html.includes('value="other"'), "no way on with the address");
   }
   assert.equal(waitlistUrl(mail), null);
   // Theirs as typed, on either brand
   const own = await (await new Browser(CHROME, FIRMKIT).post("/waitlist", { url: "eve@openpolsia.com" })).text();
-  assert.ok(own.includes('name="email" value="eve@openpolsia.com"'));
+  assert.ok(own.includes('value="eve@openpolsia.com" aria-invalid="true"'));
+  // The script: GO off and Enter stopped while an email address is in it, the same words
+  assert.ok(JOIN_SCRIPT.includes("b.disabled = is") && JOIN_SCRIPT.includes('err.getAttribute("data-email")') && /if \(look\(\)\) \{\s*e\.preventDefault\(\)/.test(JOIN_SCRIPT) && !JOIN_SCRIPT.includes("w-mail"));
   // With Accept: application/json (the page's script): said without the address
   const b = new Browser();
   const js = (form: Record<string, string>, headers: Record<string, string> = {}) => b.post("/waitlist", form, { accept: "application/json", ...headers });
   const no = await js({ url: mail });
-  assert.deepEqual([no.status, await no.text(), no.headers.get("set-cookie")], [400, '{"email":true}', null]);
+  assert.deepEqual([no.status, await no.json(), no.headers.get("set-cookie")], [400, { email: true, error: en.landing.isEmail }, null]);
   // On with it: the sign-in page, Other open with the address, back to the waiting list; from a POST, so in no web address
   const page = await b.post("/sign-in", { via: "other", field: "email", next: "/waitlist/thanks", email: mail });
   assert.deepEqual([page.status, page.headers.get("location"), page.headers.get("cache-control")], [200, null, "no-store"]);
@@ -672,7 +674,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
   }
   for (const path of ["/for/hiring", "/for/teams", "/for/smb"]) {
     const html = await (await new Browser().get(path)).text();
-    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or Instagram</label>'), path);
+    assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or social URL (e.g. LinkedIn)</label>'), path);
     assert.ok(!html.includes("if:microsoft"), path);
     assert.ok(html.includes('name="mail_no"') && html.includes("At most one a week."), path + ": the line about emails");
   }

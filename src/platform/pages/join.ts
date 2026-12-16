@@ -2,15 +2,16 @@
 // page (public/mcp.html, landing.ts) and the door pages (for-doors.ts,
 // for-teams.ts; the page shell adds the window: site-kit.ts page).
 //
-// The form (POST /waitlist, waitlist.ts): a website or Instagram, and GO.
-// The field says so above it and looks like one for a web address; browsers
-// and password managers are told not to offer an email address in it. An
-// email address typed there anyway: a few words under it and one button to
-// go on with that address, in the window under "Other". Without a script the
-// server says the same (landing.ts LandingForm mail).
+// The form (POST /waitlist, waitlist.ts): a website or social URL (LinkedIn
+// first), and GO. The field says so above it and looks like one for a web
+// address; browsers and password managers are told not to offer an email
+// address in it. An email address typed there anyway: the field turns red,
+// "We need a website or social, no email" under it, GO off and Enter does
+// nothing: no way on with it (Jan, 16 Dec 2026). Without a script the server
+// refuses it the same way (waitlist.ts).
 //
 // The window (<dialog>): the ways to sign in (sign-in-choices.ts), opened by
-// GO, by that button and by the home page's Sign in. Nothing is asked of the
+// GO and by the home page's Sign in. Nothing is asked of the
 // server before one of them is pressed. GO then posts the form (the address
 // goes in the server's cookie, as ever; never in a link) and opens the
 // window when the server took it. Sign in first asks whether they are signed
@@ -21,7 +22,7 @@ import { EMAIL_TYPED } from "../email-typed";
 import { IN_APP_SOURCE } from "../in-app";
 import { stringsOf, type Lang } from "../strings";
 import { escapeHtml as esc } from "../types";
-import { FROM_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choices";
+import { SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choices";
 
 export interface JoinField {
   placeholder: string;
@@ -31,23 +32,20 @@ export interface JoinField {
   value?: string;
   /** What is wrong with it */
   error?: string;
-  /** An email address was sent in it: the way on with that */
-  mail?: string;
 }
 
 /** The form with what goes under it */
 export function joinForm(lang: Lang, v: JoinField): string {
   const s = stringsOf(lang).landing;
-  const wrong = v.error || v.mail !== undefined;
+  // (an email address sent there: counted by the server already)
   return `<div class="joins"><form class="join" method="post" action="/waitlist" novalidate>
-      <input type="hidden" name="lang" value="${lang}"><input type="hidden" name="was" value="${v.mail !== undefined ? "counted" : ""}">
+      <input type="hidden" name="lang" value="${lang}"><input type="hidden" name="was" value="${v.error === s.isEmail ? "counted" : ""}">
       <div class="hp" aria-hidden="true"><label>Leave this empty <input name="op_hp" tabindex="-1" autocomplete="off"></label></div>
       <label for="w-url">${esc(s.url)}</label>
-      <span class="f"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.6 3.7 5.6 3.7 9s-1.3 6.4-3.7 9c-2.4-2.6-3.7-5.6-3.7-9S9.6 5.6 12 3z"/></svg><input id="w-url" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" required maxlength="300" placeholder="${esc(v.placeholder)}"${v.examples ? ` data-ph="${esc(v.examples.join("|"))}"` : ""} value="${esc(v.value ?? "")}"${wrong ? ' aria-invalid="true"' : ""} aria-describedby="w-err w-mail-t"></span>
+      <span class="f"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.6 3.7 5.6 3.7 9s-1.3 6.4-3.7 9c-2.4-2.6-3.7-5.6-3.7-9S9.6 5.6 12 3z"/></svg><input id="w-url" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" required maxlength="300" placeholder="${esc(v.placeholder)}"${v.examples ? ` data-ph="${esc(v.examples.join("|"))}"` : ""} value="${esc(v.value ?? "")}"${v.error ? ' aria-invalid="true"' : ""} aria-describedby="w-err"></span>
       <button class="cta" type="submit">${esc(s.cta)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
     </form>
-    <p class="err" id="w-err" role="alert"${v.error ? "" : " hidden"}>${esc(v.error ?? "")}</p>
-    <form class="w-mail" id="w-mail" method="post" action="/sign-in"${v.mail === undefined ? " hidden" : ""}><input type="hidden" name="next" value="/waitlist/thanks"><input type="hidden" name="${FROM_FIELD}" value="email"><input type="hidden" name="email" value="${esc(v.mail ?? "")}"><span id="w-mail-t" role="alert">${esc(s.isEmail)}</span> <button type="submit" name="via" value="other">${esc(s.useEmail)}</button></form></div>`;
+    <p class="err" id="w-err" role="alert" data-email="${esc(s.isEmail)}"${v.error ? "" : " hidden"}>${esc(v.error ?? "")}</p></div>`;
 }
 
 /** Its look. The colours are the page's: --j-text (the label and what goes
@@ -64,11 +62,12 @@ export const JOIN_FORM_CSS = `
 .join .f input:focus{border-color:var(--forest);box-shadow:0 0 0 3px var(--j-ring)}
 .join .cta{flex:none}
 .join .cta[aria-busy]{opacity:.6}
-.err[hidden],.w-mail[hidden]{display:none}
-.err,.w-mail{margin:12px 0 0;font:15px/1.45 var(--sans)}
-.w-mail{color:var(--j-text)}
-.w-mail button{padding:4px 0;border:0;background:none;color:inherit;font:inherit;font-weight:700;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
-.w-mail button:focus-visible{outline:3px solid currentColor;outline-offset:3px;border-radius:4px}
+.join .cta:disabled{opacity:.4;cursor:not-allowed}
+.join .f input[aria-invalid=true]{border-color:#c4362c;box-shadow:0 0 0 3px rgba(196,54,44,.18)}
+.join .f input[aria-invalid=true]+svg,.join .f:has(input[aria-invalid=true]) svg{stroke:#c4362c}
+.err[hidden]{display:none}
+.err{margin:12px 0 0;font:600 15px/1.45 var(--sans);color:#b3261e}
+@media (prefers-color-scheme:dark){.join .f input[aria-invalid=true]{border-color:#ff8a7e;box-shadow:0 0 0 3px rgba(255,138,126,.2)}.join .f:has(input[aria-invalid=true]) svg{stroke:#ff8a7e}.err{color:#ff9d92}}
 .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 @media (max-width:420px){.join .f input{font-size:16px;padding:14px 14px 14px 42px}.join .f svg{left:15px;width:18px;height:18px}.join .cta{padding:0 18px}}
 `;
@@ -77,7 +76,7 @@ export const JOIN_FORM_CSS = `
 export function signInWindow(lang: Lang): string {
   const s = stringsOf(lang);
   return `<dialog class="si" id="si" aria-label="${esc(s.signIn.title)}" data-app="${esc(IN_APP_SOURCE)}">
-${signInChoices({ lang, action: "/sign-in", next: "/waitlist/thanks", microsoft: "block", fromField: true })}
+${signInChoices({ lang, action: "/sign-in", next: "/waitlist/thanks", microsoft: "block" })}
 <button type="button" class="si-x" aria-label="${esc(s.landing.close)}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
 </dialog>`;
 }
@@ -99,21 +98,17 @@ ${SIGN_IN_CHOICES_CSS}
 /** One script for both. No handlers in the markup; nothing from a server. */
 export const JOIN_SCRIPT = `(function () {
   var d = document.getElementById("si"), f = document.querySelector("form.join"), u = document.getElementById("w-url");
-  var m = document.getElementById("w-mail"), err = document.getElementById("w-err");
-  if (!d || !f || !u || !m || !err) return;
-  var EMAIL = ${EMAIL_TYPED.toString()};
+  var err = document.getElementById("w-err"), b = f && f.querySelector(".cta");
+  if (!d || !f || !u || !err || !b) return;
+  var EMAIL = ${EMAIL_TYPED.toString()}, NO_EMAIL = err.getAttribute("data-email");
   // X's newer app says nothing of itself: its links come from t.co
   var app = new RegExp(d.getAttribute("data-app")).test(navigator.userAgent) || (/iPhone|iPad|Android/.test(navigator.userAgent) && /^https:\\/\\/(t\\.co|(mobile\\.)?(x|twitter)\\.com)\\//.test(document.referrer));
   var can = !app && typeof d.showModal === "function" && !!window.fetch && !!window.URLSearchParams;
-  var other = d.querySelector(".other"), mail = d.querySelector("input[type=email]"), from = d.querySelector("input[name=${FROM_FIELD}]");
-  function open(next, address) {
+  function open(next) {
     d.querySelectorAll("input[name=next]").forEach(function (i) { i.value = next; });
-    from.disabled = !address;
-    other.open = !!address;
-    if (address) mail.value = address;
     document.documentElement.style.overflow = "hidden";
     d.showModal();
-    (address ? d.querySelector(".mail button") : d.querySelector(".google")).focus();
+    d.querySelector(".google").focus();
   }
   // Closing gives the focus back to what opened it (the dialog's own)
   d.addEventListener("close", function () { document.documentElement.style.overflow = ""; });
@@ -122,23 +117,11 @@ export const JOIN_SCRIPT = `(function () {
     if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close();
     if (e.target.closest(".si-x")) d.close();
   });
+  var other = d.querySelector(".other"), mail = d.querySelector("input[type=email]");
   // (a phone's keyboard only when they tap the field: Microsoft is under it)
   other.addEventListener("toggle", function () { if (other.open && d.open && !mail.value && matchMedia("(pointer: fine)").matches) mail.focus(); });
-  // ---- The field ----
-  var typed = null;
+  // ---- The field: an email address there goes no further ----
   function say(text) { err.textContent = text; err.hidden = !text; }
-  function look() {
-    var v = u.value.trim(), is = EMAIL.test(v);
-    if (is) { m.elements.email.value = v.replace(/^mailto:/i, ""); f.elements.was.value = f.elements.was.value || "email"; say(""); }
-    m.hidden = !is;
-    if (is || !err.hidden) u.setAttribute("aria-invalid", "true"); else u.removeAttribute("aria-invalid");
-    return is;
-  }
-  u.addEventListener("input", function () {
-    clearTimeout(typed);
-    say("");
-    if (EMAIL.test(u.value.trim())) typed = setTimeout(look, 600); else look();
-  });
   function post(body) { return fetch("/waitlist", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" }, body: body, keepalive: true }); }
   // Counted once: that it was an email address, not which
   function count() {
@@ -146,17 +129,28 @@ export const JOIN_SCRIPT = `(function () {
     f.elements.was.value = "counted";
     post(new URLSearchParams({ seen: "email", lang: f.elements.lang.value })).catch(function () {});
   }
+  function look() {
+    var is = EMAIL.test(u.value.trim());
+    b.disabled = is;
+    if (is) { say(NO_EMAIL); count(); }
+    else if (err.textContent === NO_EMAIL) say("");
+    if (is || !err.hidden) u.setAttribute("aria-invalid", "true"); else u.removeAttribute("aria-invalid");
+    return is;
+  }
+  look();
+  u.addEventListener("input", function () {
+    if (err.textContent !== NO_EMAIL) say("");
+    look();
+  });
   f.addEventListener("submit", function (e) {
-    clearTimeout(typed);
+    // (Enter with an email address in it: nothing)
     if (look()) {
       e.preventDefault();
       u.focus();
-      count();
       return;
     }
     if (!can) return;
     e.preventDefault();
-    var b = f.querySelector(".cta");
     if (b.hasAttribute("aria-busy")) return;
     b.setAttribute("aria-busy", "true");
     post(new URLSearchParams(new FormData(f))).then(function (r) { return r.json(); }).then(function (r) {
@@ -165,12 +159,6 @@ export const JOIN_SCRIPT = `(function () {
       else if (r.ok) { b.focus(); open("/waitlist/thanks"); }
       else { say(r.error || ""); look(); u.focus(); }
     }).catch(function () { f.submit(); });
-  });
-  m.addEventListener("submit", function (e) {
-    count();
-    if (!can) return;
-    e.preventDefault();
-    open("/waitlist/thanks", m.elements.email.value);
   });
   // ---- Sign in (the home page) ----
   var a = document.querySelector("a[data-sign-in]");
