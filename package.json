@@ -45,6 +45,7 @@
     "check:app-auth": "node scripts/check.mjs app-auth",
     "check:app-crons": "node scripts/check.mjs app-crons",
     "check:plan-wake": "node scripts/check.mjs plan-wake",
+    "check:email-layout": "node scripts/check.mjs email-layout",
     "check:mail-domain": "node scripts/check.mjs mail-domain",
     "check:stripe": "node scripts/check.mjs stripe",
     "check:stripe-owner": "node scripts/check.mjs stripe-owner",

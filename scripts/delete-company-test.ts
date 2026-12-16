@@ -611,6 +611,7 @@ await test("a purchase waiting to be connected again isn't, once its company is 
   w.domain("acme.example.com", "c1", { paid_at: now, registered_at: now, updated_at: now, connect_error: "retry c1 Cloudflare didn't answer." });
   assert.equal((await w.click({ with: "delete" })).status, 303);
   w.run(`UPDATE domain_registration SET updated_at = ?`, now);
+  await Promise.all(w.waits);
   calls = [];
   await domainSalesTick(w.env);
   assert.deepEqual(calls, [], "nothing asked of Cloudflare, no alert");
@@ -1820,7 +1821,8 @@ await test("the owner gets an email of every delete: which, when, by whom, until
   assert.match(m.text, /^Acme & <b>Co<\/b> was deleted on \d{4}-\d\d-\d\d \d\d:\d\d UTC, by Claude Code\.\n/);
   assert.ok(m.text.includes(`Undo it until ${until} UTC: ask your AI "Restore my company Acme & <b>Co</b>."\n`), m.text);
   assert.doesNotMatch(m.text, /https?:|\/delete/);
-  assert.equal(m.html, undefined);
+  assert.match(m.html, /data-email-layout/);
+  assert.doesNotMatch(m.html.split('class="el-foot"')[0], /<a /, "no link in the HTML either");
   // Another one; the mail service down
   calls = [];
   down = /api\.resend\.com/;

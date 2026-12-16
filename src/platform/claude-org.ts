@@ -286,16 +286,17 @@ async function tellHolder(env: Env, companyId: string, domain: string, what: "su
     const f = await env.DB.prepare(`SELECT u.email, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string }>();
     if (!f?.email || !env.RESEND_API_KEY) return;
     const brand = await companyBrand(env.DB, companyId);
+    const page = `https://${brand.siteDomain}/dashboard/${encodeURIComponent(companyId)}#claude-team`;
     const text = [
       what === "suspended"
         ? `The record that shows ${domain} is ${f.name}'s isn't in its DNS any more, or we couldn't read it for ${PROOF_KEEPS_HOURS / 24} days. So nobody comes in through your Claude organisation by that domain now, and the access given that way stopped.`
         : `Another company here just proved that it has ${domain}. So nobody comes into ${f.name} through your Claude organisation by that domain, and the access given that way stopped.`,
       "",
-      what === "suspended" ? `Want it back? Turn it on again, with a new code: https://${brand.siteDomain}/dashboard/${encodeURIComponent(companyId)}#claude-team` : "Is this wrong? Reply to this email.",
+      what === "suspended" ? `Want it back? Turn it on again, with a new code: ${page}` : "Is this wrong? Reply to this email.",
       "",
       brand.name
     ].join("\n");
-    await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, brand, textIsData: true, subject: `Your Claude team can't come in by ${domain} now`, text }, `auto-connect-${key}`);
+    await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, brand, textIsData: true, subject: `Your Claude team can't come in by ${domain} now`, text, ...(what === "suspended" ? { look: { button: { label: "Turn it on again", url: page } } } : {}) }, `auto-connect-${key}`);
   } catch (e) {
     console.error("auto-connect: owner not told", String((e as Error)?.message || e).slice(0, 120));
   }

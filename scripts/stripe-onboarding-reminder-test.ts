@@ -212,7 +212,7 @@ await test("the founder: one reminder 48 hours on, in the company's brand", asyn
     assert.doesNotMatch(s, /external_account|tos_acceptance|representative\.|stripe\.com/);
   }
   assert.match(m.body.html, /<a href="https:\/\/firmkit\.ai\/payments-reminder\/stop\/acct_c1\.[^"]+"[^>]*>Stop these reminders<\/a>/);
-  assert.match(m.body.html, /<a href="https:\/\/firmkit\.ai\/api\/company\/c1\/stripe\/onboard">Finish setting up payments<\/a>/);
+  assert.match(m.body.html, /<a href="https:\/\/firmkit\.ai\/api\/company\/c1\/stripe\/onboard"[^>]*>Finish setting up payments<\/a>/);
   assert.match(m.body.headers["List-Unsubscribe"], /^<https:\/\/firmkit\.ai\/payments-reminder\/stop\/acct_c1\./);
   assert.equal(m.body.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
   assert.equal(m.key, "stripe-onboarding-reminder-acct_c1-1-2026-12-09");

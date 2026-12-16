@@ -991,6 +991,7 @@ await test("review 1: suspended, it never comes back by itself: also when the re
   assert.deepEqual([no.body.error, /^Paused: acme-care\.com/.test(no.body.error_description)], ["access_denied", true]);
   assert.equal(mails.length, 1);
   assert.match(mails[0].text, /isn't in its DNS any more[\s\S]*Turn it on again, with a new code/);
+  assert.match(mails[0].html, /data-email-layout[\s\S]*Turn it on again<\/a>/, "in our emails' one look");
   assert.match((await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /turns it on again/);
   assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Paused: turn it on again/);
   // The record back: nothing
