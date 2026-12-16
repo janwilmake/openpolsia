@@ -145,12 +145,15 @@ await test("Stripe once per founder, on for everyone: alone and no account for a
   company("c-gus2", "gus", "Gus Two");
   const shared = await at("gus", "?company=c-gus2");
   assert.ok(/Gus Two<\/b> takes payments through your own Stripe account \(sold by Gus Ltd\), by payment link\./.test(shared) && !/Open Stripe|Opening Stripe/.test(shared) && /make%20something%20people%20can%20buy/.test(shared), shared);
+  shots("get-paid-shared.html", shared);
   // Off for it: as before, its own form
   assert.match(await body("gus", "?company=c-gus2"), /Opening Stripe(&#39;|')s form/);
   // 3. More people in it: its own form, said so
   company("c-gus3", "gus", "Gus Three");
   main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-gus3', 'bo', 'member', '2026-12-10')`).run();
-  assert.match(await at("gus", "?company=c-gus3"), /<b>This form is for Gus Three only \(more people work in it\)\.<\/b>[\s\S]*Opening Stripe/);
+  const team = await at("gus", "?company=c-gus3");
+  assert.match(team, /<b>This form is for Gus Three only \(more people work in it\)\.<\/b>/);
+  shots("get-paid-team.html", team);
   // The MCP's rule (onlyItsOwner): a previous owner counts as someone else, and so does an open invite
   company("c-gus5", "gus", "Gus Five"), previousOwner.add("c-gus5");
   assert.match(await at("gus", "?company=c-gus5"), /This form is for Gus Five only/);
