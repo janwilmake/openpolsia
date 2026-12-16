@@ -350,6 +350,10 @@ const realBrowser = (v: StartView, s: Strings, guide: ClientGuide) =>
     ? `<p>${rich(s.connect.inApp, { browser: v.android ? "Chrome" : "Safari" })}</p>${copyBox(s, `https://${v.brand.siteDomain}${v.path}`, { one: true })}`
     : "";
 
+/** /help (pages/help.ts) at this stop, in a tab of its own: the page waits for the connection */
+const help = (s: Strings, ai: string | undefined, stop: string) =>
+  `<a href="/help?ai=${ai === "claude-cowork" ? "claude" : ai === "claude" || ai === "chatgpt" || ai === "grok-bot" ? ai : "other"}#${stop}" target="_blank" rel="noopener">${esc(s.connect.stuck)}</a>`;
+
 /** /start/connect/<ai>: its steps, then "Connected" by itself */
 export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: string }): string {
   const s = stringsOf(v.lang);
@@ -360,7 +364,7 @@ export function connectPageHTML(v: StartView, o: { guide: ClientGuide; draft?: s
     `${o.draft ?? ""}${joined(v, s)}<h1>${esc(title)}</h1>
 ${realBrowser(v, s, o.guide)}${steps(v, s, o.guide)}
 <p class="wait" id="wait" role="status" data-ai="${o.guide.ref}" data-connected="${esc(s.connect.connected)}" data-stopped="${esc(s.connect.stopped)}"><i></i><span>${esc(s.connect.waiting)}</span><a href="/start/connect/${o.guide.ref}" id="check" hidden>${esc(s.connect.check)}</a><noscript><a href="/start/connect/${o.guide.ref}">${esc(s.connect.check)}</a></noscript></p>
-<p class="foot"><a href="/start/ai">${esc(s.connect.another)}</a></p>`,
+<p class="foot"><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide.ref, "connect")}</p>`,
     { script: copyScript(s) + WAIT_SCRIPT, wide: !!o.draft }
   );
 }
@@ -406,7 +410,7 @@ ${c?.task && theirs ? `<p class="note">${esc(fill(s.done.joinBy, { by: c.by || c
 ${o.guide?.ref === "claude" || o.guide?.ref === "claude-cowork" ? allowHTML(v, s, vars) : ""}<p>${esc(fill(s.done.paste, vars))}</p>${copyBox(s, o.message ?? own, { say: true })}
 ${open ? `<p><a class="btn" href="${esc(open)}" target="_blank" rel="noopener">${esc(fill(s.done.open, vars))}</a></p>` : ""}
 ${note ? `<p class="note">${rich(note, vars)}</p>` : ""}${o.ideas ? `<p><a class="btn plain less" href="${esc(o.ideas)}" target="_blank" rel="noopener">${esc(s.ideas.turnOn)}</a></p>` : ""}${o.draft && plan ? `<div class="pair"><div>${o.draft}</div>${plan}</div>` : (o.draft ?? "") + plan}
-<p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a></p>`,
+<p class="foot"><a href="/dashboard${c ? `/${esc(c.id)}` : ""}">${esc(s.done.dashboard)}</a><a href="/start/ai">${esc(s.connect.another)}</a>${help(s, o.guide?.ref, "nothing")}</p>`,
     { script: copyScript(s), wide: !!o.draft, both: !!plan }
   );
 }

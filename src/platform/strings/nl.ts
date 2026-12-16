@@ -160,7 +160,8 @@ export const nl: Strings = {
     stopped: "Nog niet verbonden.",
     check: "Opnieuw kijken",
     connected: "Verbonden",
-    another: "Gebruik een andere AI"
+    another: "Gebruik een andere AI",
+    stuck: "Loop je vast?"
   },
   done: {
     title: "{ai} is verbonden",

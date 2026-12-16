@@ -160,7 +160,8 @@ export const ptBr: Strings = {
     stopped: "Ainda não conectado.",
     check: "Verificar de novo",
     connected: "Conectado",
-    another: "Usar outra IA"
+    another: "Usar outra IA",
+    stuck: "Travou?"
   },
   done: {
     title: "{ai}: conectado",

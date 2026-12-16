@@ -38,6 +38,16 @@ export const LINKS: Partial<Record<AppRef, { href: (message: string) => string; 
   cursor: { href: (m) => `https://cursor.com/link/prompt?text=${encodeURIComponent(m)}`, computer: true }
 };
 
+/** Not in LINKS yet: no connection of theirs has shown us what proves it
+ *  (mcp-clients.ts), so these go by the name. The worst a false name gets is
+ *  a link to the real Grok. Checked 16 Dec 2026: Grok asks "Send this
+ *  message?" first; Grok Bot's web link opens its app with the box filled in,
+ *  nothing sent (docs.grok.com/grok-bot/deep-links). */
+export const BY_NAME: Record<string, (message: string) => string> = {
+  Grok: (m) => `https://grok.com/?q=${encodeURIComponent(m)}`,
+  "Grok Bot": (m) => `https://cursor.com/grok-bot/link/v1/prompt?text=${encodeURIComponent(m)}`
+};
+
 /** What to call an app in a sentence (also ideas/links.ts) */
 export const AI_NAME: Partial<Record<AppRef, string>> = { claude: "Claude", chatgpt: "ChatGPT", "claude-code": "Claude Code", cursor: "Cursor", perplexity: "Perplexity", pally: "Pally", poke: "Poke" };
 

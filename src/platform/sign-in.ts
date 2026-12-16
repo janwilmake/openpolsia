@@ -61,7 +61,7 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
-import { START_PATH, carryToBrowser, countStart, dropStartAnswer, humanAgent, inAppOf, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
+import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD } from "./pages/sign-in-choices";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
@@ -234,7 +234,7 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     // (the page in an app's browser shows it: start-flow.ts)
     if (!EMAIL.test(email) && isOpenPath(next)) return see(`${next}?e=1`);
     if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254), fromField }), { status: 400, headers: CONSENT_HEADERS });
-    if (fromField && humanAgent(request)) ctx.waitUntil(countStart(env.DB, "field", { detail: "email-signin", brand: brandOfHost(url.hostname), lang }));
+    if (fromField) ctx.waitUntil(countField(env.DB, request, brandOfHost(url.hostname), lang, ["email-signin"]));
     return sendSignInEmail(request, env, ctx, url, email, next, lang);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);

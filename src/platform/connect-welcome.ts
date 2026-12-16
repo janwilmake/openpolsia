@@ -12,7 +12,7 @@ import { reserveDailyLimit } from "./caps";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { appOf, type AppRef } from "../mcp/mcp-clients";
 import type { Look } from "./email-layout";
-import { LINKS } from "./pages/routines-button";
+import { BY_NAME, LINKS } from "./pages/routines-button";
 import type { Env } from "./types";
 
 /** No call for this long after connecting: the email */
@@ -35,16 +35,6 @@ export function clientLabel(name: string | null | undefined): string {
 /** The first message. What they want to do isn't in it: their AI already
  *  knows it from /start (onboarding.ts, whoami), and else asks. */
 export const firstMessage = (brandName: string): string => `Use ${brandName} to start my company. Put a landing page live, then turn on my daily ideas.`;
-
-/** Not in LINKS yet: no connection of theirs has shown us what proves it
- *  (mcp-clients.ts), so these go by the name. The worst a false name gets is
- *  a link to the real Grok. Checked 16 Dec 2026: Grok asks "Send this
- *  message?" first; Grok Bot's web link opens its app with the box filled in,
- *  nothing sent (docs.grok.com/grok-bot/deep-links). */
-const BY_NAME: Record<string, (message: string) => string> = {
-  Grok: (m) => `https://grok.com/?q=${encodeURIComponent(m)}`,
-  "Grok Bot": (m) => `https://cursor.com/grok-bot/link/v1/prompt?text=${encodeURIComponent(m)}`
-};
 
 /** app: what the connection proved to be (appOf), null: not known. Claude,
  *  ChatGPT, Grok and Grok Bot get a link that opens them with the message

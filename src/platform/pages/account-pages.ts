@@ -701,7 +701,7 @@ function companyRow(c: OverviewCompany, i: number, list: OverviewCompany[]): str
 }
 
 export function siteFooter(brand: Brand): string {
-  return `<a href="/pricing">Pricing</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
+  return `<a href="/pricing">Pricing</a><a href="/help">Help</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
 }
 
 const addToClaude = (brand: Brand, big = false) =>

@@ -234,7 +234,7 @@ export function humanPage(request: Request): boolean {
   const h = request.headers;
   return request.method === "GET" && h.get("sec-fetch-mode") === "navigate" && !/prefetch|preview/i.test(h.get("sec-purpose") || h.get("purpose") || "") && humanAgent(request);
 }
-export const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
+const humanAgent = (request: Request) => classifyAgent(request.headers.get("user-agent") || "").agent === "human";
 
 export const START_DEVICES = ["computer", "phone", "x", "instagram", "facebook", "linkedin", "tiktok", "threads", "snapchat", "app"] as const;
 export type StartDevice = (typeof START_DEVICES)[number];
@@ -272,14 +272,22 @@ export async function countDevice(db: D1Database, step: DeviceStep, request: Req
 /** One more of a step today (with request: also per kind of browser).
  *  field: what was given in the home page's website field (waitlist.ts).
  *  Never throws. */
-export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
-  if (o.request && step !== "signin" && step !== "field") await countDevice(db, step, o.request, o.brand);
+export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin" | "stuck" | "field", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
+  if (o.request && step !== "signin" && step !== "stuck" && step !== "field") await countDevice(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)
     .run()
     .catch((e) => console.error("start step not counted", String(e).slice(0, 120)));
 }
+
+/** What was given in the home page's website field (waitlist.ts, sign-in.ts):
+ *  people only, at most FIELD_PER_DAY times a day. Never throws. */
+export async function countField(db: D1Database, request: Request, brand: Brand, lang: Lang, details: string[]): Promise<void> {
+  if (!humanAgent(request) || !(await reserveDailyLimit(db, "website_field", FIELD_PER_DAY).catch(() => false))) return;
+  for (const detail of details) await countStart(db, "field", { detail, brand, lang });
+}
+const FIELD_PER_DAY = 5000;
 
 /** The landing page's language: its address says it, except at the root
  *  (and /mcp), which follows the visitor. Crawlers get English there. */

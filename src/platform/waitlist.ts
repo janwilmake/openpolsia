@@ -97,7 +97,7 @@ import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
-import { countStart, humanAgent, sourceOfNewAccount } from "./start-flow";
+import { countField, sourceOfNewAccount } from "./start-flow";
 import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
 import type { Auth } from "./auth";
@@ -672,7 +672,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   const lang: Lang = isLang(asked) ? asked : langOf(request);
   const json = (request.headers.get("accept") || "").startsWith("application/json");
   const answer = (v: Record<string, unknown>, status = 200, set?: string) => Response.json(v, { status, headers: { "Cache-Control": "no-store", ...(set ? { "Set-Cookie": set } : {}) } });
-  const count = (detail: string) => (humanAgent(request) ? later(countStart(env.DB, "field", { detail, brand: brandOfHost(url.hostname), lang })) : undefined);
+  const count = (...details: string[]) => later(countField(env.DB, request, brandOfHost(url.hostname), lang, details));
   // The page saw an email address there when they pressed GO (it isn't sent)
   if (form.get("seen") === "email") return await count("email"), new Response(null, { status: 204 });
   // Checked as sent; only the copy shown back is cut
@@ -685,12 +685,9 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   const link = waitlistUrl(raw);
   const error = stringsOf(lang).landing.badUrl;
   if (!link) return json ? answer({ error }, 400) : landingPage(request, url, lang, { error, url: typed.slice(0, LINK_MAX) });
-  await count("go");
   // was: an email address was in it before ("counted": that one is counted)
   const was = form.get("was");
-  if (was === "email") await count("email");
-  if (was === "email" || was === "counted") await count("email-link");
-  if (typed.startsWith("@")) await count("handle");
+  await count("go", ...(was === "email" ? ["email"] : []), ...(was === "email" || was === "counted" ? ["email-link"] : []), ...(typed.startsWith("@") ? ["handle"] : []));
   const keep = waitlistCookie(url, link);
   // Signed in already: kept now, on to the thank-you page
   const session = request.headers.has("cookie") ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
