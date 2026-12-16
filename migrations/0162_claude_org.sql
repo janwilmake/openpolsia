@@ -7,8 +7,8 @@
 
 -- What an owner allowed, with their passkey: people with an address on this
 -- domain, vouched for by this Claude organisation, join as members. It holds
--- only while it isn't off, set_by still owns the company and the domain is
--- still proven for it (asked again on every call).
+-- only while it isn't off or suspended, set_by still owns the company and the
+-- domain is still proven for it (asked again on every call).
 CREATE TABLE IF NOT EXISTS claude_org_trust (
   id TEXT PRIMARY KEY,               -- cot_<random>
   company_id TEXT NOT NULL,
@@ -17,8 +17,11 @@ CREATE TABLE IF NOT EXISTS claude_org_trust (
   set_by TEXT NOT NULL,              -- the owner who confirmed it
   created_at TEXT NOT NULL,
   attested_at TEXT,                  -- the owner's word that the company has a DPA with this AI (customer-data.ts)
+  proof_ok_at TEXT NOT NULL,         -- the domain was last shown to be the company's, asked outside (domain-proof.ts): at the confirm, then about daily
+  proof_checked_at TEXT NOT NULL,    -- last asked
+  proof_failed_at TEXT,              -- a clear no: suspended since (NULL: not)
   off_at TEXT,
-  off_by TEXT
+  off_by TEXT                        -- a user id, or taken | suspended | handover | ended
 );
 -- One company for each organisation and domain: an assertion names no company
 CREATE UNIQUE INDEX IF NOT EXISTS claude_org_trust_pair ON claude_org_trust (issuer, domain) WHERE off_at IS NULL;
@@ -55,11 +58,23 @@ CREATE TABLE IF NOT EXISTS team_block (
   at TEXT NOT NULL,
   PRIMARY KEY (company_id, person)
 );
--- The ones from before: an invite they accepted, and they aren't in the team now
+-- (scripts/team-block-backfill.sql, the same: run it once more right after the
+-- deploy, for who left in between; runbook: research/claude-auto-connect.md)
+-- Everyone who was in a company's team before, as far as the rows say, and
+-- isn't now: an invite they accepted, a company they handed over, and what
+-- they did there (the activity, kept a year; their AI's calls, 30 days). Only
+-- people who still have an account (without one there is nothing to come back
+-- to but a new member); no placeholder addresses. Safe to run again.
 INSERT OR IGNORE INTO team_block (company_id, person, at)
-  SELECT i.company_id,
-         lower(CASE WHEN instr(i.email, '+') > 1 THEN substr(i.email, 1, instr(i.email, '+') - 1) || substr(i.email, instr(i.email, '@')) ELSE i.email END),
+  SELECT p.company_id,
+         lower(CASE WHEN instr(u.email, '+') > 1 THEN substr(u.email, 1, instr(u.email, '+') - 1) || substr(u.email, instr(u.email, '@')) ELSE u.email END),
          strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-    FROM company_invite i JOIN "company" c ON c.id = i.company_id
-   WHERE i.accepted_at IS NOT NULL AND i.accepted_by IS NOT NULL AND i.email LIKE '%_@_%' AND c.user_id != i.accepted_by
-     AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = i.company_id AND m.user_id = i.accepted_by);
+    FROM (
+      SELECT company_id, accepted_by AS user_id FROM company_invite WHERE accepted_at IS NOT NULL AND accepted_by IS NOT NULL
+      UNION SELECT company_id, invited_by FROM company_invite WHERE role = 'owner' AND accepted_at IS NOT NULL
+      UNION SELECT company_id, CASE WHEN json_valid(detail) THEN json_extract(detail, '$.from') END FROM company_audit WHERE action = 'transfer.accept' AND ok = 1
+      UNION SELECT company_id, actor_id FROM company_audit WHERE actor_kind IN ('mcp', 'user') AND actor_id IS NOT NULL
+      UNION SELECT m.company_id, g.user_id FROM mcp_call m JOIN mcp_grant g ON g.id = m.grant_id WHERE m.company_id != ''
+    ) p JOIN "company" c ON c.id = p.company_id JOIN "user" u ON u.id = p.user_id
+   WHERE c.user_id != p.user_id AND u.email LIKE '%_@_%' AND u.email NOT LIKE '%.invalid'
+     AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = p.company_id AND m.user_id = p.user_id);

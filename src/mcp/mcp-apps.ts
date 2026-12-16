@@ -1073,6 +1073,11 @@ export interface AppToolContext {
 }
 
 /** tools/call of an app tool; null: not one of them. */
+/** The owner's own AI: the owner's connection for their account. One bound to
+ *  this company (by auto-connect: their Claude organisation says who it is,
+ *  auto-connect.ts) never is. */
+const ownersOwnAI = (x: AppToolContext): boolean => x.company.role === "owner" && !x.bound;
+
 /** The caller's email, the owner's too: who decided or proposed a card. */
 async function byOf(x: AppToolContext): Promise<string | undefined> {
   return x.who ?? (await emailOf(x.env.DB, x.userId)) ?? undefined;
@@ -1103,7 +1108,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       // Whether their AI may approve its own posts (post-rule.ts)
       const rule = await postRuleOf(x.env.DB, company.id);
       const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;
-      const ruleLine = rule && !(x.company.role === "owner" && rule.userId === x.userId)
+      const ruleLine = rule && !(ownersOwnAI(x) && rule.userId === x.userId)
         ? "Posting rule: on, for the owner's own AI only; for you a post waits for the founder's own yes (decideApproval approve gives them its confirm link)."
         : rule
         ? `Posting rule: on, ${ruleText(rule)}${rule.maxPerDay ? ` (${used} used today)` : ""}.`
@@ -1167,7 +1172,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const action = actionOf(card);
   // Who may approve or edit it (cardApprover): money and the live Stripe
   // account only the owner; anyone else who decides cards may reject it
-  if (decision !== "reject" && cardApprover(card) === "owner" && x.company.role !== "owner") {
+  // (a connection for one company gets the owner's confirm link, nothing else)
+  if (decision !== "reject" && cardApprover(card) === "owner" && !(x.company.role === "owner" && (ownersOwnAI(x) || LINK_ONLY_ACTIONS.includes(action)))) {
     return fail(
       action === ADS_CAMPAIGN_ACTION
         ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideApproval). You can reject it."
@@ -1253,7 +1259,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   let underRule = false;
   if (decision === "approve" && card.kind === "post") {
     const rule = await postRuleOf(x.env.DB, company.id);
-    const mine = rule && x.company.role === "owner" && rule.userId === x.userId ? rule : null;
+    const mine = rule && ownersOwnAI(x) && rule.userId === x.userId ? rule : null;
     const gap = mine ? ruleGap(mine, postsTo, await ruleChannels(x.env.DB, company.id, mine.userId)) : null;
     if (mine && !gap && (!postsTo.length || (await usePostRule(x.env.DB, company.id, mine)))) underRule = true;
     else {

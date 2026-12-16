@@ -58,7 +58,8 @@ import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TT
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
 import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isBoundGrant, isBuildGrant, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
-import { AUTO_ACCOUNT_TOOLS, autoConnectOn, autoRefusal, isAutoGrant } from "./auto-connect";
+import { AUTO_ACCOUNT_TOOLS, autoRefusal, isAutoGrant } from "./auto-connect";
+import { autoConnectForUser } from "../platform/claude-org";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
@@ -444,7 +445,7 @@ export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
  *  owner may let someone in the team pay (payer-of.ts payersOn). auto: the
- *  owner may let their Claude organisation in (claude-org.ts autoConnectOn). */
+ *  owner may let their Claude organisation in (claude-org.ts autoConnectForUser). */
 export const accountTools = (chatgpt = false, payers = false, auto = false): McpToolDef[] =>
   ACCOUNT_TOOLS.map((t) => {
     if (t.name !== MEMBERS_TOOL.name) return { ...t };
@@ -541,7 +542,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
-  const argSchema = accountTools(!!state.chatgpt, payersOn(env), autoConnectOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  const argSchema = accountTools(!!state.chatgpt, payersOn(env), await autoConnectForUser(env, userId)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // A colleague's by their Claude organisation: its one company, nothing of
   // the person's own account (auto-connect.ts)

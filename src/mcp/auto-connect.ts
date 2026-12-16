@@ -25,7 +25,7 @@
 // once the assertion proved genuine, says why in a few words: Claude shows
 // that to the organisation's admin who tests the connection.
 import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
-import { autoConnectHolds, autoConnectOn, blockKeys, cleanIssuer, domainProblem, isBlocked, isProven, issuerShort, trustsOf, type Trust } from "../platform/claude-org";
+import { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, blockKeys, cleanIssuer, isAutoGrant, isBlocked, issuerShort, trustsOf, type TrustOf } from "../platform/claude-org";
 import { isSharing, refusedBySharing } from "../capabilities/payments/stripe-sharing";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { recordAudit } from "../platform/audit";
@@ -38,17 +38,12 @@ import { readCapped } from "../platform/net-guard";
 import type { Env } from "../platform/types";
 import { MCP_SCOPE } from "./grants";
 
-export { autoConnectHolds, autoConnectOn };
+export { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, isAutoGrant };
 
 export const JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 /** What the server metadata adds while it is on: RFC 8414's grant type and
  *  the MCP extension's signal (ID-JAG draft 7.2) */
 export const ID_JAG_PROFILE = "urn:ietf:params:oauth:grant-profile:id-jag";
-
-/** The grant's client_id of a connection made here (the tokens carry
- *  Claude's). Only this file makes one. */
-export const AUTO_CLIENT_ID = "claude-auto-connect";
-export const isAutoGrant = (grant: { client_id: string }) => grant.client_id === AUTO_CLIENT_ID;
 
 /** Claude's own client metadata document, its client_id here: a public client
  *  (its document says token_endpoint_auth_method none) */
@@ -201,7 +196,8 @@ interface Asserted {
 
 /** Every check of the assertion, in the order of the top; its jti is used up
  *  by this. Throws Refused. */
-async function checkAssertion(db: D1Database, request: Request, jwt: string, o: { issuer: string; resource: string; clientId: string }): Promise<Asserted> {
+async function checkAssertion(env: Env, request: Request, jwt: string, o: { issuer: string; resource: string; clientId: string }): Promise<Asserted> {
+  const db = env.DB;
   // What it says, before anything is known about it
   let header: ReturnType<typeof decodeProtectedHeader>;
   let said: JWTPayload & Record<string, unknown>;
@@ -221,7 +217,7 @@ async function checkAssertion(db: D1Database, request: Request, jwt: string, o: 
   const minute = new Date().toISOString().slice(11, 16);
   const ip = request.headers.get("cf-connecting-ip");
   if (!(await reserveDailyLimit(db, `${await ipLimitKey(ip, "ema_ip")}:${minute}`, PER_IP))) refuse("too many from this address", "slow_down");
-  const trusts = await trustsOf(db, iss);
+  const trusts = await trustsOf(env, iss);
   if (!trusts.length) refuse("iss: no company trusts it");
   if (!(await reserveDailyLimit(db, `${await ipLimitKey(`${ip}|${iss}`, "ema_iss_ip")}:${minute}`, PER_ISSUER_IP))) refuse("too many for this issuer from this address", "slow_down");
 
@@ -263,7 +259,7 @@ async function checkAssertion(db: D1Database, request: Request, jwt: string, o: 
 
 // ---------- The person ----------
 
-type Company = Trust & { name: string; slug: string };
+type Company = TrustOf;
 
 const userByEmail = async (db: D1Database, email: string): Promise<{ id: string } | null> =>
   (await db.prepare(`SELECT id FROM "user" WHERE email = ?`).bind(email).first<{ id: string }>()) ?? (await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? LIMIT 1`).bind(email).first<{ id: string }>());
@@ -379,14 +375,16 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
     try {
       who = issuerShort(cleanIssuer(decodeJwt(jwt).iss) ?? "");
     } catch {}
-    const a = await checkAssertion(db, request, jwt, { ...o, clientId: CLAUDE_CLIENT_ID });
+    const a = await checkAssertion(env, request, jwt, { ...o, clientId: CLAUDE_CLIENT_ID });
 
     // The one company: this organisation and this address's domain (a pair is
     // one company's); a tenant ID, if the admin gave one, must be its own
-    const t = domainProblem(a.domain) ? undefined : a.trusts.find((x) => x.domain === a.domain);
+    const t = a.trusts.find((x) => x.domain === a.domain);
     if (a.tenant !== null && !a.trusts.some((x) => (x.company_id === a.tenant || x.slug === a.tenant) && (!t || x.id === t.id))) refuse("aud_tenant: another company");
     const brand = brandOfHost(new URL(o.issuer).hostname);
-    if (!t || !(await isProven(db, t.company_id, t.domain))) throw new Denied(`No company on ${brand.name} lets this Claude organisation in for addresses at ${a.domain}.`);
+    if (!t) throw new Denied(`No company on ${brand.name} lets this Claude organisation in for addresses at ${a.domain}.`);
+    // (the domain's proof: at the last check outside, and in what we keep)
+    if (t.suspended) throw new Denied(`Paused: ${t.domain} isn't shown to be ${t.name}'s right now. Its owner sees what to do on the company's page.`);
     const { userId, joined } = await personIn(env, t, a.email, brand.id);
     const grant = await grantOf(db, t, userId, joined);
     await carryAttestation(db, t, grant.id);
@@ -424,16 +422,37 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
  *  tokens, export, deletion, domains, ideas, the confirm-in-chat switch. An
  *  allowlist: a tool added later is refused. */
 export const AUTO_ACCOUNT_TOOLS: readonly string[] = ["listCompanies", "switchCompany", "members"];
-/** A company tool that reaches the person's other companies or account */
+/** The company tools it gets, as the person's role there allows. An allowlist
+ *  too: a new tool is closed here until someone puts it in this list or the
+ *  next one (claude-auto-connect-test fails until then). */
+export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
+  // Reading
+  "whoami", "readFile", "listApps", "appLogs", "appEmailLog", "appUsage", "appScriptRuns", "queryAppDb", "testApp", "screenshotPage", "getAnalytics", "shareLinks", "listTasks", "listCards", "repoHistory", "repoCloneLink", "stripeStatus", "stripeEvents", "stripeRead", "listSecrets", "listTrash", "listRepos",
+  "domainSteps", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
+  // The work
+  "testAppWrite", "callApp", "uploadLink", "uploadFiles", "saveFile", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
+  "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "sendWeeklyUpdate", "draftNewsletter", "sendToList", "uploadSecretLink",
+  // An admin's
+  "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
+  "connectSocial", "pickSocialAccount", "connectUnipile", "inviteSocial", "disconnectSocial", "deletePost", "reschedulePost",
+  // Only a confirm link for the owner (live Stripe, a rule), or looking
+  "stripeWrite", "stripeRule", "postRule", "phone", "phoneNumber", "phoneCompliance", "ads", "adCampaign"
+]);
+/** ... and the ones it doesn't get, decided: they reach the person's other
+ *  companies (socialLink), leave something that works on without the
+ *  connection (a repo's push link, a routine's trigger), or are the owner's
+ *  money. */
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "repoPushLink", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", "setupPayments", "adBalance"]);
+/** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
-  return name === "socialLink" || (name === "updateCompany" && (args.parent !== undefined || args.accountSecrets !== undefined));
+  // (the person's own list of companies; their account's secrets)
+  return !AUTO_COMPANY_TOOLS.has(name) || (name === "updateCompany" && (args.parent !== undefined || args.accountSecrets !== undefined));
 }
-/** The owner's calls that stay the owner's here: what they ask for waits for
- *  their own confirm in the browser (live Stripe, a rule), or is the company's
- *  own (its details, its cards). For every other call the owner counts as an
- *  admin: what else is the owner's spends from their account's wallet or card
- *  or shows it. */
-const OWNER_CALLS: readonly string[] = ["pendingApprovals", "decideCard", "stripeWrite", "stripeRule", "postRule", "updateCompany"];
+/** The owner's calls where the owner stays the owner here: each only shows
+ *  what waits or gives a link that the owner confirms in their browser, with
+ *  their passkey (mcp-apps.ts checks bound for the rest). For every other call
+ *  the owner counts as an admin: such a connection never is the owner's own AI. */
+const OWNER_CALLS: readonly string[] = ["pendingApprovals", "decideCard", "stripeWrite", "stripeRule", "postRule"];
 export const ownerHere = (name: string): boolean => OWNER_CALLS.includes(name);
 
 /** What a refused call says */

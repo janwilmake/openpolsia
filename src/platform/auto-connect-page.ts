@@ -5,7 +5,7 @@
 // (confirmations.ts); turning off and letting someone back in are done at
 // once, by the owner or an admin.
 import type { Auth } from "./auth";
-import { autoConnectOn, letBackIn, turnOffTrust } from "./claude-org";
+import { autoConnectFor, autoConnectOn, letBackIn, turnOffTrust } from "./claude-org";
 import { INBOX_PATH } from "./confirmations";
 import { companyWithRole } from "./members";
 import type { Env } from "./types";
@@ -42,6 +42,7 @@ export async function handleAutoConnectPage(request: Request, env: Env, url: URL
     await letBackIn(env.DB, c.id, form.get("back")!, by);
     return to(back.href);
   }
+  if (!autoConnectFor(env, c.id)) return page("Not yet", "This isn't available for this company yet.", 404);
   if (c.role !== "owner") return page("Only the owner", "Only the company's owner lets a Claude organisation in.", 403);
   const ask = await askAutoConnect(env, { userId: session.user.id, companyId: c.id, companyName: c.name, issuer: form.get("issuer"), domain: form.get("domain"), askedBy: null, grantId: null, origin: url.origin });
   return "error" in ask ? page("Not yet", ask.error) : to(`${INBOX_PATH}/${ask.id}`);
@@ -50,7 +51,7 @@ export async function handleAutoConnectPage(request: Request, env: Env, url: URL
 // ---------- The how-to in /docs (public/docs.html) ----------
 
 const DOCS_MARK = "<!-- claude-team -->";
-/** The steps, only while it is on: the mark in docs.html */
+/** The steps, only while it is on for everyone: the mark in docs.html */
 export const docsWithAutoConnect = (html: string, on: boolean): string => html.replace(DOCS_MARK, on ? DOCS_HTML : "");
 const DOCS_HTML = `<h3 id="claude-team">Let your Claude team in automatically</h3>
     <p>On Claude Team or Enterprise, your colleagues join your company here by themselves, without signing in. You need to own the company here, a <a href="/approvals/passkeys">passkey</a> (a new one works after 24 hours), a domain of your own connected here (or email on it), and an admin of your Claude organisation.</p>
@@ -60,5 +61,5 @@ const DOCS_HTML = `<h3 id="claude-team">Let your Claude team in automatically</h
       <li>On your company's page in the <a href="/dashboard">dashboard</a>: paste it, pick your domain, and confirm with your passkey.</li>
       <li>Back in Claude: <strong>Test connection</strong>, choose who gets it, and save.</li>
     </ol>
-    <p>They join as members; you or an admin change that. Someone you remove from the team stays out until you let them back in. Someone who leaves your Claude organisation loses access within an hour: remove them from the team here too, since they could still sign in themselves.</p>
+    <p>They join as members; you can make someone an admin. Admins, and you, keep an admin's rights through it, so whoever runs your Claude organisation can act here as any of you. Payments, handovers, new admins and taking an admin out still wait for your passkey. Keep the record that proves your domain in its DNS: we check it every day, and without it nobody comes in. Someone you remove from the team stays out until you let them back in. Someone who leaves your Claude organisation loses access within an hour: remove them from the team here too, since they could still sign in themselves.</p>
 `;

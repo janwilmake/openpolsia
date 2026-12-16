@@ -24,7 +24,7 @@ import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/page
 import { CARD_ACTION_LABEL, INBOX_PATH, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
 import { handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
-import { liveGrant } from "../mcp/grants";
+import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
 import { ATTEST_NOTE, attestText, customerDataSince } from "./customer-data";
 import { confirmedDelete } from "../mcp/delete-company";
@@ -114,8 +114,19 @@ const MEANS: Record<string, string> = {
   act: "This can't be undone.",
   owner: "They would own the company; you stay in it as an admin.",
   team: "Admins also change settings, domains, social accounts and the team.",
-  autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Compare the address with the Issuer URL in Claude's own settings."
+  less: "They lose an admin's rights here.",
+  autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings."
 };
+
+/** An admin taken out or made a member (asked through auto-connect) */
+function lessRights(r: ConfirmationRow): boolean {
+  try {
+    const p = JSON.parse(r.payload);
+    return r.kind === "team" && (p.action === "remove" || (p.action === "role" && p.role === "member"));
+  } catch {
+    return false;
+  }
+}
 
 /** The box for a Claude organisation let into a company that holds customer
  *  data (customer-data.ts), or "": ticked once, for everyone who joins by it */
@@ -137,7 +148,7 @@ async function itemPage(r: ConfirmationRow & { company_name: string | null }, ba
   if (org) said = [`Claude organisation: ${org.issuer}`, `Addresses at: ${org.domain}`];
   const body = `${banner}<h1>${e(r.title)}</h1>
 <p class="muted">${e(r.company_name || "")}${r.asked_by ? ` · asked by ${e(r.asked_by)}` : ""} · ${e(at(r.created_at))} · until ${e(at(r.expires_at))}</p>
-${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[org ? "autoConnect" : isHandover(r) ? "owner" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
+${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[org ? "autoConnect" : isHandover(r) ? "owner" : lessRights(r) ? "less" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
 <form method="post" action="${e(path)}">${seenField(await seenOf(r))}${box}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">${what}</button><button type="submit" name="decision" value="reject" formnovalidate>Decline</button></div></form>`;
   return new Response(consentPage(r.title, body), { headers: CONSENT_HEADERS });
 }
@@ -185,7 +196,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
     if (!stepped) return back303(verifyHref(path, only));
     // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts; on the company page: auto-connect-page.ts)
     const own = (row.kind === "act" || !!org) && !row.grant_id;
-    const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
+    const grant = row.grant_id ? await usableGrant(env, row.grant_id) : null;
     if (!own && (!grant || grant.user_id !== user.id)) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
     // A handover's or an admin's check is for it alone, once
     if (only && !(await useStepup(request, env, user.id, only))) return back303(verifyHref(path, only));

@@ -125,9 +125,8 @@ import { retireAccount } from "../capabilities/payments/stripe-connect";
 import { PAYER_OFFERS_PER_DAY, PAYER_PATH, giveRight, invitedToPay, payerGone, rightFromInvite, rightHolders, takeRight } from "../capabilities/payments/payer";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { CONFIRM_TTL_MS, addConfirmation, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
-import { autoConnectOn, autoConnectView, checkTrust, issuerShort, letBackIn, removeFromTeam, setTrust, turnOffTrust } from "../platform/claude-org";
+import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, endTrustsOnHandover, issuerShort, letBackIn, removeFromTeam, setTrust, turnOffTrust, usableGrant } from "../platform/claude-org";
 import { isAutoGrant } from "./auto-connect";
-import { liveGrant } from "./grants";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -155,7 +154,7 @@ export const withBilling = (t: McpToolDef): McpToolDef => ({
   inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema as { properties: Record<string, unknown> }).properties, billing: { type: "boolean", description: "role, invite: may pay for this company (the owner only)" } } } as McpToolDef["inputSchema"]
 });
 
-/** With EMA_FROM set (claude-org.ts autoConnectOn): the owner lets their
+/** With it on for one of their companies (claude-org.ts autoConnectForUser): the owner lets their
  *  Claude organisation's people in. */
 const AUTO_ACTIONS = ["autoConnect", "autoConnectOff", "letBackIn"];
 const AUTO_TEXT =
@@ -358,7 +357,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const db = env.DB;
   const userId = state.grant.user_id;
   const action = a.action ?? "list";
-  const auto = autoConnectOn(env);
+  const auto = await autoConnectForUser(env, userId);
   if (!["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer", ...(auto ? AUTO_ACTIONS : [])].includes(action)) return fail('action: "list", "activity", "invite", "revoke", "remove", "role", "transfer" or "cancelTransfer"');
   const c = a.company !== undefined ? await findCompany(db, userId, a.company) : state.company;
   if (!c) return a.company !== undefined ? notFound(a.company) : noCompanyAnswer();
@@ -410,7 +409,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
             ...(pays.grace ? { nobodyAccepted: pays.grace.paused ? "Paused: nobody pays. The owner pays again on the company's page in the dashboard, or someone with billing accepts." : `On the owner's wallet until ${pays.grace.endsAt.slice(0, 10)}, then its apps pause: the owner pays, or someone with billing accepts.` } : {})
           }
         : {}),
-      ...(auto && atLeast(role, "admin") ? await autoConnectList(db, c.id) : {}),
+      ...(autoConnectFor(env, c.id) && atLeast(role, "admin") ? await autoConnectList(db, c.id) : {}),
       ...(on ? {} : { note: NOT_ON })
     });
   }
@@ -491,7 +490,11 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   /** A handover, an admin invite, a member made admin: only the founder's
    *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
    *  is made or emailed until then; the AI never gets the invite's link. */
-  const waitForFounder = async (kind: "owner" | "admin" | "transfer" | "role"): Promise<McpCallAnswer> => {
+  // ... and, asked by a connection by auto-connect (auto-connect.ts: their
+  // Claude organisation says who it is, not a sign-in here), an admin taken
+  // out or made a member
+  const byAuto = isAutoGrant(state.grant);
+  const waitForFounder = async (kind: "owner" | "admin" | "transfer" | "role" | "demote" | "remove"): Promise<McpCallAnswer> => {
     const pays = billing === true ? ", who may pay for it" : billing === false && kind === "role" ? ", who may no longer pay for it" : "";
     const title =
       kind === "owner"
@@ -500,13 +503,17 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
           ? `Hand ${c.name} over to ${email} (in the team): they become the owner`
           : kind === "admin"
             ? `Invite ${email} to ${c.name} as an admin${pays}`
-            : `Make ${email} an admin of ${c.name}${pays}`;
+            : kind === "remove"
+              ? `Take ${email}, an admin, out of ${c.name}`
+              : kind === "demote"
+                ? `Make ${email}, an admin of ${c.name}, a member`
+                : `Make ${email} an admin of ${c.name}${pays}`;
     const payload = { action, email, ...(wantRole ? { role: wantRole } : {}), why: a.why ?? "", ...(a.task != null ? { task: a.task } : {}), ...(billing !== undefined ? { billing } : {}), origin: state.origin };
     const cf = await addConfirmation(db, { userId, companyId: c.id, kind: "team", key: `${action}:${email}:${wantRole ?? ""}`, title, askedBy: state.grant.client_name || null, grantId: state.grant.id, payload });
     if ("error" in cf) return fail(cf.error);
     // A handover asked for: the owner hears of it by email too (an AI may have been talked into it)
     if ((kind === "owner" || kind === "transfer") && !cf.existing) waitUntil(handoverNotice(env, sendPlatformEmail, { to: me.email, company: c.name, companyId: c.id, newOwner: email, client: state.grant.client_name, url: confirmUrl(state.origin, cf.id) }));
-    waitUntil(teamNote(env, c.id, `${state.grant.client_name || "An agent"} asked to ${kind === "admin" ? `invite ${email} as an admin` : kind === "role" ? `make ${email} an admin` : `hand the company over to ${email}`}: it waits for the owner's confirmation.`));
+    waitUntil(teamNote(env, c.id, `${state.grant.client_name || "An agent"} asked to ${kind === "admin" ? `invite ${email} as an admin` : kind === "role" ? `make ${email} an admin` : kind === "remove" ? `take ${email} (an admin) out` : kind === "demote" ? `make ${email} (an admin) a member` : `hand the company over to ${email}`}: it waits for the owner's confirmation.`));
     const inbox = await inboxLine(db, userId, state.origin, state.grant.id);
     return answer({
       waiting: true,
@@ -514,7 +521,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       confirmUrl: confirmUrl(state.origin, cf.id),
       expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
       approvals: inbox,
-      note: `Nothing ${kind === "role" ? "changed" : "sent"} yet: ${kind === "owner" || kind === "transfer" ? "handing the company over" : "an admin"} needs the founder's own confirmation in their browser, with their passkey. Give the founder this link and say in one line what it does: ${confirmUrl(state.origin, cf.id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It works ${CONFIRM_TTL_MS / 86400_000} days. You can't confirm it yourself (decideApproval can't); ${kind === "role" ? "then they are an admin" : "then we email them the link, which you never get"}.`
+      note: `Nothing ${["role", "demote", "remove"].includes(kind) ? "changed" : "sent"} yet: ${kind === "owner" || kind === "transfer" ? "handing the company over" : kind === "remove" || kind === "demote" ? "taking an admin's rights away from this connection (it came in through the Claude organisation)" : "an admin"} needs the founder's own confirmation in their browser, with their passkey. Give the founder this link and say in one line what it does: ${confirmUrl(state.origin, cf.id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It works ${CONFIRM_TTL_MS / 86400_000} days. You can't confirm it yourself (decideApproval can't); ${kind === "role" ? "then they are an admin" : kind === "demote" ? "then they are a member" : kind === "remove" ? "then they are out" : "then we email them the link, which you never get"}.`
     });
   };
 
@@ -673,7 +680,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!open && person) {
         const t = await openTransfer(db, c.id);
         if (t?.to_user === person.user_id) {
-          if (role !== "owner") return fail("Only the owner withdraws a handover.");
+          if (role !== "owner" || byAuto) return fail("Only the owner withdraws a handover, with a connection they signed in for.");
           await cancelHandover(db, c.id);
           waitUntil(teamNote(env, c.id, `${by} withdrew the ownership transfer.`));
           return answer({ revoked: email, cancelled: "transfer", note: "The link works no more." });
@@ -681,12 +688,12 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       }
       if (!open) return fail(`No open invite for ${email}. list shows them.`);
       if (open.role === "owner") {
-        if (role !== "owner") return fail("Only the owner withdraws an owner invite (handover).");
+        if (role !== "owner" || byAuto) return fail("Only the owner withdraws an owner invite (handover), with a connection they signed in for.");
         await cancelHandover(db, c.id);
         waitUntil(teamNote(env, c.id, `${by} withdrew the owner invite (handover) of ${email}.`));
         return answer({ revoked: email, role: HANDOVER_INVITE, note: "The link works no more; nothing moved." });
       }
-      if (open.role === "admin" && role !== "owner") return fail("Only the owner withdraws an admin's invite.");
+      if (open.role === "admin" && (role !== "owner" || byAuto)) return fail("Only the owner withdraws an admin's invite, with a connection they signed in for.");
       await db.prepare(`UPDATE company_invite SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`).bind(Date.now(), open.id).run();
       waitUntil(teamNote(env, c.id, `${by} withdrew the invite of ${email}.`));
       return answer({ revoked: email, note: "The link works no more." });
@@ -698,6 +705,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const self = person.user_id === userId;
       if (!self && !atLeast(role, "admin")) return fail(`Only an admin or the owner can remove people: you are ${article(role)}. You can leave (remove with your own email).`);
       if (!self && person.role === "admin" && role !== "owner") return fail("Only the owner removes an admin.");
+      if (person.role === "admin" && byAuto && !opts.confirmed) return self ? fail("An admin leaves with a connection they signed in for themselves, or the owner takes them out.") : waitForFounder("remove");
       if (!(await removeFromTeam(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
       // Every env.COMPANY pass ends (team-shrank.ts); customers stay signed in
       const passesEnded = await teamShrank(env, c.id);
@@ -724,6 +732,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (role !== "owner") return fail(`Only the owner changes roles: you are ${article(role)}.`);
       // A member made an admin: only on the founder's confirm in their browser
       if (wantRole === "admin" && person && person.role === "member" && !opts.confirmed) return waitForFounder("role");
+      if (wantRole === "member" && person?.role === "admin" && byAuto && !opts.confirmed) return waitForFounder("demote");
       if (billing !== undefined) {
         if (!person) return fail(`${email} isn't in "${c.name}". list shows who is; invite with billing true for someone new.`);
         if (person.role === "owner") return fail("The owner pays unless someone in the team accepted to: nothing to give.");
@@ -789,7 +798,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
 
     case "cancelTransfer": {
-      if (role !== "owner") return fail(`Only the owner can do this: you are ${article(role)}.`);
+      if (role !== "owner" || byAuto) return fail(`Only the owner can do this${byAuto && role === "owner" ? ", with a connection they signed in for" : `: you are ${article(role)}`}.`);
       if (!(await cancelHandover(db, c.id))) return fail("No handover waits (no transfer, no owner invite).");
       waitUntil(teamNote(env, c.id, `${by} withdrew the ownership handover.`));
       return answer({ cancelled: true });
@@ -824,6 +833,7 @@ async function autoConnectAction(env: Env, waitUntil: (p: Promise<unknown>) => v
     return answer({ off: r.off, connectionsEnded: r.ended, note: "Their connections by it stopped at once. Who joined stays in the team: remove takes someone out." });
   }
   if (c.role !== "owner") return fail(`Only the owner of "${c.name}" lets a Claude organisation in: you are ${article(c.role)}.`);
+  if (!autoConnectFor(env, c.id)) return fail("This isn't available for this company yet.");
   const ask = await askAutoConnect(env, { userId: me.id, companyId: c.id, companyName: c.name, issuer: a.claudeOrganisation, domain: a.domain, askedBy: state.grant.client_name || null, grantId: state.grant.id, origin: state.origin });
   if ("error" in ask) return fail(ask.error);
   waitUntil(teamNote(env, c.id, `${state.grant.client_name || "An agent"} asked to let a Claude organisation in for ${ask.domain}: it waits for the owner's confirmation.`));
@@ -834,7 +844,7 @@ async function autoConnectAction(env: Env, waitUntil: (p: Promise<unknown>) => v
     confirmUrl: url,
     expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
     approvals: await inboxLine(db, me.id, state.origin, state.grant.id),
-    note: `Nothing is on yet: only the founder confirms this, in their browser with their passkey. Give them this link and say what it does: everyone in that Claude organisation with an address at ${ask.domain} joins ${c.name} as a member by themselves, and sees its documents, email and app data. ${url} You can't confirm it yourself (decideApproval can't), and a yes in the chat doesn't.`
+    note: `Nothing is on yet: only the founder confirms this, in their browser with their passkey. Give them this link and say what it does: everyone in that Claude organisation with an address at ${ask.domain} joins ${c.name} as a member by themselves, and sees its documents, email and app data; admins and the founder themselves keep an admin's rights through it. ${url} You can't confirm it yourself (decideApproval can't), and a yes in the chat doesn't.`
   });
 }
 
@@ -845,7 +855,7 @@ export async function askAutoConnect(
   env: Env,
   o: { userId: string; companyId: string; companyName: string; issuer: unknown; domain: unknown; askedBy: string | null; grantId: string | null; origin: string }
 ): Promise<{ id: string; domain: string } | { error: string }> {
-  const v = await checkTrust(env.DB, o.companyId, o);
+  const v = await checkTrust(env, o.companyId, o);
   if ("error" in v) return v;
   const cf = await addConfirmation(env.DB, {
     userId: o.userId,
@@ -863,7 +873,6 @@ export async function askAutoConnect(
 /** The owner confirmed it on /approvals (after their session, the passkey
  *  check for it alone, and the tick where the company holds customer data). */
 export async function confirmedAutoConnect(env: Env, row: Pick<ConfirmationRow, "user_id" | "company_id">, ask: { issuer: string; domain: string }, attested: boolean): Promise<{ ok: boolean; text: string }> {
-  if (!autoConnectOn(env)) return { ok: false, text: "This isn't available now. Nothing was done." };
   const c = await findCompany(env.DB, row.user_id, row.company_id);
   const me = await userOf(env.DB, row.user_id);
   if (!c || !me || c.role !== "owner") return { ok: false, text: "This company isn't yours any more. Nothing was done." };
@@ -893,7 +902,7 @@ async function handoverNotice(env: Env, send: typeof sendMail, o: { to: string; 
  *  runs now, checked again in full as the asking connection (which must
  *  still be connected) on the company the founder still owns. */
 export async function confirmedTeamAction(env: Env, waitUntil: (p: Promise<unknown>) => void, row: Pick<ConfirmationRow, "user_id" | "company_id" | "grant_id" | "payload">): Promise<{ ok: boolean; text: string; data?: Record<string, any> }> {
-  const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
+  const grant = row.grant_id ? await usableGrant(env, row.grant_id) : null;
   if (!grant || grant.user_id !== row.user_id) return { ok: false, text: "The agent that asked was disconnected, so this no longer works. Nothing was done." };
   const c = await findCompany(env.DB, row.user_id, row.company_id);
   if (!c || c.role !== "owner") return { ok: false, text: "This company isn't yours any more. Nothing was done." };
@@ -912,7 +921,9 @@ export async function confirmedTeamAction(env: Env, waitUntil: (p: Promise<unkno
   } catch {}
   if ((out as any).isError) return { ok: false, text: `Nothing was done: ${String(d.error || "that didn't work.")}`, data: d };
   const who = String(d.invited || d.proposed || d.email || args.email || "");
-  const text = d.waiting
+  const text = d.removed
+    ? `${String(d.removed)} is out of the team.`
+    : d.waiting
     ? String(d.note || "It waits.")
     : d.invited || d.proposed
       ? `${d.proposed ? `Proposed ${who} as the new owner` : `Invited ${who}${d.role === HANDOVER_INVITE ? " as the new owner" : ` as ${article(d.role)}`}`}. ${d.emailed ? "We emailed them the link." : "The email didn't go out: ask your AI to invite them again."}`
@@ -1299,6 +1310,8 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards([...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION], "Closed: the company changed owner. The new owner asks again if they want it."));
   // The old owner's posting rule (post-rule.ts) goes, so it can't come back after a hand-back
   await step("deleting the old owner's posting rule", () => forgetPostRule(db, companyId));
+  // ... and the Claude organisations they let in (claude-org.ts), with the access given that way
+  await step("turning off the old owner's auto-connect", () => endTrustsOnHandover(db, companyId));
   // Ads the old owner confirmed or paid for stop (what they didn't use goes back to them)
   await step("stopping the old owner's ad campaigns", () => stopForTransfer(env as any, companyId));
   const booked = await step("booking the wallet's month", () => stub.appWalletFinal());

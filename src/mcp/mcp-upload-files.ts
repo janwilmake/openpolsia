@@ -35,7 +35,8 @@ import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, relPath, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
 import { newTitleError } from "../platform/doc-store";
 import { MCP_UPLOAD_BYTES_PER_DAY } from "../platform/caps";
-import { issuerOf, liveGrant } from "./mcp-oauth";
+import { issuerOf } from "./mcp-oauth";
+import { usableGrant } from "../platform/claude-org";
 import { actingAs, companyAccess } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpToolDef } from "./mcp-tools";
@@ -180,7 +181,7 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     .first<Row>();
   if (!row) return unauthorized("Unknown upload token.");
   if (Number(row.expires_at) <= Date.now()) return unauthorized(`This drop zone expired (they work ${UPLOAD_FILES_TTL_MS / 60_000} minutes): ask Claude for a new one.`);
-  const grant = await liveGrant(env.DB, row.grant_id);
+  const grant = await usableGrant(env, row.grant_id);
   if (!grant) return unauthorized("This connection was revoked.");
   const owned = await companyAccess(env.DB, grant.user_id, row.company_id);
   if (!owned) {

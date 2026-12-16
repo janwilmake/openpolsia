@@ -765,19 +765,19 @@ function customerDataCard(companyId: string, v: CustomerDataCardView): string {
 /** "Let your Claude team in automatically" (claude-org.ts), for the owner and
  *  admins: what is on, who joined by it, who is kept out; the owner turns it
  *  on (then /approvals asks for their passkey). Plain forms (auto-connect-page.ts). */
-function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean): string {
+function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, docs: boolean): string {
   const esc = escapeHtml;
   const action = `/api/company/${encodeURIComponent(companyId)}/auto-connect`;
   const button = (name: string, value: string, label: string) => `<form method="post" action="${action}"><button name="${name}" value="${esc(value)}">${label}</button></form>`;
   const on = v.trusts
-    .map((t) => `<li><span class="name" title="${esc(t.issuer)}">${esc(t.domain)} <span class="muted">${esc(t.issuer.slice(t.issuer.lastIndexOf("/") + 1))}</span></span><span class="end"><span class="pill${t.proven ? "" : " off"}">${t.proven ? "On" : "Domain not connected"}</span>${button("off", t.id, "Turn off")}</span></li>`)
+    .map((t) => `<li><span class="name" title="${esc(t.issuer)}">${esc(t.domain)} <span class="muted">${esc(t.issuer.slice(t.issuer.lastIndexOf("/") + 1))}</span></span><span class="end"><span class="pill${t.proven ? "" : " off"}">${t.proven ? "On" : "Paused: domain not proven"}</span>${button("off", t.id, "Turn off")}</span></li>`)
     .join("");
   const joined = v.joined.map((p) => `<li><span class="name">${esc(p.email)}</span><span class="end">joined ${esc(p.since.slice(0, 10))}</span></li>`).join("");
   const blocked = v.trusts.length ? v.blocked.map((e) => `<li><span class="name muted">${esc(e)}</span><span class="end">removed ${button("back", e, "Let back in")}</span></li>`).join("") : "";
   const form = !owner
     ? ""
     : v.domains.length
-      ? `<form class="about dpa" method="post" action="${action}"><label>Issuer URL from Claude<input class="url" name="issuer" required maxlength="300" placeholder="https://identity.anthropic.com/issuers/…" autocomplete="off"></label><label>Addresses at<select name="domain">${v.domains.map((d) => `<option>${esc(d)}</option>`).join("")}</select></label><button type="submit">Turn on</button> <a href="/docs#claude-team">How</a></form>`
+      ? `<form class="about dpa" method="post" action="${action}"><label>Issuer URL from Claude<input class="url" name="issuer" required maxlength="300" placeholder="https://identity.anthropic.com/issuers/…" autocomplete="off"></label><label>Addresses at<select name="domain">${v.domains.map((d) => `<option>${esc(d)}</option>`).join("")}</select></label><button type="submit">Turn on</button>${docs ? ` <a href="/docs#claude-team">How</a>` : ""}</form>`
       : `<ul class="rows"><li><span class="name muted">Connect your own domain first.</span><span class="end"><a href="${domainPagePath(companyId, "site")}">Own domain</a></span></li></ul>`;
   return `<div class="card" id="claude-team"><h2>Let your Claude team in automatically</h2>${on || joined || blocked ? `<ul class="rows">${on}${joined}${blocked}</ul>` : ""}${v.trusts.length && form && v.domains.length ? `<details><summary class="muted">Add another</summary>${form}</details>` : form}</div>`;
 }
@@ -809,7 +809,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals?: number }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals?: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -843,7 +843,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
       : ""
   }${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner") : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
+  }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.autoConnect && (c.role === "owner" || i.autoConnect.trusts.length) ? autoConnectCard(c.id, i.autoConnect, c.role === "owner", !!i.autoConnectDocs) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""], approvals: i.approvals });

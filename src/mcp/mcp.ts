@@ -51,7 +51,8 @@ import { reserveDailyLimit } from "../platform/caps";
 import { attestAnswer, attestationMissing } from "../platform/customer-data";
 import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, buildRefuses, grantForAccessToken, isBoundGrant, isBuildGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
-import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoConnectOn, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
+import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
+import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
 import { textBooleans } from "./arg-help";
 import { listedTools, resolveCall, shownAnswer } from "./tool-surface";
@@ -520,7 +521,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   if (auto) {
     let holds: boolean;
     try {
-      holds = autoConnectOn(env) && (await autoConnectHolds(env.DB, grant));
+      holds = await autoConnectHolds(env, grant);
     } catch (e) {
       console.error("auto-connect not checked", String((e as Error)?.message || e).slice(0, 160));
       return reply({ error: "temporarily_unavailable", error_description: "Try again in a minute." }, 503, { "Retry-After": "30" });
@@ -724,7 +725,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt, payersOn(env), autoConnectOn(env)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const all = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(savesFiles ? [saveFileTool()] : []), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const mine = trial ? all.filter((t) => TRIAL_TOOLS.includes(t.name)) : all.filter((t) => !buildRefuses(grant, t.name) && !(auto && autoNot(t.name)));
       // The tools an AI sees: some are a few of these behind an action (tool-surface.ts)
@@ -736,7 +737,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const calledArgs = msg.params?.arguments ?? {};
       if (typeof called !== "string" || !called) return reply(rpcError(id, -32602, "params.name is required"));
       if (!calledArgs || typeof calledArgs !== "object" || Array.isArray(calledArgs)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
-      const working = [...accountTools(chatgpt, payersOn(env), autoConnectOn(env)), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const working = [...accountTools(chatgpt, payersOn(env), await autoConnectForUser(env, grant.user_id)), ...[...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // A listed tool with actions, as the tool that does the work
       // (tool-surface.ts): every check and log below goes by that one
       const { name: asked, args: askedArgs, shown, also, error: wrong } = resolveCall(called, calledArgs, working);
@@ -942,7 +943,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const worked = choices ? null : named ?? state.company;
       const companyId = worked?.id ?? "";
       // The plan is the company's owner's: a member is told to ask them
-      const notOwner = !!worked && worked.role !== "owner";
+      const notOwner = !!worked && (worked.role !== "owner" || auto);
       // A refusal for the gate (paywall.ts): the card hint for this
       // founder and connection, and the hit for the funnel
       try {
