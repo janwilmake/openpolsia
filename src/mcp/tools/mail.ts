@@ -104,7 +104,7 @@ export function mailTools(ctx: ToolContext) {
 
     proposeCard: tool({
       description:
-        "Put something in the founder's approvals as a card: a post to publish, an offer or price, a decision (a reply to a customer email: draftReply). A post is never posted by this call: only the founder's approval (or that colleague's) posts it. " +
+        "Put something in the founder's approvals as a card: a post to publish, an offer or price, a decision (a reply to a customer email: draftReply). A post is never posted by this call: only the founder's approval (or that colleague's) posts it, or your decideApproval approve when the founder's posting rule covers it. " +
         "Length: X 280, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video. Other networks and formats: readSkill grow, social.md.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),

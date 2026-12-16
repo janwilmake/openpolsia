@@ -300,10 +300,15 @@ await test("testApp and promoteApp name the missing pages (404s people got live)
     );
     const tested = await t.c.apps.test({ name: MAIN_APP, path: "/old-pricing" }, SLUG);
     assert.equal(tested.status, 301);
-    assert.deepEqual(tested.redirected, ["/old-pricing (4) → /pricing", "/blog/first (1) → /news/first"]);
+    // The paths are visitors': in one untrusted-input block
+    const block = (v: unknown) => String(v).split("\n").slice(1, -1);
+    assert.match(String(tested.redirected), /^<<<UNTRUSTED INPUT id=[0-9a-f]{8}: missing pages people asked for \(paths from visitors\)/);
+    assert.match(String(tested.redirected), /\n<<<END UNTRUSTED INPUT id=[0-9a-f]{8}>>>$/);
+    assert.deepEqual(block(tested.redirected), ["/old-pricing (4) → /pricing", "/blog/first (1) → /news/first"]);
     assert.match(String(tested.redirectedNote), /promoteApp/);
     const promoted = t.c.apps.promote(MAIN_APP, SLUG) as any;
-    assert.deepEqual(promoted.redirected, ["/old-pricing (4) → /pricing", "/blog/first (1) → /news/first"]);
+    assert.match(String(promoted.redirected), /^<<<UNTRUSTED INPUT id=/);
+    assert.deepEqual(block(promoted.redirected), ["/old-pricing (4) → /pricing", "/blog/first (1) → /news/first"]);
     // Live now: testApp doesn't name them again, nor does the next promote
     assert.equal((await t.c.apps.test({ name: MAIN_APP, path: "/" }, SLUG)).redirected, undefined);
     await t.okDeploy(MAIN_APP, { "index.html": PAGE("Acme 3"), "pricing.html": PAGE("Pricing"), "openpolsia.json": JSON.stringify({ redirects: [{ from: "/old-pricing", to: "/pricing" }, { from: "/blog/*", to: "/news/*" }] }) }, false);

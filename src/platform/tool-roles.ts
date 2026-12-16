@@ -162,6 +162,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   setupPayments: "owner",
   stripeWrite: "owner",
   stripeRule: "owner",
+  // The posting rule (post-rule.ts): asking for it is the owner's; stopping it an admin's (toolRole)
+  postRule: "owner",
   // Phone (phone-tools.ts): the wallet pays, and the paperwork holds the
   // business's and its representative's details; reads by toolRole
   phone: "owner",
@@ -182,6 +184,7 @@ const CONTEXT_ARGS = ["oneLiner", "stage", "kpis", "source"];
 export function toolRole(name: string, args: Record<string, unknown> = {}): Need {
   if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
   if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
+  if (name === "postRule") return args.action === "revoke" ? "admin" : "owner";
   // Phone: looking is for members; buying, turning on, caps and paperwork the owner's
   if (name === "phone") return args.action === undefined || args.action === "status" || args.action === "whatsapp" || args.action === "templates" ? "member" : "owner";
   if (name === "phoneNumber") return args.action === "search" ? "member" : "owner";

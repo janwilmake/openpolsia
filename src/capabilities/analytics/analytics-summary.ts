@@ -3,6 +3,7 @@
 // tables analytics.ts keeps. Only the tools read them: this
 // file is in the Worker's second part (app-part-test.ts), apart from
 // analytics.ts, which counts every visit in the first.
+import { cleanUntrusted } from "../../platform/cards";
 import { DAILY_RETENTION_DAYS, DIRECT, MAX_VISITORS_PER_DAY, OTHER, COUNTERS, dayBefore, dimCounts, isoDay, pick, probeRequest, totals, type AppEnv, type Counters, type Sql } from "./analytics";
 
 /** What each of analytics.ts AI_AGENTS is, for people. */
@@ -134,16 +135,22 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
     bots: top("bot", limit),
     // Days counted before probes were told apart have probes among the
     // errors: left out here
+    // Error, crash and missing-page paths, and where people came from, are
+    // made by visitors: cleaned of anything that reads as an untrusted-input
+    // marker (getAnalytics wraps each list in one)
     errors: top("err", limit * 3)
       .map((r) => {
         const m = r.key.match(/^(\d{3}) (.*)$/);
         return m ? { status: Number(m[1]), path: m[2], n: r.n } : { status: null, path: r.key, n: r.n };
       })
       .filter((e) => !probeRequest(e.path, e.status ?? 400))
-      .slice(0, limit),
-    exceptions: top("exc", limit),
-    probes: top("probe", limit),
-    notFound: notFoundOf(top("nf", limit + 1), top("nfref", 1000)).slice(0, limit)
+      .slice(0, limit)
+      .map((e) => ({ ...e, path: cleanUntrusted(e.path) })),
+    exceptions: top("exc", limit).map((r) => ({ ...r, key: cleanUntrusted(r.key) })),
+    probes: top("probe", limit).map((r) => ({ ...r, key: cleanUntrusted(r.key) })),
+    notFound: notFoundOf(top("nf", limit + 1), top("nfref", 1000))
+      .slice(0, limit)
+      .map((r) => ({ ...r, path: cleanUntrusted(r.path), from: cleanUntrusted(r.from) }))
   };
 }
 
