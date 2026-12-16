@@ -710,7 +710,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
           : stays
             ? sessionlessNote(c)
             : "Calls without company from this connection work on it now (it is the founder's only company). With a second one, every call names its company.",
-        next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
+        next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), the founder's one yes to put the page live at its address, then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
         plan: await v3Plan(env, userId, plan.subscribed)
       });
     }

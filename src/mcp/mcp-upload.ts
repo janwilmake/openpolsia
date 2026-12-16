@@ -970,6 +970,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         saved.push({
           path: p.rel,
           title: p.title,
+          // (its path in listFiles and on the files page, when not title)
+          ...(m ? { file: filePath } : {}),
           bytes: p.data.byteLength,
           kind: "file",
           where,

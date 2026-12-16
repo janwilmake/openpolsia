@@ -29,7 +29,7 @@ import { MAX_READ_FILES, MAX_READ_FILE_BYTES, MAX_TREE_FILES, companyTree, readL
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, capDay, releaseDailyAmount, reserveDailyAmount } from "../../platform/caps";
 import { MCP_DOC_SOURCE, MEET_DOC_SOURCE, type NotSaved } from "../../platform/doc-store";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
-import { oneLine, type ToolContext } from "./context";
+import { oneLine, pageOf, type ToolContext } from "./context";
 
 const MAX_COMMAND = 100_000;
 const MAX_LISTED = 50;
@@ -75,6 +75,23 @@ export function changeLine(r: Planned["report"]): string {
     [r.created.length, "created"]
   ] as const;
   return `bash: ${n.filter(([c]) => c).map(([c, w]) => `${c} ${w}`).join(", ")}`;
+}
+
+/** The founder's page of what a command made, changed or moved to: the
+ *  file's when it is one, else the folder they all are in (a folder moved
+ *  with mv: that folder) */
+function pageOfChange(ctx: ToolContext, r: Planned["report"]): string | undefined {
+  const at = [...r.moved.map((m) => m.to), ...r.created, ...r.changed];
+  if (!at.length) return undefined;
+  if (at.length === 1) return pageOf(ctx, at[0]);
+  let folder = at[0].split("/").slice(0, -1);
+  for (const p of at) {
+    const parts = p.split("/").slice(0, -1);
+    let n = 0;
+    while (n < folder.length && n < parts.length && folder[n] === parts[n]) n++;
+    folder = folder.slice(0, n);
+  }
+  return pageOf(ctx, folder.join("/"), true);
 }
 
 /** The same shell twice: `bash` only looks, `bashWrite` also saves. One
@@ -225,6 +242,7 @@ async function run(ctx: ToolContext, command: string, save: boolean): Promise<Re
   const older = planned.olderCopies;
   const garbled = [...new Set(out.garbled.map((g) => g.path))];
   return {
+    page: pageOfChange(ctx, report),
     ...answer,
     ...(garbled.length ? { garbled: { files: listed(garbled), note: `Letters are lost in ${garbled.length === 1 ? "this file" : "these files"}: ${out.garbled[0].of}, which it was made of, isn't UTF-8 text (an older export, or a binary file), and sed, awk and grep can't keep that. ${out.garbled[0].of} is as it was: don't replace it with this. Save it as UTF-8 first, then run the command again.` } } : {}),
     ...(older.length ? { olderCopies: { ids: listed(older), note: `${older.length === 1 ? "An older document with the path of one of these" : `${older.length} older documents with the paths of these`} went to the trash too, or it would show up now; the undo brings ${older.length === 1 ? "it" : "them"} back.` } } : {}),

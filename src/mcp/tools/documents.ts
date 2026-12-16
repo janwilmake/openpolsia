@@ -20,7 +20,7 @@ import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
 import { FIRM_MD, firmMdAlias, firmMdRename } from "../../platform/firm-md";
-import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
+import { oneLine, ownDomainsOf, pageOf, sitesDomainOf, type ToolContext } from "./context";
 
 /** Why the connection of Jan's build (mcp-oauth.ts BUILD_TOOLS) can't write
  *  this, or null: code, what sets code up, or any file in a folder that has
@@ -176,6 +176,7 @@ export function documentTools(ctx: ToolContext) {
       return {
         id,
         title,
+        page: pageOf(ctx, title),
         updated: true,
         ...(byPath && !edit ? { note: "A document already had this path: it was updated (no copy made)." } : {}),
         ...copies,
@@ -201,7 +202,7 @@ export function documentTools(ctx: ToolContext) {
     );
     if (ctx.mcp) markMcpDocuments(sql, [newId]);
     ctx.onDataChange?.("document");
-    return { id: newId, title, created: true };
+    return { id: newId, title, page: pageOf(ctx, title), created: true };
   };
   /** Bytes saved at title as an upload's one file (receiveUpload) */
   const savedUpload = async (title: string, bytes: Uint8Array) => {
@@ -211,7 +212,12 @@ export function documentTools(ctx: ToolContext) {
       const why = body.notSaved?.[0]?.reason;
       return { ...body, error: why ? `Not saved: ${why}.` : String(body.error || "Not saved. Try again.") };
     }
-    return body;
+    // Its page: where it landed (an app's preview files: file), the same
+    // file when unchanged
+    const s = body.saved?.[0];
+    let at = s ? String(s.file || s.title || title) : title;
+    if (!s && isBase64Title(title) && /^apps\/[^/]+\/./.test(title) && ctx.env?.FILES && !(await ctx.env.FILES.head(filesPrefix(ctx.companyId) + title).catch(() => null))) at = title.replace(/^(apps\/[^/]+)\//, "$1/preview/");
+    return { page: pageOf(ctx, at), ...body };
   };
   /** writeFile with an image, font, PDF or audio file as base64 content (a
    *  data: URL too): saved as an upload's one file, which checks its bytes
@@ -314,23 +320,25 @@ export function documentTools(ctx: ToolContext) {
         // as a file (an image described, a PDF's text), with the address an
         // app serves it at
         const path = doc ? String(doc.title) : String(id);
+        // The founder's page of it (first: a long answer is cut at its end)
+        const page = pageOf(ctx, path);
         if (!doc || (isBase64Title(path) && ctx.env?.FILES && !docFilePathError(path) && (await ctx.env.FILES.head(filesPrefix(ctx.companyId) + path)))) {
           const file = await readCompanyFile(ctx, path, offset);
-          if (file) return isBase64Title(path) ? { ...file, url: publicUrl(ctx.companySlug, path, own(), sitesDomainOf(ctx)) } : file;
+          if (file) return isBase64Title(path) ? { page, ...file, url: publicUrl(ctx.companySlug, path, own(), sitesDomainOf(ctx)) } : { page, ...file };
           if (!doc) return { error: `No document or file with id or path "${oneLine(id, 120)}". listFiles lists them.` };
         }
         // A PDF kept as a document: its text, with where to find it
         if (isBase64Title(doc.title) && !isImageTitle(doc.title)) {
           const text = await readBinaryDocument(ctx, doc, offset);
-          if (text) return { ...imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx)), ...text };
+          if (text) return { page, ...imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx)), ...text };
         }
         // Images, fonts, PDFs, audio: only where to find them, not the
         // base64 content (a font saved as text before: its text)
-        if (isImageTitle(doc.title) || (isBase64Title(doc.title) && imageBytes(String(doc.content)))) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
+        if (isImageTitle(doc.title) || (isBase64Title(doc.title) && imageBytes(String(doc.content)))) return { page, ...imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx)) };
         const { text, from, left } = documentText(sql, doc, String(doc.content));
         // (leftOut first: a long answer is cut at its end)
         const note = path0 !== id ? FIRM_MD_NOTE : {};
-        return Object.keys(from).length ? { ...left, ...doc, content: text, ...from, ...note } : { ...doc, ...note };
+        return Object.keys(from).length ? { ...left, page, ...doc, content: text, ...from, ...note } : { page, ...doc, ...note };
       }
     }),
 

@@ -27,7 +27,7 @@ export function firstCompanyStep(): string {
     `The founder has no company yet. Ask them this one question, in their language, and nothing else first: "${FIRST_QUESTION}" ` +
     `A link: look at that public page only. Their business: createCompany {"method": "existing", "text": "<the business in a line>", "link": "<the link>"} (the link is kept with their profile, so we can look at it too). A page about them, not a business: ask in one line what they want to start. ` +
     `An idea: createCompany {"method": "idea", "text": "<their sentence>"}. ` +
-    `Then at once the start-my-business skill, step "Live in minutes": the landing page with a working sign-up form, live; give them the address.`
+    `Then at once the start-my-business skill, step "Live in minutes": name and address, the founder's one yes to put the page live there, then the landing page with a working sign-up form, live; give them the address.`
   );
 }
 
@@ -133,7 +133,7 @@ export function onboardingStep(o: Onboarding): string {
   const surprise = o.method === "surprise" ? " Surprise: pick one business that fits the founder (from the link, else ask one question), say it in three lines and build it." : "";
   return (
     `The founder chose their first company when they connected. Do this now, without asking again: 1) createCompany ${JSON.stringify(createCompanyArgs(o))}. ` +
-    `2) The start-my-business skill, step "Live in minutes", at once: updateCompany (a short name and slug you pick), the landing page with a working sign-up form, deployApp, testApp and testAppWrite (POST /signup), promoteApp; give the founder the live address. ` +
+    `2) The start-my-business skill, step "Live in minutes", at once: updateCompany (a short name and slug you pick), one line asking the founder's yes to put the page live at its address (the only time you ask), then the landing page with a working sign-up form, deployApp, testApp and testAppWrite (POST /signup), promoteApp; give the founder the live address. ` +
     `3) Then the rest of the skill.${surprise} createCompany clears this choice.`
   );
 }

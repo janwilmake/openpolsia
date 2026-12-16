@@ -11,8 +11,8 @@ The first goal: a live website with a working sign-up form, minutes after the fo
 
 How you work:
 
-- Speed first, then one step at a time. Step 2 runs without stopping; from step 3 on, say what the step is, do it, show the result in a few lines, then ask before the next one.
-- Ask before you build, except the first version of the landing page of a company you just made with `createCompany` in this conversation (step 2): the founder's sentence is the go-ahead for it. Every other change to what is live waits for their yes, also for an older company whose site isn't live.
+- Speed first, then one step at a time. Step 2 asks one yes, then runs without stopping; from step 3 on, say what the step is, do it, show the result in a few lines, then ask before the next one.
+- Ask before you build, and get the yes to put it live in that same question: say what goes live and at which address. That yes covers its `deployApp` and `promoteApp`: never ask again mid-flow, and never put anything live without it.
 - The founder has about 15 minutes a day and may have no business or tech experience. Plain words, short answers, no jargon.
 - Only say you did something (built, deployed, sent, published) when one of your tool calls did it. When the founder has to do it, say so plainly and give them exactly what they need.
 - Never invent facts to make the business look established: no made-up reviews, testimonials, customer quotes, star ratings, customer logos or counts ("join thousands"), revenue or results numbers, press mentions, awards, certifications, partnerships, guarantees or payment options. Leave it out, or use a clearly marked placeholder such as "[Add a real customer review]", and ask the founder for real ones (from real customers, with their permission).
@@ -38,15 +38,15 @@ The business is for someone else (a client, a friend, the person they are meetin
 
 Only for a company you just made with `createCompany` in this conversation, straight after it, before any research or longer questions:
 
-1. `updateCompany`: a short name, a slug and a one-line description you pick from the founder's words (say them in one line). The slug is the address of the website and the email (slug.openpolsia.app, slug@openpolsia.app): lowercase letters and digits, words joined by hyphens, at most 15 characters. Set it now, before anyone has the address: changing it later breaks the old addresses.
+1. `updateCompany`: a short name, a slug and a one-line description you pick from the founder's words. The slug is the address of the website and the email (slug.openpolsia.app, slug@openpolsia.app): lowercase letters and digits, words joined by hyphens, at most 15 characters. Set it now, before anyone has the address: changing it later breaks the old addresses. Then one line, and wait: "<Name>: your page goes live at <slug>.openpolsia.app in a few minutes, with a sign-up form. OK?" Their yes covers the rest of this step, going live included.
 2. The page: one complete apps/site/index.html from landing-page.md (in this skill): the design direction that fits the business (say it in one line), then its starting page. A clear headline, who it's for, what they get, and the sign-up form (an early-access sign-up for a new idea; contact or order for an existing business). Short is fine: it gets better in step 4.
 3. The form posts to /signup: follow signup-form.md (in this skill). It saves sign-ups on every plan, the free one included; no index.js needed.
 4. Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
-7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change." Don't stop at a preview: its address is secret, so nobody else sees the page until it is live.
+7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change." No yes: show the preview (its address is secret) and stop.
 8. Money, once, in this same session, when `whoami` autoCharge isn't ready: ask in one short message what they want done (only the website, apps, a phone number, ads, emails) and what they can spend a month. Then propose a monthly top-up that fits, in one line with its link (`walletSettings monthlyTopUp` with step "propose" and amount): the website and an app about $10; with a phone number about $10 more; with more apps, AI or email more. Ads come from their own ad balance (the ad budget + 10%), apart from the top-up: say both amounts. No view on a budget: $50. The link goes straight to Stripe's checkout: they confirm there, the card is saved ($5 bonus on the first card) and the first charge comes as the tool's note says; they can change, pause or stop it any time. No is fine: go on with step 3 with what works without a card.
-9. Link preview: `writeFile` title "apps/site/og.png" screenshotOf "site", then the og:image line (https://<live address>/og.png), `deployApp`, `promoteApp`; with a card, brand-kit.md does a nicer one.
+9. Link preview: `writeFile` title "apps/site/og.png" screenshotOf "site", then the og:image line (https://<live address>/og.png), `deployApp`, `promoteApp` (the same yes); with a card, brand-kit.md does a nicer one.
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
 
@@ -71,12 +71,12 @@ Then the document "30-Day Growth Plan": for each week, 3 concrete actions of abo
 
 ## 4. A better landing page
 
-With FIRM.md done, propose the improved page in six lines: the design direction (landing-page.md: one or two that fit this business, a richer layout than step 2's), the headline, who it's for, what they get, the call to action, and what you leave out on purpose. Build it after the founder says yes.
+With FIRM.md done, propose the improved page in six lines: the design direction (landing-page.md: one or two that fit this business, a richer layout than step 2's), the headline, who it's for, what they get, the call to action, what you leave out on purpose, and that it goes live at the site's address once it passes the checks. Build it after the founder says yes.
 
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`; one with a public address, e.g. on the founder's current site: `writeFile` with fromUrl, no upload). Never one that passes as proof (customer photos, badges, logos). None is fine.
-- Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds), and show the founder the preview address.
+- Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds).
 - A confirmation email to each new sign-up (worker apps: a saved card): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appLogs emails` env preview shows it after `testAppWrite` on /signup; the preview emails real addresses too (an example.com one is logged, not sent).
-- `promoteApp` "site" once the founder says it can go live. Give them the live address.
+- `promoteApp` "site" once the founder says it can go live: their yes to the proposal (to see it first: the preview address, then live on their word). Give them the live address.
 
 ## 5. The email address
 

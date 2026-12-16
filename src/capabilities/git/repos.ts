@@ -1774,6 +1774,17 @@ export function repoPageUrl(slug: string, repo?: string, site: string = DEFAULT_
   return `https://${site}${REPO_PATH}/${slug}${repo ? "/" + repo : ""}`;
 }
 
+/** A company file's page (blob) or a folder's (tree) on the files repo
+ *  (files-repo.ts), at its path in the company's tree (shell/tree.ts); ""
+ *  is the top folder. Only the team sees it: anyone else gets the 404 with
+ *  "Sign in", which comes back here only when the path has safeRepoPath's
+ *  characters, so "'" is encoded too. */
+export function filesPageUrl(slug: string, path: string, folder: boolean, site?: string): string {
+  const p = path.replace(/^\/+|\/+$/g, "");
+  const at = p.split("/").map((s) => encodeURIComponent(s).replace(/'/g, "%27")).join("/");
+  return repoPageUrl(slug, FILES_REPO, site) + (p ? `/${folder ? "tree" : "blob"}/${at}` : "");
+}
+
 /** A public repo's permanent clone address. */
 export const repoCloneUrl = (slug: string, repo: string, site?: string) => repoPageUrl(slug, repo, site) + ".git";
 
