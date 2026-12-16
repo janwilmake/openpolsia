@@ -12,8 +12,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { AI_DAILY_NEURONS, AI_HOLD_USD, AppAI, NEURON_USD, aiModelList, failureText, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
-import { LICENCE_EXCLUDED, aiCatalog, forgetAiCatalog, kindOf, parseGateway, parseWorkersAi, refreshAiCatalog, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
+import { AI_DAILY_NEURONS, AI_HOLD_USD, AppAI, NEURON_USD, aiDpaCheck, aiModelList, estimateTokens, failureText, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
+import { BUILT_IN, LICENCE_EXCLUDED, aiCatalog, aliasesIn, forgetAiCatalog, kindOf, markUnmetered, parseGateway, parseWorkersAi, refreshAiCatalog, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
+import { mostUsd, textMostUsd, tokenPrices } from "../src/capabilities/hosting/app-ai-price";
 import { COST_WAITS_MS, UNIFIED_BILLING_FEE, gatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
 import {
   AppBrowser,
@@ -58,11 +59,11 @@ function fakeD1(customerData = false) {
   // The company switch "holds customer data" (subprocessors.ts)
   db.exec("CREATE TABLE company (id TEXT PRIMARY KEY, customer_data_at TEXT)");
   db.prepare("INSERT INTO company (id, customer_data_at) VALUES ('c1', ?)").run(customerData ? "2026-12-16" : null);
-  const stmt = (q: string, args: any[]) => ({ first: async () => (db.prepare(q).get(...args) as any) ?? null, run: async () => db.prepare(q).run(...args) });
+  const stmt = (q: string, args: any[]) => ({ first: async () => (db.prepare(q).get(...args) as any) ?? null, all: async () => ({ results: db.prepare(q).all(...args) }), run: async () => db.prepare(q).run(...args) });
   const d1 = { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }) } as unknown as D1Database;
   const count = (key: string, day?: string) =>
     Number(((day ? db.prepare("SELECT n FROM daily_cap WHERE kind = ? AND day = ?").get(key, day) : db.prepare("SELECT SUM(n) AS n FROM daily_cap WHERE kind = ?").get(key)) as any)?.n ?? 0);
-  return { d1, count };
+  return { d1, count, raw: db };
 }
 
 // ---------- env.AI: Cloudflare's catalog ----------
@@ -71,7 +72,7 @@ function fakeD1(customerData = false) {
 const FIXTURE = JSON.parse(readFileSync("scripts/fixtures/ai-catalog.json", "utf8")) as { workersAi: any[]; gateway: any[] };
 const CATALOG = [...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gateway)];
 const byId = new Map(CATALOG.map((m) => [m.id, m]));
-/** The catalog's table (migration 0171) */
+/** The catalog's tables (migration 0171) */
 const MIGRATION = readFileSync("migrations/0171_ai_catalog.sql", "utf8");
 
 const TEXT = "@cf/mistralai/mistral-small-3.1-24b-instruct";
@@ -80,43 +81,54 @@ const LUCID = "@cf/leonardo/lucid-origin";
 const PHOENIX = "@cf/leonardo/phoenix-1.0";
 const GPT_IMAGE = "openai/gpt-image-2";
 const GROK_IMAGE = "xai/grok-imagine-image";
+const VEO = "google/veo-3.1";
+/** A Workers AI model without a price that reports no neurons */
+const QUIET = "@cf/acme/quiet-image";
 const caller = { companyId: "c1", tier: "paid" as const };
-const hold = (kind: keyof typeof AI_HOLD_USD) => Math.ceil(AI_HOLD_USD[kind] / NEURON_USD);
+const neurons = (usd: number) => usd / NEURON_USD;
+const fee = 1 + UNIFIED_BILLING_FEE;
 
 /** A platform: Workers AI answering `cf`, the gateway answering `gateway`
- *  (its log answering `cost`), the company's budget remembering. */
-function platform(o: { cf?: (model: string, inputs: any) => unknown; gateway?: (url: string, body: any) => Response; cost?: number | null; customerData?: boolean; noGateway?: boolean; now?: number } = {}) {
+ *  (its log answering `cost`), the company's budget remembering what each
+ *  call held and was billed. */
+function platform(o: { cf?: (model: string, inputs: any) => unknown; gateway?: (url: string, body: any) => Response; cost?: number | null; customerData?: boolean; noGateway?: boolean; now?: number; db?: D1Database } = {}) {
   forgetSwitch();
-  const { d1, count } = fakeD1(o.customerData);
+  const fake = fakeD1(o.customerData);
+  const catalog = new Map([...byId, [QUIET, { id: QUIET, kind: "image", via: "workers-ai", maker: "acme" } as AiModelInfo]]);
   const held = new Map<string, number>();
+  const holds: number[] = [];
   const settled: number[] = [];
+  const unmetered: string[] = [];
   const sent: { url: string; body: any; headers: Record<string, string> }[] = [];
   const deps: AiDeps = {
     ai: { run: async (model: string, inputs: any, opts?: any) => (sent.push({ url: "binding", body: { model, inputs, opts }, headers: {} }), o.cf!(model, inputs)) },
-    db: d1,
-    catalog: async () => byId,
+    db: o.db ?? fake.d1,
+    catalog: async () => catalog,
     meter: () => assert.fail("held in the budget, not metered"),
-    budget: { hold: async (id, n) => (held.set(id, n), null), settle: async (id, n) => void (held.delete(id) && settled.push(n)) },
+    budget: { hold: async (id, n) => (held.set(id, n), holds.push(n), null), settle: async (id, n) => void (held.delete(id) && settled.push(n)) },
     ...(o.noGateway ? {} : { gateway: { gatewayId: "gw", accountId: "acc", token: "tok" } }),
     ...(o.now ? { now: () => o.now! } : {}),
     fetch: (async (url: string, init?: RequestInit) => {
-      if (String(url).includes("/logs/")) return o.cost === null ? new Response("{}", { status: 404 }) : Response.json({ result: { cost: o.cost } });
+      if (String(url).includes("/logs/")) return o.cost === null || o.cost === undefined ? new Response("{}", { status: 404 }) : Response.json({ result: { cost: o.cost } });
       if (String(url).startsWith("https://images.example/")) return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]));
       const body = JSON.parse(String(init?.body));
       sent.push({ url: String(url), body, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
       return o.gateway!(String(url), body);
     }) as any,
-    wait: async () => {}
+    wait: async () => {},
+    unmetered: async (id) => {
+      unmetered.push(id);
+      catalog.set(id, { ...catalog.get(id)!, unmetered: true });
+    }
   };
-  return { deps, held, settled, sent, count };
+  return { deps, held, holds, settled, sent, unmetered, count: fake.count, d1: fake.d1, catalog };
 }
 /** A raw Workers AI answer, as the binding gives it with returnRawResponse */
 const raw = (body: unknown, neurons?: string, type = "application/json") =>
   new Response(body instanceof Uint8Array ? body : JSON.stringify(body), { headers: { "content-type": type, ...(neurons !== undefined ? { "cf-ai-neurons": neurons } : {}) } });
 
-await test("AI catalog: Cloudflare's two lists parsed: Workers AI's tasks and USD prices, the gateway's makers and modalities; byok-only models and Workers AI's own rows in the gateway's list left out", () => {
-  const text = byId.get(TEXT)!;
-  assert.deepEqual(text, { id: TEXT, kind: "text", via: "workers-ai", maker: "mistralai", price: { "per M input tokens": 0.351, "per M output tokens": 0.555 } });
+await test("AI catalog: Cloudflare's two lists parsed: Workers AI's tasks and USD prices, the gateway's makers, modalities and prices; byok-only models and Workers AI's own rows in the gateway's list left out; the licence exception on both", () => {
+  assert.deepEqual(byId.get(TEXT), { id: TEXT, kind: "text", via: "workers-ai", maker: "mistralai", price: { "per M input tokens": 0.351, "per M output tokens": 0.555 } });
   assert.equal(byId.get(FLUX)!.kind, "image");
   assert.equal(byId.get(FLUX)!.price, undefined, "the catalog gives FLUX schnell no price (16 Dec 2026)");
   assert.deepEqual(byId.get(LUCID)!.price, { "per 512 by 512 tile": 0.007, "per step": 0.000132 });
@@ -124,91 +136,185 @@ await test("AI catalog: Cloudflare's two lists parsed: Workers AI's tasks and US
   assert.equal(byId.get("@cf/deepgram/aura-2-en")!.kind, "audio");
   assert.equal(byId.get("@cf/baai/bge-m3")!.kind, "other");
   assert.deepEqual({ ...byId.get(GPT_IMAGE)!, price: undefined }, { id: GPT_IMAGE, kind: "image", via: "gateway", maker: "openai", price: undefined });
-  assert.equal(byId.get("google/veo-3.1")!.kind, "video");
+  assert.equal(byId.get(GPT_IMAGE)!.price!["Output image tokens (per 1M)"], 30);
+  assert.equal(byId.get(VEO)!.kind, "video");
   assert.equal(byId.get("anthropic/claude-haiku-5.5")!.kind, "text");
   assert.ok(!byId.has("@cf/cloudflare/clairic") || byId.get("@cf/cloudflare/clairic")!.via === "workers-ai", "Workers AI's rows come from its own list");
   assert.ok(!CATALOG.some((m) => m.id === "acme/byok-only-model"), "only with one's own key: not offered");
   for (const [task, kind] of [["Text Generation", "text"], ["Image-to-Text", "text"], ["Text-to-Image", "image"], ["image-to-image", "image"], ["Image Classification", "other"], ["text-to-video", "video"], ["music-generation", "audio"], ["Automatic Speech Recognition", "speech"], ["Text Embeddings", "other"]] as const) assert.equal(kindOf(task), kind, task);
-  assert.ok(LICENCE_EXCLUDED.test("@cf/meta/llama-3.2-11b-vision-instruct") && LICENCE_EXCLUDED.test("@cf/meta/llama-4-scout-17b-16e-instruct") && !LICENCE_EXCLUDED.test(TEXT));
+  for (const id of ["@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-4-scout-17b-16e-instruct", "meta/llama-4-maverick", "meta/llama-3.2-90b-vision-instruct", "fireworks/meta-llama/llama-4-scout"]) assert.ok(LICENCE_EXCLUDED.test(id), id);
+  for (const id of [TEXT, "meta/muse-spark-1.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]) assert.ok(!LICENCE_EXCLUDED.test(id), id);
 });
 
-await test("AI catalog: read once a day into D1 with the gateway's token (both lists, every page); a failed read keeps the one before; read on the spot when there is none", async () => {
-  const { d1 } = fakeD1();
-  await d1.prepare(MIGRATION).run();
+await test("AI prices: token prices by tier (Claude's short and long context, Gemini's 200k), Workers AI's per M; the most a call of each kind can cost from its inputs", () => {
+  const haiku = byId.get("anthropic/claude-haiku-5.5")!.price;
+  near(tokenPrices(haiku, 1000)!.input, 0.1 / 1e6, "Claude, short");
+  near(tokenPrices(haiku, 300_000)!.output, 2.5 / 1e6, "Claude, long");
+  near(tokenPrices(haiku, "most")!.input, 0.5 / 1e6, "the dearest tier");
+  near(tokenPrices(haiku, 1000)!.cacheRead, 0.01 / 1e6, "cached");
+  near(tokenPrices(haiku, 1000)!.cacheWriteLong, 0.2 / 1e6, "an hour's cache write: twice the input");
+  const gemini = { "Input <=200k (per 1M)": 2, "Output <=200k (per 1M)": 12, "Input >200k (per 1M)": 4, "Output >200k (per 1M)": 18 };
+  near(tokenPrices(gemini, 200_000)!.output, 12 / 1e6, "<=200k");
+  near(tokenPrices(gemini, 200_001)!.output, 18 / 1e6, ">200k");
+  near(tokenPrices(byId.get(TEXT)!.price, 10)!.output, 0.555 / 1e6, "Workers AI");
+  assert.equal(tokenPrices({ "per 512 by 512 tile": 1 }, 10), null, "no token price");
+  near(tokenPrices({ "per M input tokens": 0.24 }, 10)!.output, 0.24 / 1e6, "no output price: the input's");
+  near(textMostUsd(byId.get(TEXT)!.price, 1000, 2048)!, (1000 * 0.351 + 2048 * 0.555) / 1e6, "a text call: prompt and max_tokens");
+  // Every other kind, from the catalog's own units
+  const m = (id: string) => byId.get(id)!;
+  near(mostUsd(m(LUCID), { prompt: "x", width: 1024, height: 1024, steps: 20 }, 5)!, 4 * 0.007 + 20 * 0.000132, "tiles and steps");
+  near(mostUsd(m(LUCID), { prompt: "x" }, 5)!, 9 * 0.007 + 50 * 0.000132, "sizes not given: 1120 px, 50 steps");
+  near(mostUsd(m(GPT_IMAGE), { prompt: "x", n: 2 }, 100)!, 2 * 8000 * 30e-6 + 100 * 8e-6, "image tokens: 8,000 an image");
+  near(mostUsd({ kind: "image", price: { "Per image": 0.04 } }, { prompt: "x", n: 3 }, 5)!, 0.12, "per image");
+  near(mostUsd(m(VEO), { prompt: "x" }, 5)!, 0.6 * 10, "per second, 10 s when not given");
+  near(mostUsd(m(VEO), { prompt: "x", duration: 4 }, 5)!, 0.6 * 4, "4 s");
+  near(mostUsd(m("@cf/deepgram/aura-2-en"), { text: "a".repeat(2000) }, 5)!, 0.06, "per 1k characters");
+  near(mostUsd(m("@cf/openai/whisper-large-v3-turbo"), { audio: "A".repeat(160_000) }, 5)!, 2 * 0.000513, "audio minutes from its size");
+  assert.equal(mostUsd(m("@cf/openai/whisper-large-v3-turbo"), { audio: new ReadableStream() }, 5), null, "a stream's size isn't known");
+  near(mostUsd(m("@cf/baai/bge-m3"), { text: ["a"] }, 1000)!, 1000 * 0.0118e-6, "embeddings: input tokens");
+  assert.equal(mostUsd({ kind: "video", price: undefined }, {}, 5), null);
+});
+
+await test("AI catalog: read once a day into D1 with the gateway's token (every page by result_info); a failed read, or one with far fewer priced models, keeps the stored one; none at all: the built-in models", async () => {
+  const { d1, raw: db } = fakeD1();
+  db.exec(MIGRATION);
   const env = { DB: d1, AI_GATEWAY_ID: "gw", AI_GATEWAY_ACCOUNT_ID: "acc", AI_GATEWAY_TOKEN: "tok" };
   const asked: string[] = [];
   let fail = false;
+  let few = false;
   const many = Array.from({ length: 130 }, (_, i) => ({ ...FIXTURE.workersAi[0], name: `@cf/test/m${i}` }));
   const cf = (async (url: string, init: RequestInit) => {
     asked.push(url);
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer tok");
     if (fail) return new Response("no", { status: 500 });
     const page = Number(new URL(url).searchParams.get("page"));
-    const list = url.includes("/ai/models/search") ? many : FIXTURE.gateway;
-    return Response.json({ success: true, result: list.slice((page - 1) * 100, page * 100) });
+    // models/search's total_count counts more than it lists (348 for 54, 16 Dec 2026)
+    const search = url.includes("/ai/models/search");
+    const list = search ? (few ? many.slice(0, 10) : many) : FIXTURE.gateway;
+    return Response.json({ success: true, result: list.slice((page - 1) * 100, page * 100), result_info: search ? { page, per_page: 100, total_count: 348 } : { page, total_pages: 1 } });
   }) as typeof fetch;
   const got = await refreshAiCatalog(env, cf, 1000);
   assert.equal(got.filter((m) => m.via === "workers-ai").length, 130, "two pages of Workers AI");
+  assert.equal(asked.filter((u) => u.includes("/search")).length, 3, "the empty third page ends it");
+  assert.equal(asked.filter((u) => !u.includes("/search")).length, 1, "total_pages: 1");
   assert.ok(asked.every((u) => u.startsWith("https://api.cloudflare.com/client/v4/accounts/acc/ai/models")));
   forgetAiCatalog();
   assert.equal((await aiCatalog(env, 2000)).size, got.length, "from D1");
   fail = true;
   await assert.rejects(refreshAiCatalog(env, cf, 3000), /catalog wasn't read/);
+  fail = false;
+  few = true;
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (s: string) => void logged.push(String(s));
+  try {
+    await assert.rejects(refreshAiCatalog(env, cf, 3500), /kept the stored one/);
+  } finally {
+    console.error = error;
+  }
+  assert.match(logged.join(), /ai_catalog_shrunk/);
   forgetAiCatalog();
-  assert.equal((await aiCatalog(env, 4000)).size, got.length, "the one before is kept");
+  assert.equal((await aiCatalog(env, 4000)).size, got.length, "the stored one is kept");
   await assert.rejects(refreshAiCatalog({ DB: d1 }, cf), /AI_GATEWAY_ACCOUNT_ID/);
+  // The first read fails and nothing is stored: env.AI runs on the built-in models
+  const empty = fakeD1();
+  empty.raw.exec(MIGRATION);
+  forgetAiCatalog();
+  fail = true;
+  console.error = () => {};
+  try {
+    const builtIn = await aiCatalog({ ...env, DB: empty.d1 }, 5000, cf);
+    assert.deepEqual([...builtIn.keys()], BUILT_IN.map((m) => m.id));
+    assert.ok(builtIn.get(TEXT)!.price);
+  } finally {
+    console.error = error;
+  }
+  // A model that reported no neurons is marked as such
+  forgetAiCatalog();
+  await markUnmetered(d1, FLUX, 1);
+  assert.equal((await aiCatalog(env, 6000)).get(FLUX)?.unmetered, undefined, "(FLUX isn't in this catalog)");
+  db.prepare("UPDATE ai_catalog SET models = ?").run(JSON.stringify(CATALOG));
+  forgetAiCatalog();
+  assert.equal((await aiCatalog(env, 7000)).get(FLUX)!.unmetered, true);
   forgetAiCatalog();
 });
 
-await test("AI: a Workers AI model is billed the neurons Cloudflare reports for the call (cf-ai-neurons or usage.neurons); its text answer has response", async () => {
+await test("AI text: held at (prompt + max_tokens) x the catalog's price before it runs; max_tokens (2,048 when not named, at most 4,096) and the input capped; billed the neurons Cloudflare reports", async () => {
   const p = platform({ cf: () => raw({ choices: [{ message: { content: "Hi!" } }], usage: { prompt_tokens: 3, completion_tokens: 5, neurons: 0.161623 } }, "0.16") });
-  const out: any = await runAppAi(p.deps, caller, TEXT, { messages: [{ role: "user", content: "Hello" }] });
+  const inputs = { messages: [{ role: "user", content: "Hello" }] };
+  const out: any = await runAppAi(p.deps, caller, TEXT, inputs);
   assert.equal(out.response, "Hi!");
   assert.deepEqual(p.sent[0].body.opts, { returnRawResponse: true }, "the raw answer, for its header");
+  assert.equal(p.sent[0].body.inputs.max_tokens, 2048, "max_tokens set: the hold is the most");
+  const inTokens = estimateTokens(JSON.stringify(inputs));
+  assert.equal(p.holds[0], Math.ceil(neurons((inTokens * 0.351 + 2048 * 0.555) / 1e6)));
   near(p.settled[0], 0.161623, "the answer's own count over the header's two decimals");
-  const q = platform({ cf: () => raw(new Uint8Array([0xff, 0xf3, 1, 2]), "30.00", "audio/mpeg") });
-  const mp3: any = await runAppAi(q.deps, caller, "@cf/deepgram/aura-2-en", { text: "Hello" });
+  await assert.rejects(runAppAi(p.deps, caller, TEXT, { prompt: "x", max_tokens: 5000 }), /max_tokens must be a whole number from 1 to 4,096/);
+  await assert.rejects(runAppAi(p.deps, caller, TEXT, { prompt: "x".repeat(100_001) }), /at most 100,000 per call/);
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64," + "A".repeat(100) } };
+  await assert.rejects(runAppAi(p.deps, caller, TEXT, { messages: [{ role: "user", content: [image, image, image, image, image] }] }), /At most 4 images/);
+  // No neurons in the answer: its tokens at the catalog's price
+  const q = platform({ cf: () => raw({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 100 } }) });
+  await runAppAi(q.deps, caller, TEXT, { prompt: "x", max_tokens: 100 });
+  near(q.settled[0], neurons((1000 * 0.351 + 100 * 0.555) / 1e6), "tokens x price");
+  // Speech: the header's neurons
+  const s = platform({ cf: () => raw(new Uint8Array([0xff, 0xf3, 1, 2]), "30.00", "audio/mpeg") });
+  const mp3: any = await runAppAi(s.deps, caller, "@cf/deepgram/aura-2-en", { text: "Hello" });
   assert.ok(mp3 instanceof Uint8Array && mp3.length === 4, "speech comes back as bytes");
-  near(q.settled[0], 30, "the header's neurons");
-  assert.equal(q.held.size, 0);
+  near(s.settled[0], 30, "the header's neurons");
+  assert.equal(s.held.size, 0);
 });
 
-await test("AI: an unpriced Workers AI model is refused before it runs ('no price known'); not in the catalog, the licence exception and a stream of a model that doesn't exist too; none of them listed", async () => {
-  let ran = 0;
-  const p = platform({ cf: () => (ran++, raw({ image: "aGk=", usage: { neurons: 96 } }, "96.00")) });
-  await assert.rejects(runAppAi(p.deps, caller, FLUX, { prompt: "a red bicycle" }), (e: any) => /^No price known for @cf\/black-forest-labs\/flux-1-schnell yet/.test(e.message) && e.status === 404);
+await test("AI: a Workers AI model without a price runs when it reports neurons (billed those); one that reports none is billed its hold once and refused from then on; not in the catalog, the licence exception; old ids run on their alias", async () => {
+  const p = platform({ cf: (m) => (m === QUIET ? raw(new Uint8Array([0xff, 0xd8, 0xff]), undefined, "image/jpeg") : raw({ image: "aGk=", usage: { neurons: 96 } }, "96.00")) });
+  const flux: any = await runAppAi(p.deps, caller, FLUX, { prompt: "a red bicycle", steps: 2 });
+  assert.equal(flux.contentType, "application/octet-stream");
+  assert.equal(p.holds[0], Math.ceil(neurons(AI_HOLD_USD.image)), "no price: the fixed hold");
+  assert.equal(p.settled[0], 96, "billed the neurons it reported");
+  assert.ok((await aiModelList(p.deps)).some((m) => m.id === FLUX), "offered");
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await runAppAi(p.deps, caller, QUIET, { prompt: "x" });
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(p.settled[1], Math.ceil(neurons(AI_HOLD_USD.image)), "billed its hold");
+  assert.deepEqual(p.unmetered, [QUIET]);
+  await assert.rejects(runAppAi(p.deps, caller, QUIET, { prompt: "x" }), (e: any) => /^No price known for @cf\/acme\/quiet-image yet: Cloudflare's catalog gives none and the model doesn't report its cost/.test(e.message) && e.status === 404);
+  assert.ok(!(await aiModelList(p.deps)).some((m) => m.id === QUIET));
   await assert.rejects(runAppAi(p.deps, caller, "@cf/acme/nothing", { prompt: "x" }), /isn't in Cloudflare's catalog/);
   await assert.rejects(runAppAi(p.deps, caller, "@cf/meta/llama-4-scout-17b-16e-instruct", { prompt: "x" }), /Meta's licence doesn't grant/);
   await assert.rejects(runAppAi(p.deps, caller, TEXT, "hello"), /second argument of env.AI.run is an object/);
-  assert.equal(ran, 0);
-  assert.equal(p.count("app_ai:c1"), 0, "nothing held");
+  // A text model of the gateway without a token price can't be billed
+  p.catalog.set("acme/odd-text", { id: "acme/odd-text", kind: "text", via: "gateway", maker: "openai", price: { "Per request": 0.01 } });
+  await assert.rejects(runAppAi(p.deps, caller, "acme/odd-text", { prompt: "x" }), /No price known for acme\/odd-text yet: Cloudflare's catalog gives no token price/);
+  // Ids Cloudflare dropped
+  const old = platform({ cf: () => raw({ response: "ok", usage: { neurons: 1 } }) });
+  await runAppAi(old.deps, caller, "@cf/meta/llama-3.2-3b-instruct", { prompt: "x" });
+  await runAppAi(old.deps, caller, "@cf/meta/llama-3.1-8b-instruct-fp8", { prompt: "x" });
+  assert.deepEqual(old.sent.map((s) => s.body.model), [TEXT, TEXT]);
+  assert.deepEqual(aliasesIn('env.AI.run("@cf/meta/llama-3.2-3b-instruct", {})'), ["@cf/meta/llama-3.2-3b-instruct → " + TEXT]);
   const listed = (await aiModelList(p.deps)).map((m) => m.id);
   assert.ok(listed.includes(TEXT) && listed.includes(GPT_IMAGE) && listed.includes(LUCID));
-  assert.ok(![FLUX, "@cf/meta/llama-4-scout-17b-16e-instruct", GROK_IMAGE].some((id) => listed.includes(id)), "refused ones aren't offered");
+  assert.ok(!["@cf/meta/llama-4-scout-17b-16e-instruct", GROK_IMAGE].some((id) => listed.includes(id)), "refused ones aren't offered");
   const off = platform({ noGateway: true });
   assert.ok(!(await aiModelList(off.deps)).some((m) => m.id === GPT_IMAGE), "no gateway: only Workers AI");
   await assert.rejects(runAppAi(off.deps, caller, GPT_IMAGE, { prompt: "x" }), /need the AI Gateway, which is off/);
 });
 
-await test("AI images: Workers AI's base64 or bytes and the gateway's link all come back as { image: Uint8Array, contentType }", async () => {
+await test("AI images: Workers AI's base64 or bytes and the gateway's link all come back as { image: Uint8Array, contentType }; held at the catalog's price for the inputs; phoenix (no neurons) billed its catalog price", async () => {
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9]);
   const p = platform({ cf: (m) => (m === LUCID ? raw({ image: Buffer.from(jpeg).toString("base64") }, "3617.58") : raw(jpeg, undefined, "image/jpeg")) });
-  const a: any = await runAppAi(p.deps, caller, LUCID, { prompt: "a product photo of a mug", steps: 10 });
+  const a: any = await runAppAi(p.deps, caller, LUCID, { prompt: "a product photo of a mug", width: 1024, height: 1024, steps: 10 });
   assert.deepEqual([...a.image], [...jpeg]);
   assert.equal(a.contentType, "image/jpeg");
+  assert.equal(p.holds[0], Math.ceil(neurons(4 * 0.007 + 10 * 0.000132)));
   near(p.settled[0], 3617.58, "billed the neurons Cloudflare reported");
-  // An answer in bytes without a count (phoenix-1.0, 16 Dec 2026): billed its hold, and our logs say so
-  const warned: string[] = [];
-  const warn = console.warn;
-  console.warn = (s: string) => void warned.push(s);
-  try {
-    const b: any = await runAppAi(p.deps, caller, PHOENIX, { prompt: "an og image", num_steps: 4 });
-    assert.equal(b.contentType, "image/jpeg");
-    assert.equal(p.settled[1], hold("image"));
-    assert.match(warned.join(), /app_ai_cost_unknown/);
-  } finally {
-    console.warn = warn;
-  }
+  const b: any = await runAppAi(p.deps, caller, PHOENIX, { prompt: "an og image", num_steps: 4 });
+  assert.equal(b.contentType, "image/jpeg");
+  near(p.settled[1], neurons(9 * 0.00583 + 4 * 0.00011), "no neurons: its tiles and steps at the catalog's price");
+  assert.deepEqual(p.unmetered, [], "priced: never refused for it");
   const g = platform({ gateway: () => Response.json({ success: true, result: { image: "https://images.example/1.png", state: "Completed" } }, { headers: { "cf-aig-log-id": "log9" } }), cost: 0.04 });
   const c: any = await runAppAi(g.deps, caller, GPT_IMAGE, { prompt: "an og image for a bakery", quality: "low" });
   assert.equal(c.contentType, "image/png");
@@ -220,22 +326,31 @@ await test("AI images: Workers AI's base64 or bytes and the gateway's link all c
   assert.deepEqual(JSON.parse(g.sent[0].headers["cf-aig-metadata"]), { companyId: "c1", app: "" });
 });
 
-await test("AI gateway: billed the cost its log gives (+5% Unified Billing fee); the wallet adds 10% above the included amount; no cost in time: the hold", async () => {
+await test("AI gateway (not text): billed the cost its log gives + 5%, the wallet adds 10% above the included amount; no cost in time: its catalog price for the inputs; an answer that can't be read is still billed; a refusal gives the hold back", async () => {
   const ok = () => Response.json({ result: { image: "aGVsbG8=" } }, { headers: { "cf-aig-log-id": "log1" } });
   const p = platform({ gateway: ok, cost: 0.2 });
   await runAppAi(p.deps, caller, GPT_IMAGE, { prompt: "x" });
-  const neurons = (0.2 * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD;
-  near(p.settled[0], neurons, "the logged cost plus 5%, in neurons");
-  assert.equal(p.count("app_ai:c1"), Math.ceil(neurons), "past the hold: the day's count gets the difference");
-  const cost = neurons * USAGE_PRICES.ai_neurons;
+  const inTokens = estimateTokens(JSON.stringify({ prompt: "x" }));
+  const most = 8000 * 30e-6 + inTokens * 8e-6;
+  assert.equal(p.holds[0], Math.ceil(neurons(most * fee)), "held: 8,000 image tokens + the prompt, with the fee");
+  near(p.settled[0], neurons(0.2 * fee), "the logged cost plus 5%, in neurons");
+  const cost = p.settled[0] * USAGE_PRICES.ai_neurons;
   near(cost, 0.21, "USD at cost");
   near(markupOf({ total: cost, byMetric: { ai_neurons: cost } }, 0, true), cost * (USAGE_MARKUP_BPS / 10_000), "the wallet's 10% on it");
   assert.equal(USAGE_MARKUP_BPS, 1000);
   const late = platform({ gateway: ok, cost: null });
   await runAppAi(late.deps, caller, GPT_IMAGE, { prompt: "x" });
-  assert.equal(late.settled[0], hold("image"), "the log gave no cost: billed the hold");
+  near(late.settled[0], neurons(most * fee), "no cost in the log: the catalog's price for it");
   assert.ok(COST_WAITS_MS.reduce((a, b) => a + b, 0) < 25_000, "read within the 30 s after the answer");
-  // A refusal of the gateway gives the hold back and the provider's words about the request
+  const unread = platform({ gateway: () => new Response("not json", { headers: { "cf-aig-log-id": "log2" } }), cost: 0.05 });
+  const error = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(runAppAi(unread.deps, caller, GPT_IMAGE, { prompt: "x" }), /the answer couldn't be read/);
+  } finally {
+    console.error = error;
+  }
+  near(unread.settled[0], neurons(0.05 * fee), "it ran: billed, not given back");
   const no = platform({ gateway: () => Response.json({ errors: [{ message: "Model 'openai/gpt-image-2' has been deprecated. Please use 'openai/gpt-image-2.6-sunburst' instead.", code: 7010 }] }, { status: 410 }) });
   await assert.rejects(runAppAi(no.deps, caller, GPT_IMAGE, { prompt: "x" }), (e: any) => /Please use 'openai\/gpt-image-2.6-sunburst' instead/.test(e.message) && e.status === 404);
   assert.equal(no.count("app_ai:c1"), 0);
@@ -246,7 +361,6 @@ await test("AI customer data: with the switch on, a maker without a DPA is refus
   const ok = () => Response.json({ result: { image: "aGVsbG8=" } }, { headers: { "cf-aig-log-id": "log1" } });
   const on = platform({ customerData: true, gateway: ok, cost: 0.01, cf: () => raw({ response: "ok", usage: { neurons: 1 } }) });
   const xai: AiModelInfo = { id: "xai/grok-imagine-image", kind: "image", via: "gateway", maker: "xai" };
-  const { aiDpaCheck } = await import("../src/capabilities/hosting/app-ai");
   await assert.rejects(aiDpaCheck(on.deps, "c1", xai), (e: any) => e.code === "dpa_required" && /xai has none yet\. Allowed: Cloudflare's models \(@cf\/\.\.\.\) and anthropic\/\.\.\., openai\/\.\.\., google\/\.\.\./.test(e.message));
   await aiDpaCheck(on.deps, "c1", byId.get(GPT_IMAGE)!);
   await aiDpaCheck(on.deps, "c1", byId.get(TEXT)!);
@@ -258,10 +372,11 @@ await test("AI customer data: with the switch on, a maker without a DPA is refus
   await assert.rejects(runAppAi(off.deps, caller, GROK_IMAGE, { prompt: "x" }), /xai's models aren't available yet/);
 });
 
-await test("AI: the daily allowance caps: a free day holds a few images, then refuses before running; a video is more than a free day; the next day is new; a failure gives the hold back", async () => {
+await test("AI: the daily allowance caps: calls are held before they run and refused once the hold doesn't fit; one call costing more than its hold passes the limit by that call only; a video over the day is refused; the next day is new; a failure gives the hold back", async () => {
   let runs = 0;
   const free = { companyId: "f1", tier: "free" as const };
-  const p = platform({ cf: () => (runs++, raw({ image: "aGk=" }, String(hold("image")))) });
+  const p = platform({ cf: () => (runs++, raw({ image: "aGk=" }, "3000")) });
+  const hold = Math.ceil(neurons(mostUsd(byId.get(LUCID)!, { prompt: "x" }, 0)!));
   let refused: any = null;
   let ok = 0;
   for (let i = 0; i < 10 && !refused; i++) {
@@ -272,16 +387,30 @@ await test("AI: the daily allowance caps: a free day holds a few images, then re
       refused = e;
     }
   }
-  assert.equal(ok, Math.floor(AI_DAILY_NEURONS.free / hold("image")));
+  let fits = 0;
+  while (3000 * fits + hold <= AI_DAILY_NEURONS.free) fits++;
+  assert.equal(ok, fits);
   assert.match(refused.message, /daily AI limit \(10,000 neurons, about \$0\.11\) is reached/);
   assert.equal(refused.status, 429);
   assert.equal(runs, ok, "the refused call never ran");
-  await assert.rejects(runAppAi(p.deps, free, "google/veo-3.1", { prompt: "x" }), /A video call is held at 90,910 neurons \(about \$1\.00\) until its cost is known: more than this company's daily AI limit of 10,000/);
-  const tomorrow = platform({ cf: () => raw({ image: "aGk=" }, "100"), now: Date.now() + 86_400_000 });
-  await runAppAi({ ...tomorrow.deps, db: p.deps.db }, free, LUCID, { prompt: "x" });
-  const broken = platform({ cf: () => raw({ internalCode: 3040, message: "AiError: Capacity temporarily exceeded" }, undefined) });
+  // A video: its price for 10 s with the fee is more than a whole day
+  await assert.rejects(runAppAi(p.deps, caller, VEO, { prompt: "x" }), (e: any) => e.status === 402 && /could cost up to 572,728 neurons \(about \$6\.30\), more than this company's daily AI limit of 200,000/.test(e.message));
+  // One call that cost more than it held: the day's count passes the limit by that call, and the next is refused
+  const over = platform({ cf: () => raw({ image: "aGk=" }, "12000") });
+  await runAppAi(over.deps, free, LUCID, { prompt: "x" });
+  assert.equal(over.count("app_ai:f1"), 12000);
+  await assert.rejects(runAppAi(over.deps, free, LUCID, { prompt: "x" }), /is reached/);
+  const tomorrow = platform({ cf: () => raw({ image: "aGk=" }, "100"), now: Date.now() + 86_400_000, db: p.deps.db });
+  await runAppAi(tomorrow.deps, free, LUCID, { prompt: "x" });
+  const broken = platform({});
   (broken.deps.ai as any).run = async () => new Response(JSON.stringify({ internalCode: 5006, message: "AiError: Bad input: required properties at '/' are 'prompt'" }), { status: 400, headers: { "content-type": "application/json" } });
-  await assert.rejects(runAppAi(broken.deps, caller, LUCID, {}), (e: any) => e.message === "@cf/leonardo/lucid-origin: Bad input: required properties at '/' are 'prompt'" && e.status === 400);
+  const error = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(runAppAi(broken.deps, caller, LUCID, {}), (e: any) => e.message === "@cf/leonardo/lucid-origin: Bad input: required properties at '/' are 'prompt'" && e.status === 400);
+  } finally {
+    console.error = error;
+  }
   assert.equal(broken.count("app_ai:c1"), 0);
   assert.equal(broken.held.size, 0);
 });
@@ -292,15 +421,16 @@ await test("AI errors: the app gets the status or code only for a failure; a ref
 });
 
 await test("AppAI (env.AI): props fix company and app; errors reach the app as our words; models() from the catalog; the hold goes to the company's budget", async () => {
-  const { d1 } = fakeD1();
-  await d1.prepare(MIGRATION).run();
+  const { d1, raw: db } = fakeD1();
+  db.exec(MIGRATION);
   await d1.prepare("INSERT INTO ai_catalog (id, models, at) VALUES (1, ?, 0)").bind(JSON.stringify(CATALOG)).run();
   forgetAiCatalog();
   const holds: any[] = [];
   const settled: any[] = [];
+  let quiet = false;
   const env = {
     DB: d1,
-    AI: { run: async () => raw({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 1000, neurons: 12.5 } }, "12.50") },
+    AI: { run: async () => (quiet ? raw(new Uint8Array([1]), undefined, "image/jpeg") : raw({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 1000, neurons: 12.5 } }, "12.50")) },
     COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appAiHold: async (app: string, env: string, h: string, n: number) => (holds.push({ id, app, env, h, n }), null), appAiSettle: async (h: string, n: number) => void settled.push({ id, h, n }) }) }
   };
   const waits: Promise<unknown>[] = [];
@@ -308,13 +438,24 @@ await test("AppAI (env.AI): props fix company and app; errors reach the app as o
   e.env = env;
   e.ctx = { props: { companyId: "c9", app: "chat", env: "preview", tier: "paid" }, waitUntil: (p: Promise<unknown>) => waits.push(p) };
   assert.equal((await e.run(TEXT, { prompt: "hello" })).response, "ok");
-  await assert.rejects(e.run(FLUX, { prompt: "x" }), (err: Error) => err.constructor === Error && /No price known/.test(err.message));
   const models = await e.models();
   assert.ok(models.some((m: any) => m.id === TEXT && m.kind === "text" && m.price["per M input tokens"] === 0.351));
   assert.ok(models.every((m: any) => m.id.startsWith("@cf/")), "no gateway set: Workers AI's only");
   await Promise.all(waits);
-  assert.deepEqual({ ...holds[0], h: "" }, { id: "c9", app: "chat", env: "preview", h: "", n: hold("text") });
+  assert.equal(holds[0].n, Math.ceil(neurons((estimateTokens(JSON.stringify({ prompt: "hello" })) * 0.351 + 2048 * 0.555) / 1e6)));
+  assert.deepEqual({ ...holds[0], h: "", n: 0 }, { id: "c9", app: "chat", env: "preview", h: "", n: 0 });
   assert.deepEqual(settled, [{ id: "c9", h: holds[0].h, n: 12.5 }]);
+  // FLUX (no price) runs as long as it reports neurons; this one doesn't: refused from then on, in D1
+  quiet = true;
+  const warn = [console.warn, console.error];
+  console.warn = console.error = () => {};
+  try {
+    await e.run(FLUX, { prompt: "x" });
+  } finally {
+    [console.warn, console.error] = warn;
+  }
+  assert.ok(db.prepare("SELECT 1 FROM ai_unmetered WHERE model = ?").get(FLUX));
+  await assert.rejects(e.run(FLUX, { prompt: "x" }), (err: Error) => err.constructor === Error && /No price known/.test(err.message));
   const none = new (AppAI as any)();
   none.env = env;
   none.ctx = { props: {} };
@@ -680,6 +821,7 @@ await test("deployApp: a worker app with \"ai\" and \"browser\" gets env.AI and 
     const d: any = await c.apps.deploy({ name: "helper" }, "acme");
     assert.ok(!d.error, d.error);
     assert.match(d.ai, /env\.AI\.run\(model, inputs\)/);
+    assert.equal(d.aiModels, undefined, "no old model ids");
     assert.match(d.browser, /env\.BROWSER\.pdf/);
     const t: any = await c.apps.test({ name: "helper", path: "/" }, "acme");
     assert.equal(t.status, 200, t.body + (t.error || ""));
@@ -687,6 +829,11 @@ await test("deployApp: a worker app with \"ai\" and \"browser\" gets env.AI and 
     assert.deepEqual(props[0], { companyId: "c1", app: "helper", env: "preview", tier: "paid" }, "props fixed by OpenPolsia");
     const pdf: any = await c.apps.test({ name: "helper", path: "/pdf" }, "acme");
     assert.equal(pdf.body, "%PDF");
+    // Code that names a model Cloudflare dropped: the deploy says which runs in its place
+    c.write("apps/old/index.js", `export default { fetch: async (r, env) => Response.json(await env.AI.run("@cf/meta/llama-3.2-3b-instruct", { prompt: "hi" })) }`);
+    c.write("apps/old/openpolsia.json", '{"ai": true}');
+    const old: any = await c.apps.deploy({ name: "old" }, "acme");
+    assert.match(old.aiModels, /@cf\/meta\/llama-3\.2-3b-instruct → @cf\/mistralai\/mistral-small-3\.1-24b-instruct/);
     // Without the settings: neither
     c.write("apps/plain/index.js", `export default { async fetch(request, env) { return Response.json({ ai: typeof env.AI, browser: typeof env.BROWSER }); } }`);
     assert.ok(!(await c.apps.deploy({ name: "plain" }, "acme")).error);

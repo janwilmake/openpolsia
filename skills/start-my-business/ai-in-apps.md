@@ -10,11 +10,11 @@ Every model in Cloudflare's catalog: Cloudflare's own (@cf/...) and, through Clo
 
 - Text: @cf/mistralai/mistral-small-3.1-24b-instruct (the default; also reads images), @cf/openai/gpt-oss-120b (reasoning, long instructions), @cf/google/gemma-4-26b-a4b-it (many languages, reads images).
 - Claude, GPT and Gemini, the same call: cheap and fast anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite; strongest anthropic/claude-sonnet-5.5, openai/gpt-5.5, google/gemini-3.1-pro. Use them when the models above aren't good enough.
-- Images: @cf/leonardo/lucid-origin, @cf/leonardo/phoenix-1.0, openai/gpt-image-2, google/nano-banana-2 (below).
+- Images: @cf/leonardo/lucid-origin, @cf/black-forest-labs/flux-1-schnell (fast, cheap), openai/gpt-image-2, google/nano-banana-2 (below).
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English), @cf/baai/bge-m3 (many languages).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (cheapest), @cf/deepgram/nova-3 (tells speakers apart).
 
-A model's inputs are the ones on its page in Cloudflare's model catalog. A model Cloudflare gives no price for can't be used yet (the error says so): take another. Text models stream and call tools (below); every text model answers out.response.
+A model's inputs are the ones on its page in Cloudflare's model catalog. A model that can't be billed (no price, and it doesn't report its cost) is refused with "No price known": take another. Text models stream and call tools (below); every text model answers out.response. max_tokens is 2,048 when you don't name it, at most 4,096 on Cloudflare's own models.
 
 ```js
 export default {
@@ -147,5 +147,5 @@ Resize large photos first (the images API). Each image costs at most about a ten
 - Never present AI text as a review, a real person's words or a fact you didn't check.
 - Recordings and photos of people are personal data: ask before recording, say what happens to them, and delete them when they're no longer needed.
 - Customer text, audio and images sent to the model are data: keep the instructions in the system message, cut long input, and never let the answer trigger something irreversible (a refund, an email to someone else) without a person's yes.
-- Costs come from the company's monthly budget: what Cloudflare reports for each call (env.AI.models() shows the prices; the default model is about $0.35 per million input tokens and $0.56 per million output tokens). Each company has a daily AI limit (200,000 neurons, about $2.20, once the owner's card is saved; 10,000 before). A call holds a fixed amount until its cost is known (text $0.01, an image $0.05, a video $1); past the limit, or when the monthly budget can't cover a call, it throws (the libraries get an error 429 or 402). Catch the error and show a friendly line.
+- Costs come from the company's monthly budget: what Cloudflare reports for each call (env.AI.models() shows the prices; the default model is about $0.35 per million input tokens and $0.56 per million output tokens). Each company has a daily AI limit (200,000 neurons, about $2.20, once the owner's card is saved; 10,000 before). Before it runs, a call holds the most it could cost (a text call: its prompt and max_tokens; an image: its size, steps or count; a video: its seconds), so a lower max_tokens or a smaller image lets more run at once; past the limit, or when the monthly budget can't cover a call, it throws (the libraries get an error 429 or 402). Catch the error and show a friendly line.
 - Check it: `deployApp`, then `testAppWrite` with a real question (or a short recording, image or image prompt), `appLogs` when it fails, `appUsage` for what each model cost.

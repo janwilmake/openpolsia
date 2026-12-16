@@ -169,6 +169,7 @@ import {
 import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
+import { aliasesIn } from "./app-ai-catalog";
 import { aiKeyEnv, handleAppAiApi, isAppAiRequest } from "./app-ai-api";
 import { PLACES_LIMITS, PLACES_OFF, isAppPlacesRequest, placesKeyEnv } from "./app-places";
 import { BROWSER_DAILY } from "./app-browser";
@@ -504,6 +505,12 @@ export const OUTBOUND_LIMITS = { maxBodyBytes: 100 * 1024 * 1024 };
 const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
 const TEST_BODY_BYTES = 2048;
+/** deployApp: the old model ids (AI_ALIASES) an app's code names, and what runs in their place */
+export function aiAliasNote(files: { path: string; content: string }[]): { aiModels?: string } {
+  const found = [...new Set(files.filter((f) => /\.(m?[jt]s|json)$/i.test(f.path)).flatMap((f) => aliasesIn(f.content)))];
+  return found.length ? { aiModels: `Cloudflare no longer lists ${found.length > 1 ? "these models" : "this model"}, so another runs in its place, at its own price: ${found.join("; ")}. Name the new one in the code.` } : {};
+}
+
 /** deployApp without the card gate: what a saved card adds, before the
  *  agent works around a limit it read about */
 export const FREE_PLAN_NOTE =
@@ -4247,6 +4254,7 @@ export class CompanyApps {
       ...(appUses.ai
         ? { ai: `env.AI.run(model, inputs): every model in Cloudflare's catalog, Workers AI's and other makers' (Claude, GPT, Gemini, ...): text (stream: true, tools), images ({ image, contentType }), speech, embeddings (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
+      ...(appUses.ai ? aiAliasNote(files) : {}),
       ...(appPlaces
         ? { places: `fetch places.googleapis.com/v1 with X-Goog-Api-Key env.GOOGLE_MAPS_API_KEY and an X-Goog-FieldMask (it sets the price: Google's + 10%, from the monthly budget; at most ${PLACES_LIMITS.perMinute} calls a minute per app, $${PLACES_LIMITS.dailyUsd} a day per company). Store only place_id; show Google's attribution. Skill start-my-business, google-places.md.` }
         : {}),

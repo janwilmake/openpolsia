@@ -2,8 +2,9 @@
 // for apps' AI (app-ai-api.ts, app-ai-wire.ts, app-ai-responses.ts): the
 // libraries unchanged against handleAppAiApi, the providers played by
 // recorded streams; metering when a visitor leaves, a stream breaks or
-// nobody reads; billed what Cloudflare says (Workers AI's neurons, the
-// gateway's logged cost); the company's budget holds (CompanyApps.aiHold).
+// nobody reads; held at the most a call can cost, billed what it used
+// (Workers AI's neurons, the gateway's token counts at the catalog's price,
+// checked against its log); the company's budget holds (CompanyApps.aiHold).
 // Run: node scripts/check.mjs app-ai-api
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -14,8 +15,8 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
-import { AI_HOLD_USD, NEURON_USD, aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
-import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel } from "../src/capabilities/hosting/app-ai-api";
+import { NEURON_USD, aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
+import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel, tokenNeurons } from "../src/capabilities/hosting/app-ai-api";
 import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
 import { UsageMeter, checkChat, checkMessages, pumpStream, type WireLimits } from "../src/capabilities/hosting/app-ai-wire";
 import { AI_HOLD_MS, USAGE_PRICES, companySink, usageBuffer } from "../src/platform/usage";
@@ -42,10 +43,11 @@ const P = { companyId: "c1", app: "chat", env: "production" as const, tier: "pai
 /** Cloudflare's catalog, a part of it as recorded 16 Dec 2026 */
 const FIXTURE = JSON.parse(readFileSync("scripts/fixtures/ai-catalog.json", "utf8"));
 const CATALOG = new Map([...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gateway)].map((m) => [m.id, m]));
-/** A text call's hold, in neurons */
-const TEXT_HOLD = Math.ceil(AI_HOLD_USD.text / NEURON_USD);
-/** The gateway's logged cost (USD) as billed: plus Unified Billing's 5%, in neurons */
-const billed = (usd: number) => (usd * 1.05) / NEURON_USD;
+/** A text call's tokens as billed (the gateway's with its 5% fee), in neurons */
+const use = (o: Partial<Record<"input" | "output" | "cacheRead" | "cacheWrite" | "cacheWriteLong", number>>) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, ...o });
+const billed = (model: string, o: Parameters<typeof use>[0]) => tokenNeurons(CATALOG.get(model)!, use(o))!;
+/** The gateway's limits (app-ai-api.ts GATEWAY_LIMITS), for a prompt's estimate */
+const GW: WireLimits = { provider: "openai", images: true, maxChars: 400_000, defaultTokens: 4096, minTokens: 1024, maxTokens: 16_384 };
 
 function fakeD1() {
   const db = new DatabaseSync(":memory:");
@@ -117,6 +119,7 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
   o = { gatewayUsd: 0.0001, ...o };
   const { d1, count } = fakeD1();
   const held = new Map<string, number>();
+  const holds: number[] = [];
   const settled: number[] = [];
   const sent: { url: string; body: any }[] = [];
   const waits: Promise<unknown>[] = [];
@@ -126,7 +129,7 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
     catalog: async () => CATALOG,
     meter: () => assert.fail("a text model is metered by its hold"),
     budget: {
-      hold: async (id, n) => (o.budget ? o.budget : (held.set(id, n), null)),
+      hold: async (id, n) => (o.budget ? o.budget : (held.set(id, n), holds.push(n), null)),
       settle: async (id, n) => {
         if (held.delete(id)) settled.push(n);
       }
@@ -146,7 +149,13 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
     assert.ok(isAppAiRequest(req), `the gateway answers ${req.url}`);
     return handleAppAiApi(req, {} as any, P, (p) => void waits.push(p), deps);
   }) as typeof fetch;
-  return { deps, held, settled, sent, count, api, done: async () => void (await Promise.all(waits)) };
+  return { deps, held, holds, settled, sent, count, api, done: async () => {
+      // (work after the answer may add work of its own)
+      for (let n = -1; n !== waits.length; ) {
+        n = waits.length;
+        await Promise.all(waits);
+      }
+    } };
 }
 const stream = (text: string, headers: Record<string, string> = {}) => new Response(sse(text), { headers: { "content-type": "text/event-stream", "cf-aig-log-id": "log1", ...headers } });
 const env = aiKeyEnv([]) as { OPENAI_API_KEY: string; ANTHROPIC_API_KEY: string };
@@ -213,9 +222,9 @@ await test("openai: an agent loop with two tools on Claude (chat completions tra
   }
   assert.equal(text, "Rain, at noon.");
   await p.done();
-  // Billed the gateway's logged cost (cached tokens at their price there)
+  // Billed Claude's own counts at the catalog's prices (cache reads and writes at theirs), plus the fee
   assert.equal(p.settled.length, 2);
-  for (const n of p.settled) near(n, billed(0.0001), "the gateway's cost");
+  for (const n of p.settled) near(n, billed(HAIKU, { input: 50, cacheRead: 1000, cacheWrite: 200, output: 30 }), "Claude's tokens");
 });
 
 await test("@anthropic-ai/sdk: messages.stream and a tool loop, Claude's events passed as they are", async () => {
@@ -282,7 +291,8 @@ await test("ai-sdk: openai.chat(model), anthropic(model) and generateText with a
   for await (const t of streamText({ model: anthropic("claude-haiku-5-5"), prompt: "x" }).textStream) text += t;
   assert.equal(text, "Hello");
   await p.done();
-  assert.deepEqual(p.settled.map((n) => +n.toFixed(6)).sort(), [0.5, billed(0.0001), billed(0.0001)].map((n) => +n.toFixed(6)).sort(), "Workers AI's neurons, the gateway's cost");
+  const want = [0.5, billed(LUNA, { input: 6, cacheRead: 4, output: 5 }), billed(HAIKU, { input: 50, cacheRead: 1000, cacheWrite: 200, output: 30 })];
+  assert.deepEqual(p.settled.map((n) => +n.toFixed(6)).sort(), want.map((n) => +n.toFixed(6)).sort(), "Workers AI's neurons, each gateway call's tokens");
 });
 
 await test("env.AI.run: stream gives Workers AI's own events as bytes; a frontier model's tools and images answer in the same shape", async () => {
@@ -355,24 +365,77 @@ await test("a stream that breaks or goes silent: the app gets an error in its fo
   assert.ok(claude.out[0].use.output >= 4, "the text that came, estimated");
 });
 
-await test("a stream cut off without its count is charged at the gateway's own cost", async () => {
+/** Our logs while `f` runs */
+async function logged(f: () => Promise<unknown>): Promise<string> {
+  const keep = { warn: console.warn, error: console.error, log: console.log };
+  const lines: string[] = [];
+  console.warn = console.error = (...a: unknown[]) => void lines.push(a.join(" "));
+  try {
+    await f();
+  } finally {
+    Object.assign(console, keep);
+  }
+  return lines.join("\n");
+}
+
+await test("a stream cut off without its count: billed the tokens counted so far, at least its prompt (never the hold); the gateway's log only checks it", async () => {
   const p = platform({ gatewayUsd: 0.002, frontier: () => new Response(sse(data({ id: "1", choices: [{ index: 0, delta: { content: "Hel" } }] }), "error"), { headers: { "cf-aig-log-id": "l" } }) });
-  const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: LUNA, stream: true, messages: [{ role: "user", content: "x" }] }) });
-  await res.text();
-  await p.done();
-  near(p.settled[0], (0.002 * 1.05) / NEURON_USD, "the gateway's cost with the fee");
+  const body = { model: LUNA, stream: true, messages: [{ role: "user", content: "x" }] };
+  const logs = await logged(async () => {
+    const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify(body) });
+    await res.text();
+    await p.done();
+  });
+  const inTokens = (checkChat(body, GW) as any).inTokens;
+  near(p.settled[0], billed(LUNA, { input: inTokens, output: 1 }), "the prompt and the 3 characters heard");
+  assert.ok(p.settled[0] < p.holds[0]);
+  assert.match(logs, /"ai_gateway_mismatch":\d+,"ours":\d+,"gateway":191/, "the log's $0.002 differs: said, not billed");
 });
 
-await test("a whole answer that can't be read: the gateway's cost, or (it has none) the hold", async () => {
+await test("a whole answer that can't be read: billed its prompt at least, not given back", async () => {
   for (const gatewayUsd of [0.002, undefined]) {
     const p = platform({ gatewayUsd, frontier: () => new Response("not json", { headers: { "cf-aig-log-id": "l" } }) });
-    const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: LUNA, max_tokens: 10_000, messages: [{ role: "user", content: "x" }] }) });
-    assert.equal(res.status, 502);
-    await p.done();
+    const body = { model: LUNA, max_tokens: 10_000, messages: [{ role: "user", content: "x" }] };
+    await logged(async () => {
+      const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify(body) });
+      assert.equal(res.status, 502);
+      await p.done();
+    });
     assert.equal(p.held.size, 0);
-    if (gatewayUsd) near(p.settled[0], (gatewayUsd * 1.05) / NEURON_USD, "the gateway's");
-    else assert.equal(p.settled[0], TEXT_HOLD);
+    near(p.settled[0], billed(LUNA, { input: (checkChat(body, GW) as any).inTokens }), "the prompt's tokens");
   }
+});
+
+await test("the hold: the whole prompt and max_tokens at the catalog's dearest price (Claude's long context), with the fee; a library's max_tokens is capped first", async () => {
+  const p = platform({ frontier: () => stream(CLAUDE([{ type: "text", text: "Hi" }], "end_turn")) });
+  const body = { model: "claude-haiku-5-5", max_tokens: 64_000, messages: [{ role: "user", content: "Hello" }] };
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, fetch: p.api, maxRetries: 0 });
+  await client.messages.stream(body).finalMessage();
+  await p.done();
+  // 16,384 tokens out at the long context's $2.50 a million, and a few dozen in at its $0.50
+  const out = ((16_384 * 2.5) / 1e6) * 1.05 / NEURON_USD;
+  assert.ok(p.holds[0] > out && p.holds[0] < out + ((100 * 0.5) / 1e6) * 1.05 / NEURON_USD, String(p.holds[0]));
+  assert.equal(p.sent[0].body.max_tokens, 16_384, "capped");
+  // A free company's day can't hold a call that big: refused before it runs
+  const free = platform({ frontier: () => assert.fail("must not run") });
+  const req = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": APP_AI_KEY }, body: JSON.stringify({ ...body, model: "claude-sonnet-5-5" }) });
+  const res = await handleAppAiApi(req, {} as any, { ...P, tier: "free" }, () => {}, free.deps);
+  assert.equal(res.status, 402);
+  assert.match(((await res.json()) as any).error.message, /could cost up to .* more than this company's daily AI limit of 10,000/);
+});
+
+await test("Workers AI through the libraries: the neurons in the raw answer's header; none: its tokens at the catalog's price, never the hold", async () => {
+  const whole = (usage: object) => ({ id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "Hi" }, finish_reason: "stop" }], usage });
+  const header = platform({ cf: () => new Response(JSON.stringify(whole(u(10, 5))), { headers: { "content-type": "application/json", "cf-ai-neurons": "7.50" } }) });
+  const tokens = platform({ cf: () => whole(u(1000, 100)) });
+  for (const p of [header, tokens]) {
+    const client = new OpenAI({ apiKey: env.OPENAI_API_KEY, fetch: p.api, maxRetries: 0 });
+    assert.equal((await client.chat.completions.create({ model: CF, messages: [{ role: "user", content: "Hi" }] })).choices[0].message.content, "Hi");
+    await p.done();
+  }
+  assert.deepEqual(header.sent.length, 1);
+  near(header.settled[0], 7.5, "the header's");
+  near(tokens.settled[0], ((1000 * 0.351 + 100 * 0.555) / 1e6) / NEURON_USD, "tokens x the catalog's price");
 });
 
 await test("each provider's counts: OpenAI's cached tokens are in the prompt, Claude's aren't, Gemini's thinking is output", () => {

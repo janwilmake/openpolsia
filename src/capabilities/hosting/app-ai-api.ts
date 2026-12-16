@@ -21,17 +21,23 @@
 // /v1/messages (Claude), /v1/models. env.AI.run of a gateway text model,
 // and every stream, run through here too (runWireInputs).
 //
-// Each call holds a text call's amount in the company's day and budget
-// (reserveAi), runs, and is billed what Cloudflare says it cost: Workers
-// AI's neurons in the answer (a stream's last count), the gateway's logged
-// cost (app-ai-gateway.ts). A stream is read to its end here even when
-// nobody reads it (pumpStream). Nothing of a prompt or an answer is logged.
+// Each call holds the most it can cost in the company's day and budget
+// (reserveAi): its whole prompt and max_tokens (both capped by checkChat)
+// at the catalog's dearest token price. Then it is billed what it used:
+// Workers AI's neurons (the answer's, a stream's last count, or the
+// cf-ai-neurons header), else its tokens at the catalog price; a gateway
+// call the provider's own token counts at the catalog price plus Unified
+// Billing's 5%, checked against the gateway's log (gatewayCrossCheck). A
+// stream cut off before its count: the tokens counted so far, at least the
+// prompt. A stream is read to its end here even when nobody reads it
+// (pumpStream). Nothing of a prompt or an answer is logged.
 
 import type { Env } from "../../platform/types";
-import { AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, aiDeps, estimateTokens, logAiFailure, modelRefusal, readAll, reportedNeurons, reserveAi, usableModel, workersAiError, type AiDeps, type AppAIProps } from "./app-ai";
-import type { AiModelInfo } from "./app-ai-catalog";
-import { errorMessage, gatewayNeurons, openGateway, upstreamError } from "./app-ai-gateway";
-import { UsageMeter, chatUsage, checkChat, checkMessages, fromMessages, pumpStream, type WireCall, type WireFormat, type WireLimits, type WireProvider, type WireShape } from "./app-ai-wire";
+import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, NEURON_USD, aiDeps, checkWorkersText, estimateTokens, holdNeurons, logAiFailure, modelRefusal, readAll, reserveAi, runWorkersAi, usableModel, workersAiError, type AiDeps, type AppAIProps } from "./app-ai";
+import { AI_ALIASES, type AiModelInfo } from "./app-ai-catalog";
+import { UNIFIED_BILLING_FEE, errorMessage, gatewayCrossCheck, openGateway, upstreamError } from "./app-ai-gateway";
+import { textMostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
+import { UsageMeter, chatUsage, checkChat, checkMessages, fromMessages, pumpStream, type TokenUse, type WireCall, type WireFormat, type WireLimits, type WireProvider, type WireShape } from "./app-ai-wire";
 import { chatOfResponses, responseOfChat } from "./app-ai-responses";
 
 type Obj = Record<string, any>;
@@ -79,6 +85,7 @@ async function textModels(deps: AiDeps): Promise<string[]> {
 export function resolveModel(name: unknown, available: string[]): string | null {
   if (typeof name !== "string") return null;
   if (available.includes(name)) return name;
+  if (Object.prototype.hasOwnProperty.call(AI_ALIASES, name) && available.includes(AI_ALIASES[name])) return AI_ALIASES[name];
   const plain = (s: string) => s.slice(s.lastIndexOf("/") + 1).toLowerCase().replace(/\./g, "-");
   const asked = plain(name).replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, "");
   return available.find((m) => !m.startsWith("@") && plain(m) === asked) ?? null;
@@ -97,27 +104,42 @@ const GATEWAY_LIMITS = { maxChars: 400_000, defaultTokens: 4096, minTokens: 1024
 
 function limitsOf(m: AiModelInfo, defaultTokens?: number): WireLimits {
   if (m.via === "gateway") return { provider: providerOf(m), images: true, ...GATEWAY_LIMITS, defaultTokens: defaultTokens ?? GATEWAY_LIMITS.defaultTokens };
-  return { provider: "workers-ai", images: true, maxChars: AI_MAX_INPUT_CHARS, defaultTokens: AI_MAX_TOKENS, minTokens: 1, maxTokens: AI_MAX_TOKENS };
+  return { provider: "workers-ai", images: true, maxChars: AI_MAX_INPUT_CHARS, defaultTokens: defaultTokens ?? AI_DEFAULT_MAX_TOKENS, minTokens: 1, maxTokens: AI_MAX_TOKENS };
 }
 
 // ---------- running ----------
 
 export type WireAnswer = { stream: ReadableStream<Uint8Array> } | { json: Obj };
 
-/** One checked call: held, run and billed what Cloudflare says it cost. */
+/** What a text call used, in neurons: its tokens at the catalog's price
+ *  (a gateway call's with Unified Billing's fee); null: no token price. */
+export function tokenNeurons(m: AiModelInfo, use: TokenUse): number | null {
+  const p = tokenPrices(m.price, use.input + use.cacheRead + use.cacheWrite + use.cacheWriteLong);
+  return p ? (tokensUsd(p, use) * (m.via === "gateway" ? 1 + UNIFIED_BILLING_FEE : 1)) / NEURON_USD : null;
+}
+
+/** One checked call: held at the most it can cost, run, and billed what it used. */
 export async function runWire(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: AiModelInfo, call: WireCall, shape: WireShape): Promise<WireAnswer> {
   const model = m.id;
   const provider = providerOf(m);
   const doFetch: typeof fetch = deps.fetch || ((...a) => fetch(...a));
-  const held = await reserveAi(deps, caller, "text", model);
+  // Writing a prompt to Claude's cache costs more than reading it
+  const most = textMostUsd(m.price, call.inTokens, call.maxOut, provider === "anthropic" && !!call.caches);
+  const held = await reserveAi(deps, caller, holdNeurons(m, most ?? AI_HOLD_USD.text), model);
 
   const abort = new AbortController();
   let logId: string | null = null;
   let answer: unknown;
+  /** Workers AI's neurons for the call in its header (a stream's come in its last chunk) */
+  let headerNeurons: number | null = null;
+  let unread = false;
   try {
     if (provider === "workers-ai") {
       try {
-        answer = await deps.ai!.run(model, call.body);
+        const r = await runWorkersAi(deps.ai!, model, call.body, call.stream);
+        answer = r.body ?? r.out;
+        headerNeurons = r.neurons;
+        unread = !!r.unread;
       } catch (e) {
         logAiFailure(caller, model, String((e as Error)?.message || e));
         throw workersAiError(model, e);
@@ -142,19 +164,27 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
     throw e;
   }
 
-  /** Billed: Workers AI's neurons (null: unknown, the hold), or the
-   *  gateway's logged cost, read after the answer */
-  const settle = async (neurons: number | null) => {
-    if (provider === "workers-ai") return held.settle(neurons);
-    const billed = gatewayNeurons(deps.gateway!, doFetch, logId, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms)))).then((n) => held.settle(n));
-    if (deps.waitUntil) deps.waitUntil(billed.catch((e) => console.error("ai gateway cost failed", String(e).slice(0, 200))));
-    else await billed;
+  /** Billed: Workers AI's neurons where it gave them, else the tokens at
+   *  the catalog's price (null: neither, the hold); a gateway call's
+   *  tokens, checked against its log after the answer */
+  const settle = async (use: TokenUse, neurons: number | null, whole = true) => {
+    const billed = neurons ?? tokenNeurons(m, use);
+    // (a whole answer without neurons: a stream cut off says nothing)
+    if (billed === null && whole && provider === "workers-ai" && !m.price) await deps.unmetered?.(model);
+    await held.settle(billed);
+    if (provider !== "workers-ai" && logId && billed !== null) {
+      const check = gatewayCrossCheck(deps.gateway!, doFetch, logId, billed, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))), { model, company: caller.companyId }).catch(() => {});
+      if (deps.waitUntil) deps.waitUntil(check);
+      else await check;
+    }
   };
+  /** Ran, but nothing can be read: at least the prompt */
+  const promptOnly: TokenUse = { input: call.inTokens, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 };
 
   if (call.stream) {
     const upstream = answer instanceof ReadableStream ? answer : answer instanceof Response ? answer.body : null;
     if (!upstream) {
-      await settle(null);
+      await settle(promptOnly, headerNeurons, false);
       throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
     }
     const { stream, done } = pumpStream({
@@ -165,7 +195,8 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
       wantsUsage: call.wantsUsage,
       promptEstimate: call.inTokens,
       abort: () => abort.abort(),
-      settle: (r) => settle(r.neurons ?? null)
+      // Cut off before its count: what was counted, at least the prompt (r.use)
+      settle: (r) => settle(r.use, r.neurons ?? null, r.exact && !r.cut)
     });
     const work = done.catch((e) => console.error("app ai stream failed", String((e as Error)?.name || "Error")));
     deps.waitUntil?.(work);
@@ -174,19 +205,20 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
 
   let out: Obj;
   try {
+    if (unread) throw new Error("no answer");
     const raw: unknown = answer instanceof Response ? JSON.parse(await answer.text()) : answer;
     // The gateway may wrap the answer ({ result, success })
     out = isObj(raw) && "result" in raw && "success" in raw ? raw.result : raw;
     if (!isObj(out)) throw new Error("no answer");
   } catch {
-    await settle(null);
+    await settle(promptOnly, headerNeurons, false);
     throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
   }
-  await settle(reportedNeurons(out));
   const meter = new UsageMeter(provider);
   meter.add(out);
   const use = meter.use(call.inTokens);
   if (!meter.exact) use.output = Math.max(use.output, estimateTokens(JSON.stringify(out)));
+  await settle(use, provider === "workers-ai" ? meter.neurons ?? (out.meta as Obj | undefined)?.neurons ?? headerNeurons : null);
   if (shape === "messages") return { json: { ...out, model } };
   const chat = provider === "anthropic" ? fromMessages(model, out) : wholeChat(model, out);
   chat.usage = chatUsage(use);
@@ -220,7 +252,10 @@ export async function runWireInputs(deps: AiDeps, caller: { companyId: string; t
     const { prompt, ...rest } = inputs;
     if ((prompt === undefined) === (rest.messages === undefined)) throw new AiError("Give messages (a list of { role, content }) or prompt (a string), one of them.");
     call = checkChat(prompt === undefined ? rest : { ...rest, messages: [{ role: "user", content: prompt }] }, limitsOf(m, 1024));
-  } else call = { body: { ...inputs, stream: true }, stream: true, wantsUsage: true, inTokens: estimateTokens(JSON.stringify(inputs)), maxOut: AI_MAX_TOKENS };
+  } else {
+    const c = checkWorkersText(inputs);
+    call = "error" in c ? c : { body: { ...c.inputs, stream: true }, stream: true, wantsUsage: true, inTokens: c.inTokens, maxOut: c.maxOut };
+  }
   if ("error" in call) throw new AiError(call.error);
   const a = await runWire(deps, caller, m, { ...call, wantsUsage: true }, gateway ? "chat" : "raw");
   if ("stream" in a) return a.stream;

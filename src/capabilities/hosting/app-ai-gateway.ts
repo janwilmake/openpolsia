@@ -12,13 +12,17 @@
 // - POST /ai/run { model, input }: every other model (images, video,
 //   speech, music), in the input its catalog page documents.
 //
-// Costs: the gateway logs each call with its cost (USD, the provider's own
-// price, with nothing of ours), read back by the call's cf-aig-log-id
-// (gatewayCost: no response header carries it). That cost plus Unified
-// Billing's 5% on credits is what the call is billed, in neurons ($0.011
-// per 1,000) so it shares the company's daily AI limit and ai_neurons; the
-// wallet adds its 10% (usage.ts). The log is kept without prompts or
-// answers (NO_BODIES).
+// Costs, plus Unified Billing's 5% on credits, in neurons ($0.011 per
+// 1,000) so they share the company's daily AI limit and ai_neurons; the
+// wallet adds its 10% (usage.ts):
+// - a text call: the provider's own token counts at the catalog's prices
+//   (app-ai-api.ts, app-ai-price.ts); the gateway's log only checks it
+//   (gatewayCrossCheck: a mismatch goes to our logs);
+// - any other call: the cost the gateway logs for it (USD, the provider's
+//   price), read back by the call's cf-aig-log-id (gatewayCost: no
+//   response header carries it); none in time: the catalog price for its
+//   inputs (app-ai.ts).
+// The log is kept without prompts or answers (NO_BODIES).
 
 import { AiError, NEURON_USD, failureText } from "./app-ai";
 
@@ -80,8 +84,18 @@ export function errorMessage(text: string): string {
   }
 }
 
+/** A call that ran (200) but whose answer can't be read: still billed
+ *  (app-ai.ts tells the app it failed). A plain Error: app-ai.ts imports
+ *  this module, so AiError isn't there yet when it loads. */
+export class GatewayUnread extends Error {
+  constructor(readonly logId: string | null) {
+    super("the answer couldn't be read");
+  }
+}
+
 /** A non-text model's call (POST /ai/run): its answer (the gateway's
- *  { result } unwrapped) and its log id, or AiError. */
+ *  { result } unwrapped) and its log id, or AiError (GatewayUnread: it
+ *  ran). */
 export async function runGateway(cfg: GatewayConfig, doFetch: typeof fetch, model: string, input: object, metadata: { companyId: string; app: string }): Promise<{ out: unknown; logId: string | null }> {
   const res = await openGateway(cfg, doFetch, "run", { model, input }, metadata);
   const text = await res.text();
@@ -90,13 +104,14 @@ export async function runGateway(cfg: GatewayConfig, doFetch: typeof fetch, mode
     if (res.status === 402) console.error(JSON.stringify({ ai_gateway_out_of_credits: true, model }));
     throw upstreamError(model, res.status, errorMessage(text));
   }
+  const logId = res.headers.get("cf-aig-log-id");
   let out: any;
   try {
     out = JSON.parse(text);
   } catch {
-    throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
+    throw new GatewayUnread(logId);
   }
-  return { out: out && typeof out === "object" && "result" in out ? out.result : out, logId: res.headers.get("cf-aig-log-id") };
+  return { out: out && typeof out === "object" && "result" in out ? out.result : out, logId };
 }
 
 /** The gateway's own cost (USD, without the credit fee) of a log entry;
@@ -129,4 +144,20 @@ export async function gatewayNeurons(cfg: GatewayConfig, doFetch: typeof fetch, 
     if (usd !== null) return (usd * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD;
   }
   return null;
+}
+
+/** How far our count of a text call may be from the gateway's log before
+ *  our logs say so */
+const MISMATCH = 0.1;
+
+/** A text call billed by its tokens, checked against the gateway's own
+ *  cost (after the answer, in waitUntil): a mismatch is logged, never
+ *  billed. */
+export async function gatewayCrossCheck(cfg: GatewayConfig, doFetch: typeof fetch, logId: string | null, billedNeurons: number, wait: (ms: number) => Promise<void>, who: { model: string; company: string }): Promise<void> {
+  const theirs = await gatewayNeurons(cfg, doFetch, logId, wait);
+  if (theirs === null) return;
+  const gap = Math.abs(theirs - billedNeurons) / Math.max(theirs, billedNeurons, 1e-9);
+  if (gap > MISMATCH && Math.abs(theirs - billedNeurons) * NEURON_USD > 0.0001) {
+    console.warn(JSON.stringify({ ai_gateway_mismatch: Math.round(gap * 100), ours: Math.round(billedNeurons), gateway: Math.round(theirs), ...who }));
+  }
 }
