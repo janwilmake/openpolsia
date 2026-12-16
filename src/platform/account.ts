@@ -383,6 +383,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")
       },
       activity: await by("company_audit", "ORDER BY id"),
+      // The DPA accepted for it (company-dpa.ts)
+      dpa: await by("company_dpa", "ORDER BY id"),
       ...data
     });
   }
@@ -776,6 +778,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE company_payer SET user_id = '' WHERE user_id = ?`,
     // Their word that their AI account had a DPA with a company (customer-data.ts) stays with it, not who
     `UPDATE ai_attestation SET user_id = '' WHERE user_id = ?`,
+    // A DPA they accepted for a company stays with it (company-dpa.ts), not who
+    `UPDATE company_dpa SET accepted_by = '', accepted_by_email = NULL WHERE accepted_by = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is
     `UPDATE notice_send SET email = 'deleted account' WHERE user_id = ?`

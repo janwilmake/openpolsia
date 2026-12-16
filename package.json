@@ -61,6 +61,7 @@
     "check:sites": "node scripts/check.mjs sites",
     "check:mcp": "node scripts/check.mjs mcp",
     "check:members": "node scripts/check.mjs members",
+    "check:dpa": "node scripts/check.mjs dpa",
     "check:move": "node scripts/check.mjs move",
     "check:move-company": "node scripts/check.mjs move-company",
     "check:weekly-review": "node scripts/check.mjs weekly-review",
