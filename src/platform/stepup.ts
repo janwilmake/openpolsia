@@ -52,7 +52,8 @@ import { b64url, fromB64url, sha256Hex } from "./encode";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
 import { signInRedirect } from "./sign-in";
 import { brandOf, brandOfHost, formerSiteBrandOf } from "./brand";
-import { CONFIRM_ID, confirmationOf } from "./confirmations";
+import { CONFIRM_ID, confirmationOf, pendingCount } from "./confirmations";
+import { ACCOUNT_NAV_CSS, accountNav } from "./pages/account-nav";
 import { setConfirmInChat } from "./confirm-switch";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
@@ -352,6 +353,12 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
   return json({ error: "Not found" }, 404);
 }
 
+/** The site's menu on the approvals inbox and the passkeys page */
+export async function approvalsMenu(env: Env, url: URL, user: { id: string; email: string }): Promise<string> {
+  const approvals = await pendingCount(env.DB, user.id);
+  return `<style>${ACCOUNT_NAV_CSS}</style>${accountNav({ current: "approvals", email: user.email, brand: brandOfHost(url.hostname), approvals })}`;
+}
+
 /** The founder's passkeys: each with where and since when; Remove (one that
  *  works) and another one after a check */
 async function passkeysPage(request: Request, env: Env, url: URL, user: { id: string; email: string }, keys: Key[]): Promise<Response> {
@@ -388,7 +395,7 @@ async function passkeysPage(request: Request, env: Env, url: URL, user: { id: st
       : ready
         ? (await stepupBanner(env, user.id, url, PASSKEYS_PATH, null, now)).replace("Approving needs", "Adding or removing one needs")
         : `<p class="can">Not yours? Remove it.</p>`;
-  return new Response(consentPage("Passkeys", `<h1>Passkeys</h1><p class="muted">They approve what your AI can't approve itself.</p>${rows ? `<ul class="gone">${rows}</ul>` : ""}${act}<p class="can"><a href="/approvals">Approvals</a></p>`), { headers: CONSENT_HEADERS });
+  return new Response(consentPage("Passkeys", `<h1>Passkeys</h1><p class="muted">They approve what your AI can't approve itself.</p>${rows ? `<ul class="gone">${rows}</ul>` : ""}${act}`, await approvalsMenu(env, url, user)), { headers: CONSENT_HEADERS });
 }
 
 /** The link in "A passkey was added": GET asks, POST removes it. It also

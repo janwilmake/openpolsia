@@ -74,6 +74,7 @@ import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView, mailRem
 import { mailPanelHTML } from "../email/pages/mail-panel";
 import { DEFAULT_BRAND, brandOfHost, companyBrand, siteBrandOf } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
+import { pendingCount } from "../../platform/confirmations";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -391,6 +392,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     wildcardOffer: zones.filter((z) => !wildcards.some((w) => w.zone === z)),
     brand: brandOfHost(url.hostname),
     email: user.email || "",
+    approvals: await pendingCount(env.DB, user.id),
   });
   return new Response(html, {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" },
