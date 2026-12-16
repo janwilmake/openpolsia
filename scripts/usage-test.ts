@@ -34,7 +34,7 @@ import {
   MB_DAY_BYTE_MS,
   mbDays
 } from "../src/platform/usage";
-import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
+import { APP_LIMITS, APP_FREE_CPU_MS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
 import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
 import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID } from "../src/capabilities/hosting/apps";
 import { appTools } from "../src/capabilities/hosting/apps-tools";
@@ -646,9 +646,11 @@ await test("the budget's email: no \"plan\"; the account's free $2 for all compa
   for (const t of texts) assert.doesNotMatch(Object.values(t).join(" "), /\bplan\b|undefined|NaN/i);
 });
 
-await test("limits by plan: paid companies have no daily visit cap, 5,000,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {
+await test("limits by plan: paid companies have no daily visit cap, 5,000,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs (small worker apps)", async () => {
   assert.equal(APP_DAILY_REQUESTS.paid, Number.POSITIVE_INFINITY);
-  assert.equal(APP_DAILY_REQUESTS.free, 2_000);
+  // Free (no card, 16 Dec 2026): small worker apps, 5,000 code-running requests a day, 100 ms CPU, no outgoing requests
+  assert.equal(APP_DAILY_REQUESTS.free, 5_000);
+  assert.equal(APP_FREE_CPU_MS, 100);
   assert.equal(APP_DAILY_FETCHES.paid, 5_000_000);
   assert.equal(APP_DAILY_FETCHES.free, 200);
   assert.deepEqual({ ...APP_LIMITS }, { cpuMs: 1_000, subRequests: 1_000 });
