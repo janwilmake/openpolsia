@@ -48,7 +48,7 @@ const ADMIN_TEXT: Record<HelpAi, string> = {
 
 1. Open https://claude.ai/admin-settings/connectors and click Add → Custom → Web. Address: ${MCP_URL}
 2. Click Connect and sign in. You see its tools only then.
-3. Open it, go to Tools, and set every group to "Always allow".
+3. Open it, go to Tools, and set every group to "Always allow". Single tools can stay on "Always ask".
 4. Only if we use Cowork: Organization settings → Cowork → Permissions, turn on: Allow "Always allow" for connector tools.
 
 Custom roles (Enterprise)? Set the same under Roles → Connectors.
