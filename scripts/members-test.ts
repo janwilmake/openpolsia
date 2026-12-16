@@ -2442,6 +2442,11 @@ await test("/approvals: the signed-in founder's own confirmations across their c
   await wait(owner, { action: "invite", email: "rae@example.com", role: "admin", company: "lima" });
   const dash = await (await call(`${ORIGIN}/dashboard`, { headers: { cookie } })).text();
   assert.match(dash, /<a class="opn-l" href="\/approvals">Approvals <span class="opn-n" aria-label="1 waiting">1<\/span><\/a>/);
+  // The same menu on the other account pages, the inbox (marked) and its passkeys page
+  for (const path of ["/account", "/approvals", "/approvals/passkeys"]) {
+    const html = await (await call(`${ORIGIN}${path}`, { headers: { cookie } })).text();
+    assert.match(html, /href="\/approvals"( aria-current="page")?>Approvals <span class="opn-n" aria-label="1 waiting">1<\/span><\/a>/, path);
+  }
 });
 
 await test("checked again at the confirm: expired after 7 days (shown, not approvable), the company no longer theirs, the asking connection disconnected", async () => {

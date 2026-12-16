@@ -1147,7 +1147,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
@@ -1287,7 +1287,7 @@ async function mcpBrowserPage(request: Request, env: Env, ctx: ExecutionContext,
   const session = request.headers.has("cookie") ? await createAuth(env, url).api.getSession({ headers: request.headers }).catch(() => null) : null;
   if (!session) return handleMcp(request, env, ctx, url);
   const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
-  return new Response(agentsPageHTML({ email: session.user.email, me: session.user, grants, brand: brandOfHost(url.hostname) }), {
+  return new Response(agentsPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), grants, brand: brandOfHost(url.hostname) }), {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", Vary: "Accept, Cookie", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
   });
 }

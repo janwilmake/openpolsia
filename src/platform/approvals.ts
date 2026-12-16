@@ -22,7 +22,7 @@ import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import { CARD_ACTION_LABEL, INBOX_PATH, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
-import { handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
+import { approvalsMenu, handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { liveGrant } from "../mcp/grants";
 import { confirmedTeamAction } from "../mcp/mcp-members";
@@ -86,8 +86,8 @@ ul.ap b{display:block;overflow-wrap:anywhere}ul.ap .muted{margin:2px 0 8px}ul.ap
 
 const seenField = (seen: string) => `<input type="hidden" name="seen" value="${seen}">`;
 
-/** banner: what to do before approving (empty: checked) */
-function inboxPage(list: Item[], banner: string, done: string | null, now = Date.now()): Response {
+/** banner: what to do before approving (empty: checked). top: the menu */
+function inboxPage(top: string, list: Item[], banner: string, done: string | null, now = Date.now()): Response {
   const e = escapeHtml;
   const line = (i: Item) => {
     const expired = i.expires <= now;
@@ -103,8 +103,8 @@ function inboxPage(list: Item[], banner: string, done: string | null, now = Date
   const body = `${STYLE}<h1>Approvals</h1>
 ${done ? `<p class="done">${e(done)}</p>` : ""}${list.some((i) => i.expires > now) ? banner : ""}
 ${list.length ? `<ul class="ap">${list.map(line).join("")}</ul>` : `<p class="muted">Nothing waits for you.</p>`}
-<p class="can"><a href="${PASSKEYS_PATH}">Passkeys</a> · <a href="/dashboard">Dashboard</a></p>`;
-  return new Response(consentPage("Approvals", body), { headers: CONSENT_HEADERS });
+<p class="can"><a href="${PASSKEYS_PATH}">Passkeys</a></p>`;
+  return new Response(consentPage("Approvals", body, top), { headers: CONSENT_HEADERS });
 }
 
 /** What approving means, under the title */
@@ -147,7 +147,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
     const done = doneId ? await confirmationOf(env.DB, doneId, user.id) : null;
     const doneLine = done && done.status !== "pending" ? `${done.title}: ${done.result || (done.status === "declined" ? "declined" : "done")}` : null;
     const banner = (await hasStepup(request, env, user.id)) ? "" : await stepupBanner(env, user.id, url, path);
-    return inboxPage(await items(env, user.id), banner, doneLine);
+    return inboxPage(await approvalsMenu(env, url, user), await items(env, user.id), banner, doneLine);
   }
 
   const id = path.slice(INBOX_PATH.length + 1);
