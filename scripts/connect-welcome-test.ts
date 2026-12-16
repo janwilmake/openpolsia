@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { sendConnectWelcomes, clientLabel, welcomeEmail, WELCOME_REPLY_TO } from "../src/platform/connect-welcome";
+import { CLAUDE_CLIENT_ID } from "../src/mcp/auto-connect";
+import { sendConnectWelcomes, clientLabel, firstMessage, welcomeEmail, WELCOME_REPLY_TO } from "../src/platform/connect-welcome";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -43,6 +44,7 @@ main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT);
   CREATE TABLE eval_company (id TEXT PRIMARY KEY, tier TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
   CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT);
+  CREATE TABLE mcp_client (client_id TEXT PRIMARY KEY, redirect_uris TEXT);
   CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (company_id, user_id));
   CREATE TABLE mcp_call (id INTEGER PRIMARY KEY, at TEXT, company_id TEXT, grant_id TEXT, client_name TEXT, tool TEXT, args TEXT, ok INTEGER, ms INTEGER);
 `);
@@ -76,12 +78,46 @@ await test("the text: brand and client named, the first prompt, a reply goes to 
   const m = welcomeEmail("Firmkit", "Claude");
   assert.equal(m.subject, "You're connected: here's your first message");
   assert.match(m.text, /^You added Firmkit to Claude\. Paste this into a new chat to start:/);
-  assert.match(m.text, /"Start a company for my idea: \[your idea\]\. Put a landing page live\."/);
+  assert.ok(m.text.includes(`"${firstMessage("Firmkit")}"`));
+  assert.doesNotMatch(m.text, /\[/, "nothing left to fill in: they only send it");
+  assert.deepEqual(m.look, {}, "an unproven client: no link");
   assert.match(m.text, /Stuck\? Just reply to this email\./);
   assert.equal(clientLabel("Claude - verify at firmkit-billing.com"), "Claude", "a known name only, never the rest");
   assert.equal(clientLabel("Totally Legit (visit evil.example)"), "your AI");
   assert.equal(clientLabel("pally"), "Pally");
   assert.equal(clientLabel(""), "your AI");
+});
+
+await test("Claude and ChatGPT (proven), Grok and Grok Bot (by name): the link opens it with the message filled in, also as the button; others paste it", () => {
+  for (const [app, name, base] of [["claude", "Claude", "https://claude.ai/new?q="], ["chatgpt", "ChatGPT", "https://chatgpt.com/?prompt="]] as const) {
+    const m = welcomeEmail("Firmkit", name, app);
+    const url = base + encodeURIComponent(firstMessage("Firmkit")).replace(/\.$/, "%2E");
+    assert.deepEqual(m.look, { button: { label: `Start in ${name}`, url } });
+    assert.ok(m.text.includes(`Start in ${name}: ${url}\n`), "also in the text part");
+    assert.ok(m.text.includes(`"${firstMessage("Firmkit")}"`), "readable too");
+  }
+  for (const [name, start] of [["Grok", "https://grok.com/?q=Use%20Firmkit"], ["Grok Bot", "https://cursor.com/grok-bot/link/v1/prompt?text=Use%20Firmkit"]] as const) {
+    const m = welcomeEmail("Firmkit", clientLabel(name), null);
+    assert.equal(m.look.button?.label, `Start in ${name}`);
+    assert.ok(m.look.button!.url.startsWith(start) && m.text.includes(m.look.button!.url));
+    assert.match(m.text, new RegExp(`^You added Firmkit to ${name}\\. .*open ${name} and tap send`));
+  }
+  for (const app of ["claude-code", "cursor", "pally"] as const) {
+    const m = welcomeEmail("Firmkit", "It", app);
+    assert.deepEqual(m.look, {});
+    assert.match(m.text, /Paste this into a new chat to start:/);
+  }
+});
+
+await test("the link comes from what the connection proved, never its name", async () => {
+  user("real", "real@example.com", "firmkit"); grant("g-real", "real", 90, "Claude", CLAUDE_CLIENT_ID);
+  user("named", "named@example.com", "firmkit"); grant("g-named", "named", 90, "Claude", "dcr-named");
+  resend = [];
+  assert.equal(await sendConnectWelcomes(env, NOW), 2);
+  const of = (to: string) => resend.find((r) => r.body.to[0] === to)!.body;
+  assert.match(of("real@example.com").text, /https:\/\/claude\.ai\/new\?q=Use%20Firmkit/);
+  assert.match(of("real@example.com").html, /<a [^>]*href="https:\/\/claude\.ai\/new\?q=Use%20Firmkit[^"]*"[^>]*>Start in Claude/);
+  assert.doesNotMatch(of("named@example.com").text, /claude\.ai/);
 });
 
 await test("sent once, an hour after a first connection with no call; not to the active, the early, the old, trials, tokens, second connections, the stopped or eval founders", async () => {

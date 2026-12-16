@@ -1,13 +1,18 @@
 // The welcome email: a founder connected (their first MCP connection ever)
 // and made no call in the first hour. In Claude a new connector waits for
 // the founder to type; half of new connections never did (7 Dec 2026). One
-// email per founder, ever, with a first message to paste. Text approved by
-// Jan on 7 Dec 2026. Hourly cron; not for agent trials or connection
-// tokens, eval companies' founders, placeholder addresses, or founders who
-// stopped our reminders (weekly_review_stop). Replies go to a person.
+// email per founder, ever, with a first message: a link that opens their AI
+// with it filled in where that works, else to paste (Jan, 16 Dec 2026: an
+// email with a prompt always has that link). Hourly cron; not for agent
+// trials or connection tokens, eval companies' founders, placeholder
+// addresses, or founders who stopped our reminders (weekly_review_stop).
+// Replies go to a person.
 import { brandOf } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { sendPlatformEmail } from "../capabilities/email/mail";
+import { appOf, type AppRef } from "../mcp/mcp-clients";
+import type { Look } from "./email-layout";
+import { LINKS } from "./pages/routines-button";
 import type { Env } from "./types";
 
 /** No call for this long after connecting: the email */
@@ -21,21 +26,49 @@ export const WELCOME_REPLY_TO = "jan@firmkit.ai";
 
 /** Known clients by name; any other (a name a client chose itself at
  *  registration, which could carry a link) is "your AI". */
-const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok", "Le Chat", "Manus", "Lindy"];
+const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok Bot", "Grok", "Le Chat", "Manus", "Lindy"];
 export function clientLabel(name: string | null | undefined): string {
   const s = String(name || "").trim().toLowerCase();
   return KNOWN_CLIENTS.find((k) => s === k.toLowerCase() || s.startsWith(k.toLowerCase() + " ")) || "your AI";
 }
 
-export function welcomeEmail(brandName: string, client: string): { subject: string; text: string } {
+/** The first message. What they want to do isn't in it: their AI already
+ *  knows it from /start (onboarding.ts, whoami), and else asks. */
+export const firstMessage = (brandName: string): string => `Use ${brandName} to start my company. Put a landing page live, then turn on my daily ideas.`;
+
+/** Not in LINKS yet: no connection of theirs has shown us what proves it
+ *  (mcp-clients.ts), so these go by the name. The worst a false name gets is
+ *  a link to the real Grok. Checked 16 Dec 2026: Grok asks "Send this
+ *  message?" first; Grok Bot's web link opens its app with the box filled in,
+ *  nothing sent (docs.grok.com/grok-bot/deep-links). */
+const BY_NAME: Record<string, (message: string) => string> = {
+  Grok: (m) => `https://grok.com/?q=${encodeURIComponent(m)}`,
+  "Grok Bot": (m) => `https://cursor.com/grok-bot/link/v1/prompt?text=${encodeURIComponent(m)}`
+};
+
+/** app: what the connection proved to be (appOf), null: not known. Claude,
+ *  ChatGPT, Grok and Grok Bot get a link that opens them with the message
+ *  filled in, so the founder only taps send; any other AI (or one that lives
+ *  on a computer, where the link does nothing on a phone) gets the message
+ *  to paste. */
+export function welcomeEmail(brandName: string, client: string, app: AppRef | null = null): { subject: string; text: string; look: Look } {
+  const message = firstMessage(brandName);
+  const link = app ? LINKS[app] : undefined;
+  // (a full stop at the end would be taken for the sentence's, not the link's)
+  const url = (link ? (link.computer ? "" : link.href(message)) : BY_NAME[client]?.(message) ?? "").replace(/\.$/, "%2E");
   return {
     subject: "You're connected: here's your first message",
-    text: `You added ${brandName} to ${client}. Paste this into a new chat to start:
+    text: `You added ${brandName} to ${client}. ${url ? `Your first message is ready: open ${client} and tap send.
 
-"Start a company for my idea: [your idea]. Put a landing page live."
+Start in ${client}: ${url}
+
+It says:` : "Paste this into a new chat to start:"}
+
+"${message}"
 
 In a few minutes you'll have a name, a website and a sign-up form. Stuck? Just reply to this email.
-`
+`,
+    look: url ? { button: { label: `Start in ${client}`, url } } : {}
   };
 }
 
@@ -44,8 +77,8 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
   const rows =
     (
       await env.DB.prepare(
-        `SELECT g.id, g.user_id, g.client_name, u.email, u.brand
-           FROM mcp_grant g JOIN "user" u ON u.id = g.user_id
+        `SELECT g.id, g.user_id, g.client_id, g.client_name, c.redirect_uris, u.email, u.brand
+           FROM mcp_grant g JOIN "user" u ON u.id = g.user_id LEFT JOIN mcp_client c ON c.client_id = g.client_id
           WHERE g.created_at <= ?1 AND g.created_at >= ?2
             AND g.client_id NOT IN ('agent-trial', 'connection-token')
             AND g.created_at = (SELECT MIN(created_at) FROM mcp_grant x WHERE x.user_id = g.user_id)
@@ -60,7 +93,7 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
           LIMIT ${PER_RUN}`
       )
         .bind(new Date(now - WELCOME_AFTER_MS).toISOString(), new Date(now - WELCOME_WINDOW_MS).toISOString())
-        .all<{ id: string; user_id: string; client_name: string | null; email: string; brand: string | null }>()
+        .all<{ id: string; user_id: string; client_id: string | null; client_name: string | null; redirect_uris: string | null; email: string; brand: string | null }>()
     ).results ?? [];
   let sent = 0;
   for (const r of rows) {
@@ -71,7 +104,8 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
       .first();
     if (!claimed) continue;
     const brand = brandOf(r.brand);
-    const mail = welcomeEmail(brand.name, clientLabel(r.client_name));
+    const app = appOf(r);
+    const mail = welcomeEmail(brand.name, app?.name ?? clientLabel(r.client_name), app?.ref ?? null);
     if (await sendPlatformEmail(env.RESEND_API_KEY, { to: r.email, ...mail, brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `connect-welcome:${r.user_id}`)) sent++;
     // Not sent (Resend down): the next hourly run tries again; the
     // idempotency key keeps it to one email
