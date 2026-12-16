@@ -148,7 +148,7 @@ import { refreshSitePages, sitePageDays } from "./platform/site-pages";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
-import { WAITLIST_PATH, handleWaitlist } from "./platform/waitlist";
+import { WAITLIST_PATH, handleWaitlist, isWaiting, seenWaiting, waitingView, waitlistTick } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
@@ -465,6 +465,8 @@ const worker = {
       if (gscConfigured(env)) ctx.waitUntil(gscTick(env).then((r) => (r.added || r.verified || r.pulled || r.removed || r.full) && console.log("gsc tick", JSON.stringify(r))).catch((e) => console.log("gsc tick failed", String(e).slice(0, 120))));
       // Use Firmkit DNS (domain-dns-move.ts): pending zones turned active become the company's
       ctx.waitUntil(dnsMoveTick(env).catch((e) => console.log("dns move tick failed", String(e).slice(0, 120))));
+      // The waiting list (waitlist.ts): welcomes that waited for a link, and notes about links that came later
+      ctx.waitUntil(waitlistTick(env).then((r) => (r.welcomes || r.notes) && console.log("waitlist", JSON.stringify(r))).catch((e) => console.log("waitlist tick failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
@@ -1120,7 +1122,11 @@ const worker = {
       ]);
       // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
       const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
-      return html(dashboardHTML({ ...page, companies, loose, passkey, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      // On the waiting list (waitlist.ts): its block instead of Get started
+      const waits = !companies.length && (await isWaiting(env, session.user.id));
+      if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand));
+      const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
+      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

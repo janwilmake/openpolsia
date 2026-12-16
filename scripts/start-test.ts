@@ -139,6 +139,8 @@ const env: any = {
   GOOGLE_CLIENT_SECRET: "google-secret",
   RESEND_API_KEY: "re_test",
   ADMIN_EMAILS: "admin@example.com",
+  // The start flow's own steps; the waiting list's tests turn it on
+  WAITLIST: "off",
   SIGNIN_RATE: { limit: async () => ({ success: true }) }
 };
 const pending: Promise<unknown>[] = [];
@@ -302,7 +304,7 @@ await test("landing: one promise, the AIs, the waiting list's form, Sign in; can
 
 const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
 main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0151_waitlist_contact.sql"), "utf8"));
+for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const contact = (id: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, id)[0];
 const mailsTo = (to: string, from = 0) => mails.slice(from).filter((m) => m.to === to);
 /** GO on the home page: where it goes, and the browser's cookies after */
@@ -350,10 +352,10 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.ok(end.html.includes('<form class="call" method="post" action="/waitlist/phone">') && end.html.includes("Want to chat? Leave your number and I'll call you.") && end.html.includes("Only used to call you.") && end.html.includes('<a href="/call">Or pick a time</a>'));
   assert.ok(end.html.includes(`<label class="ok"><input type="checkbox" name="record" value="1" required> I&#39;m OK with the call being recorded, so Jan can follow up properly.</label>`) || end.html.includes(`<label class="ok"><input type="checkbox" name="record" value="1" required> I'm OK with the call being recorded, so Jan can follow up properly.</label>`), "the recording box, unticked, required");
   assert.ok(!logs.some((l) => l.includes("rose-bakery")), "the address is never logged");
-  // Again: the same page, the first link stays
+  // Again: the same page, the new one behind the first
   await go(b, "second.example");
   assert.equal((await b.go("/waitlist/thanks")).path, "/waitlist/thanks");
-  assert.deepEqual(JSON.parse(intro(id).links), ["https://rose-bakery.example.com/"]);
+  assert.deepEqual(JSON.parse(intro(id).links), ["https://rose-bakery.example.com/", "https://second.example/"]);
   assert.equal(mails.length, before + 3, "no second welcome or note");
   // /start still works for them
   assert.equal((await b.go("/start")).path, "/start");
@@ -520,7 +522,7 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-wl-many', 'Max', 'wl-many@example.com', 1, ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
   const m0 = mails.length;
   await welcomeNewSignup(env, { id: "u-wl-many", email: "wl-many@example.com", name: "Max", createdAt: new Date() }, BRANDS.openpolsia);
-  assert.deepEqual(mails.slice(m0).map((m) => m.to), ["wl-many@example.com"], "the welcome, no note");
+  assert.deepEqual(mails.slice(m0).map((m) => m.to), [], "no note; without a link the welcome waits for one (waiting-test.ts)");
   assert.ok(contact("u-wl-many").notified_at, "claimed: not noted later either");
   assert.ok((await waitlistForAdmin(DB)).some((r) => r.email === "wl-many@example.com"));
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'waitlist_admin_note'`).run();

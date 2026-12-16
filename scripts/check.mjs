@@ -76,7 +76,7 @@ const TESTS = {
   "delete-company": ["delete-company-test"], // deleting a company with a bought domain or a phone number (delete-keeps.ts): the choice, the move before it (also the move tool's kind "phone"), failures, retries, calls during a move, money, two clicks, what a restore doesn't undo waits for the founder's passkey (/approvals) (Twilio, Cloudflare and Resend faked)
   "move-company": ["company-move-test"], // the move tool (mcp-move.ts): an app between two fake companies of one owner (data, full-text tables, KV, files, secrets, crons, the freeze, a failure), the domain kind in domain-sales, the repo kind in repos
   "start-build": ["start-build-test"], // "Jan builds it for me": the two buttons, the company and the member, the two emails, Jan's list, Remove Jan
-  start: ["start-test"], // the landing page and the start flow (/start): the questions, the answer kept over sign-in, which AI, the install steps, connected, going on where someone stopped, the counts, the strings of every language
+  start: ["start-test", "waiting-test"], // waiting-test: who is on the waiting list, its page and the dashboard, their links, the welcome and the notes; start-test: the landing page and the start flow (/start): the questions, the answer kept over sign-in, which AI, the install steps, connected, going on where someone stopped, the counts, the strings of every language
   newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, the first slice, batches, caps, breaker
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],

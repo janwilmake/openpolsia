@@ -111,6 +111,9 @@ export interface Env {
   /** How many new sign-ups a day may choose "Jan builds it for me"
    *  (start-build.ts; Jan: 3); "0" or unset: off, it isn't offered */
   JAN_BUILDS_PER_DAY?: string;
+  /** The waiting list (waitlist.ts): someone without a company or a
+   *  connected AI is on it. "off": over, they go through /start again */
+  WAITLIST?: string;
   /** From when (ISO time, UTC) apps' usage above the included amount is
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
    *  that starts then or later); unset or empty: at cost, as before */

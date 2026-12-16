@@ -1,0 +1,463 @@
+// Who is on the waiting list, and what they see (src/platform/waitlist.ts,
+// sign-in.ts firstStop, start-flow.ts, pages/landing.ts waitlistBlock):
+// node scripts/check.mjs start. The real worker with every migration on
+// Node's SQLite; Google, Microsoft and Resend faked. Covered: the first
+// sign-in of a new account lands on the waiting list's page, every later one
+// where it was going; places of their own aren't touched; /dashboard shows
+// the same block to who waits, /start sends them there; with a company, a
+// team or an AI both as before; the links (add, several at once, remove, the
+// limit, duplicates, escaping, two tabs); the welcome and the notes, once.
+// (The home page's form, the phone number and the old flow: start-test.ts.)
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
+import { LINKS_MAX } from "../src/platform/founder-intro";
+import { SETTLE_MS, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
+import { waitlistBlock } from "../src/platform/pages/landing";
+import { BRANDS } from "../src/platform/brand";
+import { LANGS, LANG_CODES } from "../src/platform/strings";
+import { en } from "../src/platform/strings/en";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in confirm-in-chat-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+/** Set: runs before a statement with this text (another tab's write in between) */
+let between: { sql: RegExp; run: () => void } | null = null;
+function d1(db: DatabaseSync): D1Database {
+  const stmt = (sql: string, args: any[] = []): any => {
+    const exec = () => {
+      if (between?.sql.test(sql)) {
+        const b = between;
+        between = null;
+        b.run();
+      }
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(sql) && !/\bRETURNING\b/i.test(sql)) {
+        const r = db.prepare(sql).run(...args);
+        return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+      }
+      return { success: true, results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })), meta: { changes: 0, last_row_id: 0 } };
+    };
+    return { bind: (...a: unknown[]) => stmt(sql, a.map(conv)), first: async (col?: string) => { const r = exec().results[0] as any; return r ? (col ? r[col] : r) : null; }, all: async () => exec(), run: async () => exec(), _exec: exec };
+  };
+  return {
+    prepare: (sql: string) => stmt(sql),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (sql: string) => db.exec(sql)
+  } as unknown as D1Database;
+}
+const main = new DatabaseSync(":memory:");
+for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+
+run(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', '')`);
+
+const ORIGIN = "https://firmkit.ai";
+const env: any = {
+  DB,
+  COMPANY_DO: { idFromName: (id: string) => id, get: () => new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : async () => Response.json({})) }) },
+  BETTER_AUTH_URL: "https://openpolsia.com",
+  BETTER_AUTH_SECRET: "test-better-auth-secret-0123456789abcdef",
+  GOOGLE_CLIENT_ID: "google-client",
+  GOOGLE_CLIENT_SECRET: "google-secret",
+  MICROSOFT_CLIENT_ID: "ms-client",
+  MICROSOFT_CLIENT_SECRET: "ms-secret",
+  RESEND_API_KEY: "re_test",
+  ADMIN_EMAILS: "admin@example.com",
+  SIGNIN_RATE: { limit: async () => ({ success: true }) }
+};
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+const mails: { to: string; subject: string; text: string; html?: string }[] = [];
+let resendDown = false;
+let idToken = "";
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url === "https://api.resend.com/emails") {
+    if (resendDown) return Response.json({ message: "down" }, { status: 500 });
+    const b = JSON.parse(String(init?.body));
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text, html: b.html });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  if (url === "https://oauth2.googleapis.com/token" || url.startsWith("https://login.microsoftonline.com/")) return Response.json({ access_token: "t", id_token: idToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
+  // Nothing a stranger typed is ever fetched
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+let browsers = 0;
+class Browser {
+  ip = `203.0.113.${++browsers}`;
+  jar = new Map<string, string>();
+  constructor(public lang = "") {}
+  async req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
+    const url = new URL(path, ORIGIN);
+    const headers: Record<string, string> = { "user-agent": "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0 Safari/537.36", accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": this.ip, ...(this.lang ? { "accept-language": this.lang } : {}), ...init.headers };
+    if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const res = await worker.fetch(new Request(url, { redirect: "manual", ...init, headers }), env, ctx);
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(";");
+      const i = pair.indexOf("=");
+      if (/Max-Age=0/i.test(c)) this.jar.delete(pair.slice(0, i));
+      else this.jar.set(pair.slice(0, i), pair.slice(i + 1));
+    }
+    return res;
+  }
+  get = (path: string) => this.req(path);
+  post = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) =>
+    this.req(path, { method: "POST", body: new URLSearchParams(fields).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", ...headers } });
+}
+const at = (res: Response) => {
+  const to = res.headers.get("location");
+  if (!to) return null;
+  const u = new URL(to, ORIGIN);
+  assert.equal(u.origin, ORIGIN);
+  return u.pathname + u.search;
+};
+const plain = (html: string) => html.replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+
+type Way = "google" | "microsoft" | "email" | "email elsewhere";
+const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+/** Sign in as this address: where the browser is sent, and the browser that is signed in */
+async function signIn(email: string, way: Way, next = "/dashboard", b = new Browser()): Promise<{ to: string | null; b: Browser }> {
+  if (way === "google" || way === "microsoft") {
+    const start = await b.post("/sign-in", { via: way, next, agreed: "1" });
+    const u = new URL(start.headers.get("location")!);
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    idToken = `${b64({ alg: "none" })}.${b64(
+      way === "google"
+        ? { iss: "https://accounts.google.com", aud: "google-client", sub: "g-" + email, email, email_verified: true, name: "Kim Doe", exp }
+        : { iss: `https://login.microsoftonline.com/${MICROSOFT_CONSUMER_TENANT}/v2.0`, aud: "ms-client", tid: MICROSOFT_CONSUMER_TENANT, oid: "oid-" + email, email, name: "Kim Doe", exp, nonce: u.searchParams.get("nonce") }
+    )}.sig`;
+    return { to: at(await b.get(`/api/auth/callback/${way}?code=c&state=${encodeURIComponent(u.searchParams.get("state")!)}`)), b };
+  }
+  assert.equal((await b.post("/sign-in", { via: "email", email, next })).status, 200);
+  const link = new URL(mails.filter((m) => m.to === email).at(-1)!.text.match(/https:\/\/\S+\/sign-in\/link\S+/)![0]);
+  const other = way === "email" ? b : new Browser();
+  const page = await (await other.get(link.pathname + link.search)).text();
+  const fields = Object.fromEntries([...page.matchAll(/type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], plain(m[2])]));
+  return { to: at(await other.post("/sign-in/link", fields)), b: other };
+}
+const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email)[0]?.id as string;
+const linksOf = (email: string): string[] => JSON.parse(q(`SELECT links FROM founder_intro WHERE user_id = ?`, idOf(email))[0]?.links ?? "[]");
+const contact = (email: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, idOf(email))[0];
+const to = (email: string, from = 0) => mails.slice(from).filter((m) => m.to === email && !/sign in/i.test(m.subject));
+const oldUser = (id: string, email: string) => run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, 'Old', ?, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`, id, email);
+const later = (ms: number) => Date.now() + ms;
+const LIST = "You're on the waiting list.";
+
+// ---------- Where a sign-in goes ----------
+
+await test("the first sign-in of a new account goes to the waiting list's page; every later one to the dashboard: Google, Microsoft, an emailed link, also in another browser", async () => {
+  for (const way of ["google", "microsoft", "email", "email elsewhere"] as Way[]) {
+    const email = `first-${way.replace(" ", "-")}@example.com`;
+    const first = await signIn(email, way);
+    assert.equal(first.to, "/waitlist/thanks", way);
+    assert.ok(plain(await (await first.b.get("/waitlist/thanks")).text()).includes(LIST), way);
+    assert.equal((await signIn(email, way)).to, "/dashboard", way + ", again");
+  }
+  // Another way in for the same account isn't a first one
+  assert.equal((await signIn("first-email@example.com", "google")).to, "/dashboard");
+  // Signed in already and to /sign-in: on to where it was going
+  const { b } = await signIn("first-google@example.com", "google");
+  assert.equal(at(await b.get("/sign-in?next=%2Fdashboard")), "/dashboard");
+});
+
+await test("a place of their own to go stays theirs, also for a new account: an OAuth consent, an invite, a takeover, a payer's and a domain's page; an emailed link on the way to a consent goes to the dashboard, as before", async () => {
+  let n = 0;
+  for (const next of ["/oauth/authorize?client_id=c&state=s", "/invite/opiv_" + "a".repeat(43), "/transfer/opxf_" + "b".repeat(43), "/pay/c1", "/dashboard/c1/domain", "/domains/buy?name=x.com", "/connect/x/opsc_y", "/account"])
+    for (const way of ["google", "microsoft"] as Way[]) assert.equal((await signIn(`own-${++n}@example.com`, way, next)).to, next, `${way} ${next}`);
+  assert.equal((await signIn("own-mail@example.com", "email", "/invite/opiv_" + "a".repeat(43))).to, "/invite/opiv_" + "a".repeat(43));
+  assert.equal((await signIn("own-oauth@example.com", "email", "/oauth/authorize?client_id=c&state=s")).to, "/dashboard");
+  // Nobody of them was welcomed to a waiting list by that
+  assert.equal(q(`SELECT COUNT(*) AS n FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id WHERE u.email LIKE 'own-%'`)[0].n, 0);
+});
+
+// ---------- The dashboard and /start ----------
+
+await test("who waits: /dashboard has the same block as the waiting list's page, Use another account and no Get started; /start and its steps go there", async () => {
+  const { b } = await signIn("back@example.com", "google");
+  await b.get("/waitlist/thanks");
+  await b.post("/waitlist/links", { links: "rose.example" });
+  const dash = plain(await (await b.get("/dashboard")).text());
+  const block = plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null, from: "dashboard" }));
+  assert.ok(dash.includes(block), "the component as it is");
+  assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))));
+  assert.ok(dash.includes("Use another account") && dash.includes("back@example.com") && !dash.includes("Get started") && !dash.includes('href="/start"'));
+  for (const p of ["/start", "/start/new", "/start/grow", "/start/ai", "/start/connect/claude", "/start/done"]) assert.equal(at(await b.get(p)), "/dashboard", p);
+  assert.equal(at(await b.post("/start/ai", { ai: "claude" })), "/dashboard");
+  // Its forms come back to the page they are on
+  assert.equal(at(await b.post("/waitlist/links", { links: "shop.example", from: "dashboard" })), "/dashboard");
+  assert.equal(at(await b.post("/waitlist/phone", { phone: "0612345678", record: "1", from: "dashboard" })), "/dashboard");
+  assert.equal(at(await b.post("/waitlist/links", { links: "x.example", from: "https://evil.example" })), "/waitlist/thanks", "a name, never an address");
+  // In their language; the rest of the dashboard is English
+  const nl = await (await b.req("/dashboard", { headers: { "accept-language": "nl" } })).text();
+  assert.ok(nl.includes('<div class="wl" lang="nl">') && nl.includes(LANGS.nl.landing.linksAsk));
+});
+
+await test("what someone typed on /start before they signed in is kept for their first company, and they land on the dashboard's block", async () => {
+  const b = new Browser();
+  assert.equal(at(await b.post("/start/new", { onboarding: "idea", onboarding_text: "Zebra yoga" })), "/sign-in?next=/start");
+  assert.equal((await signIn("typed@example.com", "google", "/start", b)).to, "/start");
+  assert.equal(at(await b.get("/start")), "/dashboard");
+  assert.match(q(`SELECT onboarding FROM "user" WHERE email = 'typed@example.com'`)[0].onboarding, /Zebra yoga/);
+  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST));
+});
+
+await test("with a company (from Jan, say), a team or a connected AI: /dashboard and /start as they were", async () => {
+  // Someone who waited and got a company
+  const got = (await signIn("back@example.com", "google")).b;
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c-got', ?, 'Rose Bakery', 'rose', 'describe', ?, 1)`, idOf("back@example.com"), new Date().toISOString());
+  const dash = plain(await (await got.get("/dashboard")).text());
+  assert.ok(dash.includes("Rose Bakery") && !dash.includes(LIST));
+  assert.notEqual(at(await got.get("/start")), "/dashboard");
+  assert.equal(at(await got.get("/waitlist/thanks")), "/dashboard");
+  assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === "back@example.com"));
+  // A member of a team
+  const m = (await signIn("member@example.com", "google")).b;
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-got', ?, 'member', ?)`, idOf("member@example.com"), new Date().toISOString());
+  assert.ok(!plain(await (await m.get("/dashboard")).text()).includes(LIST));
+  // An AI connected, no company: Get started stays
+  const ai = (await signIn("ai@example.com", "google")).b;
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-ai', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("ai@example.com"), new Date().toISOString());
+  const page = plain(await (await ai.get("/dashboard")).text());
+  assert.ok(page.includes("Get started") && page.includes("No companies for") && !page.includes(LIST));
+  assert.equal((await ai.get("/start")).status, 200);
+});
+
+await test("WAITLIST off: new accounts go to the dashboard with Get started, and /start is the flow again", async () => {
+  env.WAITLIST = "off";
+  const { to: where, b } = await signIn("off@example.com", "google");
+  const dash = plain(await (await b.get("/dashboard")).text());
+  const start = await b.get("/start");
+  delete env.WAITLIST;
+  assert.equal(where, "/dashboard");
+  assert.ok(dash.includes("Get started") && !dash.includes(LIST));
+  assert.equal(start.status, 200);
+});
+
+// ---------- The welcome and the notes ----------
+
+await test("a new account without a link: the admins' note at once, the welcome after ten minutes, asking for one; once, whichever page came first; in the admins' list", async () => {
+  for (const [email, first, then] of [["dash-first@example.com", "/dashboard", "/waitlist/thanks"], ["list-first@example.com", "/waitlist/thanks", "/dashboard"]]) {
+    const { b } = await signIn(email, "google");
+    const m = mails.length;
+    await b.get(first);
+    assert.deepEqual(to("admin@example.com", m).map((x) => x.subject), [`Waiting list: ${email}`]);
+    assert.match(to("admin@example.com", m)[0].html!, /Links: none/);
+    assert.equal(to(email, m).length, 0, "not yet");
+    await b.get(then);
+    await b.get(first);
+    assert.equal((await waitlistTick(env, later(SETTLE_MS - 60_000))).welcomes, 0);
+    await waitlistTick(env, later(SETTLE_MS + 1000));
+    await waitlistTick(env, later(SETTLE_MS + 2000));
+    await b.get(then);
+    assert.deepEqual(to(email, m).map((x) => x.subject), ["hey from jan"], "once");
+    assert.equal(to("admin@example.com", m).length, 1, "one note");
+    assert.equal(
+      to(email, m)[0].text,
+      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number on that same page and I'll ring you.\n\nCheers,\nJan\n"
+    );
+    const row = (await waitlistForAdmin(DB)).find((r) => r.email === email)!;
+    assert.deepEqual(row.links, []);
+    assert.ok(row.terms_at, "signing in accepted the terms");
+  }
+});
+
+await test("links added within those ten minutes: the welcome names the first, and the admins get one more note with all of them", async () => {
+  const { b } = await signIn("adds@example.com", "email");
+  const m = mails.length;
+  await b.get("/waitlist/thanks");
+  await b.post("/waitlist/links", { links: "www.adds.example" });
+  await b.post("/waitlist/links", { links: "instagram.com/adds, https://shop.adds.example/" });
+  assert.equal(to("admin@example.com", m).length, 1, "not one per link");
+  assert.deepEqual(await waitlistTick(env, later(SETTLE_MS + 1000)), { welcomes: 1, notes: 1 });
+  await b.post("/waitlist/links", { links: "more.example" });
+  assert.deepEqual(await waitlistTick(env, later(3 * SETTLE_MS)), { welcomes: 0, notes: 0 });
+  const notes = to("admin@example.com", m);
+  assert.deepEqual(notes.map((x) => x.subject), ["Waiting list: adds@example.com", "Waiting list: adds@example.com added links"]);
+  for (const l of ["https://www.adds.example/", "https://instagram.com/adds", "https://shop.adds.example/"]) assert.ok(notes[1].html!.includes(`<a href="${l}" rel="noopener nofollow ugc">${l}</a>`), l);
+  assert.match(to("adds@example.com", m)[0].text, /Saw you signed up with www\.adds\.example, cool!/);
+  assert.deepEqual((await waitlistForAdmin(DB)).find((r) => r.email === "adds@example.com")!.links.length, 4);
+});
+
+await test("a link with the first note, or with a phone number's note: no extra note later; links that are gone again: none either", async () => {
+  // From the home page's form
+  const b = new Browser();
+  await b.post("/waitlist", { lang: "en", op_hp: "", url: "form.example" });
+  await signIn("form@example.com", "google", "/waitlist/thanks", b);
+  const m = mails.length;
+  await b.get("/waitlist/thanks");
+  assert.deepEqual(to("form@example.com", m).map((x) => x.subject), ["hey from jan"], "with a link: at once");
+  await b.post("/waitlist/links", { remove: "https://form.example/" });
+  await b.post("/waitlist/links", { links: "other.example" });
+  const p = (await signIn("phone@example.com", "google")).b;
+  await p.get("/waitlist/thanks");
+  await p.post("/waitlist/links", { links: "phone.example" });
+  await p.post("/waitlist/phone", { phone: "0612345678", record: "1" });
+  const g = (await signIn("gone@example.com", "google")).b;
+  await g.get("/waitlist/thanks");
+  await g.post("/waitlist/links", { links: "gone.example" });
+  await g.post("/waitlist/links", { remove: "https://gone.example/" });
+  const n = mails.length;
+  assert.equal((await waitlistTick(env, later(SETTLE_MS + 1000))).notes, 0);
+  assert.equal(to("admin@example.com", n).length, 0);
+  assert.equal(contact("gone@example.com").links_at, null, "a next first one counts");
+});
+
+await test("an account from before: the block on the dashboard and a place in the list, never a welcome or a note, also when they add links", async () => {
+  oldUser("u-old", "old@example.com");
+  const m = mails.length;
+  const { to: where, b } = await signIn("old@example.com", "email");
+  assert.equal(where, "/dashboard");
+  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST));
+  await b.get("/waitlist/thanks");
+  await b.post("/waitlist/links", { links: "old.example" });
+  await waitlistTick(env, later(SETTLE_MS + 1000));
+  assert.equal(to("old@example.com", m).length + to("admin@example.com", m).length, 0);
+  assert.deepEqual((await waitlistForAdmin(DB)).find((r) => r.email === "old@example.com")!.links, ["https://old.example/"]);
+});
+
+await test("a welcome that didn't go out is tried again; not once they have an AI or a company", async () => {
+  const b = new Browser();
+  await b.post("/waitlist", { lang: "en", op_hp: "", url: "retry.example" });
+  await signIn("retry@example.com", "google", "/waitlist/thanks", b);
+  const c = (await signIn("soon@example.com", "google")).b;
+  await c.get("/waitlist/thanks");
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-soon', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("soon@example.com"), new Date().toISOString());
+  resendDown = true;
+  await b.get("/waitlist/thanks");
+  resendDown = false;
+  assert.equal(contact("retry@example.com").welcome_at, null);
+  const m = mails.length;
+  await waitlistTick(env, later(SETTLE_MS + 1000));
+  assert.equal(to("retry@example.com", m).length, 1);
+  assert.equal(to("soon@example.com", m).length, 0);
+});
+
+// ---------- The links ----------
+
+await test("the links on the page: the field first without one, else the list with a remove on each; several pasted at once, each once; what isn't an address stays in the field; in order", async () => {
+  const { b } = await signIn("lots@example.com", "google");
+  const none = plain(await (await b.get("/waitlist/thanks")).text());
+  assert.ok(none.indexOf(en.landing.linksFirst) > 0 && none.indexOf(en.landing.linksFirst) < none.indexOf(en.landing.thanks), "the field before the rest");
+  const res = await b.post("/waitlist/links", { links: "a.example, www.b.example;c.example/x/\r\nhttp://d.example https://www.A.example/ instagram.com/lots" });
+  assert.equal(at(res), "/waitlist/thanks");
+  assert.deepEqual(linksOf("lots@example.com"), ["https://a.example/", "https://www.b.example/", "https://c.example/x/", "https://d.example/", "https://instagram.com/lots"]);
+  for (const again of ["http://a.example", "www.a.example/", "https://b.example", "c.example/x"]) await b.post("/waitlist/links", { links: again });
+  assert.equal(linksOf("lots@example.com").length, 5, "with or without www, https or a last slash: one");
+  const page = plain(await (await b.get("/waitlist/thanks")).text());
+  assert.ok(page.includes('<a href="https://www.b.example/" target="_blank" rel="noopener nofollow ugc">b.example</a><button type="submit" name="remove" value="https://www.b.example/" aria-label="Remove b.example">×</button>'));
+  assert.ok(page.includes(en.landing.linksAsk) && !page.includes(en.landing.linksFirst));
+  // Some good, some not
+  const mixed = await b.post("/waitlist/links", { links: "e.example nonsense javascript:alert(1)" });
+  assert.equal(mixed.status, 400);
+  const html = plain(await mixed.text());
+  assert.ok(html.includes(en.landing.badUrl) && html.includes(">nonsense javascript:alert(1)</textarea>") && html.includes(">e.example</a>"));
+  // Empty, removed, another site's form, signed out, someone already in
+  assert.equal((await b.post("/waitlist/links", { links: "  " })).status, 400);
+  assert.equal(at(await b.post("/waitlist/links", { remove: "https://a.example/" })), "/waitlist/thanks");
+  assert.equal(at(await b.post("/waitlist/links", { remove: "https://never.example/" })), "/waitlist/thanks");
+  assert.deepEqual(linksOf("lots@example.com"), ["https://www.b.example/", "https://c.example/x/", "https://d.example/", "https://instagram.com/lots", "https://e.example/"]);
+  assert.equal((await b.post("/waitlist/links", { links: "z.example" }, { "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal(at(await new Browser().post("/waitlist/links", { links: "z.example" })), "/sign-in?next=%2Fwaitlist%2Fcall");
+  assert.equal(at(await (await signIn("ai@example.com", "google")).b.post("/waitlist/links", { links: "z.example" })), "/dashboard");
+  assert.deepEqual(linksOf("ai@example.com"), []);
+});
+
+await test(`at most ${LINKS_MAX} links of 300 characters: past it they hear so, and the field is gone; a removed one makes room`, async () => {
+  const { b } = await signIn("many@example.com", "google");
+  const all = Array.from({ length: LINKS_MAX + 3 }, (_, i) => `n${i}.example`);
+  const res = await b.post("/waitlist/links", { links: all.join("\n") });
+  assert.equal(res.status, 400);
+  const html = plain(await res.text());
+  assert.ok(html.includes(`At most ${LINKS_MAX}.`) && !html.includes("<textarea"));
+  assert.equal(linksOf("many@example.com").length, LINKS_MAX);
+  await b.post("/waitlist/links", { remove: "https://n0.example/" });
+  assert.equal(at(await b.post("/waitlist/links", { links: "room.example" })), "/waitlist/thanks");
+  assert.equal(linksOf("many@example.com").at(-1), "https://room.example/");
+  assert.equal((await b.post("/waitlist/links", { remove: "https://n1.example/" })).status, 303);
+  assert.equal((await b.post("/waitlist/links", { links: "long.example/" + "x".repeat(300) })).status, 400);
+  // /account saves as many (the founder intro's own limit)
+  const save = await b.req("/api/account/intro", { method: "POST", body: JSON.stringify({ intro: "Me.", links: linksOf("many@example.com") }), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" } });
+  assert.equal(save.status, 200);
+  assert.equal(linksOf("many@example.com").length, LINKS_MAX - 1);
+});
+
+await test("two tabs at once lose nothing of each other; an intro's own text stays", async () => {
+  const { b } = await signIn("tabs@example.com", "google");
+  await b.post("/waitlist/links", { links: "one.example" });
+  run(`UPDATE founder_intro SET intro = 'I bake.' WHERE user_id = ?`, idOf("tabs@example.com"));
+  between = { sql: /^INSERT INTO founder_intro/, run: () => void run(`UPDATE founder_intro SET links = '["https://one.example/","https://two.example/"]' WHERE user_id = ?`, idOf("tabs@example.com")) };
+  await b.post("/waitlist/links", { links: "three.example" });
+  assert.deepEqual(linksOf("tabs@example.com"), ["https://one.example/", "https://two.example/", "https://three.example/"]);
+  assert.equal(q(`SELECT intro FROM founder_intro WHERE user_id = ?`, idOf("tabs@example.com"))[0].intro, "I bake.");
+});
+
+await test("the home page's field again adds behind the ones there are; an address someone else put in an emailed link or a code only fills an empty list", async () => {
+  const { b } = await signIn("home@example.com", "google");
+  await b.post("/waitlist/links", { links: "mine.example" });
+  await b.post("/waitlist", { lang: "en", op_hp: "", url: "also-mine.example" });
+  await b.get("/waitlist/thanks");
+  assert.deepEqual(linksOf("home@example.com"), ["https://mine.example/", "https://also-mine.example/"]);
+  // Asked for by someone else, with their address
+  oldUser("u-mail", "mail@example.com");
+  run(`INSERT INTO founder_intro (user_id, links) VALUES ('u-mail', '["https://kept.example/"]')`);
+  const other = new Browser();
+  await other.post("/waitlist", { lang: "en", op_hp: "", url: "spam.example" });
+  await signIn("mail@example.com", "email elsewhere", "/waitlist/thanks", other);
+  assert.deepEqual(linksOf("mail@example.com"), ["https://kept.example/"]);
+  // From an app's browser by a code anyone can make (start-flow.ts)
+  b.jar.set("__Host-op_waitlist", encodeURIComponent("~https://spam.example/"));
+  await b.get("/waitlist/thanks");
+  assert.equal(linksOf("home@example.com").length, 2);
+  assert.ok(!b.jar.has("__Host-op_waitlist"));
+});
+
+await test("parsing and the block (unit): separators, a comma inside an address, one key per address, escaped in every language", () => {
+  assert.deepEqual(parseLinks("a.example,b.example;c.example , https://d.example,\n"), { links: ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"], bad: [] });
+  assert.deepEqual(parseLinks("https://maps.google.com/@52.37,4.89,15z").links, ["https://maps.google.com/@52.37,4.89,15z"]);
+  assert.deepEqual(parseLinks("x.com/a x.com/A").links.length, 2, "paths keep their case");
+  assert.equal(linkKey("https://www.x.example/a/"), linkKey("https://x.example/a"));
+  assert.notEqual(linkKey("https://x.example/?a=1"), linkKey("https://x.example/?a=2"));
+  for (const lang of LANG_CODES) {
+    const s = LANGS[lang].landing;
+    const html = waitlistBlock(lang, { links: [`https://x.example/?a="><script>`], error: "link", value: "</textarea><script>alert(1)</script>" });
+    assert.ok(!html.includes("<script") && !/\{\w+\}/.test(html), lang);
+    assert.ok(plain(waitlistBlock(lang)).includes(s.linksFirst) && s.linksRemove.includes("{link}") && s.linksMany.includes("{max}"), lang);
+    // Works without a script: plain forms
+    assert.ok(html.includes(`<form method="post" action="/waitlist/links"><input type="hidden" name="lang" value="${lang}">`), lang);
+  }
+  assert.ok(janWelcome(BRANDS.firmkit, null, "https://x.example/").text.includes("or leave your number here https://firmkit.ai/waitlist/call and I'll ring you."), "with a link: the approved text");
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

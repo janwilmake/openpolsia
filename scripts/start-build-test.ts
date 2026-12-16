@@ -66,6 +66,8 @@ let liveAnswer = '{"ok":true}';
 const teamNotes: string[] = [];
 const env: any = {
   DB,
+  // Who waits has no steps (waiting-test.ts): here they have
+  WAITLIST: "off",
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({
