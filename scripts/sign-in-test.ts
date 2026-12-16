@@ -804,7 +804,10 @@ await test("the former site firmkit.cc: an emailed link asked for there (on the 
   const raw = new URL(link).searchParams.get("token")!;
   const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard&own=1`, undefined, FIRMKIT);
   assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), FIRMKIT + "/dashboard");
+  assert.equal(res.headers.get("location"), FIRMKIT + "/dashboard?own=1", "which says to go back to the AI app (waiting-test.ts)");
+  // ... on this host, where the session is: no 301 to firmkit.ai
+  assert.ok((await call(`${FIRMKIT}/dashboard?own=1`, { headers: html })).headers.get("location")!.startsWith(FIRMKIT + "/sign-in"));
+  assert.equal((await call(`${FIRMKIT}/dashboard`, { headers: html })).status, 301);
   const cookie = cookiesOf(res);
   assert.ok(sessionTokenOf(res));
   // Back from the AI app: the sign-in page on firmkit.cc finds the session and goes on to the consent

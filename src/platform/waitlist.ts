@@ -16,8 +16,9 @@
 // An emailed link opened in another browser has no cookie: the thank-you
 // page, no address.
 //
-// Who is waiting (isWaiting): someone signed in without a company of their
-// own, a team or a connected AI. All of them, however they signed in:
+// Who is waiting (standing): someone signed in without a company of their
+// own, a team, a connected AI or an open invite to their address. All of
+// them, however they signed in:
 // - the first sign-in of a new account without a place of its own to go
 //   (next is /dashboard) lands on the thank-you page (sign-in.ts firstStop);
 //   an OAuth consent, an invite, a takeover, a payer's or a domain's page
@@ -25,6 +26,11 @@
 // - /dashboard shows them the same block (waitlistBlock) instead of "Get
 //   started", and /start sends them there (start-flow.ts). With a company,
 //   a team or an AI both are as they were.
+// - with an open invite (to a team, or to take a company over) the
+//   dashboard shows that instead: never on the list, no welcome, no note;
+// - who came by an emailed link on the way to a page of their own, an AI
+//   app's consent first of all (own in its address, sign-in.ts), reads
+//   there to go back to it, once; nothing of the list.
 // env.WAITLIST "off" ends this: new people go through /start again.
 //
 // The block: the links they gave with a remove on each, one field to add
@@ -53,10 +59,13 @@
 //   export; gone with the account.
 // - Once per account, on the first time an account made within
 //   WELCOME_NEW_MS sees the block (either page): a plain email from Jan
-//   (jan@<the brand's mail domain>, replies to WELCOME_REPLY_TO), within a
-//   daily cap, with an idempotency key. Without a link it asks for one, so
-//   it waits SETTLE_MS for them to add it there (waitlistTick, the 15-minute
-//   cron, which also tries again what didn't go out). And a note to the
+//   (jan@<the brand's mail domain>, replies to WELCOME_REPLY_TO). Always by
+//   the 15-minute cron (waitlistTick), SETTLE_MS later at the soonest: it
+//   names their first link, or asks for one, so it waits for what they add
+//   there. One mail however often it is tried (an idempotency key, the same
+//   text); only sent ones count in the day's cap; a try that failed or was
+//   cut off is tried again after WELCOME_AGAIN_MS, then the owner hears it.
+//   And at once a note to the
 //   admins (ADMIN_EMAILS) with the address and the links, a second one with
 //   their first phone number (a later change: only in the admins' list),
 //   and one when their first link came after the note (migration 0163:
@@ -71,15 +80,15 @@
 // the address goes along to the phone's own browser (start-flow.ts
 // carryToBrowser). The address is never logged.
 import { introLink, LINK_MAX, LINKS_MAX } from "./founder-intro";
-import { reserveDailyLimit } from "./caps";
-import { alertAdmins } from "./owner-alert";
+import { capDay, releaseDailyAmount, reserveDailyLimit } from "./caps";
+import { alertAdmins, alertOwner } from "./owner-alert";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
 import { sourceOfNewAccount } from "./start-flow";
-import { brandOf, brandOfHost, brandText } from "./brand";
+import { brandOf, brandOfHost } from "./brand";
 import type { Auth } from "./auth";
 import { waitlistThanksHTML, type LandingForm, type WaitlistView } from "./pages/landing";
 import { SIGN_IN_PATH } from "./sign-in";
@@ -97,10 +106,17 @@ export const WAITLIST_CALL_PATH = "/waitlist/call";
 export const WELCOME_NEW_MS = 86400_000;
 /** At most this many welcomes a day */
 const WELCOME_PER_DAY = 300;
+/** After each try that didn't send it: how long until the next; after the last: none */
+const WELCOME_AGAIN_MS = [30 * 60_000, 2 * 3600_000, 8 * 3600_000];
+const WELCOME_TRIES = WELCOME_AGAIN_MS.length + 1;
+/** How old an account may be for its tries */
+const WELCOME_WITHIN_MS = 2 * WELCOME_NEW_MS;
 /** At most this many waiting-list notes to the admins a day (sign-ups and first numbers) */
 export const ADMIN_NOTES_PER_DAY = 200;
 /** At most this many numbers one person leaves a day */
 export const PHONE_CHANGES_PER_DAY = 5;
+
+const WELCOME_CAP = "waitlist_welcome_email";
 
 /** How long someone gets to add their links before the mail that names them */
 export const SETTLE_MS = 10 * 60_000;
@@ -283,10 +299,10 @@ async function addLinks(db: D1Database, userId: string, links: string[], onlyEmp
 const linksNoted = (db: D1Database, userId: string, at: string) =>
   db.prepare(`UPDATE waitlist_contact SET links_noted_at = ? WHERE user_id = ? AND links_noted_at IS NULL`).bind(at, userId).run().catch(() => {});
 
-/** Claims a column of their waitlist_contact row once; true when this call did */
-async function claim(db: D1Database, userId: string, col: "welcome_at" | "notified_at", at: string): Promise<boolean> {
+/** Claims the admins' note about them, once; true when this call did */
+async function claimNote(db: D1Database, userId: string, at: string): Promise<boolean> {
   const r = await db
-    .prepare(`INSERT INTO waitlist_contact (user_id, ${col}) VALUES (?1, ?2) ON CONFLICT(user_id) DO UPDATE SET ${col} = excluded.${col} WHERE waitlist_contact.${col} IS NULL RETURNING user_id`)
+    .prepare(`INSERT INTO waitlist_contact (user_id, notified_at) VALUES (?1, ?2) ON CONFLICT(user_id) DO UPDATE SET notified_at = excluded.notified_at WHERE waitlist_contact.notified_at IS NULL RETURNING user_id`)
     .bind(userId, at)
     .first()
     .catch((e) => (console.error("waitlist contact not claimed", String((e as Error)?.message || e).slice(0, 120)), null));
@@ -297,55 +313,86 @@ type WaitlistEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">;
 type WaitlistUser = { id: string; email: string; name?: string | null; createdAt: Date | string };
 
 /** Someone waiting sees the block (the thank-you page or the dashboard):
- *  in the admins' list from now on, also without a link; a new account's
- *  welcome and note (welcomeNewSignup). Never throws. */
+ *  in the admins' list from now on, also without a link; for a new account
+ *  the note, and from it the welcome (noteNewSignup). Never throws. */
 export async function seenWaiting(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
   await env.DB.prepare(`INSERT INTO waitlist_contact (user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING`).bind(user.id).run().catch(() => {});
-  await welcomeNewSignup(env, user, brand, now);
+  await noteNewSignup(env, user, brand, now);
 }
 
-/** A new account's first time there: the admins' note and Jan's welcome,
- *  each once per account; without a link the welcome waits (waitlistTick).
+/** A new account's first time there: the admins' note, once per account;
+ *  its time (notified_at) is what the welcome waits from (waitlistTick).
  *  Never throws. */
-export async function welcomeNewSignup(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
+export async function noteNewSignup(env: WaitlistEnv, user: WaitlistUser, brand: Brand, now = Date.now()): Promise<void> {
   if (!(now - new Date(user.createdAt).getTime() <= WELCOME_NEW_MS)) return;
   const at = new Date(now).toISOString();
   const links = await linksOf(env.DB, user.id);
-  if (await claim(env.DB, user.id, "notified_at", at)) {
+  if (await claimNote(env.DB, user.id, at)) {
     if (links.length) await linksNoted(env.DB, user.id, at);
     await noteAdmins(env, `Waiting list: ${user.email}`, adminNote(brand, user.email, links, null));
   }
-  if (links.length) await sendWelcome(env, user, brand, links[0], at);
 }
 
-/** Jan's welcome, once per account */
-async function sendWelcome(env: WaitlistEnv, user: Pick<WaitlistUser, "id" | "email" | "name">, brand: Brand, link: string | null, at: string): Promise<void> {
-  if (!env.RESEND_API_KEY || !(await claim(env.DB, user.id, "welcome_at", at))) return;
-  const free = await reserveDailyLimit(env.DB, "waitlist_welcome_email", WELCOME_PER_DAY).catch(() => false);
-  const out = free
-    ? await platformEmailOutcome(env.RESEND_API_KEY, { to: user.email, ...janWelcome(brand, user.name, link), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true }, `waitlist-welcome:${user.id}`)
-    : "refused";
-  // Not sent: free for another try (the key keeps it to one email)
-  if (out !== "sent") await env.DB.prepare(`UPDATE waitlist_contact SET welcome_at = NULL WHERE user_id = ?`).bind(user.id).run().catch(() => {});
+type Due = { id: string; email: string; name: string | null; brand: string | null; phone: string | null; claimed: string | null; tries: number };
+
+/** One try at Jan's welcome: "full" (the day's cap), "sent", or "not". The
+ *  row is claimed first (only as it was read, so two at once try once). A
+ *  try cut off here stays a claim without welcome_at: due again later. */
+async function tryWelcome(env: WaitlistEnv, u: Due, at: string): Promise<"full" | "sent" | "not"> {
+  const day = capDay();
+  if (!(await reserveDailyLimit(env.DB, WELCOME_CAP, WELCOME_PER_DAY).catch(() => false))) return "full";
+  let sent = false;
+  try {
+    const row = await env.DB.prepare(
+      `UPDATE waitlist_contact SET welcome_claim_at = ?2, welcome_tries = welcome_tries + 1, welcome_link = COALESCE(welcome_link, ?3)
+        WHERE user_id = ?1 AND welcome_at IS NULL AND welcome_claim_at IS ?4 RETURNING welcome_link AS link`
+    )
+      .bind(u.id, at, (await linksOf(env.DB, u.id))[0] ?? "", u.claimed)
+      .first<{ link: string }>();
+    if (!row) return "not";
+    const brand = brandOf(u.brand);
+    const mail = { to: u.email, ...janWelcome(brand, u.name, row.link || null), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true };
+    sent = (await platformEmailOutcome(env.RESEND_API_KEY || "", mail, `waitlist-welcome:${u.id}`)) === "sent";
+    if (sent) await env.DB.prepare(`UPDATE waitlist_contact SET welcome_at = ? WHERE user_id = ?`).bind(at, u.id).run();
+    return sent ? "sent" : "not";
+  } finally {
+    // Only what went out counts
+    if (!sent) await releaseDailyAmount(env.DB, WELCOME_CAP, 1, day);
+  }
 }
 
-/** No company, team or AI of theirs. u: the SQL of the user's id */
-const WAITING_SQL = (u: string) => `NOT EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = ${u})
-              AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.user_id = ${u})
-              AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = ${u} AND g.revoked_at IS NULL)`;
+/** A company, a team or an AI of theirs. u: the SQL of the user's id */
+const IN_SQL = (u: string) => `(EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = ${u})
+              OR EXISTS (SELECT 1 FROM company_member m WHERE m.user_id = ${u})
+              OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = ${u} AND g.revoked_at IS NULL))`;
+/** Open invites to their verified address (a team, or a company to take over) */
+const INVITES_SQL = (u: string) => `company_invite i JOIN "user" iu ON iu.id = ${u} AND iu.emailVerified = 1 AND i.email = lower(iu.email)
+              WHERE i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000`;
+const WAITING_SQL = (u: string) => `NOT ${IN_SQL(u)} AND NOT EXISTS (SELECT 1 FROM ${INVITES_SQL(u)})`;
 
-/** The 15-minute cron: the welcomes that waited for a link (or didn't go
- *  out), and the notes about first links that came after the note. Only
- *  once SETTLE_MS went by, each once. */
+/** The 15-minute cron: Jan's welcomes, and the notes about first links that
+ *  came after the admins' note. SETTLE_MS after the first time there at the
+ *  soonest, with or without a link; each once. */
 export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<{ welcomes: number; notes: number }> {
   const at = new Date(now).toISOString();
-  const settled = new Date(now - SETTLE_MS).toISOString();
-  type Row = { id: string; email: string; name: string | null; brand: string | null; phone: string | null };
-  const list = async (where: string, ...args: string[]) =>
-    (await env.DB.prepare(`SELECT u.id, u.email, u.name, u.brand, w.phone FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id WHERE ${where} LIMIT 50`).bind(...args).all<Row>()).results ?? [];
-  // (an hour more than a new account's day: who came at the end of it)
-  const welcomes = await list(`w.welcome_at IS NULL AND w.notified_at <= ?1 AND u."createdAt" > ?2 AND ${WAITING_SQL("u.id")}`, settled, new Date(now - WELCOME_NEW_MS - 3600_000).toISOString());
-  for (const u of welcomes) await sendWelcome(env, u, brandOf(u.brand), (await linksOf(env.DB, u.id))[0] ?? null, at);
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const settled = ago(SETTLE_MS);
+  const list = async (where: string, ...args: (string | number)[]) =>
+    (await env.DB.prepare(`SELECT u.id, u.email, u.name, u.brand, w.phone, w.welcome_claim_at AS claimed, w.welcome_tries AS tries FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id WHERE ${where} LIMIT 50`).bind(...args).all<Due>()).results ?? [];
+  let welcomes = 0;
+  if (env.RESEND_API_KEY) {
+    const unsent = `w.welcome_at IS NULL AND w.notified_at <= ?1 AND u."createdAt" > ?2 AND ${WAITING_SQL("u.id")}`;
+    const again = WELCOME_AGAIN_MS.map((ms, i) => `(w.welcome_tries = ${i + 1} AND w.welcome_claim_at <= '${ago(ms)}')`).join(" OR ");
+    for (const u of await list(`${unsent} AND (w.welcome_tries = 0 OR ${again})`, settled, ago(WELCOME_WITHIN_MS))) {
+      const r = await tryWelcome(env, u, at).catch((e) => (console.error("waitlist welcome not sent", String((e as Error)?.message || e).slice(0, 120)), "not" as const));
+      if (r === "full") break;
+      if (r === "sent") welcomes++;
+    }
+    // Every try failed: a person looks (said once)
+    for (const u of await list(`${unsent} AND w.welcome_tries >= ?3 AND w.welcome_claim_at <= ?4`, settled, ago(WELCOME_WITHIN_MS), WELCOME_TRIES, ago(SETTLE_MS))) {
+      await alertOwner(env, `waitlist-welcome:${u.id}`, `Waiting list: Jan's welcome to ${u.email} didn't go out`, `<p>Tried ${WELCOME_TRIES} times, not again. Write to ${escHtml(u.email)} by hand.</p>`, 400 * 86400_000);
+    }
+  }
   let notes = 0;
   for (const u of await list(`w.links_at <= ?1 AND w.links_noted_at IS NULL`, settled)) {
     const links = await linksOf(env.DB, u.id);
@@ -358,7 +405,7 @@ export async function waitlistTick(env: WaitlistEnv, now = Date.now()): Promise<
     await noteAdmins(env, `Waiting list: ${u.email} added links`, adminNote(brandOf(u.brand), u.email, links, u.phone));
     notes++;
   }
-  return { welcomes: welcomes.length, notes };
+  return { welcomes, notes };
 }
 
 /** The number they left, or null */
@@ -426,7 +473,7 @@ export async function keepFromLink(db: D1Database, token: string, userId: string
     return;
   }
   // Someone already in: nothing from a link, not even where they came from
-  if (await alreadyIn(db, userId)) return;
+  if (await elsewhere(db, userId)) return;
   // Where they came from: only for an account made just now (start-flow.ts)
   if (o.s) await sourceOfNewAccount(db, userId, o.s);
   const link = waitlistUrl(o.u);
@@ -434,19 +481,34 @@ export async function keepFromLink(db: D1Database, token: string, userId: string
   if (link) await addLinks(db, userId, [link], true);
 }
 
-/** Whether they wait; null: it can't be read now */
-async function readWaiting(db: D1Database, userId: string): Promise<boolean | null> {
+/** Where someone signed in stands: with a company, a team or an AI ("in"),
+ *  invited, or on the waiting list; null: it can't be read now */
+type Standing = "in" | "invited" | "waiting";
+async function readStanding(db: D1Database, userId: string): Promise<Standing | null> {
   return db
-    .prepare(`SELECT ${WAITING_SQL("?1")} AS x`)
+    .prepare(`SELECT ${IN_SQL("?1")} AS here, EXISTS (SELECT 1 FROM ${INVITES_SQL("?1")}) AS invited`)
     .bind(userId)
-    .first<{ x: number }>()
-    .then((r) => !!r?.x)
+    .first<{ here: number; invited: number }>()
+    .then((r): Standing => (r?.here ? "in" : r?.invited ? "invited" : "waiting"))
     .catch((e) => (console.error("waitlist: account not read", String((e as Error)?.message || e).slice(0, 120)), null));
 }
-/** They own or are in a company, or have an AI connected. A failed read: no */
-const alreadyIn = async (db: D1Database, userId: string): Promise<boolean> => (await readWaiting(db, userId)) === false;
-/** Someone on the waiting list, for /dashboard and /start. A failed read: no (as they were) */
-export const isWaiting = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<boolean> => waitlistOn(env) && (await readWaiting(env.DB, userId)) === true;
+/** Not for the waiting list's own pages: in, or invited. A failed read: no */
+const elsewhere = async (db: D1Database, userId: string): Promise<boolean> => {
+  const s = await readStanding(db, userId);
+  return s === "in" || s === "invited";
+};
+/** For /dashboard and /start. No waiting list, or a failed read: "in" (as they were) */
+export const standing = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Standing> => (waitlistOn(env) && (await readStanding(env.DB, userId))) || "in";
+
+/** Their open invites, for the dashboard: its link is /invite/<id>, for
+ *  them signed in (mcp-members.ts handleInviteLink) */
+export async function invitesOf(db: D1Database, userId: string): Promise<{ id: string; company: string; owner: boolean }[]> {
+  const { results } = await db
+    .prepare(`SELECT i.id, (SELECT name FROM "company" WHERE id = i.company_id) AS company, i.role FROM ${INVITES_SQL("?1")} ORDER BY i.expires_at DESC LIMIT 10`)
+    .bind(userId)
+    .all<{ id: string; company: string | null; role: string }>();
+  return (results ?? []).map((r) => ({ id: r.id, company: r.company || "a company", owner: r.role === "owner" }));
+}
 
 /** What the block shows them */
 export const waitingView = async (db: D1Database, userId: string): Promise<WaitlistView> => {
@@ -469,7 +531,7 @@ type LandingPage = (request: Request, url: URL, lang: Lang, form?: LandingForm) 
 const thanksPage = (url: URL, lang: Lang, call: WaitlistView, cookies: string[] = [], status = 200) => {
   const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
   for (const c of cookies) headers.append("Set-Cookie", c);
-  return new Response(brandText(waitlistThanksHTML(lang, call), brandOfHost(url.hostname)), { status, headers });
+  return new Response(waitlistThanksHTML(lang, call, brandOfHost(url.hostname)), { status, headers });
 };
 
 /** /waitlist (POST), /waitlist/thanks and /waitlist/call (GET),
@@ -481,7 +543,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     if (request.method !== "POST") return see(WAITLIST_THANKS_PATH);
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (!session) return see("/");
-    if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard");
+    if (await elsewhere(env.DB, session.user.id)) return see("/dashboard");
     const body = await request.text().catch(() => "");
     const form = new URLSearchParams(body.length <= 2000 ? body : "");
     const asked = form.get("lang");
@@ -527,7 +589,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (!session) return toSignIn(url, [], WAITLIST_CALL_PATH);
     const userId = session.user.id;
-    if (await alreadyIn(env.DB, userId)) return see("/dashboard");
+    if (await elsewhere(env.DB, userId)) return see("/dashboard");
     const body = await request.text().catch(() => "");
     const form = new URLSearchParams(body.length <= 4 * LINKS_MAX * LINK_MAX ? body : "");
     const asked = form.get("lang");
@@ -551,7 +613,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (p === WAITLIST_CALL_PATH) {
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     if (!session) return toSignIn(url, [], WAITLIST_CALL_PATH);
-    if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard");
+    if (await elsewhere(env.DB, session.user.id)) return see("/dashboard");
     await later(seenWaiting(env, session.user, brandOfHost(url.hostname)));
     return thanksPage(url, langOf(request), await waitingView(env.DB, session.user.id));
   }
@@ -562,7 +624,7 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
     if (!session) return link ? toSignIn(url) : see("/");
     // Someone already in (a company, or an AI connected): not a waiting
     // list's; the dashboard, nothing written
-    if (await alreadyIn(env.DB, session.user.id)) return see("/dashboard", link ? [cookie(url, "", 0)] : []);
+    if (await elsewhere(env.DB, session.user.id)) return see("/dashboard", link ? [cookie(url, "", 0)] : []);
     if (link) await addLinks(env.DB, session.user.id, [link.link], link.carried);
     await later(seenWaiting(env, session.user, brandOfHost(url.hostname)));
     return thanksPage(url, langOf(request), await waitingView(env.DB, session.user.id), link ? [cookie(url, "", 0)] : []);

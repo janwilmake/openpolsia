@@ -15,7 +15,7 @@
 //   for its owner a bin, a menu that asks their AI to delete it
 //   (deleteCompany: Open in Claude, Open in Grok, Copy prompt); Turn on
 //   daily ideas (routines-button.ts) and Add to ▾. With none: the waiting list's block for who is on it
-//   (waitlist.ts isWaiting), else the signed-in address and Get started; and Use
+//   (waitlist.ts standing), their open invites, else the signed-in address and Get started; and Use
 //   another account (Log out, then the sign-in page).
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
@@ -66,6 +66,9 @@ const NOTICES: [string, string, string][] = [
   ["payments", "client", "Stripe: these live payments are set up in your client's name, on the link we emailed them. Ask Claude to send it again (setupPayments for)."],
   ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
   ["deleted", "1", "Company deleted."],
+  // After an emailed sign-in link on the way to another page (sign-in.ts OWN)
+  ["own", "1", "You're signed in. Go back to your AI app."],
+  ["own", "page", "You're signed in. Go back to the page you came from."],
   ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
 ];
@@ -721,9 +724,10 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
 }
 
 /** /dashboard: every company of the founder's, one row each; none: the
- *  waiting list's block (waiting: they are on it), else the signed-in address
- *  and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null }): string {
+ *  waiting list's block (waiting: they are on it), their open invites, or
+ *  nothing to start (passing: told to go back where they came from), else the
+ *  signed-in address and Get started; and Use another account. */
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: { id: string; company: string; owner: boolean }[]; passing?: boolean }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -733,12 +737,18 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
   const passkey = passkeyNotice(i.passkey);
+  const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
     ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<style>${WAITLIST_CSS}</style>${waitlistBlock(i.waiting.lang, { ...i.waiting, from: "dashboard" })}
-<div class="empty"><span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}</div>${loose}`
+<div class="empty">${who}</div>${loose}`
+    : i.invites?.length || i.passing
+    ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
+<div class="empty">${(i.invites ?? [])
+        .map((v) => `<span>You're invited to ${v.owner ? "take over" : "join"} <strong>${escapeHtml(v.company)}</strong>.</span><a class="cta big" href="/invite/${escapeHtml(v.id)}">Open the invite</a>`)
+        .join("")}${who}</div>${loose}`
     : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""], approvals: i.approvals });

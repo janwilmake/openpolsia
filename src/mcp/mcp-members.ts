@@ -138,6 +138,7 @@ import { liveGrant } from "./grants";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
+const INVITE_ID = /^inv_[A-Za-z0-9_-]{1,60}$/;
 const INVITE_TOKEN = /^opiv_[A-Za-z0-9_-]{43}$/;
 const TRANSFER_TOKEN = /^opxf_[A-Za-z0-9_-]{43}$/;
 const EMAIL = /^[^\s@<>(),;:"\[\]]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
@@ -868,8 +869,22 @@ export const EMAIL_LINKS_PER_ADDRESS_DAY = 10;
 export async function handleInviteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(INVITE_PATH.length);
+  if (INVITE_ID.test(token)) return ownInvite(request, env, ctx, url, auth, token);
   if (!INVITE_TOKEN.test(token)) return pageOf("Unknown link", "This invite doesn't exist.", 404);
   return invitePage(request, env, ctx, url, auth, await hashOf("invite", token), token);
+}
+
+/** /invite/<its id>, the dashboard's link (waitlist.ts invitesOf): the same
+ *  page, only for the invited person, signed in as that verified address.
+ *  The id is no key: anyone else gets nothing. */
+async function ownInvite(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, id: string): Promise<Response> {
+  const user = await signedIn(request, url, auth);
+  if (user instanceof Response) return user;
+  const row = await env.DB.prepare(`SELECT i.token_hash AS hash FROM company_invite i JOIN "user" u ON u.id = ? AND u.emailVerified = 1 AND i.email = lower(u.email) WHERE i.id = ?`)
+    .bind(user.id, id)
+    .first<{ hash: string }>();
+  if (!row) return pageOf("Unknown link", "This invite doesn't exist, or it is for another account.", 404);
+  return invitePage(request, env, ctx, url, auth, row.hash, "");
 }
 
 /** The people a page or a yes in the chat is for (confirm-in-chat.ts). */
@@ -918,7 +933,8 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
 
   // --- The emailed sign-in link: send it, show it, use it ---
   const link = request.method === "GET" ? url.searchParams.get("link") : intent === "email-signin" ? String(form?.get("link") || "") : null;
-  if (intent === "email-link" || link !== null) {
+  // (by its id they are signed in already: no link to email)
+  if (token && (intent === "email-link" || link !== null)) {
     const closed = shut();
     if (closed) return closed;
     if (intent === "email-link") return emailSignInLink(env, url, token, row);

@@ -29,9 +29,9 @@
 // reached /start signed in. They are done when an AI is connected (a live
 // mcp_grant).
 //
-// While there is a waiting list (waitlist.ts isWaiting) someone without a
+// While there is a waiting list (waitlist.ts standing) someone without a
 // company, a team or an AI has no steps here: signed in, /start is the
-// dashboard with the waiting list's block. What they typed is kept for
+// dashboard with the waiting list's block, or with their open invite. What they typed is kept for
 // their first company (user.onboarding).
 //
 // Someone who has a company already: their answer makes the next one at once
@@ -58,7 +58,7 @@ import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { reserveDailyLimit } from "./caps";
 import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
-import { WAITLIST_THANKS_PATH, isWaiting, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
+import { WAITLIST_THANKS_PATH, standing, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
 import { ideasStatus, somethingBuilt } from "./ideas/state";
@@ -412,7 +412,7 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const user: StartUser = { id: session.user.id, email: String(session.user.email || ""), name: String(session.user.name || "") };
   const drop = cookie ? [startCookie(url, null, 0)] : [];
   const noCompany = await hasNoCompany(env.DB, user.id);
-  const waits = noCompany && (await isWaiting(env, user.id));
+  const waits = noCompany && (await standing(env, user.id)) !== "in";
   // (one carried from an app's browser waits for its button: carryToBrowser)
   const carried = given && "answer" in given ? given.answer : cookie?.carried ? null : (cookie?.answer ?? null);
   if (given && "error" in given && !waits) return askAgain(given.error, given.text);

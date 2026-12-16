@@ -36,7 +36,7 @@ import { createHash } from "node:crypto";
 import { pendingOnboarding } from "../src/platform/onboarding";
 import { createCompanyRecord } from "../src/platform/companies";
 import { placeOf } from "../src/platform/company-place";
-import { janWelcome, waitlistForAdmin, waitlistPhone, waitlistUrl, welcomeNewSignup } from "../src/platform/waitlist";
+import { SETTLE_MS, janWelcome, noteNewSignup, waitlistForAdmin, waitlistPhone, waitlistTick, waitlistUrl } from "../src/platform/waitlist";
 import { LANGS, LANG_CODES, browserLang, fill, landingPath, langTag, rich, type Lang } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
 import { BRANDS, brandOfHost } from "../src/platform/brand";
@@ -106,7 +106,7 @@ main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, n
 for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0038_mcp", "0050_mcp_grant_ref", "0051_onboarding", "0087_notices"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
-main.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, role TEXT, created_at TEXT)`);
+main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 main.exec(`CREATE TABLE funnel_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, feature TEXT NOT NULL DEFAULT '', company_id TEXT, first_at TEXT NOT NULL, last_at TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, kind, feature))`);
 const MIGRATION = readFileSync(join(ROOT, "migrations/0118_start_flow.sql"), "utf8");
 main.exec(MIGRATION);
@@ -307,6 +307,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"))
 for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const contact = (id: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, id)[0];
 const mailsTo = (to: string, from = 0) => mails.slice(from).filter((m) => m.to === to);
+/** The 15-minute cron, once everyone had their ten minutes (waiting-test.ts has its tests) */
+const welcomes = () => waitlistTick(env, Date.now() + SETTLE_MS + 1000);
 /** GO on the home page: where it goes, and the browser's cookies after */
 const go = (b: Browser, url: string, lang = "en") => b.post("/waitlist", { lang, op_hp: "", url });
 
@@ -333,7 +335,8 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.ok(!b.jar.has("__Host-op_waitlist"), "the cookie ends");
   assert.equal(q(`SELECT ref FROM signup_source WHERE user_id = ?`, id)[0]?.ref, "bio", "where they came from");
   assert.equal(q(`SELECT COUNT(*) AS n FROM start_flow WHERE user_id = ?`, id)[0].n, 0, "not in the start flow: no AI to connect");
-  // Once, after the page: Jan's welcome (plain text, from Jan, replies to Jan) and the admins' note
+  // Once, after the page: the admins' note; by the cron, Jan's welcome (plain text, from Jan, replies to Jan)
+  await welcomes();
   assert.equal(mails.length, before + 3, "the sign-in link, Jan's welcome, the admins' note");
   const welcome = mailsTo("wl-wendy@example.com", before).at(-1)!;
   assert.equal(welcome.subject, "hey from jan");
@@ -408,6 +411,7 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   assert.ok(t.html.includes(LANGS.nl.landing.thanksTitle), t.html.slice(0, 600));
   assert.ok(!/open ?polsia/i.test(t.html), t.html);
   assert.deepEqual(JSON.parse(intro(userId("wl-nina@example.com")).links), ["https://www.instagram.com/rosebakery"]);
+  await welcomes();
   // Jan's welcome in Firmkit's name, from Firmkit's mail domain, the call on firmkit.ai
   const nw = mailsTo("wl-nina@example.com").find((m) => m.subject === "hey from jan")!;
   assert.equal(nw.from, "Jan <jan@firmkit.ai>");
@@ -424,6 +428,7 @@ await test("waiting list: Firmkit and Dutch; signed in already, straight to the 
   const end = await g.followed(await g.get(`/api/auth/callback/google?code=c9&state=${encodeURIComponent(to.searchParams.get("state")!)}`));
   assert.equal(end.path, "/waitlist/thanks");
   assert.deepEqual(JSON.parse(intro(userId("wl-gina@example.com")).links), ["https://x.com/wl_gina"]);
+  await welcomes();
   assert.ok(mailsTo("wl-gina@example.com").find((m) => m.subject === "hey from jan")!.text.startsWith("Hey Gina,\n\n"), "the first name from Google");
 });
 
@@ -499,7 +504,7 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   assert.ok(!(await peek.text()).includes("0612345678"));
   // An account older than a day: no welcome, no note
   const n = mails.length;
-  await welcomeNewSignup(env, { id: "u-wl-old", email: "wl-old@example.com", name: "Old", createdAt: "2025-01-01T00:00:00.000Z" }, BRANDS.openpolsia);
+  await noteNewSignup(env, { id: "u-wl-old", email: "wl-old@example.com", name: "Old", createdAt: "2025-01-01T00:00:00.000Z" }, BRANDS.openpolsia);
   assert.equal(mails.length, n);
   assert.equal(contact("u-wl-old"), undefined);
   // A changed number: kept, no second note; at most 5 numbers a person a day, then the kept one stays
@@ -521,8 +526,8 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'waitlist_admin_note', 200) ON CONFLICT(day, kind) DO UPDATE SET n = 200`).run(day);
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-wl-many', 'Max', 'wl-many@example.com', 1, ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
   const m0 = mails.length;
-  await welcomeNewSignup(env, { id: "u-wl-many", email: "wl-many@example.com", name: "Max", createdAt: new Date() }, BRANDS.openpolsia);
-  assert.deepEqual(mails.slice(m0).map((m) => m.to), [], "no note; without a link the welcome waits for one (waiting-test.ts)");
+  await noteNewSignup(env, { id: "u-wl-many", email: "wl-many@example.com", name: "Max", createdAt: new Date() }, BRANDS.openpolsia);
+  assert.deepEqual(mails.slice(m0).map((m) => m.to), [], "no note");
   assert.ok(contact("u-wl-many").notified_at, "claimed: not noted later either");
   assert.ok((await waitlistForAdmin(DB)).some((r) => r.email === "wl-many@example.com"));
   main.prepare(`DELETE FROM daily_cap WHERE kind = 'waitlist_admin_note'`).run();
@@ -827,7 +832,7 @@ await test("they have a company: the answer makes the next one, once; then conne
   const t = new Browser();
   await signIn(t, "tom@example.com");
   main.prepare(`DELETE FROM start_flow WHERE user_id = ?`).run(userId("tom@example.com"));
-  main.prepare(`INSERT INTO company_member VALUES ('c1', ?, 'member', '')`).run(userId("tom@example.com"));
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', ?, 'member', '')`).run(userId("tom@example.com"));
   assert.equal((await t.go("/start/ai")).path, "/start/ai");
   assert.equal((await t.followed(await t.post("/start/ai", { ai: "claude" }))).path, "/start/connect/claude");
   main.prepare(`DELETE FROM company_member WHERE company_id = 'c1'`).run();

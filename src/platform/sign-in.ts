@@ -117,8 +117,13 @@ export function linkNext(raw: string | null | undefined, origin: string): string
 /** Where the first sign-in of a new account goes when it has no place of its
  *  own to go (the dashboard): the waiting list's page (waitlist.ts). Every
  *  later one: where it was going. (An emailed link for someone on their way
- *  to, say, an OAuth consent goes to the dashboard, linkNext: own=1 in it
- *  says they had a place to go.) */
+ *  to a page linkNext doesn't allow goes to the dashboard, which tells them
+ *  to go back there: OWN.) */
+/** In an emailed link whose next became the dashboard: they were on their way
+ *  to an AI app's consent ("1") or another page of their own ("page"). The
+ *  dashboard says so (account-pages.ts NOTICES) instead of the waiting list */
+const OWN = /^(?:1|page)$/;
+const ownOf = (next: string): string => (next.split("?")[0] === HOME ? "" : next.startsWith("/oauth/") ? "1" : "page");
 const firstStop = (env: Env, next: string): string | undefined => (next.split("?")[0] === HOME && waitlistOn(env) ? WAITLIST_THANKS_PATH : undefined);
 
 /** The key an IP is counted by: an IPv6 address by its /64 */
@@ -264,14 +269,14 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
     );
     return say(at, "pausedTitle", "paused", 503, {}, { label: stringsOf(lang).signIn.title, action: SIGN_IN_PATH, fields: { next } });
   }
-  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang, request, next.split("?")[0] !== HOME).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
+  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang, request, ownOf(next)).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
   const s = stringsOf(lang).signIn;
   return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? s.sameBrowser : isOpenPath(next) ? s.inAppSent : "");
 }
 
 /** After the answer: the address's own daily limit (over it: nothing
  *  sent), the 80% alert, then the email. */
-async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string, lang: Lang, request: Request, own: boolean): Promise<void> {
+async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string, lang: Lang, request: Request, own: string): Promise<void> {
   if (!(await reserveDailyLimit(env.DB, `signin_link_to:${toKey}`, SIGN_IN_EMAILS_PER_ADDRESS_DAY))) return;
   const cap = DAILY_CAPS.signin_email;
   const used = Number(
@@ -300,7 +305,7 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
     // On the way to the waiting list's thank-you page: its address goes with
     // the link on the server, for another browser (waitlist.ts)
     if (next === WAITLIST_THANKS_PATH) await rememberForLink(env.DB, request, url, minted, new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000));
-    text = [t("as"), `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? "&own=1" : ""}`, "", t("works")];
+    text = [t("as"), `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? `&own=${own}` : ""}`, "", t("works")];
   }
   const sent = await sendMail(env.RESEND_API_KEY, {
     to: email,
@@ -339,10 +344,11 @@ async function emailLinkPage(
   const current = now ? String(now.user.email || "").toLowerCase() : "";
   if (request.method !== "POST") {
     // Signed in as that address already: on, the link left unused
-    if (current === email) return see(url.origin + next);
+    if (current === email) return see(url.origin + next + (next === HOME && OWN.test(url.searchParams.get("own") || "") ? `?own=${url.searchParams.get("own")}` : ""));
     const s = stringsOf(lang).signIn;
+    const own = OWN.exec(url.searchParams.get("own") || "")?.[0];
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
-    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(url.searchParams.get("own") === "1" ? { own: "1" } : {}) } }, other, agreeHTML(lang, s.agree));
+    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}) } }, other, agreeHTML(lang, s.agree));
   }
   const known = await env.DB.prepare(`SELECT 1 AS x FROM "user" WHERE lower(email) = ?`).bind(email).first().catch(() => true);
   const r = await emailLinkAuth(env, url, () => {})
@@ -363,7 +369,8 @@ async function emailLinkPage(
   if (form!.get(AGREED) === "1") await recordAccepted(env.DB, u.id, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // A waiting list's address that came with the link (waitlist.ts)
   if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);
-  const out = see(url.origin + ((!known && form!.get("own") !== "1" && firstStop(env, next)) || next));
+  const own = next === HOME ? OWN.exec(form!.get("own") || "")?.[0] : undefined;
+  const out = see(url.origin + (own ? `${HOME}?own=${own}` : (!known && firstStop(env, next)) || next));
   for (const c of r!.headers.getSetCookie()) out.headers.append("Set-Cookie", c);
   // Another account was signed in here: what it left isn't this one's
   if (now) for (const c of dropStartAnswer(request, url)) out.headers.append("Set-Cookie", c);

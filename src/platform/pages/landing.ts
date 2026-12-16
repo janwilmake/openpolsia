@@ -8,7 +8,7 @@
 // written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
 
-import { brandOfHost } from "../brand";
+import { brandOfHost, type Brand } from "../brand";
 import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
@@ -236,8 +236,9 @@ export const WAITLIST_CSS = `
 .wl .got{color:var(--ink)}`;
 
 /** After the waiting list's form (waitlist.ts): the block, and home. In the
- *  landing page's look; written naming OpenPolsia (brandText). */
-export function waitlistThanksHTML(lang: Lang, v: WaitlistView = {}): string {
+ *  landing page's look. The brand only in the title: never brandText over
+ *  it, which would change an address of theirs that names the other brand. */
+export function waitlistThanksHTML(lang: Lang, v: WaitlistView, brand: Brand): string {
   const s = stringsOf(lang).landing;
   return `<!DOCTYPE html>
 <html lang="${langTag(lang)}">
@@ -245,7 +246,7 @@ export function waitlistThanksHTML(lang: Lang, v: WaitlistView = {}): string {
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="robots" content="noindex" />
-<title>${esc(s.thanksTitle)} · OpenPolsia</title>
+<title>${esc(s.thanksTitle)} · ${esc(brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root{--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46}

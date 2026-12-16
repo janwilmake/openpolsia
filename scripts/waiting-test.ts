@@ -196,9 +196,82 @@ await test("a place of their own to go stays theirs, also for a new account: an 
   for (const next of ["/oauth/authorize?client_id=c&state=s", "/invite/opiv_" + "a".repeat(43), "/transfer/opxf_" + "b".repeat(43), "/pay/c1", "/dashboard/c1/domain", "/domains/buy?name=x.com", "/connect/x/opsc_y", "/account"])
     for (const way of ["google", "microsoft"] as Way[]) assert.equal((await signIn(`own-${++n}@example.com`, way, next)).to, next, `${way} ${next}`);
   assert.equal((await signIn("own-mail@example.com", "email", "/invite/opiv_" + "a".repeat(43))).to, "/invite/opiv_" + "a".repeat(43));
-  assert.equal((await signIn("own-oauth@example.com", "email", "/oauth/authorize?client_id=c&state=s")).to, "/dashboard");
+  assert.equal((await signIn("own-oauth@example.com", "email", "/oauth/authorize?client_id=c&state=s")).to, "/dashboard?own=1");
   // Nobody of them was welcomed to a waiting list by that
   assert.equal(q(`SELECT COUNT(*) AS n FROM waitlist_contact w JOIN "user" u ON u.id = w.user_id WHERE u.email LIKE 'own-%'`)[0].n, 0);
+});
+
+await test("connecting an AI by an emailed link: the dashboard says to go back to the AI app, without the waiting list, a note or a welcome; also a page of their own, and for who signed in before", async () => {
+  for (const [next, own, line] of [["/oauth/authorize?client_id=c&state=s", "1", "You're signed in. Go back to your AI app."], ["/billing", "page", "You're signed in. Go back to the page you came from."]]) {
+    for (const way of ["email", "email elsewhere"] as Way[]) {
+      const email = `via-${own}-${way.replace(" ", "-")}@example.com`;
+      const m = mails.length;
+      const { to: where, b } = await signIn(email, way, next);
+      assert.equal(where, "/dashboard?own=" + own);
+      const html = plain(await (await b.get(where!)).text());
+      assert.ok(html.includes(`<p class="notice">${line}</p>`) && !html.includes(LIST) && !html.includes("Get started") && html.includes("Use another account"), next);
+      await waitlistTick(env, later(SETTLE_MS + 1000));
+      assert.equal(contact(email), undefined);
+      assert.equal(to(email, m).length + to("admin@example.com", m).length, 0);
+      // Back in the AI app, signed in: on to the consent
+      if (own === "1") assert.equal(at(await b.get("/sign-in?next=" + encodeURIComponent(next))), next);
+      assert.equal((await signIn(email, way, next)).to, "/dashboard?own=" + own, "the second time too");
+    }
+  }
+  // Nothing from the address is shown
+  const { b } = await signIn("via-1-email@example.com", "email", "/oauth/authorize?client_id=c&state=s");
+  assert.ok(!(await (await b.get("/dashboard?own=%3Cb%3E")).text()).includes("<b>"));
+  // An emailed link opened with another own: only the two there are
+  assert.equal((await b.get("/sign-in/link?token=" + "a".repeat(32) + "&next=%2Fdashboard&own=//evil.example")).status, 410);
+});
+
+await test("an open invite (member, admin, or to take a company over) to their verified address: the dashboard shows it, its page works from there; not on the list, no note, no welcome; withdrawn or run out: they wait", async () => {
+  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-inviter', 'Ina', 'ina@example.com', 1, ?, ?)`, new Date().toISOString(), new Date().toISOString());
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c-inv', 'u-inviter', 'Lamps & Co', 'lamps', 'describe', ?, 1)`, new Date().toISOString());
+  const invite = (id: string, email: string, role: string) => run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, ?, 'c-inv', ?, ?, 'u-inviter', ?, ?)`, id, "h-" + id, email, role, new Date().toISOString(), Date.now() + 86400_000);
+  for (const role of ["member", "admin", "owner"]) {
+    const email = `inv-${role}@example.com`, id = `inv_${role}`;
+    invite(id, email, role);
+    const m = mails.length;
+    // From the home page's form, and by way of /billing
+    const b = new Browser();
+    await b.post("/waitlist", { lang: "en", op_hp: "", url: "inv.example" });
+    await signIn(email, "google", role === "admin" ? "/billing" : "/dashboard", b);
+    assert.equal(at(await b.get("/waitlist/thanks")), "/dashboard");
+    assert.equal(at(await b.get("/start")), "/dashboard");
+    const html = plain(await (await b.get("/dashboard")).text());
+    assert.ok(html.includes(`You're invited to ${role === "owner" ? "take over" : "join"} <strong>Lamps & Co</strong>.`) && html.includes(`href="/invite/${id}"`) && !html.includes(LIST) && !html.includes("Get started"), role);
+    await waitlistTick(env, later(SETTLE_MS + 1000));
+    assert.equal(to(email, m).length + to("admin@example.com", m).length, 0, role);
+    assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === email));
+    // The page behind it: theirs only
+    const page = plain(await (await b.get("/invite/" + id)).text());
+    assert.ok(page.includes(role === "owner" ? "Take over Lamps & Co?" : "Join Lamps & Co?"), role + page.replace(/<style>[^]*<\/style>/, ""));
+    assert.equal((await (await signIn("stranger@example.com", "google")).b.get("/invite/" + id)).status, 404, "an id is no key");
+    assert.equal(at(await new Browser().get("/invite/" + id)), "/sign-in?next=%2Finvite%2F" + id);
+    assert.equal((await b.post("/invite/" + id, {}, { "sec-fetch-site": "cross-site" })).status, 403);
+    if (role === "member") {
+      assert.equal(at(await b.post("/invite/" + id, {})), "/start/ai");
+      assert.equal(q(`SELECT role FROM company_member WHERE user_id = ?`, idOf(email))[0].role, "member");
+      assert.ok(plain(await (await b.get("/dashboard")).text()).includes("Lamps & Co"), "in the team");
+    }
+    // Not any more: on the list like anyone
+    if (role === "admin") {
+      run(`UPDATE company_invite SET revoked_at = ? WHERE id = ?`, Date.now(), id);
+      assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "withdrawn");
+    }
+    if (role === "owner") {
+      run(`UPDATE company_invite SET expires_at = ? WHERE id = ?`, Date.now() - 2000, id);
+      assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "run out");
+    }
+  }
+  // An invite to an address they haven't proved is not theirs
+  oldUser("u-unproved", "unproved@example.com");
+  invite("inv_unproved", "unproved@example.com", "member");
+  const { b } = await signIn("unproved@example.com", "email");
+  run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u-unproved'`);
+  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "not proved");
+  assert.equal((await b.get("/invite/inv_unproved")).status, 404);
 });
 
 // ---------- The dashboard and /start ----------
@@ -266,7 +339,7 @@ await test("WAITLIST off: new accounts go to the dashboard with Get started, and
 
 // ---------- The welcome and the notes ----------
 
-await test("a new account without a link: the admins' note at once, the welcome after ten minutes, asking for one; once, whichever page came first; in the admins' list", async () => {
+await test("a new account: the admins' note at once, the welcome by the cron after ten minutes, asking for a link when there is none; once, whichever page came first; in the admins' list", async () => {
   for (const [email, first, then] of [["dash-first@example.com", "/dashboard", "/waitlist/thanks"], ["list-first@example.com", "/waitlist/thanks", "/dashboard"]]) {
     const { b } = await signIn(email, "google");
     const m = mails.length;
@@ -316,7 +389,10 @@ await test("a link with the first note, or with a phone number's note: no extra 
   await signIn("form@example.com", "google", "/waitlist/thanks", b);
   const m = mails.length;
   await b.get("/waitlist/thanks");
-  assert.deepEqual(to("form@example.com", m).map((x) => x.subject), ["hey from jan"], "with a link: at once");
+  assert.equal(to("form@example.com", m).length, 0, "with a link too: not at once");
+  assert.equal((await waitlistTick(env, later(SETTLE_MS - 60_000))).welcomes, 0);
+  assert.equal((await waitlistTick(env, later(SETTLE_MS + 1000))).welcomes, 1);
+  assert.match(to("form@example.com", m)[0].text, /Saw you signed up with form\.example, cool!/);
   await b.post("/waitlist/links", { remove: "https://form.example/" });
   await b.post("/waitlist/links", { links: "other.example" });
   const p = (await signIn("phone@example.com", "google")).b;
@@ -346,21 +422,74 @@ await test("an account from before: the block on the dashboard and a place in th
   assert.deepEqual((await waitlistForAdmin(DB)).find((r) => r.email === "old@example.com")!.links, ["https://old.example/"]);
 });
 
-await test("a welcome that didn't go out is tried again; not once they have an AI or a company", async () => {
-  const b = new Browser();
-  await b.post("/waitlist", { lang: "en", op_hp: "", url: "retry.example" });
-  await signIn("retry@example.com", "google", "/waitlist/thanks", b);
-  const c = (await signIn("soon@example.com", "google")).b;
-  await c.get("/waitlist/thanks");
-  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-soon', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("soon@example.com"), new Date().toISOString());
-  resendDown = true;
+const welcomesToday = () => Number(q(`SELECT COALESCE(SUM(n), 0) AS n FROM daily_cap WHERE kind = 'waitlist_welcome_email'`)[0].n);
+const MIN = 60_000;
+
+await test("a welcome that fails: tried again after half an hour, two hours and eight, never more; the day's cap counts only what went out; then the owner hears it, once", async () => {
+  const { b } = await signIn("down@example.com", "google");
   await b.get("/waitlist/thanks");
+  const n = welcomesToday(), m = mails.length;
+  const tries = () => contact("down@example.com").welcome_tries;
+  resendDown = true;
+  const t0 = SETTLE_MS + 1000;
+  const seen: [number, number][] = [];
+  for (const min of [0, 15, 29, 31, 45, 120, 155, 300, 500, 640, 700, 900, 1400]) {
+    await waitlistTick(env, later(t0 + min * MIN));
+    seen.push([min, tries()]);
+  }
   resendDown = false;
-  assert.equal(contact("retry@example.com").welcome_at, null);
-  const m = mails.length;
+  assert.deepEqual(seen, [[0, 1], [15, 1], [29, 1], [31, 2], [45, 2], [120, 2], [155, 3], [300, 3], [500, 3], [640, 4], [700, 4], [900, 4], [1400, 4]]);
+  assert.equal(welcomesToday(), n, "nothing went out, nothing counted");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'waitlist-welcome:' || ?`, idOf("down@example.com"))[0].n, 1);
+  run(`DELETE FROM alert_log WHERE kind LIKE 'waitlist-welcome:%'`);
+  for (let i = 0; i < 2; i++) await waitlistTick(env, later(t0 + 1500 * MIN));
+  assert.deepEqual(mails.slice(m).filter((x) => /didn't go out/.test(x.subject)).map((x) => [x.to, x.subject]), [["admin@example.com", "Waiting list: Jan's welcome to down@example.com didn't go out"]]);
+  assert.equal(to("down@example.com", m).length, 0, "not tried again");
+});
+
+await test("a welcome that failed once goes out the next time, as it was; one whose try was cut off isn't lost; not once they have an AI or an invite", async () => {
+  const add = async (email: string, url: string) => {
+    const b = new Browser();
+    await b.post("/waitlist", { lang: "en", op_hp: "", url });
+    await signIn(email, "google", "/waitlist/thanks", b);
+    await b.get("/waitlist/thanks");
+    return b;
+  };
+  const b = await add("retry@example.com", "retry.example");
+  resendDown = true;
   await waitlistTick(env, later(SETTLE_MS + 1000));
-  assert.equal(to("retry@example.com", m).length, 1);
-  assert.equal(to("soon@example.com", m).length, 0);
+  resendDown = false;
+  await b.post("/waitlist/links", { remove: "https://retry.example/" });
+  // Cut off between the claim and the mail
+  await add("cut@example.com", "cut.example");
+  run(`UPDATE waitlist_contact SET welcome_claim_at = ?, welcome_tries = 1, welcome_link = 'https://cut.example/' WHERE user_id = ?`, new Date(later(SETTLE_MS)).toISOString(), idOf("cut@example.com"));
+  await add("soon@example.com", "soon.example");
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-soon', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("soon@example.com"), new Date().toISOString());
+  await add("asked@example.com", "asked.example");
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_asked', 'h-asked', 'c-inv', 'asked@example.com', 'member', 'u-inviter', ?, ?)`, new Date().toISOString(), Date.now() + 86400_000);
+  const m = mails.length, n = welcomesToday();
+  assert.equal((await waitlistTick(env, later(SETTLE_MS + 5 * MIN))).welcomes, 0);
+  assert.equal((await waitlistTick(env, later(SETTLE_MS + 32 * MIN))).welcomes, 2);
+  assert.match(to("retry@example.com", m)[0].text, /with retry\.example, cool!/, "the same mail as the first try: its key counts for one");
+  assert.match(to("cut@example.com", m)[0].text, /with cut\.example, cool!/);
+  assert.equal(welcomesToday(), n + 2);
+  assert.equal(to("soon@example.com", m).length + to("asked@example.com", m).length, 0);
+  assert.equal((await waitlistTick(env, later(SETTLE_MS + 900 * MIN))).welcomes, 0, "once");
+});
+
+await test("the day's cap reached: nobody's try is used up; two crons at once send one", async () => {
+  const { b } = await signIn("capped@example.com", "google");
+  await b.get("/waitlist/thanks");
+  const day = new Date().toISOString().slice(0, 10);
+  const was = welcomesToday();
+  run(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'waitlist_welcome_email', 300) ON CONFLICT(day, kind) DO UPDATE SET n = 300`, day);
+  await waitlistTick(env, later(SETTLE_MS + 1000));
+  assert.deepEqual([contact("capped@example.com").welcome_tries, contact("capped@example.com").welcome_at], [0, null]);
+  run(`UPDATE daily_cap SET n = ? WHERE kind = 'waitlist_welcome_email'`, was);
+  const m = mails.length;
+  await Promise.all([waitlistTick(env, later(SETTLE_MS + 1000)), waitlistTick(env, later(SETTLE_MS + 1000))]);
+  assert.equal(to("capped@example.com", m).length, 1);
+  assert.equal(welcomesToday(), was + 1);
 });
 
 // ---------- The links ----------
@@ -391,6 +520,20 @@ await test("the links on the page: the field first without one, else the list wi
   assert.equal(at(await new Browser().post("/waitlist/links", { links: "z.example" })), "/sign-in?next=%2Fwaitlist%2Fcall");
   assert.equal(at(await (await signIn("ai@example.com", "google")).b.post("/waitlist/links", { links: "z.example" })), "/dashboard");
   assert.deepEqual(linksOf("ai@example.com"), []);
+});
+
+await test("an address that names our other site stays what they typed, on the page and for its remove (firmkit.ai, openpolsia.com)", async () => {
+  const { b } = await signIn("names@example.com", "google");
+  const typed = ["https://openpolsia.com/", "https://rose.openpolsia.app/", "https://github.com/me/OpenPolsia"];
+  await b.post("/waitlist/links", { links: typed.join(" ") });
+  for (const path of ["/waitlist/thanks", "/dashboard"]) {
+    const html = plain(await (await b.get(path)).text());
+    for (const l of typed) assert.ok(html.includes(`<a href="${l}"`) && html.includes(`name="remove" value="${l}"`), `${path} ${l}`);
+  }
+  const html = await (await b.get("/waitlist/thanks")).text();
+  assert.match(html, /<title>[^<]* · Firmkit<\/title>/);
+  for (const l of [...html.matchAll(/name="remove" value="([^"]*)"/g)].map((x) => x[1])) await b.post("/waitlist/links", { remove: l });
+  assert.deepEqual(linksOf("names@example.com"), []);
 });
 
 await test(`at most ${LINKS_MAX} links of 300 characters: past it they hear so, and the field is gone; a removed one makes room`, async () => {

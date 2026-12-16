@@ -148,7 +148,7 @@ import { refreshSitePages, sitePageDays } from "./platform/site-pages";
 import { blogFeedXml, blogIndexHtml, blogPostHtml } from "./platform/pages/blog";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
-import { WAITLIST_PATH, handleWaitlist, isWaiting, seenWaiting, waitingView, waitlistTick } from "./platform/waitlist";
+import { WAITLIST_PATH, handleWaitlist, invitesOf, seenWaiting, standing, waitingView, waitlistTick } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
@@ -273,6 +273,8 @@ function formerSiteRedirect(request: Request, url: URL, hostname: string): Respo
   if (!(request.headers.get("accept") || "").toLowerCase().includes("text/html")) return null;
   const p = url.pathname;
   if (keptOnFormerSite(p) || p === SIGN_IN_LINK_PATH) return null;
+  // ... and where that link ends for who is connecting an AI: the session is this host's
+  if (p === "/dashboard" && url.searchParams.has("own")) return null;
   if (p === SIGN_IN_PATH) {
     const next = url.searchParams.get("next") || "";
     if (next.startsWith("/") && !next.startsWith("//") && keptOnFormerSite(new URL(next, url.origin).pathname)) return null;
@@ -1122,11 +1124,15 @@ const worker = {
       ]);
       // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
       const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
-      // On the waiting list (waitlist.ts): its block instead of Get started
-      const waits = !companies.length && (await isWaiting(env, session.user.id));
+      // On the waiting list (waitlist.ts): its block instead of Get started;
+      // invited: the invite; on the way to another page (own): only to go back
+      const stands = companies.length ? "in" : await standing(env, session.user.id);
+      const invites = stands === "invited" ? await invitesOf(env.DB, session.user.id) : [];
+      const passing = stands === "waiting" && url.searchParams.has("own");
+      const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
