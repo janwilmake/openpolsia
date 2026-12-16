@@ -1,6 +1,6 @@
 # Claude's auto-connect for a company's team: design and threat model
 
-16 December 2026. Code: `src/mcp/auto-connect.ts` (the assertion, the token, what it may do), `src/platform/claude-org.ts` (what the owner allowed, who is kept out), `src/platform/domain-proof.ts` (is the domain still theirs), migration 0162, checks: `node scripts/check.mjs claude-auto-connect`. Off until `EMA_FROM` has a time and `EMA_COMPANIES` names a company.
+16 December 2026. Code: `src/mcp/auto-connect.ts` (the assertion, the token, what it may do), `src/platform/claude-org.ts` (what the owner allowed, who is kept out), `src/platform/domain-proof.ts` (the code in the domain's DNS), migration 0162, checks: `node scripts/check.mjs claude-auto-connect`. Off until `EMA_FROM` has a time and `EMA_COMPANIES` names a company.
 
 A colleague uses Claude; Claude signs who they are and gets an access token here without a sign-in page. The owner of the company turned that on once, for one Claude organisation and one domain of the company.
 
@@ -26,7 +26,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 ## What we believe, and why
 
 - **The issuer says which Claude organisation, nothing else.** Issuer URLs aren't secret and differ only in the path: compared as a whole, before any key is fetched.
-- **The address is believed only on a domain that company has proven.** Then whoever could forge it (the domain's owner) could read its mail anyway. What our rows say was true once, so the domain itself is asked: at the confirm, then daily.
+- **The address is believed only on a domain that company has shown to control.** Then whoever could forge it (the domain's owner) could read its mail anyway. What our rows say of a domain was true once, and old DNS records go along when a domain is sold. So only a new code counts, put in its DNS for this one confirm.
 - **The worst a wrong address can do stays inside the company that trusted the issuer.** The token reaches that company only.
 
 ## Threats
@@ -36,13 +36,13 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 | A stranger | Forged, changed or replayed assertion; HMAC with the public key; a key of their own in the header | The issuer's own keys only, ES256 or RS256, type, one use |
 | A stranger | Makes us fetch an address they choose | Only issuers on `identity.anthropic.com` that a company trusts; keys on that host; no redirects; 64 KB, 5 s; an unknown key id asks again once a minute |
 | A stranger | Uses up a victim's limits | The limit before the signature is per issuer and address; the one per issuer counts genuine ones |
-| Another Claude organisation | Puts a victim's address in its team, for their account here | It reaches only companies that trust that organisation, with that domain proven. Never the person's own companies, wallet, connections or sign-in |
-| Another company here | Takes a victim's (organisation, domain) first, so their people land there | It needs the victim's domain, shown in its DNS at that moment. One company per pair; a holder who lost the domain loses the pair |
-| A former holder of a domain | Our rows still say it is theirs | The live check: their key, record or address isn't there |
+| Another Claude organisation | Puts a victim's address in its team, for their account here | It reaches only companies that trust that organisation for that domain. Never the person's own companies, wallet, connections or sign-in |
+| Another company here | Takes a victim's (organisation, domain) first, so their people land there | It needs a new code in the victim's DNS at that moment. One company per pair; the newest code seen there wins it |
+| A former holder of a domain | Our rows and copied DNS records still say it is theirs; they ask before the sale and confirm after | None of that counts, only a code from after the ask. One they put there before the sale loses to a newer one |
 | Another server | Relays an assertion made for it | `aud`, `resource`, `client_id` |
 | The owner's AI, misled | Turns it on for an attacker's organisation | A passkey check for this alone; the page shows the issuer and the domain; never by a yes in the chat |
 | An admin | Turns it on or widens it | The owner only. An admin can turn it off |
-| Someone removed | Comes back by opening Claude, or with a +tag | `team_block`, also for who left before this existed (accepted invites) |
+| Someone removed | Comes back by opening Claude, or with a +tag | `team_block`, also for who left before this existed, as far as our rows show |
 | The account's later owner | Finds something planted | The account has no session, password, provider, passkey or token; the connection works on that one company. Account tools are an allowlist |
 | An old owner after a handover | Keeps their organisation's people coming in, or gets them back with the company | Turned off at the handover; a trust also counts only while who set it owns the company |
 | Whoever runs the Claude organisation | Acts as the owner or an admin of the company | See "Admins and the owner" |
@@ -51,10 +51,14 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 
 ## Choices
 
-- **One company per organisation and domain.** The assertion names no company. With the domain proven, the pair can't be squatted, and several companies can share one organisation with their own domains. Two companies on the same domain: the owner chooses one.
+- **One company per organisation and domain.** The assertion names no company. With a new code in the DNS, the pair can't be squatted, and several companies can share one organisation with their own domains. Two companies on the same domain: the owner chooses one.
 - **Admins and the owner.** They keep an admin's rights for the daily work. So whoever runs the Claude organisation can act there as any of them: the confirm page and the docs say so. Such a connection never counts as the owner's own AI: no posting rule, no owner's cards, nothing of their wallet. Live Stripe, handovers, new admins, and taking an admin out or down wait for the owner's passkey.
 - **Tools are two allowlists.** A new tool is closed to such a connection until someone decides (a test fails until then).
-- **The domain, live.** Email: its DKIM key, made for that company. A zone: its TXT record. The domain itself: Cloudflare and where it points. Bought here: the registrar. A clear no suspends at once and the owner gets one email; back within 30 days it goes on by itself, else it is off. Nobody answering: on until 72 hours after the last yes.
+- **A new code for each confirm.** One TXT record, its own name each time, 24 hours to add it. We make it where the domain's DNS is in our account; at Cloudflare it is one click; else the owner adds it. It replaces what we asked before (verified email, a connected address): those can be left over from someone else. So the domain needn't be connected here either.
+- **The record stays.** We look about every 20 hours. Gone at both resolvers: suspended at once. No answer: again each hour, and suspended 72 hours after the last yes.
+- **Suspended is for good.** It never comes back by itself, only by a new confirm with a new code and the passkey. After 30 days it is off. One email to the owner.
+- **The newest code wins.** A holder who is suspended, or whose code is older, loses the pair to a code seen now. They get an email.
+- **Five for one company.**
 - **New accounts have a verified address.** Else a later Google sign-in couldn't open them (Better Auth links only verified ones). It is the company's domain that vouches.
 - **Off keeps the people.** They stay in the team; taking someone out is a separate step.
 - **Disconnecting it yourself** ends the token; Claude makes a new one when you use it again. Leaving the team is what stops it.
@@ -65,8 +69,9 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 - A public client: whoever steals an unused assertion in its 45 seconds could use it. Claude can sign its requests (`private_key_jwt`), but listing that also changes the client every ordinary Claude connection uses. A step of its own.
 - Someone who leaves the Claude organisation but not the team here can still sign in with their mailbox. The docs say to remove them here too.
 - Claude's "express admin setup" (one click instead of pasting) isn't built.
-- A domain that changes hands keeps its old holder for up to a day, and longer if the new owner copies the old DNS records. Then both can show it and the first keeps the pair: support decides.
-- A TXT record we called "needed once" is now needed for as long as this is on.
+- If a domain is sold with its DNS copied, our record along with it, the old holder's trust (for their own Claude organisation, or one they named before the sale) goes on until the new owner turns it on, or removes the record.
+- Anyone who can change a domain's DNS can take its pair, an agency for example. The holder hears of it by email.
+- Records we made in our own DNS for an ask that nobody confirmed or declined stay there. They do nothing.
 - In an app's own code, `user.team` still says who is the owner: what the app does with that is the company's.
 - Nobody can be kept out who left before this existed and left no trace in our rows.
 
@@ -74,9 +79,10 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 
 1. Apply `migrations/0162_claude_org.sql`, then deploy. Nothing is on.
 2. Right after the deploy, once: `npx wrangler d1 execute openpolsia-db --remote --file=scripts/team-block-backfill.sql`. It keeps out who left a team between the two. Running it again at once changes nothing; not later, since it would also keep out again who was let back in and hasn't come back yet.
-3. The first test: `EMA_FROM` a past time, `EMA_COMPANIES` that one company's id, deploy.
-4. For everyone: the privacy page, the skills and `llms.txt` first, then `EMA_COMPANIES` `*`. The how-to in the docs shows only then.
-5. Off in a hurry: empty either one and deploy. Every token by it stops at the next call.
+3. Publish the version 2027-02-01 again (`POST /admin/api/terms`, with the texts of `/terms/2027-02-01` and `/privacy/2027-02-01`): its privacy text has one sentence more. That works only while no notice about it was sent (`terms-versions.ts`).
+4. The first test: `EMA_FROM` a past time, `EMA_COMPANIES` that one company's id, deploy.
+5. For everyone: the skills and `llms.txt` first, then `EMA_COMPANIES` `*`. The how-to in the docs shows only then.
+6. Off in a hurry: empty either one and deploy. Every token by it stops at the next call. Off for more than 72 hours, every company has to turn it on again: nobody looked at their DNS meanwhile.
 
 [claude]: https://claude.com/docs/connectors/building/enterprise-managed-auth
 [mcp]: https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/stable/enterprise-managed-authorization/2026-07-28/enterprise-managed-authorization.mdx

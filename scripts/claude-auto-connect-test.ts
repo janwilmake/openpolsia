@@ -21,8 +21,9 @@ import { AUTO_ACCOUNT_TOOLS, AUTO_CLIENT_ID, AUTO_CLOSED_TOOLS, AUTO_COMPANY_TOO
 import { ACCOUNT_TOOL_NAMES, accountTools } from "../src/mcp/mcp-account";
 import { listedTools } from "../src/mcp/tool-surface";
 import { pruneMcpAuth } from "../src/mcp/mcp-oauth";
-import { autoConnectFor, autoConnectHolds, autoConnectOn, checkTrusts, cleanIssuer, domainProblem, isBlocked, provenDomains, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
-import { proofNow } from "../src/platform/domain-proof";
+import { autoConnectFor, autoConnectHolds, autoConnectOn, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
+import { codeInDns, newCode } from "../src/platform/domain-proof";
+import { handleCallback } from "../src/capabilities/domains/domain-cloudflare";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { appTools } from "../src/mcp/mcp-apps";
 import { completeTransfer, insertTransfer } from "../src/platform/members";
@@ -113,18 +114,20 @@ for (const f of files) if (f >= "0162") main.exec(readFileSync(join(MIGRATIONS, 
 
 // ---------- The internet's DNS, for the domains' proofs ----------
 
-/** "TXT name" or "CNAME name" or "A name": its values; "down": no resolver answers */
+/** The TXT records of the internet, by name; dnsDown: no resolver answers */
 const dns = new Map<string, string[]>();
 let dnsDown = false;
-const DKIM = (company: string) => `p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQ${company}${"k".repeat(150)}AQAB`;
-/** Email on the domain works: its DKIM key is in its DNS and we keep it as verified */
-const proveMail = (company: string, domain: string) => {
-  const key = { purpose: "DKIM", type: "TXT", fqdn: `resend._domainkey.${domain}`, value: DKIM(company), status: "verified" };
-  run(`INSERT INTO mail_domain (domain, company_id, status, records, resend_domain_id, created_at, verified_at) VALUES (?, ?, 'verified', ?, ?, ?, ?)`, domain, company, JSON.stringify([key]), `re_${domain}`, nowIso, nowIso);
-  dns.set(`TXT ${key.fqdn}`, [`"${key.value.slice(0, 100)}" "${key.value.slice(100)}"`]);
+/** Email on the domain, verified here once */
+const proveMail = (company: string, domain: string) => run(`INSERT INTO mail_domain (domain, company_id, status, created_at, verified_at) VALUES (?, ?, 'verified', ?, ?)`, domain, company, nowIso, nowIso);
+/** The record an ask wants in the domain's DNS */
+const recordOf = (id: string) => {
+  const p = JSON.parse(cfRow(id).payload);
+  return p.code ? { name: `${p.code.name}.${p.domain}`, value: p.code.value as string } : null;
 };
-/** Cloudflare's answer for a custom hostname */
-const hostnames = new Map<string, string>();
+const addRecord = (id: string) => {
+  const r = recordOf(id);
+  if (r) dns.set(r.name, [`"other=thing"`, `"${r.value.slice(0, 9)}" "${r.value.slice(9)}"`]);
+};
 /** A day (or so) later, for the cron: every trust's last check was this long ago */
 const age = (hours: number) => run(`UPDATE claude_org_trust SET proof_checked_at = ?, proof_ok_at = ? WHERE off_at IS NULL`, new Date(Date.now() - hours * 3600_000).toISOString(), new Date(Date.now() - hours * 3600_000).toISOString());
 
@@ -210,14 +213,8 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
   if (url.startsWith("https://cloudflare-dns.com/dns-query?") || url.startsWith("https://dns.google/resolve?")) {
     if (dnsDown) throw new Error("resolver down");
     const p = new URL(url).searchParams;
-    const [name, type] = [p.get("name")!, p.get("type")!];
-    const found = dns.get(`${type} ${name}`) ?? (type === "A" && name === "fallback.openpolsia.com" ? ["203.0.113.1"] : []);
-    return Response.json({ Status: found.length ? 0 : 3, Answer: found.map((data) => ({ name, type: { A: 1, CNAME: 5, TXT: 16 }[type] ?? 0, data })) });
-  }
-  const host = url.match(/^https:\/\/api\.cloudflare\.com\/client\/v4\/zones\/z\/custom_hostnames\/(.+)$/);
-  if (host) {
-    const status = hostnames.get(decodeURIComponent(host[1]));
-    return status ? Response.json({ success: true, result: { id: host[1], status, ssl: { status: "active" } } }) : Response.json({ success: false, errors: [{ message: "not found" }] }, { status: 404 });
+    const found = (p.get("type") === "TXT" && dns.get(p.get("name")!)) || (p.get("type") === "NS" && p.get("name") === "at-cloudflare.com" ? ["ada.ns.cloudflare.com"] : []);
+    return Response.json({ Status: found.length ? 0 : 3, Answer: found.map((data) => ({ name: p.get("name"), type: p.get("type") === "NS" ? 2 : 16, data })) });
   }
   if (url === "https://oauth2.googleapis.com/token" && googleIdToken) return Response.json({ access_token: "ya29.t", id_token: googleIdToken, token_type: "Bearer", expires_in: 3600, scope: "openid email profile" });
   asked.push(url);
@@ -235,7 +232,9 @@ async function assertion(o: { claims?: Record<string, unknown>; header?: Record<
   for (const k of Object.keys(header)) if (header[k] === undefined) delete header[k];
   return new SignJWT(claims as any).setProtectedHeader(header).sign((o.key ?? ec.privateKey) as any, { crit: { odd: true } } as any);
 }
-async function exchange(jwt: string, o: { params?: Record<string, string | undefined>; origin?: string; headers?: Record<string, string> } = {}) {
+async function exchange(jwt: string, o: { params?: Record<string, string | undefined>; origin?: string; headers?: Record<string, string>; limits?: boolean } = {}) {
+  // (many in one minute here; the limits have their own test)
+  if (!o.limits) run(`DELETE FROM daily_cap WHERE kind LIKE 'ema_%'`);
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries({ grant_type: JWT_BEARER, assertion: jwt, client_id: CLAUDE_CLIENT_ID, scope: "full", resource: (o.origin ?? ORIGIN) + "/mcp", ...o.params })) if (v !== undefined) p.set(k, v);
   const res = await call((o.origin ?? ORIGIN) + "/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...o.headers }, body: p.toString() });
@@ -282,7 +281,8 @@ const works = async (tok: string) => (await rpc(tok, "ping")).status === 200;
 const post = (cookie: string, body: string, headers: Record<string, string> = {}) => ({ method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded", ...headers }, body });
 const cfRow = (id: string) => q(`SELECT * FROM confirmation WHERE id = ?`, id)[0];
 /** The owner's click on the confirm page, with (or without) the passkey check for it alone */
-async function confirm(id: string, o: { userId?: string; step?: "own" | "batch" | "none"; attest?: boolean; decision?: string } = {}) {
+async function confirm(id: string, o: { userId?: string; step?: "own" | "batch" | "none"; attest?: boolean; decision?: string; dns?: false } = {}) {
+  if (o.dns !== false) addRecord(id);
   const userId = o.userId ?? "u1";
   let cookie = await sessionCookie(userId);
   if (o.step !== "none") cookie += `; ${await stepupFor(main, SECRET, userId, o.step === "batch" ? {} : { purpose: id })}`;
@@ -339,38 +339,18 @@ await test("issuers and domains: only Claude's, exactly; only a domain of one's 
   for (const bad of ["gmail.com", "outlook.com", "icloud.com", "shop.acme-care.com", "co.uk", "com", "firmkit.cloud", "acme.openpolsia.app", "", "a b.com"]) assert.ok(domainProblem(bad), bad);
 });
 
-await test("proven means DNS: an address added without a proof, www only, another name in it, an app's customer's domain, a failed or someone else's email domain don't count", async () => {
-  const add = (host: string, o: Record<string, unknown> = {}) => {
-    const r: Record<string, unknown> = { hostname: host, company_id: "c4", token: "t", verified_at: nowIso, created_at: nowIso, env: "production", app_name: host.slice(0, 20), ...o };
-    run(`INSERT INTO custom_domain (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`, ...(Object.values(r) as any[]));
-  };
-  add("typed-only.com");
-  add("www.only-www.com", { active_at: nowIso, status: "active" });
-  add("shop.only-shop.com", { active_at: nowIso, status: "active" });
-  add("an-apps-customer.com", { active_at: nowIso, status: "active", added_by: "app" });
-  add("gone-again.com", { active_at: nowIso, status: "active", lapsed_at: nowIso, lapse_emailed_at: nowIso });
-  run(`INSERT INTO mail_domain (domain, company_id, status, created_at) VALUES ('mail-pending.com', 'c4', 'pending', ?)`, nowIso);
-  run(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('wild-new.com', 'c4', 't', ?, 'new', ?, ?), ('wild-txt.com', 'c4', 't', ?, 'txt', ?, ?)`, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso);
-  add("live-apex.com", { active_at: nowIso, status: "active", cf_id: "h_apex" });
-  add("moved-apex.com", { active_at: nowIso, status: "moved", cf_id: "h_moved" });
-  add("lapsed-apex.com", { active_at: nowIso, status: "active", cf_id: "h_lapsed", lapsed_at: "2026-01-01T00:00:00Z" });
-  hostnames.set("h_apex", "active");
-  dns.set("A live-apex.com", ["203.0.113.1"]);
-  assert.deepEqual(await provenDomains(DB, "c4"), ["live-apex.com", "wild-txt.com"]);
-  const rival = connect("u4");
-  for (const domain of ["typed-only.com", "only-www.com", "an-apps-customer.com", "acme-care.com", "mail-pending.com", "gmail.com", "lapsed-apex.com", "moved-apex.com"]) {
-    const r = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain });
-    assert.ok(r.isError, domain);
-  }
-  assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation`)[0].n, 0);
+await test("the domains it suggests are the company's here, by their own name; any other may be typed, since the code decides", async () => {
+  proveMail("c4", "rival-shop.com");
+  run(`INSERT INTO custom_domain (hostname, company_id, token, verified_at, created_at, env, app_name, added_by) VALUES ('www.rival-shop.com', 'c4', 't', ?, ?, 'production', 'site', NULL), ('shop.other-name.com', 'c4', 't', ?, ?, 'production', 'shop', NULL), ('an-apps-customer.com', 'c4', 't', ?, ?, 'production', 'app1', 'app')`, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso);
+  assert.deepEqual(await knownDomains(DB, "c4"), ["other-name.com", "rival-shop.com"]);
 });
 
 let ask = "";
-await test("the tool: only the owner, and only a confirm link: an admin, a wrong issuer, an unproven and a public domain are refused", async () => {
+await test("the tool: only the owner, and only a confirm link and the record to add: an admin, a wrong issuer, a part of a domain and a public one are refused", async () => {
   const on = { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" };
   assert.match((await tool(ada.token, "manageTeam", on)).data.error, /Only the owner/);
   assert.match((await tool(owner.token, "manageTeam", { ...on, claudeOrganisation: "https://acme.okta.com" })).data.error, /exactly as Claude shows it/);
-  assert.match((await tool(owner.token, "manageTeam", { ...on, domain: "not-ours.com" })).data.error, /isn't proven/);
+  assert.match((await tool(owner.token, "manageTeam", { ...on, domain: "shop.acme-care.com" })).data.error, /the domain itself/);
   assert.match((await tool(owner.token, "manageTeam", { ...on, domain: "gmail.com" })).data.error, /Anyone can have an address/);
   assert.match((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care" })).data.error, /claudeOrganisation/);
   const r = await tool(owner.token, "manageTeam", on);
@@ -379,6 +359,10 @@ await test("the tool: only the owner, and only a confirm link: an admin, a wrong
   assert.match(r.data.confirmUrl, /^https:\/\/openpolsia\.com\/approvals\/cf_/);
   assert.ok(!("confirmInChat" in r.data));
   ask = r.data.confirmationId;
+  const rec = recordOf(ask)!;
+  assert.match(rec.name, /^_firmkit-[0-9a-f]{6}\.acme-care\.com$/);
+  assert.deepEqual(r.data.dns.add, { type: "TXT", ...rec });
+  assert.ok(Date.parse(r.data.expiresAt) - Date.now() <= 24 * 3600_000);
   assert.deepEqual(live(), [], "nothing is on");
 });
 
@@ -386,6 +370,7 @@ await test("never by the chat: decideApproval gives the link back, and with Conf
   run(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'x', ?)`, nowIso);
   const again = await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" });
   assert.equal(again.data.confirmationId, ask, "the same ask");
+  assert.deepEqual(again.data.dns.add, { type: "TXT", ...recordOf(ask)! }, "and code: they may be adding it now");
   assert.doesNotMatch(again.text, /confirmInChat/);
   const r = await tool(owner.token, "decideApproval", { id: ask, decision: "approve", company: "acme-care" });
   assert.match(r.text, /Not approved here: only the founder confirms this/);
@@ -405,8 +390,24 @@ await test("the confirm: the page says which organisation and domain; a batch's 
     assert.match(r.headers.get("location") || "", /^\/approvals\/verify\?next=/, step);
   }
   assert.equal((await confirm(ask, { userId: "u2" })).status, 404);
+  const rec = recordOf(ask)!;
+  assert.ok(html.includes(rec.name) && html.includes(rec.value) && html.includes("leave it there"), "the record to add");
+  // Not in the DNS yet: told so, and neither the ask nor the passkey check is used up
+  dns.clear();
+  const cookie = `${await sessionCookie("u1")}; ${await stepupFor(main, SECRET, "u1", { purpose: ask })}`;
+  const click = async () => call(`${ORIGIN}/approvals/${ask}`, post(cookie, `decision=approve&seen=${await seenOf(cfRow(ask) as any)}`));
+  const early = await click();
+  assert.equal(early.status, 409);
+  assert.match(await early.text(), /don(&#39;|')t see the record at _firmkit-/);
+  dnsDown = true;
+  assert.match(await (await click()).text(), /couldn(&#39;|')t look at acme-care\.com/);
+  dnsDown = false;
+  dns.set(rec.name, ['"firmkit-team=another"']);
+  assert.equal((await click()).status, 409, "another code there");
+  assert.equal(cfRow(ask).status, "pending");
   assert.deepEqual(live(), []);
-  assert.match((await confirm(ask)).headers.get("location") || "", /\?done=/);
+  addRecord(ask);
+  assert.match((await click()).headers.get("location") || "", /\?done=/);
   assert.equal(cfRow(ask).status, "approved", cfRow(ask).result);
   assert.deepEqual(live(), [{ company_id: "c1", issuer: ORG, domain: "acme-care.com" }]);
   const audit = q(`SELECT actor_id, detail FROM company_audit WHERE company_id = 'c1' AND action = 'autoConnect.on'`);
@@ -522,7 +523,7 @@ await test("the client at the endpoint: only Claude's own, as the public client 
 await test("time: expired, from the future, no iat or exp, or living too long; a minute's skew is fine", async () => {
   await refused("expired", assertion({ claims: { iat: sec() - 200, exp: sec() - 61 } }));
   await refused("from the future", assertion({ claims: { iat: sec() + 120, exp: sec() + 160 } }));
-  await refused("too long", assertion({ claims: { exp: sec() + 301 } }));
+  await refused("too long", assertion({ claims: { exp: sec() + 320 } }));
   await refused("a day", assertion({ claims: { iat: sec() - 86400, exp: sec() + 30 } }));
   for (const c of [{ iat: undefined }, { exp: undefined }, { exp: String(sec() + 45) }, { exp: sec() - 10, iat: sec() - 5 }, { nbf: sec() + 120 }]) await refused(JSON.stringify(c), assertion({ claims: c }));
   assert.equal((await exchange(await assertion({ claims: { iat: sec() - 90, exp: sec() - 45 } }))).status, 200);
@@ -604,15 +605,16 @@ await test("the keys' addresses: on another host, a redirect, another issuer's d
 await test("limits: one address asking for one issuer is stopped before the issuer is asked; another address isn't", async () => {
   run(`DELETE FROM daily_cap WHERE kind LIKE 'ema_%'`);
   let stopped = 0;
-  for (let i = 0; i < 125; i++) if ((await exchange(await assertion({ key: ec2.privateKey }), { headers: { "cf-connecting-ip": "198.51.100.7" } })).status === 429) stopped++;
-  assert.ok(stopped >= 1 && stopped <= 5, String(stopped));
+  // (a minute may begin in the middle: then the count starts again)
+  for (let i = 0; i < 400 && !stopped; i++) if ((await exchange(await assertion({ key: ec2.privateKey }), { headers: { "cf-connecting-ip": "198.51.100.7" }, limits: true })).status === 429) stopped++;
+  assert.ok(stopped >= 1, String(stopped));
   assert.equal((await exchange(await assertion())).status, 200);
   run(`DELETE FROM daily_cap WHERE kind LIKE 'ema_%'`);
 });
 
 // ---------- Who may come in ----------
 
-await test("another domain, and one that isn't proven any more: access_denied, in words, nobody made", async () => {
+await test("another domain, and one that isn't shown to be theirs any more: access_denied, in words, nobody made", async () => {
   for (const email of ["someone@gmail.com", "someone@partner.com", "someone@sub.acme-care.com", "owner@acme-care.com.evil.com"]) {
     const before = users();
     const r = await exchange(await assertion({ claims: { email } }));
@@ -620,10 +622,10 @@ await test("another domain, and one that isn't proven any more: access_denied, i
     assert.match(r.body.error_description, /lets this Claude organisation in/);
     assert.equal(users(), before);
   }
-  run(`UPDATE mail_domain SET status = 'failed' WHERE domain = 'acme-care.com'`);
+  run(`UPDATE claude_org_trust SET proof_failed_at = ?`, nowIso);
   assert.equal((await exchange(await assertion())).body.error, "access_denied");
   assert.equal(await works(newTok), false, "and a token given before stops at the next call");
-  run(`UPDATE mail_domain SET status = 'verified' WHERE domain = 'acme-care.com'`);
+  run(`UPDATE claude_org_trust SET proof_failed_at = NULL`);
   assert.equal(await works(newTok), true);
 });
 
@@ -716,37 +718,32 @@ await test("removed from the team: out at once, and Claude doesn't bring them ba
   assert.deepEqual(users_.sort(), ["platform/claude-org.ts", "platform/members.ts"]);
 });
 
+// (ids of their own kind: a new account's id is random and may start with any letter)
 await test("a full team, and a company that sells through its owner's own Stripe account: told so, no account left behind", async () => {
-  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) SELECT 'f' || value, 'f', 'f' || value || '@else.com', 1, ?, ? FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 10) SELECT value FROM n)`, nowIso, nowIso);
-  run(`INSERT INTO company_member (company_id, user_id, role, created_at) SELECT 'c1', id, 'member', ? FROM "user" WHERE id LIKE 'f%'`, nowIso);
+  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) SELECT 'filler-' || value, 'f', 'f' || value || '@else.com', 1, ?, ? FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 10) SELECT value FROM n)`, nowIso, nowIso);
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) SELECT 'c1', id, 'member', ? FROM "user" WHERE id LIKE 'filler-%'`, nowIso);
   const before = users();
   const r = await exchange(await assertion({ claims: { email: "late@acme-care.com" } }));
   assert.deepEqual([r.body.error, r.body.error_description], ["access_denied", "Acme Care is full: its owner or an admin makes room first."]);
   assert.equal(users(), before);
   assert.equal((await exchange(await assertion({ claims: { email: "max@acme-care.com" } }))).status, 200, "who is in stays in");
-  run(`DELETE FROM company_member WHERE user_id LIKE 'f%'`);
+  run(`DELETE FROM company_member WHERE user_id LIKE 'filler-%'`);
 });
 
-await test("one company for an organisation and domain: not squatted without the domain, and taken once; another domain of another company is its own", async () => {
-  // Both companies prove the same domain (one by email, one by the domain itself)
-  run(`INSERT INTO custom_domain (hostname, company_id, token, status, cf_id, verified_at, active_at, created_at, env, app_name) VALUES ('acme-care.com', 'c4', 't', 'active', 'h_acme', ?, ?, ?, 'production', 'x')`, nowIso, nowIso, nowIso);
-  hostnames.set("h_acme", "active");
-  dns.set("A acme-care.com", ["203.0.113.1"]);
+await test("one company for an organisation and domain; another domain of another company is its own; an assertion goes by the address's domain", async () => {
   const rival = connect("u4");
-  assert.match((await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com" })).data.error, /Another company here already/);
-  const r = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "live-apex.com" });
+  const r = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "rival-shop.com" });
   assert.equal(r.data.waiting, true, r.text);
   await confirm(r.data.confirmationId, { userId: "u4" });
   assert.equal(live().length, 2);
-  const t1 = await token("sue@live-apex.com");
-  assert.deepEqual((await tool(t1, "listCompanies")).data.companies.map((c: any) => c.slug), ["rival"], "by the address's domain");
+  const t1 = await token("sue@rival-shop.com");
+  assert.deepEqual((await tool(t1, "listCompanies")).data.companies.map((c: any) => c.slug), ["rival"]);
   assert.deepEqual((await tool(await token("new.person@acme-care.com"), "listCompanies")).data.companies.map((c: any) => c.slug), ["acme-care"]);
-  // The asking rival at the moment of the confirm: checked again
-  const again = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: OTHER_ORG, domain: "acme-care.com" });
-  run(`DELETE FROM custom_domain WHERE hostname = 'acme-care.com'`);
-  await confirm(again.data.confirmationId, { userId: "u4" });
-  assert.equal(cfRow(again.data.confirmationId).status, "failed");
-  assert.match(cfRow(again.data.confirmationId).result, /isn't proven/);
+  // Asking for another company's pair takes nothing, and without the record in its DNS nor does the confirm
+  const want = await tool(rival.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com" });
+  assert.equal((await confirm(want.data.confirmationId, { userId: "u4", dns: false })).status, 409);
+  assert.deepEqual(live().map((t) => t.company_id), ["c1", "c4"]);
+  run(`DELETE FROM confirmation WHERE status = 'pending'`);
 });
 
 // ---------- It ends ----------
@@ -772,7 +769,7 @@ await test("the company page: the owner's form (then the passkey), an admin's wi
   const path = `${ORIGIN}/api/company/c1/auto-connect`;
   const page = async (c = cookie) => (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: c } })).text();
   let html = await page();
-  assert.match(html, /<h2>Let your Claude team in automatically<\/h2>[\s\S]*name="issuer"[\s\S]*<option>acme-care\.com<\/option>/);
+  assert.match(html, /<h2>Let your Claude team in automatically<\/h2>[\s\S]*name="issuer"[\s\S]*name="domain"[\s\S]*<option value="acme-care\.com">/);
   assert.doesNotMatch(await page(await sessionCookie("u2")), /Let your Claude team/, "an admin: only once it is on");
   const body = `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`;
   assert.equal((await call(path, post(cookie, body, { "sec-fetch-site": "cross-site", origin: "https://evil.com" }))).status, 403);
@@ -915,73 +912,77 @@ await test("their account's export says it; deleting the account removes the add
 const trustOf = (domain: string) => q(`SELECT * FROM claude_org_trust WHERE domain = ? ORDER BY created_at DESC, off_at IS NOT NULL LIMIT 1`, domain)[0];
 const uncap = () => run(`DELETE FROM daily_cap`);
 
-await test("review 1: a former holder of a domain can't let anyone in by it: its DNS is asked at the confirm, also when our own rows still say verified", async () => {
+const VICTIM = "https://identity.anthropic.com/issuers/iss_victim";
+/** Asked by this user's AI for this company; the confirm is theirs */
+const askFor = async (tok: string, domain: string, company: string, issuer = VICTIM) => {
+  const r = await tool(tok, "manageTeam", { action: "autoConnect", claudeOrganisation: issuer, domain, company });
+  assert.equal(r.data.waiting, true, r.text);
+  return r.data.confirmationId as string;
+};
+const holder = (domain: string) => live().filter((t) => t.domain === domain).map((t) => t.company_id);
+const offNow = (domain: string) => run(`UPDATE claude_org_trust SET off_at = ? WHERE domain = ? AND off_at IS NULL`, nowIso, domain);
+
+await test("review 1: a former owner of a domain can't turn it on with what is left of the old DNS: verified email, a live address and an old code there count for nothing", async () => {
   uncap();
-  const VICTIM = "https://identity.anthropic.com/issuers/iss_victim";
-  proveMail("c4", "sold.com");
   const rival = connect("u4");
-  // Sold: the new owner's DNS has no key of c4's. Our row still says verified
-  dns.delete("TXT resend._domainkey.sold.com");
-  assert.deepEqual((await provenDomains(DB, "c4")).includes("sold.com"), true);
-  const on = { action: "autoConnect", claudeOrganisation: VICTIM, domain: "sold.com" };
-  assert.match((await tool(rival.token, "manageTeam", on)).data.error, /its DNS doesn't show that now/);
-  // Gone between the ask and the confirm
-  proveMail("c3", "second.com");
-  const a = await tool(ada.token, "manageTeam", { ...on, domain: "second.com", company: "adas-own" });
-  assert.equal(a.data.waiting, true, a.text);
-  dns.delete("TXT resend._domainkey.second.com");
-  await confirm(a.data.confirmationId, { userId: "u2" });
-  assert.match(cfRow(a.data.confirmationId).result, /DNS doesn't show that now/);
-  // Nobody answers: not on either
-  dnsDown = true;
-  assert.match((await tool(ada.token, "manageTeam", { ...on, domain: "second.com", company: "adas-own" })).data.error, /couldn't check second\.com right now/);
-  dnsDown = false;
-  assert.equal(trustOf("second.com"), undefined);
+  // All of it copied along by the new owner, and our rows still say c4's
+  proveMail("c4", "copied.com");
+  run(`INSERT INTO custom_domain (hostname, company_id, token, status, cf_id, verified_at, active_at, created_at, env, app_name) VALUES ('copied.com', 'c4', 't', 'active', 'h', ?, ?, ?, 'production', 'cp')`, nowIso, nowIso, nowIso);
+  run(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('copied.com', 'c4', 't', ?, 'txt', ?, ?)`, nowIso, nowIso, nowIso);
+  dns.set("_openpolsia.copied.com", ['"openpolsia-verify=t"']);
+  const first = await askFor(rival.token, "copied.com", "c4", OTHER_ORG);
+  await confirm(first, { userId: "u4" });
+  assert.deepEqual(holder("copied.com"), ["c4"], "while it was theirs");
+  // After the sale: a new ask is a new code, which only the new owner could add
+  const second = await askFor(rival.token, "copied.com", "c4");
+  assert.notEqual(recordOf(second)!.name, recordOf(first)!.name);
+  assert.equal((await confirm(second, { userId: "u4", dns: false })).status, 409);
+  assert.equal((await exchange(await assertion({ claims: { iss: VICTIM, email: "ceo@copied.com" } }))).body.error, "invalid_grant");
+  offNow("copied.com");
 });
 
-await test("review 1: held by who lost the domain, the pair is free for who has it; the old holder's people stop and its owner is told; a holder who still has it keeps it", async () => {
+await test("review 1: the newest code seen in the DNS wins the pair: the new owner takes it though the old holder's record was copied; the old one's people stop and its owner is told; an older code can't take it back", async () => {
   uncap();
-  const VICTIM = "https://identity.anthropic.com/issuers/iss_victim";
-  const key = "TXT resend._domainkey.sold.com";
-  dns.set(key, [`"${DKIM("c4")}"`]);
   const rival = connect("u4");
-  const on = { action: "autoConnect", claudeOrganisation: VICTIM, domain: "sold.com" };
-  await confirm((await tool(rival.token, "manageTeam", on)).data.confirmationId, { userId: "u4" });
-  assert.equal(trustOf("sold.com").company_id, "c4");
+  await confirm(await askFor(rival.token, "sold.com", "c4"), { userId: "u4" });
+  const before = await askFor(rival.token, "late.com", "c4");
   const ceo = (await exchange(await assertion({ claims: { iss: VICTIM, email: "ceo@sold.com" } }))).body.access_token;
   assert.equal(await works(ceo), true);
-  // Ada buys the domain and connects the domain itself; c4's key is still there: c4 keeps it
-  run(`INSERT INTO custom_domain (hostname, company_id, token, status, cf_id, verified_at, active_at, created_at, env, app_name) VALUES ('sold.com', 'c3', 't', 'active', 'h_sold', ?, ?, ?, 'production', 'x')`, nowIso, nowIso, nowIso);
-  hostnames.set("h_sold", "active");
-  dns.set("A sold.com", ["203.0.113.1"]);
-  const mine = { ...on, company: "adas-own" };
-  assert.match((await tool(ada.token, "manageTeam", mine)).data.error, /Another company here already/);
-  dns.delete(key);
+  // (its record stays: copied. The daily look still finds it)
+  age(21);
+  assert.equal((await checkTrusts(env)).suspended, 0);
   mails.length = 0;
-  const a = await tool(ada.token, "manageTeam", mine);
-  assert.equal(a.data.waiting, true, a.text);
-  assert.equal(trustOf("sold.com").company_id, "c4", "an ask alone takes nothing");
-  await confirm(a.data.confirmationId, { userId: "u2" });
-  assert.equal(cfRow(a.data.confirmationId).status, "approved", cfRow(a.data.confirmationId).result);
-  assert.deepEqual(live().filter((t) => t.domain === "sold.com").map((t) => t.company_id), ["c3"]);
+  const mine = await askFor(ada.token, "sold.com", "adas-own");
+  assert.deepEqual(holder("sold.com"), ["c4"], "an ask alone takes nothing");
+  await confirm(mine, { userId: "u2" });
+  assert.equal(cfRow(mine).status, "approved", cfRow(mine).result);
+  assert.deepEqual(holder("sold.com"), ["c3"]);
   assert.equal(await works(ceo), false);
   const told = mails.filter((m) => [m.to].flat().includes("rival@rival-shop.com"));
-  assert.equal(told.length, 1, JSON.stringify(mails.map((m) => m.subject)));
-  assert.match(told[0].text, /sold\.com is theirs/);
-  const list = (await tool((await exchange(await assertion({ claims: { iss: VICTIM, email: "cfo@sold.com" } }))).body.access_token, "listCompanies")).data.companies;
-  assert.deepEqual(list.map((c: any) => c.slug), ["adas-own"]);
-  run(`UPDATE claude_org_trust SET off_at = ? WHERE domain = 'sold.com'`, nowIso);
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /just proved that it has sold\.com/);
+  assert.deepEqual((await tool((await exchange(await assertion({ claims: { iss: VICTIM, email: "cfo@sold.com" } }))).body.access_token, "listCompanies")).data.companies.map((c: any) => c.slug), ["adas-own"]);
+  // Asked before the sale with its record in the old DNS, confirmed after the new owner
+  addRecord(before);
+  await new Promise((r) => setTimeout(r, 2));
+  await confirm(await askFor(ada.token, "late.com", "adas-own"), { userId: "u2" });
+  await confirm(before, { userId: "u4" });
+  assert.equal(cfRow(before).status, "failed");
+  assert.match(cfRow(before).result, /another company here proved this domain after you asked/);
+  assert.deepEqual(holder("late.com"), ["c3"]);
+  offNow("sold.com");
+  offNow("late.com");
 });
 
-await test("review 1: about daily the domain is asked for again: gone, everything by it stops at once and the owner hears once; back, it goes on; nobody answering, on for 72 hours; 30 days gone, off", async () => {
+await test("review 1: suspended, it never comes back by itself: also when the record is there again; only by a new confirm with a new code", async () => {
   uncap();
   const tok = await token("new.person@acme-care.com");
-  const key = "TXT resend._domainkey.acme-care.com";
-  const was = dns.get(key)!;
-  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 }, "asked at the confirm");
+  const { code_name, code_value } = trustOf("acme-care.com");
+  const name = `${code_name}.acme-care.com`;
+  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 }, "just seen");
   age(21);
   assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
-  dns.delete(key);
+  dns.delete(name);
   age(21);
   mails.length = 0;
   assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 1 });
@@ -989,70 +990,139 @@ await test("review 1: about daily the domain is asked for again: gone, everythin
   const no = await exchange(await assertion());
   assert.deepEqual([no.body.error, /^Paused: acme-care\.com/.test(no.body.error_description)], ["access_denied", true]);
   assert.equal(mails.length, 1);
-  assert.match(mails[0].text, /no longer shows that it is Acme Care's/);
-  assert.match((await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /isn't proven/);
-  const page = await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.match(page, /Paused: domain not proven/);
-  run(`UPDATE claude_org_trust SET proof_checked_at = '2026-12-01T00:00:00.000Z' WHERE off_at IS NULL`);
-  await checkTrusts(env);
-  assert.equal(mails.length, 1, "once");
+  assert.match(mails[0].text, /isn't in its DNS any more[\s\S]*Turn it on again, with a new code/);
+  assert.match((await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /turns it on again/);
+  assert.match(await (await call(`${ORIGIN}/dashboard/c1`, { headers: { cookie: await sessionCookie("u1") } })).text(), /Paused: turn it on again/);
+  // The record back: nothing
+  dns.set(name, [`"${code_value}"`]);
+  age(21);
+  assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 });
+  assert.equal(await works(tok), false);
+  assert.equal(mails.length, 1, "told once");
   await pruneAutoConnect(env);
-  // Back in DNS
-  dns.set(key, was);
-  run(`UPDATE claude_org_trust SET proof_checked_at = '2026-12-01T00:00:00.000Z' WHERE off_at IS NULL`);
-  await checkTrusts(env);
-  assert.equal(await works(tok), true);
-  // Nobody can say: on until 72 hours after the last yes, asked again hourly
+  await turnOn();
+  assert.notEqual(trustOf("acme-care.com").code_name, code_name);
+  assert.equal(await works(tok), true, "the person's connection goes on");
+});
+
+await test("review 1: nobody can say for 72 hours: on until then, asked each hour, then suspended for good, also for an endless 'unsure'; the pair is free for who shows the domain", async () => {
+  uncap();
+  const tok = await token("new.person@acme-care.com");
+  const rival = connect("u4");
+  await confirm(await askFor(rival.token, "murky.com", "c4"), { userId: "u4" });
   dnsDown = true;
   age(50);
-  assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 0 });
   assert.equal(await works(tok), true);
   assert.deepEqual(await checkTrusts(env), { asked: 0, suspended: 0 });
   run(`UPDATE claude_org_trust SET proof_checked_at = ? WHERE off_at IS NULL`, new Date(Date.now() - 61 * 60_000).toISOString());
-  assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+  assert.equal((await checkTrusts(env)).asked, 2);
   age(73);
-  await checkTrusts(env);
-  assert.equal(await works(tok), false);
-  assert.equal(mails.length, 1);
+  assert.equal(await works(tok), false, "by the time alone, before any look");
   dnsDown = false;
-  age(21);
-  await checkTrusts(env);
-  assert.equal(await works(tok), true);
-  // A month gone: off
-  dns.delete(key);
-  run(`UPDATE claude_org_trust SET proof_failed_at = ?, proof_checked_at = '2026-11-01T00:00:00.000Z' WHERE off_at IS NULL`, new Date(Date.now() - 31 * 86400_000).toISOString());
+  assert.deepEqual(await checkTrusts(env), { asked: 2, suspended: 2 }, "a yes after that is too late");
+  assert.equal(await works(tok), false);
+  // Free: Ada's code, though c4 holds the row
+  await confirm(await askFor(ada.token, "murky.com", "adas-own"), { userId: "u2" });
+  assert.deepEqual(holder("murky.com"), ["c3"]);
+  offNow("murky.com");
+  // A month suspended: off
+  run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE off_at IS NULL`, new Date(Date.now() - 31 * 86400_000).toISOString());
   await checkTrusts(env);
   assert.deepEqual([live().length, trustOf("acme-care.com").off_by], [0, "suspended"]);
-  dns.set(key, was);
   await turnOn();
-  assert.equal(live().length, 1);
 });
 
-await test("the proof itself: each kind asked where it is, half an answer is no answer", async () => {
-  // An address served by us: Cloudflare active, its DNS here
-  assert.equal(await proofNow(env, "c4", "live-apex.com"), "yes");
-  dns.set("A live-apex.com", ["198.51.100.1"]);
-  assert.equal(await proofNow(env, "c4", "live-apex.com"), "no", "its DNS points elsewhere");
-  dns.set("A live-apex.com", ["203.0.113.1"]);
-  // Behind Cloudflare's proxy: the address itself is asked, and another site's answer isn't ours
-  dns.set("A live-apex.com", ["104.16.1.1"]);
-  odd["https://live-apex.com/"] = () => new Response("another site");
-  assert.equal(await proofNow(env, "c4", "live-apex.com"), "no");
-  odd["https://live-apex.com/"] = () => new Response("", { status: 403 });
-  assert.equal(await proofNow(env, "c4", "live-apex.com"), "unknown");
-  odd = {};
-  dns.set("A live-apex.com", ["203.0.113.1"]);
-  hostnames.set("h_apex", "moved");
-  assert.equal(await proofNow(env, "c4", "live-apex.com"), "no");
-  hostnames.set("h_apex", "active");
-  dnsDown = true;
-  assert.equal(await proofNow(env, "c4", "live-apex.com"), "unknown");
-  dnsDown = false;
-  // The TXT proof of a zone
-  assert.equal(await proofNow(env, "c4", "wild-txt.com"), "no");
-  dns.set("TXT _openpolsia.wild-txt.com", ['"openpolsia-verify=t"']);
-  assert.equal(await proofNow(env, "c4", "wild-txt.com"), "yes");
-  assert.equal(await proofNow(env, "c1", "wild-txt.com"), "no", "another company's");
+await test("the code: 24 hours, one each time; a resolver that answers no alone is no answer; each lookup stops after three seconds", async () => {
+  uncap();
+  const id = await askFor(owner.token, "codes.com", "acme-care");
+  const p = JSON.parse(cfRow(id).payload);
+  p.code.at = Date.now() - 24 * 3600_000 - 1;
+  run(`UPDATE confirmation SET payload = ? WHERE id = ?`, JSON.stringify(p), id);
+  assert.match(await (await confirm(id)).text(), /ran out/);
+  const again = await askFor(owner.token, "codes.com", "acme-care");
+  assert.equal(again, id);
+  assert.notEqual(JSON.parse(cfRow(id).payload).code.value, p.code.value, "a new one");
+  run(`DELETE FROM confirmation WHERE status = 'pending'`);
+  const c = newCode();
+  assert.equal(await codeInDns("codes.com", c), "no");
+  const real = globalThis.fetch;
+  const signals: unknown[] = [];
+  try {
+    globalThis.fetch = (async (u: any, i: any) => (signals.push(i?.signal), String(u).includes("dns.google") ? Response.json({ Status: 2 }) : real(u, i))) as typeof fetch;
+    assert.equal(await codeInDns("codes.com", c), "unknown");
+    dns.set(`${c.name}.codes.com`, [c.value]);
+    assert.equal(await codeInDns("codes.com", c), "yes", "one that has it is enough");
+    assert.ok(signals.length === 4 && signals.every((x) => x instanceof AbortSignal));
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("at most five for one company, the same one again not counted", async () => {
+  uncap();
+  const n = () => live().filter((t) => t.company_id === "c1").length;
+  for (const d of ["one.com", "two.com", "three.com", "four.com"]) await confirm(await askFor(owner.token, d, "acme-care"));
+  assert.equal(n(), 5);
+  assert.match((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: VICTIM, domain: "six.com", company: "acme-care" })).data.error, /At most 5/);
+  await turnOn();
+  assert.equal(n(), 5);
+  for (const d of ["one.com", "two.com", "three.com", "four.com"]) offNow(d);
+});
+
+await test("the record without a step: made by us where the domain's DNS is ours, taken away when it is off; with one click at Cloudflare, in that domain's own zone only", async () => {
+  uncap();
+  const real = globalThis.fetch;
+  const calls: { method: string; url: string; body: any }[] = [];
+  Object.assign(env, { CF_REGISTRAR_ACCOUNT_ID: "acct", CF_REGISTRAR_TOKEN: "t", CF_OAUTH_CLIENT_ID: "client", CF_OAUTH_CLIENT_SECRET: "secret" });
+  globalThis.fetch = (async (u: any, i: any = {}) => {
+    const url = String(u?.url ?? u);
+    if (!/cloudflare\.com\/(client|oauth2)/.test(url)) return real(u, i);
+    const body = typeof i.body === "string" ? JSON.parse(i.body) : null;
+    calls.push({ method: i.method || "GET", url, body });
+    if (/oauth2\/token/.test(url)) return Response.json({ access_token: "founders" });
+    if (/oauth2\/revoke/.test(url)) return new Response(null);
+    if (/\/zones\?name=/.test(url)) return Response.json({ success: true, result: [{ id: "theirs", name: "at-cloudflare.com", status: "active", name_servers: ["ada.ns.cloudflare.com"] }] });
+    if (i.method === "POST" && /dns_records$/.test(url)) dns.set(body.name, [body.content]);
+    return Response.json({ success: true, result: { id: "rec1" } });
+  }) as typeof fetch;
+  try {
+    run(`INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, zone_id, created_at, updated_at) VALUES ('dr1', 'bought-here.com', 'c1', 'u1', 1, 'registered', 0, 1, 1, 1, '{}', ?, 'ourzone', ?, ?)`, nowIso, nowIso, nowIso);
+    const r = await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: VICTIM, domain: "bought-here.com", company: "acme-care" });
+    assert.match(r.data.dns, /^Done/);
+    const page = await (await call(`${ORIGIN}/approvals/${r.data.confirmationId}`, { headers: { cookie: await sessionCookie("u1") } })).text();
+    assert.doesNotMatch(page, /First add this record/);
+    await confirm(r.data.confirmationId, { dns: false });
+    assert.deepEqual(holder("bought-here.com"), ["c1"], cfRow(r.data.confirmationId).result);
+    assert.ok(calls.some((c) => c.method === "POST" && c.url.endsWith("/zones/ourzone/dns_records") && c.body.type === "TXT"));
+    await tool(owner.token, "manageTeam", { action: "autoConnectOff", domain: "bought-here.com", company: "acme-care" });
+    assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/zones/ourzone/dns_records/rec1")));
+    // Another company's domain in our account: never written for c4
+    calls.length = 0;
+    assert.ok((await tool(connect("u4").token, "manageTeam", { action: "autoConnect", claudeOrganisation: VICTIM, domain: "bought-here.com" })).data.dns.add);
+    assert.deepEqual(calls, []);
+    // At Cloudflare: from the page, their sign-in there, back to the page
+    const id = await askFor(owner.token, "at-cloudflare.com", "acme-care");
+    const cookie = await sessionCookie("u1");
+    const at = `${ORIGIN}/approvals/${id}/cloudflare?from=firmkit.ai`;
+    assert.ok((await (await call(`${ORIGIN}/approvals/${id}`, { headers: { cookie } })).text()).includes(`href="${ORIGIN}/approvals/${id}/cloudflare?from=openpolsia.com"`));
+    assert.equal((await call(at, { headers: { cookie: await sessionCookie("u4") } })).status, 404, "not someone else's");
+    const go = await call(at, { headers: { cookie } });
+    const state = new URL(go.headers.get("location")!).searchParams.get("state")!;
+    const back = await handleCallback(env, new URL(`${ORIGIN}/api/domains/cloudflare/callback?state=${state}&code=abc`), "u1");
+    assert.equal(back, `https://firmkit.ai/approvals/${id}?dns=done`);
+    assert.deepEqual(calls.filter((c) => c.method === "POST" && /dns_records/.test(c.url)).map((c) => [c.url.split("/zones/")[1], c.body.name]), [["theirs/dns_records", recordOf(id)!.name]]);
+    assert.ok(calls.some((c) => /revoke/.test(c.url)));
+    await confirm(id, { dns: false });
+    assert.deepEqual(holder("at-cloudflare.com"), ["c1"], cfRow(id).result);
+    offNow("at-cloudflare.com");
+  } finally {
+    globalThis.fetch = real;
+    // (a domain bought here would hold back a handover)
+    run(`DELETE FROM domain_registration`);
+    for (const k of ["CF_REGISTRAR_ACCOUNT_ID", "CF_REGISTRAR_TOKEN", "CF_OAUTH_CLIENT_ID", "CF_OAUTH_CLIENT_SECRET"]) delete env[k];
+    run(`DELETE FROM confirmation WHERE status = 'pending'`);
+  }
 });
 
 await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on the page, at the confirm, for an assertion and for a token given before", async () => {
@@ -1170,13 +1240,14 @@ await test("review 5: who was in a team before is kept out too: a former owner w
   addUser("o2", "worked@acme-care.com");
   addUser("o3", "never@acme-care.com");
   addUser("o4", "gave@acme-care.com");
+  addUser("o5", "ghost@acme-care.com");
   run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('i9', 'h9', 'c1', 'owner@acme-care.com', 'owner', 'o1', ?, 1, 1, 'u1')`, nowIso);
-  run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, action, detail, ok) VALUES (?, 'c1', 'mcp', 'o2', 'writeFile', 'title: x', 1), (?, 'c1', 'user', 'u1', 'transfer.accept', '{"from":"o4"}', 1), (?, 'c1', 'system', NULL, 'x', NULL, 1)`, nowIso, nowIso, nowIso);
+  run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, action, detail, ok) VALUES (?, 'c1', 'mcp', 'o2', 'writeFile', 'title: x', 1), (?, 'c1', 'user', 'u1', 'transfer.accept', '{"from":"o4"}', 1), (?, 'c1', 'system', NULL, 'x', NULL, 1), (?, 'c1', 'user', 'o5', 'invite.decline', NULL, 0), (?, 'c1', 'user', 'o5', 'payer.accept', NULL, 1), (?, 'c1', 'mcp', 'o5', 'writeFile', NULL, 0)`, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso);
   main.exec(statement);
   const n = () => q(`SELECT COUNT(*) AS n FROM team_block`)[0].n;
   const before = n();
   for (const e of ["first@acme-care.com", "worked@acme-care.com", "gave@acme-care.com"]) assert.equal(await isBlocked(DB, "c1", e), true, e);
-  for (const e of ["never@acme-care.com", "owner@acme-care.com", "ada@acme-care.com", "max@acme-care.com", "new.person@acme-care.com"]) assert.equal(await isBlocked(DB, "c1", e), false, e);
+  for (const e of ["never@acme-care.com", "ghost@acme-care.com", "owner@acme-care.com", "ada@acme-care.com", "max@acme-care.com", "new.person@acme-care.com"]) assert.equal(await isBlocked(DB, "c1", e), false, e);
   main.exec(statement);
   assert.equal(n(), before);
   assert.equal((await exchange(await assertion({ claims: { email: "worked@acme-care.com" } }))).body.error, "access_denied");

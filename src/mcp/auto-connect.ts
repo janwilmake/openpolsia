@@ -13,7 +13,7 @@
 // signature with a key that issuer publishes itself; aud = this host's issuer;
 // client_id = the client asking; not expired, not from the future, short-
 // lived; resource = this host's /mcp; its jti never used before. Only then
-// the person: an address on the domain that company has proven.
+// the person: an address on the domain that company has shown to control.
 //
 // What comes out reaches that one company and nothing of the person's own
 // account (isAutoGrant, mcp-oauth.ts isBoundGrant; autoRefuses below), for an

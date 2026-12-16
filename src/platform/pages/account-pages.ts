@@ -770,16 +770,14 @@ function autoConnectCard(companyId: string, v: AutoConnectView, owner: boolean, 
   const action = `/api/company/${encodeURIComponent(companyId)}/auto-connect`;
   const button = (name: string, value: string, label: string) => `<form method="post" action="${action}"><button name="${name}" value="${esc(value)}">${label}</button></form>`;
   const on = v.trusts
-    .map((t) => `<li><span class="name" title="${esc(t.issuer)}">${esc(t.domain)} <span class="muted">${esc(t.issuer.slice(t.issuer.lastIndexOf("/") + 1))}</span></span><span class="end"><span class="pill${t.proven ? "" : " off"}">${t.proven ? "On" : "Paused: domain not proven"}</span>${button("off", t.id, "Turn off")}</span></li>`)
+    .map((t) => `<li><span class="name" title="${esc(t.issuer)}">${esc(t.domain)} <span class="muted">${esc(t.issuer.slice(t.issuer.lastIndexOf("/") + 1))}</span></span><span class="end"><span class="pill${t.proven ? "" : " off"}">${t.proven ? "On" : "Paused: turn it on again"}</span>${button("off", t.id, "Turn off")}</span></li>`)
     .join("");
   const joined = v.joined.map((p) => `<li><span class="name">${esc(p.email)}</span><span class="end">joined ${esc(p.since.slice(0, 10))}</span></li>`).join("");
   const blocked = v.trusts.length ? v.blocked.map((e) => `<li><span class="name muted">${esc(e)}</span><span class="end">removed ${button("back", e, "Let back in")}</span></li>`).join("") : "";
   const form = !owner
     ? ""
-    : v.domains.length
-      ? `<form class="about dpa" method="post" action="${action}"><label>Issuer URL from Claude<input class="url" name="issuer" required maxlength="300" placeholder="https://identity.anthropic.com/issuers/…" autocomplete="off"></label><label>Addresses at<select name="domain">${v.domains.map((d) => `<option>${esc(d)}</option>`).join("")}</select></label><button type="submit">Turn on</button>${docs ? ` <a href="/docs#claude-team">How</a>` : ""}</form>`
-      : `<ul class="rows"><li><span class="name muted">Connect your own domain first.</span><span class="end"><a href="${domainPagePath(companyId, "site")}">Own domain</a></span></li></ul>`;
-  return `<div class="card" id="claude-team"><h2>Let your Claude team in automatically</h2>${on || joined || blocked ? `<ul class="rows">${on}${joined}${blocked}</ul>` : ""}${v.trusts.length && form && v.domains.length ? `<details><summary class="muted">Add another</summary>${form}</details>` : form}</div>`;
+    : `<form class="about dpa" method="post" action="${action}"><label>Issuer URL from Claude<input class="url" name="issuer" required maxlength="300" placeholder="https://identity.anthropic.com/issuers/…" autocomplete="off"></label><label>Addresses at<input class="url" name="domain" required maxlength="190" placeholder="example.com" autocomplete="off" list="claude-team-domains"${v.domains.length === 1 ? ` value="${esc(v.domains[0])}"` : ""}><datalist id="claude-team-domains">${v.domains.map((d) => `<option value="${esc(d)}"></option>`).join("")}</datalist></label><button type="submit">Turn on</button>${docs ? ` <a href="/docs#claude-team">How</a>` : ""}</form>`;
+  return `<div class="card" id="claude-team"><h2>Let your Claude team in automatically</h2>${on || joined || blocked ? `<ul class="rows">${on}${joined}${blocked}</ul>` : ""}${v.trusts.length && form ? `<details><summary class="muted">Add another, or turn one on again</summary>${form}</details>` : form}</div>`;
 }
 
 /** The DPA accepted for the company (company-dpa.ts): its state and the

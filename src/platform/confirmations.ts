@@ -21,6 +21,7 @@
 // still connected, the target still valid). /approvals (approvals.ts) lists
 // them across the founder's companies, newest first.
 import { reserveDailyLimit } from "./caps";
+import type { DomainCode } from "./domain-proof";
 import { b64url, sha256Hex } from "./encode";
 
 /** How long a confirmation waits for the founder */
@@ -68,11 +69,11 @@ export function isHandover(r: Pick<ConfirmationRow, "kind" | "payload">): boolea
 }
 
 /** The payload of a Claude organisation let in (claude-org.ts), or null */
-export function autoConnectAsk(r: Pick<ConfirmationRow, "kind" | "payload">): { issuer: string; domain: string } | null {
+export function autoConnectAsk(r: Pick<ConfirmationRow, "kind" | "payload">): { issuer: string; domain: string; code: DomainCode | null } | null {
   if (r.kind !== "team") return null;
   try {
     const p = JSON.parse(r.payload);
-    return p.action === "autoConnect" ? { issuer: String(p.claudeOrganisation || ""), domain: String(p.domain || "") } : null;
+    return p.action === "autoConnect" ? { issuer: String(p.claudeOrganisation || ""), domain: String(p.domain || ""), code: p.code && typeof p.code.value === "string" ? p.code : null } : null;
   } catch {
     return null;
   }

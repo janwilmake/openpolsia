@@ -27,6 +27,9 @@ import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe
 import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
 import { ATTEST_NOTE, attestText, customerDataSince } from "./customer-data";
+import { codeProblem } from "./claude-org";
+import { CODE_MS, codeRecord, dropCode } from "./domain-proof";
+import { cloudflareConnectAvailable, origin as cloudflareSite, startTeamConnect } from "../capabilities/domains/domain-cloudflare";
 import { confirmedDelete } from "../mcp/delete-company";
 import { confirmedAct } from "../mcp/confirmed-act";
 import type { Card } from "./cards";
@@ -118,6 +121,22 @@ const MEANS: Record<string, string> = {
   autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings."
 };
 
+/** The record that shows the domain is theirs: made by us, or to add (with one
+ *  click where its DNS is at Cloudflare) */
+function codeBox(env: Env, r: ConfirmationRow, url: URL): string {
+  const added = url.searchParams.get("dns");
+  const org = autoConnectAsk(r);
+  if (!org?.code) return "";
+  const e = escapeHtml;
+  if (!(org.code.at > Date.now() - CODE_MS)) return `<div class="box">This code ran out (they work 24 hours). Decline this and start again on the company's page.</div>`;
+  if (org.code.ours) return "";
+  const rec = codeRecord(org.domain, org.code);
+  const said = added === "done" ? "Added at Cloudflare. It can take a minute." : added === "not_cloudflare" ? `${org.domain}'s DNS isn't at Cloudflare: add the record yourself.` : added ? "That didn't work at Cloudflare: add the record yourself, or try again." : "";
+  return `<div class="box">${said ? `<p><b>${e(said)}</b></p>` : ""}<p>First add this record to the DNS of ${e(org.domain)}, and leave it there:</p><ul class="gone"><li>Type: TXT</li><li>Name: ${e(org.code.name)} <span class="muted">(${e(rec.name)})</span></li><li>Value: ${e(rec.value)}</li></ul>${
+    cloudflareConnectAvailable(env) ? `<p><a href="${e(`${cloudflareSite(env)}${INBOX_PATH}/${r.id}/cloudflare?from=${url.hostname}`)}">Add it with Cloudflare</a> <span class="muted">(if its DNS is there)</span></p>` : ""
+  }<p class="muted">Until ${e(at(org.code.at + CODE_MS))}</p></div>`;
+}
+
 /** An admin taken out or made a member (asked through auto-connect) */
 function lessRights(r: ConfirmationRow): boolean {
   try {
@@ -161,7 +180,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (own) return own;
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open it in your browser.", 405);
   const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) return request.method === "GET" ? signInRedirect(request, path) : pageOf("Signed out", "Sign in, then try again.", 401);
+  if (!session) return request.method === "GET" ? signInRedirect(request, /\/cloudflare$/.test(path) ? path + url.search : path) : pageOf("Signed out", "Sign in, then try again.", 401);
   const user = { id: session.user.id, email: session.user.email as string };
   if (path === INBOX_PATH) {
     if (request.method !== "GET") return pageOf("Not here", "Use the buttons on the list.", 405);
@@ -172,6 +191,16 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
     return inboxPage(await items(env, user.id), banner, doneLine);
   }
 
+  // "Add it with Cloudflare" on a Claude organisation's page: to Cloudflare's
+  // sign-in, which comes back to one site of ours (so this is on it, signed
+  // in there too), and then to the page it started from (teamCallback)
+  const cf = path.match(/^\/approvals\/(cf_[A-Za-z0-9_-]{16})\/cloudflare$/);
+  if (cf) {
+    const row = request.method === "GET" ? await confirmationOf(env.DB, cf[1], user.id) : null;
+    const org = row?.owned && row.status === "pending" ? autoConnectAsk(row) : null;
+    if (!row || !org?.code || !cloudflareConnectAvailable(env)) return pageOf("Not here", "Open it from the page of what waits for you.", 404);
+    return startTeamConnect(env, user.id, { companyId: row.company_id, domain: org.domain, code: org.code, confirmation: row.id, host: url.searchParams.get("from") || url.hostname });
+  }
   const id = path.slice(INBOX_PATH.length + 1);
   const row = await confirmationOf(env.DB, id, user.id);
   if (!row) return pageOf("Unknown", "This doesn't wait for you, or it is for another account.", 404);
@@ -184,7 +213,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   const stepped = await hasStepup(request, env, user.id, only ? { purpose: only } : {});
   const org = autoConnectAsk(row);
   const box = await attestBox(env, row);
-  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path, box);
+  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path, codeBox(env, row, url) + box);
 
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 2000 ? body : "");
@@ -194,6 +223,9 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
     if (form.get("seen") !== (await seenOf(row))) return pageOf("It changed", "Your AI asked for this again with other details after this page was made. Nothing was done: open it again and look.", 409);
     if (box && form.get("attest") !== "1") return pageOf("Tick the box", "This company holds customer data: it needs your word about the data processing agreement. Nothing was done: go back and tick it.", 400);
     if (!stepped) return back303(verifyHref(path, only));
+    // Before the passkey check is used: is the code in the domain's DNS?
+    const missing = org ? await codeProblem(env, row.company_id, org.domain, org.code) : null;
+    if (missing) return new Response(deleteMessagePageHTML("Not yet", `${missing} Nothing was done.`, { href: path, label: "Back" }), { status: 409, headers: CONSENT_HEADERS });
     // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts; on the company page: auto-connect-page.ts)
     const own = (row.kind === "act" || !!org) && !row.grant_id;
     const grant = row.grant_id ? await usableGrant(env, row.grant_id) : null;
@@ -205,6 +237,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   const out = decision === "reject" ? { ok: true, text: "Declined: nothing was done." } : org ? await confirmedAutoConnect(env, row, org, !!box) : row.kind === "team" ? await confirmedTeamAction(env, waitUntil, row) : row.kind === "act" ? await confirmedAct(env, row) : await confirmedDelete(env, waitUntil, row);
   await settleConfirmation(env.DB, row.id, out.text, !out.ok);
+  if (org && (decision === "reject" || !out.ok)) await dropCode(env, org.code?.ours);
   // The company's activity (audit.ts): the owner's click, done or not (a deleted company's goes with it)
   await recordAudit(env.DB, {
     companyId: row.company_id,
