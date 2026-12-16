@@ -14,8 +14,9 @@ import { trialMetrics } from "../../mcp/mcp-trial";
 import { BRANDS, type PerBrand } from "../brand";
 import { NONE, campaignReport, signupSources, type CampaignReport, type CampaignRow, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
-import { DEVICE_STEPS, START_STEPS, startFunnel, type DeviceStep, type FunnelStepName, type StartDevice, type StartFunnelReport, type StartStepName } from "../start-flow";
-import { brandReport, waysIn, type BrandReport, type Way, type WayStep } from "../ways-in";
+import { DEVICE_STEPS, START_STEPS, startFunnel, type DeviceStep, type StartDevice, type StartFunnelReport, type StartStepName } from "../start-flow";
+import { WAYS, brandReport, onboarding, type BrandReport, type OnboardingRow, type OnboardingStep, type Way } from "../ways-in";
+import { founders } from "../founder-step";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
 import { startBuilds, type StartBuild } from "../start-build";
 import { retentionReport, type RetentionReport } from "../retention";
@@ -243,64 +244,47 @@ ${table("AI", r.byAi)}`;
 /** The page's period: a week, next to the one before */
 const PERIOD = 7;
 
-const FUNNEL_WORDS: Record<FunnelStepName, [name: string, title: string]> = {
-  start: ["Get started", "Browsers on /start"],
-  choice: ["Form filled in", "Browsers: new company, surprise me or grow mine"],
-  signedIn: ["Signed in", "People, from here on"],
-  ai: ["AI chosen", "Picked their AI"],
-  install: ["Install", "The install button or Copy clicked"],
-  connected: ["Allowed", "Allowed the AI on our sign-in page"],
-  firstCall: ["First message", "The AI's first tool call"],
-  routine: ["Routine", "The daily routine ran by itself for the first time: before that nothing tells us it was made"]
+const STEP_WORDS: Record<OnboardingStep, [name: string, title: string]> = {
+  cameIn: ["Came in", "New people, each by one way: the first that came"],
+  signedIn: ["Signed in", "An account; by invite: accepted"],
+  connected: ["Allowed", "Allowed an AI on our sign-in page"],
+  firstCall: ["First message", "Their AI's first tool call"],
+  live: ["Page live", "A page of their company live"],
+  ideasOn: ["Daily ideas on", "Daily ideas ran by themselves on a second day"],
+  payDone: ["Stripe form filled in", "Stripe's form finished, for live payments"],
+  paid: ["First payment", "A first real payment through our Stripe"],
+  social: ["Social connected", "A first social account connected"]
 };
-const WAY_WORDS: Record<string, [name: string, title: string]> = {
-  ...FUNNEL_WORDS,
-  invited: ["Invited", "People without an account who were emailed an invite, or a company handed over"],
-  joined: ["Joined", "Signed in and accepted"]
+const WAY_WORDS: Record<Way, [name: string, title: string]> = {
+  home: ["Waiting list (home page form)", "An account made on the website: the home page's form or its sign-in"],
+  direct: ["Straight from their AI", "An account made on the sign-in page their AI opened"],
+  invite: ["Invite / handover", "Invited, with no account before: to a team, or a company handed over"]
 };
-
-interface Step {
-  step: string;
-  n: number;
-  byBrand: PerBrand;
-}
 
 // (Firmkit first: the name we promote)
 const BRAND_COLUMNS = [BRANDS.firmkit, BRANDS.openpolsia];
 const brandHeads = BRAND_COLUMNS.map((b) => `<th>${esc(b.name)}</th>`).join("");
 const brandCells = (p: PerBrand | null) => BRAND_COLUMNS.map((b) => `<td>${p ? p[b.id] : "–"}</td>`).join("");
 
-/** One way in: each step's number, a bar, its share of the step before, per
- *  brand, and the period before it. */
-function stepTable(steps: Step[], before: Step[] | null, days: number, words = WAY_WORDS): string {
-  const max = Math.max(1, ...steps.map((s) => s.n));
-  const rows = steps
+/** The onboarding, every way in (ways-in.ts): each step's number, a bar
+ *  (came in: its three ways), its share of the step before, per brand, and
+ *  the period before it. */
+export function onboardingSection(r: OnboardingRow[] | null, before: OnboardingRow[] | null = null, days = PERIOD): string {
+  const head = `<h2>Onboarding, last ${days} days</h2>`;
+  if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const max = Math.max(1, ...r.map((s) => s.n));
+  const rows = r
     .map((s, i) => {
-      const prev = i ? steps[i - 1].n : 0;
-      const [name, title] = words[s.step];
-      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide"><span class="bar" style="width:${Math.round((100 * s.n) / max)}%"></span></td><td><strong>${s.n}</strong></td><td>${prev ? `${Math.round((100 * s.n) / prev)}%` : ""}</td>${brandCells(s.byBrand)}${before ? `<td>${before[i].n}</td>` : ""}</tr>`;
+      const prev = i ? r[i - 1].n : 0;
+      const [name, title] = STEP_WORDS[s.step];
+      const wide = s.ways
+        ? WAYS.map((w) => `<span title="${esc(WAY_WORDS[w][1])}">${WAY_WORDS[w][0]} <strong>${s.ways![w]}</strong></span>`).join(" · ")
+        : `<span class="bar" style="width:${Math.round((100 * s.n) / max)}%"></span>`;
+      return `<tr title="${esc(title)}"><td>${name}</td><td class="wide">${wide}</td><td><strong>${s.n}</strong></td><td>${prev ? `${Math.round((100 * s.n) / prev)}%` : ""}</td>${brandCells(s.byBrand)}${before ? `<td>${before[i]?.n ?? "–"}</td>` : ""}</tr>`;
     })
     .join("");
-  return `<div class="box"><table class="funnel"><thead><tr><th></th><th class="wide"></th><th>All</th><th>Of the step before</th>${brandHeads}${before ? `<th>${days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
-}
-
-/** The website's funnel, at the top. */
-export function funnelSection(r: StartFunnelReport | null, before: StartFunnelReport | null = null): string {
-  const head = `<h2>From the website, last ${r ? r.days : PERIOD} days</h2>`;
-  if (!r) return head + '<p class="note">Not available (migration 0118 not applied, or the query failed).</p>';
   return `${head}
-<p class="note">The first two steps are browsers, ours too; the rest people, without us. Counted since 11 December 2026.</p>
-${stepTable(r.funnel, before?.funnel ?? null, r.days)}`;
-}
-
-type Ways = Record<Way, WayStep[]>;
-
-/** The other two ways in (ways-in.ts). */
-export function waysSection(r: Ways | null, before: Ways | null = null, days = PERIOD): string {
-  const part = (way: Way, title: string, note: string) =>
-    `<h2>${title}, last ${days} days</h2>\n` + (r ? `<p class="note">${note}</p>\n${stepTable(r[way], before?.[way] ?? null, days)}` : '<p class="note">Not available (the query failed: see the logs).</p>');
-  return `${part("invite", "By invite", "New people only, handovers included.")}
-${part("direct", "Straight from their AI", "Added our address in their AI and made the account there. Who stopped before signing in isn't counted.")}`;
+<div class="box"><table class="funnel" title="Who came in, each by one way, at the steps reached by the period's end; without us"><thead><tr><th></th><th class="wide"></th><th>All</th><th>Of the step before</th>${brandHeads}${before ? `<th>${days} days before</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 /** Which of the two names brings people in (ways-in.ts). */
@@ -586,11 +570,15 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       return null;
     });
   const flatFrom = await feeFlatFrom(env);
-  const [start, startBefore, ways, waysBefore, brands, campaigns, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
+  const [start, steps, brands, campaigns, money, subs, retention, ideas, builds, sources, funnelBySource, countries, gaps, skillUse] = await Promise.all([
     read("start funnel", startFunnel(db, PERIOD, Date.now(), adminEmails(env))),
-    read("start funnel before", startFunnel(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
-    read("ways in", waysIn(db, PERIOD, Date.now(), adminEmails(env))),
-    read("ways in before", waysIn(db, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))),
+    read(
+      "onboarding",
+      founders(env).then((all) => {
+        const milestones = new Map([...all].map(([id, f]) => [id, f.milestones]));
+        return Promise.all([onboarding(db, milestones, PERIOD, Date.now(), adminEmails(env)), onboarding(db, milestones, PERIOD, Date.now() - PERIOD * 86400_000, adminEmails(env))]);
+      })
+    ),
     read("brand report", brandReport(db, PERIOD, Date.now(), adminEmails(env))),
     read("campaign report", campaignReport(db, PERIOD, Date.now(), adminEmails(env))),
     read("money per week", moneyByWeek(db)),
@@ -659,8 +647,7 @@ ${feeRebateWarningsHTML(rebateProblems ?? [])}
 ${feeOverRateWarningsHTML(overRate ?? [])}
 ${gscPoolWarningHTML(gscPool)}
 <h1>Metrics</h1>
-${funnelSection(start, startBefore)}
-${waysSection(ways, waysBefore)}
+${onboardingSection(steps?.[0] ?? null, steps?.[1] ?? null)}
 ${brandSection(brands)}
 ${campaignSection(campaigns)}
 ${startBuildsSection(builds ?? [])}
