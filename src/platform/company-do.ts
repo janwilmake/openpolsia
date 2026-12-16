@@ -1839,8 +1839,8 @@ export class CompanyDO extends DurableObject<Env> {
       clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
-      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS);
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
+      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has

@@ -1115,7 +1115,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     await store.catch((e) => console.error("onboarding not stored", String(e).slice(0, 120)));
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
-  // Allow sits under "you agree to the Terms and the Privacy policy": the
+  // Allow sits under "you agree to the Terms, the Privacy policy and the DPA": the
   // version in force is accepted (terms-versions.ts); never in the way
   await recordAccepted(env.DB, session.user.id, "consent").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // The founder's own browser: their country, when none is stored yet

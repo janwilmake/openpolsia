@@ -6,6 +6,7 @@ export { adsCardActions } from "./capabilities/ads/ads-tools";
 export { removeAppDomain } from "./capabilities/domains/domains";
 // An app's users' own domains (app-user-domains.ts): AppGateway's answer to the app, and the purge of a deleted app
 export { handleAppDomainsApi, removeAppUserDomains } from "./capabilities/domains/app-user-domains";
+export { queueDeleteRetry } from "./platform/delete-retry";
 export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
 export { LINK_ONLY_ACTIONS, linkCardDecision, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
