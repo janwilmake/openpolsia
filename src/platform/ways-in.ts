@@ -82,16 +82,19 @@ export async function cameIn(db: D1Database, days = 7, now = Date.now(), leaveOu
       .bind(since, until)
       .all<{ id: string; email: string; brand: string | null; ai: number }>()
   ]);
+  const accountsMade = (accounts.results ?? []).filter((r) => !out.has(String(r.email).toLowerCase()));
+  // An address with an account made in the period by another way: counted there
+  const madeBy = new Set(accountsMade.map((r) => String(r.email).toLowerCase()));
   // Each address once: invited twice is one person, joined if by either
   const invited = new Map<string, Person>();
   for (const r of invites.results ?? []) {
-    if (out.has(r.email) || out.has((r.userEmail ?? "").toLowerCase())) continue;
+    if (out.has(r.email) || out.has((r.userEmail ?? "").toLowerCase()) || madeBy.has(r.email)) continue;
     // (accepted with another address, by someone who already had an account)
     if (r.userAt && r.userAt < r.invitedAt) continue;
     const had = invited.get(r.email);
     invited.set(r.email, { way: "invite", brand: had?.brand ?? brandOf(r.brand).id, user: had?.user ?? (r.joined ? r.accepted_by : null) });
   }
-  const made = (accounts.results ?? []).filter((r) => !out.has(String(r.email).toLowerCase())).map((r): Person => ({ way: r.ai ? "direct" : "home", brand: brandOf(r.brand).id, user: r.id }));
+  const made = accountsMade.map((r): Person => ({ way: r.ai ? "direct" : "home", brand: brandOf(r.brand).id, user: r.id }));
   return [...made, ...invited.values()];
 }
 

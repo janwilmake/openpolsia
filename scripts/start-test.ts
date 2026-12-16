@@ -1665,17 +1665,18 @@ await test("onboarding: who came in, each by one way (the one that came first), 
   const at = "2026-12-12T10:00:00.000Z";
   const later = "2026-12-12T10:00:01.000Z";
   db.exec(`INSERT INTO company VALUES ('fk', 'firmkit'), ('op', NULL);
-    INSERT INTO "user" VALUES ('old', 'old@example.com', '2026-01-01T00:00:00.000Z', NULL), ('ann', 'ann@example.com', '${later}', 'firmkit'), ('bob', 'bob@example.com', '${at}', 'openpolsia'), ('cat', 'cat@example.com', '${at}', 'firmkit'), ('dan', 'dan@example.com', '${at}', NULL), ('eve', 'eve@example.com', '${at}', 'firmkit');
+    INSERT INTO "user" VALUES ('old', 'old@example.com', '2026-01-01T00:00:00.000Z', NULL), ('ann', 'ann@example.com', '${later}', 'firmkit'), ('bob', 'bob@example.com', '${at}', 'openpolsia'), ('cat', 'cat@example.com', '${at}', 'firmkit'), ('dan', 'dan@example.com', '${at}', NULL), ('eve', 'eve@example.com', '${at}', 'firmkit'), ('fay', 'fay@example.com', '${later}', NULL);
     INSERT INTO company_invite VALUES ('i1', 'fk', 'ann@example.com', '${at}', ${Date.parse(at) + 1000}, 'ann', NULL), ('i2', 'fk', 'old@example.com', '${at}', NULL, NULL, NULL), ('i3', 'op', 'nobody@example.com', '${at}', NULL, NULL, NULL), ('i4', 'op', 'gone@example.com', '${at}', NULL, NULL, 1),
-      ('i5', 'fk', 'eve@example.com', '${later}', ${Date.parse(at) + 2000}, 'eve', NULL);
+      ('i5', 'fk', 'eve@example.com', '${later}', ${Date.parse(at) + 2000}, 'eve', NULL), ('i6', 'op', 'fay@example.com', '${at}', NULL, NULL, NULL);
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${at}'), ('g2', 'bob', '${at}');
     INSERT INTO signup_source VALUES ('bob', NULL, NULL, 'Claude'), ('cat', NULL, NULL, 'Claude'), ('dan', 'www.google.com', NULL, NULL);
     INSERT INTO start_count VALUES ('2026-12-12', 'seen', 'Google', 'firmkit', 'en', 3), ('2026-12-12', 'seen', 'X', 'openpolsia', 'en', 2);`);
   // Each person once, by the way that came first: eve made her account on
-  // the website and was handed a company after it, so she stays there
+  // the website and was handed a company after it, so she stays there; fay,
+  // invited and not accepted, made her own account the same week: there only
   const people = await cameIn(d1(db), 7, now);
   const way = (w: string) => people.filter((p) => p.way === w).map((p) => p.user ?? "-").sort();
-  assert.deepEqual([way("home"), way("direct"), way("invite")], [["dan", "eve"], ["bob", "cat"], ["-", "ann"]], "the one who had an account and the revoked one left out");
+  assert.deepEqual([way("home"), way("direct"), way("invite")], [["dan", "eve", "fay"], ["bob", "cat"], ["-", "ann"]], "the one who had an account, the revoked one and the one counted by her own account left out");
   const after = "2026-12-20T00:00:00.000Z";
   const m = new Map<string, Milestones>([
     ["ann", { connected: at, used: at }],
@@ -1684,22 +1685,22 @@ await test("onboarding: who came in, each by one way (the one that came first), 
     ["eve", { connected: at, used: at, live: at, ideasOn: at, payDone: at, paid: at, social: at }]
   ]);
   const rows = await onboarding(d1(db), m, 7, now);
-  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 6], ["signedIn", 5], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1]], "a step after the period's end not yet");
-  assert.deepEqual(rows[0].ways, { home: 2, direct: 2, invite: 2 });
-  assert.deepEqual(rows[0].byBrand, { openpolsia: 3, firmkit: 3 });
+  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 7], ["signedIn", 6], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1]], "a step after the period's end not yet");
+  assert.deepEqual(rows[0].ways, { home: 3, direct: 2, invite: 2 });
+  assert.deepEqual(rows[0].byBrand, { openpolsia: 4, firmkit: 3 });
   const owner = await onboarding(d1(db), m, 7, now, ["ann@example.com"]);
-  assert.deepEqual([owner[0].ways?.invite, owner[1].n], [1, 4], "the owner");
+  assert.deepEqual([owner[0].ways?.invite, owner[1].n], [1, 5], "the owner");
   const before = await onboarding(d1(db), m, 7, now - 7 * 86400_000);
   assert.ok(before.every((r) => r.n === 0));
   const b = await brandReport(d1(db), 7, now);
-  assert.deepEqual(b.weeks[0], { week: "2026-12-07", views: { openpolsia: 2, firmkit: 3 }, signups: { openpolsia: 2, firmkit: 3 }, connected: { openpolsia: 1, firmkit: 1 } });
+  assert.deepEqual(b.weeks[0], { week: "2026-12-07", views: { openpolsia: 2, firmkit: 3 }, signups: { openpolsia: 3, firmkit: 3 }, connected: { openpolsia: 1, firmkit: 1 } });
   const row = (s: string) => b.sources.find((x) => x.source === s);
   assert.deepEqual([row("Invite")?.signups, row("Straight from their AI")?.signups, row("Google")?.signups, row("X")?.views], [{ openpolsia: 0, firmkit: 1 }, { openpolsia: 1, firmkit: 1 }, { openpolsia: 1, firmkit: 0 }, { openpolsia: 2, firmkit: 0 }], "an invite after the account isn't how they came");
   assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit"));
   const html = onboardingSection(rows, before);
   assert.ok(!html.includes("@") && onboardingSection(null).includes("Not available") && html.includes("7 days before"));
-  assert.ok(html.indexOf("Came in") < html.indexOf("Waiting list (home page form) <strong>2</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected"));
-  assert.ok(html.includes("<td><strong>5</strong></td><td>83%</td>"), "signed in: its share of all who came in");
+  assert.ok(html.indexOf("Came in") < html.indexOf("Waiting list (home page form) <strong>3</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected"));
+  assert.ok(html.includes("<td><strong>6</strong></td><td>86%</td>"), "signed in: its share of all who came in");
 });
 
 await test("the onboarding table adds up: came in is the sum of its ways, each person in one; every step per brand is its number, never more than came in", () => {
