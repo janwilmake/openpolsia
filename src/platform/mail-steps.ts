@@ -5,7 +5,9 @@
 // Shown small next to the terms line wherever someone signs in with
 // sign-in-choices.ts (the window on the home page and the door pages,
 // /sign-in, its step in "Get started"); the box goes with Google, Microsoft
-// and the emailed link alike (sign-in.ts, auth.ts signInPageAuth).
+// and the emailed link alike (sign-in.ts, auth.ts signInPageAuth); the
+// emailed link's own page shows the line again for a new address, and only
+// what is posted there counts.
 // Stored only when that sign-in makes the account (choice, time, the text
 // and language they saw: migration 0167); someone signing in again changes
 // nothing. Changed on /account (account-routes.ts). In the export and gone
@@ -36,10 +38,13 @@ export function mailStepsOf(form: URLSearchParams | null | undefined, brand: str
   return { choice: form!.get(MAIL_NO) === "1" ? "no" : "yes", lang, text: mailLineText(lang, brand) };
 }
 
-/** The same carried in an emailed sign-in link (mail=yes|no, ml=<lang>) */
+/** In an emailed sign-in link: only a no (mail=no), which ticks the box on
+ *  the link's own page. Never a yes: anyone can ask for a link to any
+ *  address, so the yes is given on that page, by whoever opens it */
 export function mailStepsParams(seen: MailStepsSeen | null): string {
-  return seen ? `&mail=${seen.choice}&ml=${seen.lang}` : "";
+  return seen?.choice === "no" ? "&mail=no" : "";
 }
+/** A choice from the OAuth state (auth.ts), checked again */
 export function mailStepsFromLink(mail: string | null | undefined, lang: string | null | undefined, brand: string): MailStepsSeen | null {
   if ((mail !== "yes" && mail !== "no") || !isLang(lang)) return null;
   return { choice: mail, lang, text: mailLineText(lang, brand) };

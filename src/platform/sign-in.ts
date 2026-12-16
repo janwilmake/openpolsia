@@ -47,9 +47,11 @@
 // waiting list, an OAuth consent, a payer's or a domain's page), the line is
 // there. Apps' visitors never come here (app-auth.ts).
 // Next to it, the emails after sign-up and their box (mail-steps.ts): its
-// choice rides along like the terms (Google and Microsoft: the OAuth state;
-// the emailed link: in the link, mail= and ml=), and is stored only when
-// the sign-in makes the account.
+// choice rides along like the terms (Google and Microsoft: the OAuth state),
+// and is stored only when the sign-in makes the account. The emailed link:
+// its page shows the line again for a new address (anyone can ask for a link
+// to any address), and only what its button posts counts; a no said where
+// the link was asked for comes along in the link (mail=no) and ticks the box.
 // Asking for a link (all counted by IP, an IPv6 address by its /64; the
 // keys hashed): SIGNIN_RATE (a rate limiting binding, 5 a minute) per IP
 // and per address from that IP; a day, per IP and per address from that
@@ -68,7 +70,7 @@ import { recordCountry } from "./founder-country";
 import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD, mailLineHTML } from "./pages/sign-in-choices";
-import { mailStepsFromLink, mailStepsOf, mailStepsParams, recordMailStepsAtSignUp, type MailStepsSeen } from "./mail-steps";
+import { mailStepsOf, mailStepsParams, recordMailStepsAtSignUp, type MailStepsSeen } from "./mail-steps";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
@@ -371,9 +373,12 @@ async function emailLinkPage(
     const s = stringsOf(lang).signIn;
     const own = OWN.exec(url.searchParams.get("own") || "")?.[0];
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
-    // The choice about emails made where the link was asked for, on to the button
-    const mail = mailStepsFromLink(url.searchParams.get("mail"), url.searchParams.get("ml"), "");
-    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}), ...(mail ? { mail: mail.choice, ml: mail.lang } : {}) } }, other, agreeHTML(lang, s.agree));
+    const page = say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}) } }, other, agreeHTML(lang, s.agree));
+    // A new address: the line about emails, in the button's form (a no said before ticks it)
+    const known = await env.DB.prepare(`SELECT 1 AS x FROM "user" WHERE lower(email) = ?`).bind(email).first().catch(() => true);
+    if (known) return page;
+    const html = (await page.text()).replace("</form>", () => `${mailLineHTML(lang, brandOfHost(url.hostname).name, url.searchParams.get("mail") === "no")}</form>`);
+    return new Response(html, { status: page.status, headers: page.headers });
   }
   const known = await env.DB.prepare(`SELECT 1 AS x FROM "user" WHERE lower(email) = ?`).bind(email).first().catch(() => true);
   const r = await emailLinkAuth(env, url, () => {})
@@ -392,8 +397,8 @@ async function emailLinkPage(
   ctx.waitUntil(recordCountry(env.DB, u.id, request));
   // The link's page showed the line about the terms, above this button's POST
   if (form!.get(AGREED) === "1") await recordAccepted(env.DB, u.id, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
-  // The emails after sign-up, chosen where the link was asked for: only for the account this made
-  const mail = known ? null : mailStepsFromLink(form!.get("mail"), form!.get("ml"), brandOfHost(url.hostname).name);
+  // The emails after sign-up, as posted from the link's own page: only for the account this made
+  const mail = known ? null : mailStepsOf(form, brandOfHost(url.hostname).name);
   if (mail) await recordMailStepsAtSignUp(env.DB, u.id, mail).catch((e) => console.error("mail steps choice not stored", String(e).slice(0, 120)));
   // A waiting list's address that came with the link (waitlist.ts)
   if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);

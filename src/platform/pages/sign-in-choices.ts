@@ -35,10 +35,11 @@ export const MAIL_LINE = "mail_line";
 export const MAIL_NO = "mail_no";
 
 /** "We email you your next step ... No thanks" in a language and a brand
- *  (its name: a page put through brandText says OpenPolsia) */
-export function mailLineHTML(lang: Lang, brand = "OpenPolsia"): string {
+ *  (its name: a page put through brandText says OpenPolsia); no: the box
+ *  ticked already (a no said before: never a yes on someone's behalf) */
+export function mailLineHTML(lang: Lang, brand = "OpenPolsia", no = false): string {
   const s = stringsOf(lang).signIn;
-  return `<p class="agree mail-line"><input type="hidden" name="${MAIL_LINE}" value="${lang}">${escapeHtml(fill(s.mailLine, { brand }))} <label><input type="checkbox" name="${MAIL_NO}" value="1">${escapeHtml(s.mailNo)}</label></p>`;
+  return `<p class="agree mail-line"><input type="hidden" name="${MAIL_LINE}" value="${lang}">${escapeHtml(fill(s.mailLine, { brand }))} <label><input type="checkbox" name="${MAIL_NO}" value="1"${no ? " checked" : ""}>${escapeHtml(s.mailNo)}</label></p>`;
 }
 
 /** The same as people saw it, as text (stored with their choice) */

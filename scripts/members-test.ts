@@ -2025,7 +2025,7 @@ await test("email link: never into an account that signs in with Google; a link 
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "erin@example.net");
   assert.ok(!mails[0].text.includes("?link="), "no sign-in link");
-  assert.match(mails[0].text, /erin@example\.net signs in with Google here\. To join Golf on OpenPolsia, open the invite and choose Google:\nhttps:\/\/openpolsia\.com\/invite\/opiv_/);
+  assert.match(mails[0].text, /erin@example\.net signs in with Google here\. To join Golf on OpenPolsia, open the invite and press "Continue with Google":\nhttps:\/\/openpolsia\.com\/invite\/opiv_/);
   assert.equal(links(), before, "nothing minted");
   // A link made before hal's address got a Google account: refused, not used up
   const h = await tool(ed.token, "members", { action: "invite", email: "hal@example.net", company: "golf" });

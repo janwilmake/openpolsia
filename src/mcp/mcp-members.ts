@@ -140,7 +140,7 @@ import { isAutoGrant } from "./auto-connect";
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
 /** The sign-in page's words (strings signIn), in its arrangement: Google, the rest under Other */
-const { google: CONTINUE, other: OTHER } = stringsOf("en").signIn;
+const { google: CONTINUE, other: OTHER, microsoft: MICROSOFT_WORDS } = stringsOf("en").signIn;
 const INVITE_ID = /^inv_[A-Za-z0-9_-]{1,60}$/;
 const INVITE_TOKEN = /^opiv_[A-Za-z0-9_-]{43}$/;
 const TRANSFER_TOKEN = /^opxf_[A-Za-z0-9_-]{43}$/;
@@ -1121,7 +1121,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
   const google = { label: CONTINUE, action: url.pathname, intent: "google" };
   const emailMe = { label: "Email me a sign-in link", intent: "email-link" };
   // Sign in with Microsoft, when it is on (auth.ts microsoftOn)
-  const microsoft = microsoftOn(env) ? [{ label: "Sign in with Microsoft", intent: "microsoft" }] : [];
+  const microsoft = microsoftOn(env) ? [{ label: MICROSOFT_WORDS, intent: "microsoft" }] : [];
   if (chat) return proceed(chat, request.method === "POST", "chat");
 
   // --- The emailed sign-in link: send it, show it, use it ---
@@ -1200,7 +1200,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
         ? switchGoogleAccount(auth, request, url.pathname, r.email).then((x) => x || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
         : intent === "switch-microsoft" && microsoft.length
           ? signOutThen(auth, request, () => microsoftSignInRedirect(auth, env, request, url.pathname, { loginHint: r.email, errorCallbackURL: url.pathname })).then((x) => x || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
-          : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(r.email)}`, action: url.pathname, intent: "switch", also: [emailMe, ...(microsoft.length ? [{ label: "Sign in with Microsoft", intent: "switch-microsoft" }] : [])], other: OTHER } });
+          : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(r.email)}`, action: url.pathname, intent: "switch", also: [emailMe, ...(microsoft.length ? [{ label: MICROSOFT_WORDS, intent: "switch-microsoft" }] : [])], other: OTHER } });
     if (r.email.toLowerCase() !== user.email.toLowerCase()) {
       return switchPage("Another account", `This invite is for ${mask(r.email)}. You're signed in as ${user.email}.`);
     }
@@ -1279,7 +1279,9 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
   if (await signsInWithGoogle(env.DB, row.email)) {
     label = "Open the invite";
     const words = (await providerWords(env.DB, row.email)) || "Google";
-    text = [`${row.email} signs in with ${words} here. To ${what}, open the invite and choose ${words}:`, base + INVITE_PATH + token];
+    // The buttons by their own words ("Continue with Google", "Sign in with Microsoft")
+    const buttons = words.split(" or ").map((w) => `"${w === "Microsoft" ? MICROSOFT_WORDS : CONTINUE}"`).join(" or ");
+    text = [`${row.email} signs in with ${words} here. To ${what}, open the invite and press ${buttons}:`, base + INVITE_PATH + token];
   } else {
     let minted = "";
     await emailLinkAuth(env, url, (t) => (minted = t))
