@@ -37,7 +37,7 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
-import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
+import { forgetSocialAccounts, saveAccount as storeAccount, socialPublisher } from "../src/capabilities/social/social";
 import { mastodonHost, mastodonLength, mastodonTiming, multipartFile } from "../src/capabilities/social/social-mastodon";
 
 // workerd's FixedLengthStream, as the upload uses it there: it fails when
@@ -61,6 +61,8 @@ let fixedLengths: number[] = [];
 };
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -106,6 +108,12 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
 }
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
+// The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
+// approval would (TikTok and a colleague's own account aside: the founder's confirm link only)
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+/** An account stored without its sign-in page: the founder's own were connected by u1 (post-rule.ts ruleChannels) */
+const saveAccount: typeof storeAccount = (e, c, n, a) => storeAccount(e, c, n, { ...(a.owner ? {} : { connectedBy: "u1" }), ...a });
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
@@ -125,7 +133,7 @@ async function sessionCookie(userId: string): Promise<string> {
 class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
-    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } };
   }
   async head(key: string) {
     const o = this.objects.get(key);
@@ -182,7 +190,7 @@ const founderDeps = (): FounderCardDeps => ({
   actions: () => ({}),
   publisher: socialPublisher(env, async () => "c1")
 });
-const company = { id: "c1", slug: "acme", name: "Acme", active: 1 };
+const company = { id: "c1", slug: "acme", name: "Acme", active: 1, role: "owner" as const };
 const stub: any = {
   mcpAppData: async (_c: unknown, what: "cards" | "overview") => appDataInDo({ sql: co.sql, apps: co.apps, slug: "acme", site }, what),
   mcpFounderCard: (_c: unknown, id: string, op: "decide" | "edit", input: any) => founderCard(founderDeps(), id, op, input),

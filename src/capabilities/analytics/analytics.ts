@@ -178,10 +178,23 @@ function idLike(segment: string): boolean {
   return /^[A-Za-z0-9_\-+=]{20,}$/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s);
 }
 
-/** Path for storage: no query string, id-like segments as ":id", at most
- *  200 characters. */
+/** A path's characters a URL would have encoded (spaces, line breaks,
+ *  angle brackets, anything not printable ASCII), encoded: a URL's own
+ *  pathname has none, but a path reaches the counts from a hit the DO
+ *  checks again, and the AI reads these paths (getAnalytics: wrapped too). */
+const encodeOdd = (p: string) =>
+  p.replace(/[^\x21-\x7e]|[<>]/gu, (c) => {
+    try {
+      return encodeURIComponent(c);
+    } catch {
+      return "";
+    }
+  });
+
+/** Path for storage: no query string, id-like segments as ":id", what a URL
+ *  encodes encoded, at most 200 characters. */
 export function cleanPath(pathname: string): string {
-  const p = (pathname || "/")
+  const p = encodeOdd(pathname || "/")
     .split("/")
     .map((seg) => (seg && idLike(seg) ? ":id" : seg))
     .join("/");

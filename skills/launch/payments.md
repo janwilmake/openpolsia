@@ -63,7 +63,7 @@ Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST fo
 
 ## Approvals
 
-- `decideApproval approve` does what the card says with the same checks and effects as the founder's own click in the approvals view: sends the email, allows a kind of payment request for an app, opens Stripe's verification, restores a database, makes a clone link, posts a post. text is a card's editable text (an email reply's body, a post's text, a decision's note); answer is the founder's answer to a decision. Approving can email customers, post publicly or move real money: only on the founder's clear word for that card.
+- `decideApproval approve` does what the card says with the same checks and effects as the founder's own click in the approvals view: sends the email, allows a kind of payment request for an app, opens Stripe's verification, restores a database, makes a clone link, posts a post (only under the founder's posting rule; otherwise the post's confirm link for them). text is a card's editable text (an email reply's body, a post's text, a decision's note); answer is the founder's answer to a decision. Approving can email customers, post publicly or move real money: only on the founder's clear word for that card.
 - `listApprovals` shows the cards one at a time as an app where the client supports MCP apps (the founder approves, edits or rejects there), as text otherwise.
 - `decideApproval stopAllowing` (kind from `stripeStatus` appApprovals) works at once; `decideApproval allowAgain` makes a card and a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on: only then does that kind go through.
 

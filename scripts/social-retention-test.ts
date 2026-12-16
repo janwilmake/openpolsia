@@ -33,7 +33,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { handleAdmin } from "../src/platform/admin";
 import { fakeCompany } from "./app-fakes";
-import { accountByKey, disconnectAccount, saveAccount } from "../src/capabilities/social/social";
+import { accountByKey, disconnectAccount, forgetSocialAccounts, saveAccount } from "../src/capabilities/social/social";
 import { ensureInboxTable, forgetInboxAccount, pruneInboxMessages, pruneSocialInboxes, storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
 import { STATS_TABLE_SQL } from "../src/capabilities/social/social-posts";
 import {
@@ -50,6 +50,7 @@ import {
   sweepSocialForgets
 } from "../src/capabilities/social/social-retention";
 import { disconnectUnipile } from "../src/capabilities/social/unipile";
+import { postRuleOf, ruleChannels, setPostRule } from "../src/capabilities/social/post-rule";
 import { whatsappOff } from "../src/capabilities/phone/whatsapp";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -104,7 +105,8 @@ for (const m of [
   "0142_meta_inbox",
   "0143_whatsapp",
   "0145_unipile",
-  "0158_social_forget"
+  "0158_social_forget",
+  "0160_post_rule"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -424,6 +426,37 @@ await test("WhatsApp turned off: its messages leave the inbox (the whole network
   assert.equal(q("SELECT COUNT(*) AS n FROM whatsapp_window")[0].n, 0);
   assert.deepEqual(forgets(), []);
   cos.c1.sql.exec("DELETE FROM social_message");
+});
+
+await test("with the posting rule (post-rule.ts): who connected an account is written and follows a replacement; a disconnect takes the account's data and token, not the rule; a deleted company's rule goes with its tokens", async () => {
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c4', 'u1', 'delta', 'delta', 'describe', ?)`).run(nowIso);
+  cos.c4 = fakeCompany({ companyId: "c4" });
+  const by = () => q("SELECT connected_by FROM social_account WHERE company_id = 'c4' ORDER BY rowid").map((r) => r.connected_by);
+  const save = (id: string, o: Record<string, unknown> = {}) => saveAccount(env, "c4", "x", { profile: { id, handle: `h${id}` }, tokens: { access: `x-token-${id}` }, grantId: "g1", connectedBy: "u1", ...o }) as Promise<{ key: string }>;
+  const { key } = await save("7001");
+  await setPostRule(DB, "c4", "u1", { networks: ["x"], maxPerDay: null });
+  assert.deepEqual(await ruleChannels(DB, "c4", "u1"), ["x", `x:${key}`]);
+  // Replaced by someone else's sign-in: out of the rule, the old one's messages gone and its token revoked
+  storeInboxMessages(cos.c4.sql, [msg({ network: "x", accountKey: key, externalId: "r1" })]);
+  seen.length = 0;
+  assert.equal((await save("7002", { connectedBy: undefined })).key, key);
+  assert.deepEqual(by(), [null]);
+  assert.deepEqual(await ruleChannels(DB, "c4", "u1"), []);
+  assert.equal(msgs("c4").length, 0);
+  assert.ok(seen.some((s) => s.url.endsWith("/oauth2/revoke") && s.body.includes("token=x-token-7001")));
+  // Disconnected: its data and token go, the rule stays (another account may come)
+  storeInboxMessages(cos.c4.sql, [msg({ network: "x", accountKey: key, externalId: "r2" })]);
+  await disconnectAccount(env, DB, "c4", (await accountByKey(DB, "c4", key))!);
+  assert.equal(msgs("c4").length, 0);
+  assert.ok(seen.some((s) => s.url.endsWith("/oauth2/revoke") && s.body.includes("token=x-token-7002")));
+  assert.ok(await postRuleOf(DB, "c4"));
+  // The company deleted: the rule and the tokens
+  await save("7003");
+  await forgetSocialAccounts(env, "c4");
+  assert.equal(await postRuleOf(DB, "c4"), null);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c4'")[0].n, 0);
+  assert.ok(seen.some((s) => s.url.endsWith("/oauth2/revoke") && s.body.includes("token=x-token-7003")));
+  main.exec(`DELETE FROM "company" WHERE id = 'c4'`);
 });
 
 // ---------- The backfill after the deploy ----------

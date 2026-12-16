@@ -358,7 +358,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
       stripeOnYourAccount: { company: await by("stripe_shared_company"), links: await by("stripe_shared_link"), payments: await by("stripe_shared_charge") },
-      social: await by("social_account", "", ["owner_email", "owner_id"]),
+      social: await by("social_account", "", ["owner_email", "owner_id", "connected_by"]),
       socialInbox: await by("social_inbox", "", ["hook_id", "hook_secret_hash"]),
       routines: await by("routine_trigger"),
       weeklyReview: await by("weekly_review"),

@@ -35,9 +35,11 @@
 //   founder decides any card. Posts a day: POSTS_PER_DAY per account,
 //   COMPANY_POSTS_FACTOR times that per company and network.
 // - Posting is approve-to-post only: the agent drafts a post card
-//   (proposeCard kind post), and only the founder's approval (decideCard
-//   approve, the approvals view: founder-cards.ts) posts it, through
-//   socialPublisher on the card's networks that have an account here. Each
+//   (proposeCard kind post), and only the founder's approval posts it (its
+//   confirm link, or their yes in the chat: stripe-approval-link.ts), or
+//   the agent's decideCard approve under the founder's posting rule
+//   (post-rule.ts), through socialPublisher on the card's networks that
+//   have an account here. Each
 //   post's site links carry ?ref=<network> (cards.ts postText); the post's
 //   URL is stored on the card. POSTS_PER_DAY per company, network and UTC
 //   day; X also has a platform cap (caps.ts x_post: X bills per post).
@@ -132,6 +134,8 @@ import {
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
 import { forgetSocialAccountData, queueSocialForget } from "./social-retention";
+import { forgetPostRule } from "./post-rule";
+import { approvedMedia } from "./approved-media";
 import { GBP_NOT_AVAILABLE } from "./social-gbp";
 import {
   X_MEDIA_RECONNECT,
@@ -577,7 +581,7 @@ export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean }
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean; noReplace?: boolean; /** The user who signed in themselves (not an invite's or a social link's contributor) */ connectedBy?: string }
 ): Promise<{ key: string; replaced: boolean; again: boolean } | { error: string; keep?: string[] }> {
   const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
@@ -659,6 +663,12 @@ export async function saveAccount(
     }
     key = done.account_key;
   }
+  // For the posting rule (post-rule.ts ruleChannels, which needs this and the
+  // grant, so a write that fails never brings an account under the rule)
+  await env.DB.prepare(`UPDATE social_account SET connected_by = ? WHERE company_id = ? AND account_key = ? AND grant_id = ? AND updated_at = ?`)
+    .bind(a.connectedBy ?? null, companyId, key, a.grantId, now)
+    .run()
+    .catch(() => {});
   // TikTok's revoke ends the whole authorization of our app by that
   // account, the tokens just stored too: the same account connected again
   // keeps it (its old token simply runs out)
@@ -882,6 +892,8 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   // Sign-up codes kept for a social link's page (signup-codes.ts)
   await env.DB.prepare(`DELETE FROM social_link_code WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // The posting rule (post-rule.ts)
+  await forgetPostRule(env.DB, companyId);
   // The social inbox's rows and our Telegram webhooks (the DO goes with the company)
   await forgetInbox(env, companyId, (rows.results || []) as unknown as AccountRow[], true);
   await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ?`).bind(companyId).run().catch(() => {});
@@ -1731,6 +1743,12 @@ export async function mediaFingerprints(env: Env, companyId: string, paths: stri
   return out;
 }
 
+/** A network stopped because a file isn't the approved one (approved-media.ts) */
+export const mediaChanged = (paths: string[]) => {
+  const videos = paths.filter((p) => /\.(mp4|m4v|mov|webm)$/i.test(p)).length;
+  return `The ${!videos ? "image" : videos === paths.length ? "video" : "media"} changed after you approved it. Approve again.`;
+};
+
 /** A post card's media paths (cards.ts payload.media) */
 const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
 
@@ -1799,7 +1817,17 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     publish: async (channel, text, payload) => {
       const id = await companyId();
       if (!id || !netOf(channel)) return { error: "No account here." };
-      return publishPost(env, id, channel, text, payload, docs);
+      // Only the files as they were approved, whenever this runs (approved-media.ts)
+      const paths = [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)];
+      const m = await approvedMedia(env, id, paths, payload._mediaHash, docs);
+      if ("error" in m) return m;
+      try {
+        const out = await publishPost(m.env, id, channel, text, payload, m.docs);
+        return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
+      } catch (e) {
+        if (await m.changed()) return { error: mediaChanged(paths) };
+        throw e;
+      }
     },
     label: (channel) => {
       if (labels[channel]) return labels[channel];
@@ -1925,7 +1953,7 @@ export function socialTools(ctx: ToolContext) {
   return {
     connectSocial: tool({
       description:
-        `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account on that network. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card, never before; tokens are never shown.`,
+        `A one-time link (${MINUTES} minutes) the founder opens, signed in to OpenPolsia as the owner, to connect their account on that network. Connecting again replaces it, unless add. A post goes out from it only when the founder approves its card (or under their posting rule), never before; tokens are never shown.`,
       inputSchema: z.object({
         network: networkSchema,
         add: z.boolean().optional().describe("A second account on this network, next to the founder's"),
