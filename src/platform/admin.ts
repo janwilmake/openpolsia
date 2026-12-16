@@ -73,7 +73,7 @@ import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { waitlistForAdmin } from "./waitlist";
-import { oldFormsDryRun } from "./old-forms-gate";
+import { oldFormsDryRun, oldFormsStart } from "./old-forms-gate";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
 import { late } from "../late";
 import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/email/app-mail";
@@ -877,15 +877,16 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ judging: Number.isFinite(from) && from <= Date.now() ? "on" : "off", scanned: rows.length, companies, failed, next: rows.length === limit ? rows[rows.length - 1].id : null });
   }
   // GET ?after=&limit=&day=: a page of companies (by id; "next" for the next
-  // page) whose website's home page has an old sign-up form that would save
-  // (old-forms.ts), and who would get the email about it (old-forms-gate.ts),
-  // with its text (day: from when they save, e.g. "18 December"). Sends
-  // nothing, changes nothing.
+  // page) with a page, in any app served from files, that has an old sign-up
+  // form that would save (old-forms.ts), every such page, and who would get
+  // the email about it (old-forms-gate.ts), with its text (day: YYYY-MM-DD,
+  // from when they save; default tomorrow). Sends nothing, changes nothing.
   if (path === "/admin/api/old-forms/dry-run" && method === "GET") {
     await audit(env, actor, request);
     const after = url.searchParams.get("after") || "";
     const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 50, 1), 200);
-    const day = (url.searchParams.get("day") || "").slice(0, 40) || new Date(Date.now() + 86_400_000).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "Europe/Amsterdam" });
+    const day = url.searchParams.get("day") || new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    if (oldFormsStart(day) === null) return json({ error: "day: YYYY-MM-DD, the day the email names" }, 400);
     const save: SaveOldForms = async (html, page) => (await late()).saveOldForms(html, page);
     const out = await oldFormsDryRun(env, save, { after, limit, day });
     return json({ dryRun: true, day, wouldGet: out.companies.filter((c) => c.wouldGet).length, ...out });

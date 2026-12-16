@@ -260,7 +260,28 @@ await test("left as they are, byte for byte: forms with a target, sensitive fiel
     "data-action around the form": `<div data-controller="signup" data-action="submit->signup#send">${FORM(post)}</div>`,
     "data-action on the button": `<form ${post}>${email}<button data-action="signup#send">Join</button></form>`,
     "a friend's address": FORM(post, email + '<input type="email" name="friend_email" placeholder="Your friend&rsquo;s email">'),
-    "a button that says nothing of signing up": FORM(post, email, "Send")
+    "a button that says nothing of signing up": FORM(post, email, "Send"),
+    // Short words are known only from a short list: an ID's never
+    "Your ID number": FORM(post, email + '<label for="m">Your ID number</label><input id="m" name="message">'),
+    "NI number": FORM(post, email + '<input name="message" placeholder="NI number">'),
+    "Tu numero de CI": FORM(post, email + '<input name="mensaje" placeholder="Tu n&uacute;mero de CI">'),
+    "Seu RG": FORM(post, email + '<input name="mensagem" placeholder="Seu RG">'),
+    "Your ID in a name field": FORM(post, email + '<input name="name" placeholder="Your ID">'),
+    "BSN": FORM(post, email + '<input name="message" placeholder="BSN">'),
+    // What stands just before the form, or what a field points to
+    "a heading above: passport number": `<h2>Your passport number</h2><p>We check it within a day.</p><form ${post}>${email}<input name="name" placeholder="Name"><button>Join the waitlist</button></form>`,
+    "a paragraph above: symptoms": `<h1>Book a call</h1><p>Describe your symptoms and we'll call you back.</p><form ${post}>${email}<textarea name="message" placeholder="Your message"></textarea><button>Request a call</button></form>`,
+    "aria-describedby: passport": `${FORM(post, email + '<input name="name" placeholder="Name" aria-describedby="hint">')}<small id="hint">Write it as in your passport</small>`,
+    "aria-describedby on the form": `<div id="why"><span>We need your <b>date of birth</b> too</span></div>${FORM(`${post} aria-describedby="why"`)}`,
+    // Nothing chosen beforehand, and a yes only as a tick the visitor makes
+    "a radio chosen beforehand": FORM(post, email + '<label><input type="radio" name="role" value="owner" checked> Owner</label><label><input type="radio" name="role" value="agency"> Agency</label>'),
+    "a hidden consent": FORM(post, email + '<input type="hidden" name="consent" value="yes">'),
+    "a hidden marketing yes": FORM(post, email + '<input type="hidden" name="marketing_opt_in" value="1">'),
+    "a consent radio": FORM(post, email + '<label><input type="radio" name="terms" value="yes"> Agree</label>'),
+    // A field called as a honeypot that visitors see is a question
+    "a visible website_url": FORM(post, email + '<input name="website_url" placeholder="Your website">'),
+    "a visible hp": FORM(post, email + '<label>Leave this empty <input name="hp"></label>'),
+    "a visible honeypot": FORM(post, email + '<input name="honeypot" placeholder="Your website" class="field">')
   };
   for (const [what, html] of Object.entries(left)) assert.equal(await (await site({ "index.html": html, "thanks.html": "x" })).page(), html, what);
   // The post of such a form is refused as before, and nothing is kept
@@ -299,6 +320,19 @@ await test("the forms of the real pages: other languages, an example name, the s
   assert.match(await select.page(), /action="\/signup\?f=old"/);
 });
 
+await test("honeypots of the page's own that are out of sight are no question: taken over, and what a bot puts there isn't kept; prose before the form doesn't stop it", async () => {
+  for (const hp of [
+    '<label class="hp" aria-hidden="true">Leave this empty <input type="text" name="website_url" tabindex="-1" autocomplete="off"></label>',
+    '<div style="position:absolute; left:-5000px"><input name="_gotcha"></div>',
+    '<input type="text" name="hp" hidden>',
+    '<input type="hidden" name="honeypot">'
+  ]) {
+    const html = `<h2>Be the first to know when we launch</h2><p>We'll email you once, no spam.</p>${FORM('method="post"', '<input type="email" name="email">' + hp)}`;
+    const s = await site(html);
+    assert.match(await s.page(), /action="\/signup\?f=old"/, hp);
+  }
+});
+
 await test("a field for bots, as in our recipes: in every form we change, out of sight; filled in, nothing is kept", async () => {
   const s = await site(FORM('method="post"'));
   const html = await s.page();
@@ -330,7 +364,7 @@ await test("the gate: a company whose owner wasn't told (or said no) gets its pa
 });
 
 await test("the limits are /signup's: honeypots, a bad address, a repeat, 5 a visitor a day", async () => {
-  const s = await site(FORM('method="post"', '<input type="email" name="email"><input name="_gotcha">'));
+  const s = await site(FORM('method="post"', '<input type="email" name="email"><div style="display:none"><input name="_gotcha"></div>'));
   assert.equal((await s.send({ email: "bot@example.com", _gotcha: "x" })).status, 200);
   assert.equal((await s.send({ email: "nope" })).status, 400);
   assert.equal((await s.saved()).rows.length, 0);
