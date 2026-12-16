@@ -154,7 +154,7 @@ export const CLIENTS: ClientGuide[] = [
       </ol>`,
     more: `<p><strong>With Always allow</strong>: live payments and refunds and ad campaigns still wait for your click, unless you turned on Confirm in the chat. Before it deletes a company or posts, Claude is told to ask you. Email goes out at once.</p>
       <p><strong>With Confirm in the chat on</strong> (your Account page): leave <code>confirmAction</code> on ask, that is safer. Always allow is for voice: your yes in the chat is then the only confirmation.</p>
-      <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking before changes unless an Owner turns on <strong>Allow "Always allow" for connector tools</strong> in Organization settings.</p>
+      <p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors. Claude keeps asking? The Owner sets the tools to <strong>Always allow</strong> there, under <strong>Tools</strong>; then you do the same for yourself. <a href="/help#admin">A text for your admin</a>.</p>
       <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
       <p><strong>On your phone</strong>: add it once in the phone's browser. It then shows in the Claude app on iOS and Android. On Android, does the button open the Claude app? Copy its link and paste it in your browser. More: <a href="/phone">your phone</a>.</p>
       <p class="note">Voice mode uses your connectors too. Some people report that custom ones are missing there on an iPhone; typing works.</p>`,
@@ -712,12 +712,12 @@ export const CLIENTS: ClientGuide[] = [
         <li>Pick <strong>Cowork</strong> in the message box. The connector is there; it syncs at the start of each session.</li>
       </ol>`,
     more: `<p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members <strong>Connect</strong> it.</p>
-      <p class="note">On Team and Enterprise, tools of custom connectors ask before each call in Cowork unless an Owner allows "Always allow" (Organization settings → Cowork).</p>`,
+      <p class="note">On Team and Enterprise, Cowork asks before each change until an Owner turns on <strong>Allow "Always allow" for connector tools</strong> (Organization settings → Cowork → Permissions). <a href="/help#admin">A text for your admin</a>.</p>`,
     works: [
       ["Plans", "Cowork is on paid plans: Pro, Max, Ultra, Team and Enterprise", "part"],
       ["Tools", "Every tool; the connector you added at claude.ai, loaded at session start", "yes"],
       ["Views (MCP Apps)", "Interactive connectors work in Cowork; an organization's Owner can turn some off", "yes"],
-      ["Approvals", "Team and Enterprise: tool calls ask first unless an Owner allows Always allow", "part"]
+      ["Approvals", "Team and Enterprise: changes ask first until an Owner allows Always allow", "part"]
     ],
     uses: [
       { id: "inbox", prompt: "Go through the inbox and draft replies to every customer waiting." },
@@ -730,7 +730,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Do I add it twice, for chat and Cowork?", "No. A custom connector added at claude.ai is loaded in Cowork, synced at the start of each session."],
       ["Which plans have Cowork?", "The paid plans: Pro, Max, Ultra, Team and Enterprise."],
-      ["Why does Cowork ask before each tool call?", "On Team and Enterprise, custom connectors' tools are gated unless an Owner allows \"Always allow\" under Organization settings → Cowork."],
+      ["Why does Cowork ask before each change?", "On Team and Enterprise an Owner has to allow \"Always allow\" first: Organization settings → Cowork → Permissions. <a href=\"/help#admin\">A text for your admin</a>."],
       ["Is the Code tab the same as Cowork?", 'No. The desktop app\'s Code tab is Claude Code: <a href="/claude-code">Claude Code guide</a>.']
     ]
   },

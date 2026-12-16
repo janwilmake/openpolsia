@@ -777,7 +777,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     const addrs = [...g.matchAll(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)].map((x) => x[0]);
     check(`${p}: copy and send steps, only the example addresses, the footer links /docs`, g.includes('id="copy"') && g.includes('id="send"') && g.includes('href="/dpa"') && addrs.every((a) => a === "you@yourcompany.com" || a === "yourcompany@openpolsia.app" || a === "support@firmkit.ai") && g.includes('<a href="/docs">Docs</a>'), addrs.join(", "));
   }
-  check("dashboard: the footer links /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/docs">Docs</a>'));
+  check("dashboard: the footer links /help and /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/help">Help</a><a href="/docs">Docs</a>'));
 }
 
 // ---------- The guides: client pages, capability pages, /agents, comparisons, the sitemap ----------
@@ -795,7 +795,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/gemini-cli", "/grok-bot", "/dots", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder"
+      "/agents", "/features", "/alternatives/polsia", "/works-with", "/capabilities", "/cloudflare", "/for/smb", "/for/ai-agencies", "/for/teams", "/for/social-media", "/for/seo", "/for/website", "/for/hiring", "/cofounder", "/help"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -923,6 +923,24 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
+
+  // /help (help.ts): the stops, each with steps per AI, the admin's text, Still stuck; linked where people stop
+  const help = m.GUIDE_PAGES["/help"] ?? "";
+  const stops = help.split('<details name="stop"').slice(1);
+  check(
+    "/help: seven stops; each has 2 or 3 steps for Claude, Grok Bot, ChatGPT and the others, then Still stuck with an email and a call",
+    ["connect", "nothing", "asks", "admin", "live", "form", "pay"].every((id, i) => stops[i]?.startsWith(` id="${id}">`)) &&
+      stops.length === 7 &&
+      stops.every((s) => ["claude", "grok-bot", "chatgpt", "other"].every((ai) => [2, 3].includes((s.match(new RegExp(`<ol class="for for-${ai}">[\\s\\S]*?</ol>`))?.[0].match(/<li>/g) || []).length)) && s.includes("Still stuck?") && s.includes('href="mailto:jan@firmkit.ai?') && s.includes('href="/call"'))
+  );
+  check(
+    "/help: the admin's text says where (the Tools tab for chats, Cowork's own switch apart), to copy and to email; Firmkit's address on firmkit.ai",
+    ["claude.ai/admin-settings/connectors", "go to Tools, and set every group to", "Only if we use Cowork: Organization settings → Cowork → Permissions", "/security"].every((t) => stops[3].includes(t)) && stops[3].includes('href="mailto:?subject=') && m.brandText(help, m.brandOfHost("firmkit.ai")).includes("Address: https://firmkit.ai/mcp") && !/openpolsia\.com/.test(m.brandText(stops.join(""), m.brandOfHost("firmkit.ai")))
+  );
+  check(
+    "/help: no wrong Cowork line left in the Claude guide; every guide's footer, the docs and llms.txt link it",
+    !m.GUIDE_PAGES["/claude"].includes("for connector tools") && m.GUIDE_PAGES["/claude"].includes('href="/help#admin"') && m.GUIDE_PAGES["/claude-cowork"].includes("Cowork → Permissions") && Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/help">Help</a>')) && readFileSync(join(root, "public/docs.html"), "utf8").includes('<a href="/help">') && m.llmsTxt("https://openpolsia.com").includes("/help")
+  );
 
   // /mkb: gone, a 301 to /for/smb (GUIDE_REDIRECTS); every guide in English
   check(

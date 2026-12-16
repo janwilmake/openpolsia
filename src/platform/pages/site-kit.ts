@@ -638,6 +638,7 @@ export function footerHTML(footer: FooterLinks): string {
       ${col("What it does", footer.capabilities)}
       ${col("OpenPolsia", [
         { path: "/pricing", name: "Pricing" },
+        { path: "/help", name: "Help" },
         { path: "/docs", name: "Docs" },
         { path: "/blog", name: "Blog" },
         { path: "/alternatives", name: "Alternatives" },
