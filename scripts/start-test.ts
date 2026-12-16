@@ -30,8 +30,9 @@ import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, growPageHTML, newPageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
-import { brandSection, funnelSection, moneyByWeek, moneySection, startFunnelSection, waysSection } from "../src/platform/pages/admin-metrics";
-import { brandReport, waysIn } from "../src/platform/ways-in";
+import { brandSection, moneyByWeek, moneySection, onboardingSection, startFunnelSection } from "../src/platform/pages/admin-metrics";
+import { WAYS, brandReport, cameIn, onboarding, onboardingRows, type Person } from "../src/platform/ways-in";
+import type { Milestones } from "../src/platform/founder-step";
 import { firstTouchHeader, recordSignupSource, sourceName } from "../src/platform/signup-source";
 import { createHash } from "node:crypto";
 import { pendingOnboarding } from "../src/platform/onboarding";
@@ -1595,9 +1596,6 @@ await test("counted: people's steps, not bots, prefetches or our own links; the 
   main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(new Date(Date.now() - 8 * DAY).toISOString(), tea);
   assert.deepEqual((await week(Date.now() - 7 * DAY)).slice(2), [1, 0, 0, 0, 0, 0], "the rest came a week later");
   main.prepare(`UPDATE start_flow SET started_at = ? WHERE user_id = ?`).run(started, tea);
-  assert.ok(funnelSection(r, r).includes("30 days before"));
-  const bars = funnelSection(r);
-  assert.ok(bars.indexOf("Get started") < bars.indexOf("Form filled in") && bars.indexOf("First message") < bars.indexOf("<td>Routine") && !bars.includes("tea@") && funnelSection(null).includes("0118"));
   assert.ok(startFunnelSection(r).includes("<td>Claude</td><td>1</td>") && startFunnelSection(null).includes("0118"));
 });
 
@@ -1630,7 +1628,7 @@ await test("the kind of browser, by its user agent: the apps' own browsers, phon
   assert.equal(of(CHROME, { "sec-ch-ua-mobile": "?1" }), "phone");
 });
 
-await test("ways in: an invite counts new people only, at the furthest step they reached; straight from the AI only without Get started or an invite; each brand apart; the kind of site a view came from", async () => {
+await test("onboarding: who came in, each by one way (the one that came first), at the steps reached by the period's end; each brand apart; the kind of site a view came from", async () => {
   assert.deepEqual([sourceName("www.google.nl"), sourceName("t.co"), sourceName("github.com"), sourceName("news.ycombinator.com"), sourceName("claude.ai"), sourceName("example.org"), sourceName("", "twitter"), sourceName(null)], ["Google", "X", "GitHub", "Hacker News", "AI chat", "Other sites", "X", "Typed in or not sent"]);
   // Each network and engine by name, also by its apps' link hosts
   const named: [string, string][] = [
@@ -1661,32 +1659,65 @@ await test("ways in: an invite counts new people only, at the furthest step they
     CREATE TABLE eval_company (id TEXT PRIMARY KEY);
     CREATE TABLE company_invite (id TEXT, company_id TEXT, email TEXT, created_at TEXT, accepted_at INTEGER, accepted_by TEXT, revoked_at INTEGER);
     CREATE TABLE signup_source (user_id TEXT PRIMARY KEY, referrer_host TEXT, utm_source TEXT, mcp_client TEXT);
-    CREATE TABLE start_flow (user_id TEXT PRIMARY KEY, method TEXT);
     CREATE TABLE start_count (day TEXT, step TEXT, detail TEXT, brand TEXT, lang TEXT, n INTEGER);
-    CREATE TABLE funnel_event (user_id TEXT, kind TEXT, first_at TEXT);
-    CREATE TABLE mcp_grant (id TEXT, user_id TEXT, created_at TEXT);
-    CREATE TABLE mcp_call (grant_id TEXT, at TEXT);
-    CREATE TABLE ideas_run (user_id TEXT, asked INTEGER, at TEXT);`);
+    CREATE TABLE mcp_grant (id TEXT, user_id TEXT, created_at TEXT);`);
   const now = Date.parse("2026-12-13T12:00:00Z");
   const at = "2026-12-12T10:00:00.000Z";
+  const later = "2026-12-12T10:00:01.000Z";
   db.exec(`INSERT INTO company VALUES ('fk', 'firmkit'), ('op', NULL);
-    INSERT INTO "user" VALUES ('old', 'old@example.com', '2026-01-01T00:00:00.000Z', NULL), ('ann', 'ann@example.com', '${at}', 'firmkit'), ('bob', 'bob@example.com', '${at}', 'openpolsia'), ('cat', 'cat@example.com', '${at}', 'firmkit'), ('dan', 'dan@example.com', '${at}', NULL);
-    INSERT INTO company_invite VALUES ('i1', 'fk', 'ann@example.com', '${at}', ${Date.parse(at) + 1000}, 'ann', NULL), ('i2', 'fk', 'old@example.com', '${at}', NULL, NULL, NULL), ('i3', 'op', 'nobody@example.com', '${at}', NULL, NULL, NULL), ('i4', 'op', 'gone@example.com', '${at}', NULL, NULL, 1);
+    INSERT INTO "user" VALUES ('old', 'old@example.com', '2026-01-01T00:00:00.000Z', NULL), ('ann', 'ann@example.com', '${later}', 'firmkit'), ('bob', 'bob@example.com', '${at}', 'openpolsia'), ('cat', 'cat@example.com', '${at}', 'firmkit'), ('dan', 'dan@example.com', '${at}', NULL), ('eve', 'eve@example.com', '${at}', 'firmkit');
+    INSERT INTO company_invite VALUES ('i1', 'fk', 'ann@example.com', '${at}', ${Date.parse(at) + 1000}, 'ann', NULL), ('i2', 'fk', 'old@example.com', '${at}', NULL, NULL, NULL), ('i3', 'op', 'nobody@example.com', '${at}', NULL, NULL, NULL), ('i4', 'op', 'gone@example.com', '${at}', NULL, NULL, 1),
+      ('i5', 'fk', 'eve@example.com', '${later}', ${Date.parse(at) + 2000}, 'eve', NULL);
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${at}'), ('g2', 'bob', '${at}');
-    INSERT INTO mcp_call VALUES ('g1', '${at}');
     INSERT INTO signup_source VALUES ('bob', NULL, NULL, 'Claude'), ('cat', NULL, NULL, 'Claude'), ('dan', 'www.google.com', NULL, NULL);
-    INSERT INTO start_flow VALUES ('cat', 'idea');
     INSERT INTO start_count VALUES ('2026-12-12', 'seen', 'Google', 'firmkit', 'en', 3), ('2026-12-12', 'seen', 'X', 'openpolsia', 'en', 2);`);
-  const w = await waysIn(d1(db), 7, now);
-  assert.deepEqual(w.invite.map((s) => s.n), [2, 1, 1, 1, 1, 1, 0], "the one who had an account and the revoked one left out; the step without a click counts");
-  assert.deepEqual(w.invite[0].byBrand, { openpolsia: 1, firmkit: 1 });
-  assert.deepEqual(w.direct.map((s) => s.n), [1, 1, 0, 0], "Get started and invited left out");
-  assert.deepEqual((await waysIn(d1(db), 7, now, ["ann@example.com"])).invite.map((s) => s.n).slice(0, 2), [1, 0], "the owner");
+  // Each person once, by the way that came first: eve made her account on
+  // the website and was handed a company after it, so she stays there
+  const people = await cameIn(d1(db), 7, now);
+  const way = (w: string) => people.filter((p) => p.way === w).map((p) => p.user ?? "-").sort();
+  assert.deepEqual([way("home"), way("direct"), way("invite")], [["dan", "eve"], ["bob", "cat"], ["-", "ann"]], "the one who had an account and the revoked one left out");
+  const after = "2026-12-20T00:00:00.000Z";
+  const m = new Map<string, Milestones>([
+    ["ann", { connected: at, used: at }],
+    ["bob", { connected: at }],
+    ["dan", { connected: after }],
+    ["eve", { connected: at, used: at, live: at, ideasOn: at, payDone: at, paid: at, social: at }]
+  ]);
+  const rows = await onboarding(d1(db), m, 7, now);
+  assert.deepEqual(rows.map((r) => [r.step, r.n]), [["cameIn", 6], ["signedIn", 5], ["connected", 3], ["firstCall", 2], ["live", 1], ["ideasOn", 1], ["payDone", 1], ["paid", 1], ["social", 1]], "a step after the period's end not yet");
+  assert.deepEqual(rows[0].ways, { home: 2, direct: 2, invite: 2 });
+  assert.deepEqual(rows[0].byBrand, { openpolsia: 3, firmkit: 3 });
+  const owner = await onboarding(d1(db), m, 7, now, ["ann@example.com"]);
+  assert.deepEqual([owner[0].ways?.invite, owner[1].n], [1, 4], "the owner");
+  const before = await onboarding(d1(db), m, 7, now - 7 * 86400_000);
+  assert.ok(before.every((r) => r.n === 0));
   const b = await brandReport(d1(db), 7, now);
-  assert.deepEqual(b.weeks[0], { week: "2026-12-07", views: { openpolsia: 2, firmkit: 3 }, signups: { openpolsia: 2, firmkit: 2 }, connected: { openpolsia: 1, firmkit: 1 } });
+  assert.deepEqual(b.weeks[0], { week: "2026-12-07", views: { openpolsia: 2, firmkit: 3 }, signups: { openpolsia: 2, firmkit: 3 }, connected: { openpolsia: 1, firmkit: 1 } });
   const row = (s: string) => b.sources.find((x) => x.source === s);
-  assert.deepEqual([row("Invite")?.signups, row("Straight from their AI")?.signups, row("Google")?.signups, row("X")?.views], [{ openpolsia: 0, firmkit: 1 }, { openpolsia: 1, firmkit: 1 }, { openpolsia: 1, firmkit: 0 }, { openpolsia: 2, firmkit: 0 }]);
-  assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit") && waysSection(w).includes("By invite") && !waysSection(w).includes("@"));
+  assert.deepEqual([row("Invite")?.signups, row("Straight from their AI")?.signups, row("Google")?.signups, row("X")?.views], [{ openpolsia: 0, firmkit: 1 }, { openpolsia: 1, firmkit: 1 }, { openpolsia: 1, firmkit: 0 }, { openpolsia: 2, firmkit: 0 }], "an invite after the account isn't how they came");
+  assert.ok(b.weeks.slice(1).every((x) => x.views === null) && brandSection(b).includes("Firmkit"));
+  const html = onboardingSection(rows, before);
+  assert.ok(!html.includes("@") && onboardingSection(null).includes("Not available") && html.includes("7 days before"));
+  assert.ok(html.indexOf("Came in") < html.indexOf("Waiting list (home page form) <strong>2</strong>") && html.indexOf("Invite / handover") < html.indexOf("<td>Signed in") && html.indexOf("Allowed") < html.indexOf("Social connected"));
+  assert.ok(html.includes("<td><strong>5</strong></td><td>83%</td>"), "signed in: its share of all who came in");
+});
+
+await test("the onboarding table adds up: came in is the sum of its ways, each person in one; every step per brand is its number, never more than came in", () => {
+  const brands = ["openpolsia", "firmkit"] as const;
+  const people: Person[] = Array.from({ length: 60 }, (_, i) => ({ way: WAYS[i % 3], brand: brands[(i * 7) % 2], user: i % 5 === 4 && i % 3 === 2 ? null : `u${i}` }));
+  const keys = ["connected", "used", "live", "ideasOn", "payDone", "paid", "social"] as const;
+  const m = new Map<string, Milestones>(people.filter((p) => p.user).map((p, i) => [p.user!, Object.fromEntries(keys.filter((_, k) => (i * (k + 3)) % (k + 2) === 0).map((k) => [k, i % 4 ? "2026-12-12T00:00:00.000Z" : "2026-12-30T00:00:00.000Z"]))]));
+  const rows = onboardingRows(people, m, "2026-12-14T00:00:00.000Z");
+  const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
+  assert.equal(rows[0].step, "cameIn");
+  assert.equal(sum(rows[0].ways!), rows[0].n, "came in = the sum of its ways");
+  assert.equal(rows[0].n, people.length);
+  for (const r of rows) {
+    assert.equal(sum(r.byBrand), r.n, `${r.step}: the brands add up`);
+    assert.ok(r.n <= rows[0].n, `${r.step}: not more than came in`);
+    assert.equal(!!r.ways, r.step === "cameIn", "only came in is split by way");
+  }
+  assert.equal(rows[1].n, people.filter((p) => p.user).length, "signed in: who has an account");
 });
 
 await test("money per week: paid into wallets and used from them apart, credit we gave in neither; the fee per currency, live only; the old plan", async () => {

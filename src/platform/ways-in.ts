@@ -1,99 +1,130 @@
-// The two ways in next to the website's (start-flow.ts, startFunnel), and
-// the two brands side by side, for the owner (/admin/metrics). Counts only.
+// The onboarding in one table, every way in, and the two brands side by
+// side, for the owner (/admin/metrics). Counts only.
 //
+// Who came in during the period, each by one way, decided by what came
+// first:
+// - home: an account made on the website (the home page's waiting-list form
+//   or its sign-in), by no invite and not from an AI. Brand: the host it was
+//   made on ("user".brand).
+// - direct: an account made on the sign-in page their AI opened
+//   (signup_source.mcp_client: the connection came before the account), by
+//   no invite. Brand: as home.
 // - invite: people invited to a company in the period who had no account
 //   before it (a handover is an invite too). Brand: the company's.
-// - direct: accounts made in the period on the sign-in page their AI opened
-//   (signup_source.mcp_client: the connection came before the account),
-//   that came by no invite and no Get started. Brand: the host whose MCP
-//   address they added ("user".brand).
+// An account made before an invite stays in the way it came by (Jan builds
+// a waiting-list founder's company, then hands it over).
 //
-// Someone invited is counted there only, else by Get started, else direct.
+// From signed in on, the steps every way shares: the milestones of
+// founder-step.ts (one source with /admin/stuck), each counted when it was
+// reached before the period's end.
 import { brandOf, perBrand, type BrandId, type PerBrand } from "./brand";
 import { notEvalCompany, notEvalUser } from "./evals";
+import type { Milestone, Milestones } from "./founder-step";
 import { NO_SOURCE, sourceName } from "./signup-source";
-import { INVITED, periodOf } from "./start-flow";
+import { periodOf } from "./start-flow";
 
 const DAY = 86400_000;
 
-export const WAY_STEPS = {
-  invite: ["invited", "joined", "ai", "install", "connected", "firstCall", "routine"],
-  direct: ["signedIn", "connected", "firstCall", "routine"]
-} as const;
-export type Way = keyof typeof WAY_STEPS;
-export interface WayStep {
-  step: string;
+export const WAYS = ["home", "direct", "invite"] as const;
+export type Way = (typeof WAYS)[number];
+/** After "came in", in order; each but signedIn a founder-step milestone */
+export const ONBOARDING_STEPS = ["signedIn", "connected", "firstCall", "live", "ideasOn", "payDone", "paid", "social"] as const;
+export type OnboardingStep = "cameIn" | (typeof ONBOARDING_STEPS)[number];
+const MILESTONE_OF: Record<Exclude<(typeof ONBOARDING_STEPS)[number], "signedIn">, Milestone> = {
+  connected: "connected",
+  firstCall: "used",
+  live: "live",
+  ideasOn: "ideasOn",
+  payDone: "payDone",
+  paid: "paid",
+  social: "social"
+};
+
+export interface OnboardingRow {
+  step: OnboardingStep;
+  /** People at this step, each once */
   n: number;
   byBrand: PerBrand;
+  /** "cameIn" only: per way; they add up to n */
+  ways?: Record<Way, number>;
 }
 
-interface Reached {
-  ai: number;
-  install: number;
-  connected: number;
-  firstCall: number;
-  routine: number;
+export interface Person {
+  way: Way;
+  brand: BrandId;
+  /** Their account; null: invited, not (yet) joined */
+  user: string | null;
 }
-// What someone (u.id) did before ?2
-const REACHED = `EXISTS (SELECT 1 FROM funnel_event e WHERE e.user_id = u.id AND e.kind = 'start_ai' AND e.first_at < ?2) AS ai,
-  EXISTS (SELECT 1 FROM funnel_event e WHERE e.user_id = u.id AND e.kind = 'start_install' AND e.first_at < ?2) AS install,
-  EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.created_at < ?2) AS connected,
-  EXISTS (SELECT 1 FROM mcp_grant g JOIN mcp_call c ON c.grant_id = g.id WHERE g.user_id = u.id AND c.at < ?2) AS firstCall,
-  EXISTS (SELECT 1 FROM ideas_run r WHERE r.user_id = u.id AND r.asked = 0 AND r.at < ?2) AS routine`;
 
-/** Both ways' steps, each person at the furthest one they reached by the
- *  period's end (a later step counts as the ones before it). */
-export async function waysIn(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<Record<Way, WayStep[]>> {
+/** Who came in during the last `days` days, each once, by one way.
+ *  leaveOut: the owner's addresses (adminEmails), lowercase. */
+export async function cameIn(db: D1Database, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<Person[]> {
   const { since, until } = periodOf(days, now);
   const out = new Set(leaveOut);
-  const [invites, direct] = await Promise.all([
+  const [invites, accounts] = await Promise.all([
     db
       .prepare(
-        `SELECT i.email, i.accepted_by, u.email AS userEmail, c.brand, i.created_at AS invitedAt, u.createdAt AS userAt, u.id IS NOT NULL AND i.accepted_at < ?3 AS joined, ${REACHED}
+        `SELECT i.email, i.accepted_by, u.email AS userEmail, c.brand, i.created_at AS invitedAt, u.createdAt AS userAt, u.id IS NOT NULL AND i.accepted_at < ?3 AS joined
            FROM company_invite i LEFT JOIN company c ON c.id = i.company_id LEFT JOIN "user" u ON u.id = i.accepted_by
           WHERE i.created_at >= ?1 AND i.created_at < ?2 AND i.email <> '' AND (i.revoked_at IS NULL OR i.accepted_at IS NOT NULL) AND ${notEvalCompany("i.company_id")}
             AND NOT EXISTS (SELECT 1 FROM "user" o WHERE LOWER(o.email) = i.email AND o.createdAt < i.created_at)
           ORDER BY i.created_at`
       )
       .bind(since, until, Date.parse(until))
-      .all<{ email: string; userEmail: string | null; brand: string | null; invitedAt: string; userAt: string | null; joined: number } & Reached>(),
+      .all<{ email: string; accepted_by: string | null; userEmail: string | null; brand: string | null; invitedAt: string; userAt: string | null; joined: number }>(),
     db
       .prepare(
-        `SELECT u.email, u.brand, ${REACHED}
-           FROM "user" u JOIN signup_source s ON s.user_id = u.id AND s.mcp_client IS NOT NULL
+        `SELECT u.id, u.email, u.brand, s.mcp_client IS NOT NULL AS ai
+           FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id
           WHERE u.createdAt >= ?1 AND u.createdAt < ?2 AND ${notEvalUser("u.id")}
-            AND NOT EXISTS (SELECT 1 FROM start_flow f WHERE f.user_id = u.id AND COALESCE(f.method, '') <> '${INVITED}')
-            AND NOT EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id)`
+            AND NOT EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt)`
       )
       .bind(since, until)
-      .all<{ email: string; brand: string | null } & Reached>()
+      .all<{ id: string; email: string; brand: string | null; ai: number }>()
   ]);
-  const furthest = (way: Way, r: Partial<Reached> & { joined?: number }) => {
-    const steps = WAY_STEPS[way] as readonly string[];
-    for (let i = steps.length - 1; i > 0; i--) if (r[steps[i] as keyof Reached]) return i;
-    return 0;
-  };
-  // Each address once: invited twice is one person, at the furthest of both
-  const invited = new Map<string, { brand: BrandId; at: number }>();
+  // Each address once: invited twice is one person, joined if by either
+  const invited = new Map<string, Person>();
   for (const r of invites.results ?? []) {
     if (out.has(r.email) || out.has((r.userEmail ?? "").toLowerCase())) continue;
     // (accepted with another address, by someone who already had an account)
     if (r.userAt && r.userAt < r.invitedAt) continue;
     const had = invited.get(r.email);
-    invited.set(r.email, { brand: had?.brand ?? brandOf(r.brand).id, at: Math.max(had?.at ?? 0, r.joined ? Math.max(1, furthest("invite", r)) : 0) });
+    invited.set(r.email, { way: "invite", brand: had?.brand ?? brandOf(r.brand).id, user: had?.user ?? (r.joined ? r.accepted_by : null) });
   }
-  const alone = (direct.results ?? []).filter((r) => !out.has(r.email.toLowerCase())).map((r) => ({ brand: brandOf(r.brand).id, at: furthest("direct", r) }));
-  return { invite: stepsOf(WAY_STEPS.invite, [...invited.values()]), direct: stepsOf(WAY_STEPS.direct, alone) };
+  const made = (accounts.results ?? []).filter((r) => !out.has(String(r.email).toLowerCase())).map((r): Person => ({ way: r.ai ? "direct" : "home", brand: brandOf(r.brand).id, user: r.id }));
+  return [...made, ...invited.values()];
 }
 
-/** How many people reached each step, in all and per brand. */
-export function stepsOf(steps: readonly string[], people: { brand: BrandId; at: number }[]): WayStep[] {
-  return steps.map((step, i) => {
-    const there = people.filter((p) => p.at >= i);
+/** The steps of who came in during the period, each at the ones they
+ *  reached by its end. milestones: founder-step.ts founders(), per user. */
+export async function onboarding(db: D1Database, milestones: Map<string, Milestones>, days = 7, now = Date.now(), leaveOut: string[] = []): Promise<OnboardingRow[]> {
+  const { until } = periodOf(days, now);
+  const people = await cameIn(db, days, now, leaveOut);
+  return onboardingRows(people, milestones, until);
+}
+
+/** The rows from the people (pure: the checks use it) */
+export function onboardingRows(people: Person[], milestones: Map<string, Milestones>, until: string): OnboardingRow[] {
+  const row = (step: OnboardingStep, there: Person[]): OnboardingRow => {
     const byBrand = perBrand();
     for (const p of there) byBrand[p.brand]++;
     return { step, n: there.length, byBrand };
-  });
+  };
+  const ways = Object.fromEntries(WAYS.map((w) => [w, people.filter((p) => p.way === w).length])) as Record<Way, number>;
+  return [
+    { ...row("cameIn", people), ways },
+    ...ONBOARDING_STEPS.map((step) =>
+      row(
+        step,
+        people.filter((p) => {
+          if (!p.user) return false;
+          if (step === "signedIn") return true;
+          const at = milestones.get(p.user)?.[MILESTONE_OF[step]];
+          return !!at && at < until;
+        })
+      )
+    )
+  ];
 }
 
 // ---------- The brands side by side ----------
@@ -127,7 +158,7 @@ export async function brandReport(db: D1Database, days = 7, now = Date.now(), le
     ),
     all<{ detail: string; brand: string; n: number }>(`SELECT detail, brand, SUM(n) AS n FROM start_count WHERE day >= ? AND day < ? AND step = 'seen' AND detail <> '' GROUP BY detail, brand`, since.slice(0, 10), until.slice(0, 10)),
     all<{ brand: string | null; referrer_host: string | null; utm_source: string | null; mcp_client: string | null; tracked: number; invited: number }>(
-      `SELECT u.brand, s.referrer_host, s.utm_source, s.mcp_client, s.user_id IS NOT NULL AS tracked, EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id) AS invited
+      `SELECT u.brand, s.referrer_host, s.utm_source, s.mcp_client, s.user_id IS NOT NULL AS tracked, EXISTS (SELECT 1 FROM company_invite i WHERE i.accepted_by = u.id AND i.created_at < u.createdAt) AS invited
          FROM "user" u LEFT JOIN signup_source s ON s.user_id = u.id WHERE u.createdAt >= ?1 AND ${notEvalUser("u.id")} ${notUs}`,
       since,
       ...leaveOut
