@@ -17,26 +17,27 @@
     :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e39a7c; }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.45 var(--sans); }
-  body { padding: 14px; overflow-x: hidden; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 13px/1.4 var(--sans); }
+  body { padding: 12px; overflow-x: hidden; }
   body.none { padding: 0; }
-  h1 { font: 400 20px/1.2 var(--serif); margin: 0 0 8px; overflow-wrap: anywhere; }
-  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--line); min-height: 50px; }
-  .name { font-weight: 600; flex: 1; min-width: 7em; }
-  .ok { color: var(--forest); font-size: 13px; overflow-wrap: anywhere; }
-  .m { color: var(--muted); font-size: 13px; }
-  .sub { flex-basis: 100%; color: var(--muted); font-size: 12.5px; }
-  button { font: 500 13px var(--sans); border-radius: 8px; padding: 6px 14px; min-height: 34px; cursor: pointer; border: 1px solid var(--forest); background: var(--forest); color: var(--on-forest); }
-  button.sec { background: transparent; color: var(--ink); border-color: var(--line); }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 400px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 4px 8px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; text-align: center; }
+  .tile svg { width: 30px; height: 30px; display: block; }
+  .tile .n { font-size: 11.5px; font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile.off .logo, .tile.off .n { filter: grayscale(1); opacity: .45; }
+  .t { font-size: 10.5px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 20px; line-height: 20px; }
+  .t.ok { color: var(--forest); }
+  button { font: 500 10.5px var(--sans); border-radius: 6px; padding: 0 8px; height: 20px; cursor: pointer; border: 1px solid var(--forest); background: var(--forest); color: var(--on-forest); }
   button:disabled { opacity: .5; cursor: default; }
-  button.a { background: none; border: 0; padding: 0; min-height: 0; color: var(--forest); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  button.a { background: none; border: 0; padding: 0; height: auto; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
   button:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
-  .foot { border-top: 1px solid var(--line); padding-top: 8px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
-  .err { color: var(--rust); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+  .foot { margin-top: 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .err { color: var(--rust); font-size: 12px; margin-top: 8px; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
-<div id="main"><div class="m">Loading…</div></div>
+<div id="main"><div class="t">Loading…</div></div>
 <script>
 (function () {
   "use strict";
@@ -118,33 +119,46 @@
   // ---------- View ----------
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function btn(cls, text, fn) { var b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; }
+  // The networks' logos (Simple Icons, CC0), put in when served: social-app.ts
+  var ICONS = {}/*ICONS*/;
+  function logo(network) {
+    var ns = "http://www.w3.org/2000/svg", i = ICONS[network], svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "logo"); svg.setAttribute("aria-hidden", "true");
+    if (i) {
+      var p = document.createElementNS(ns, "path");
+      p.setAttribute("d", i.path);
+      // Black logos follow the text colour (dark mode)
+      p.setAttribute("fill", i.hex === "#000000" ? "currentColor" : i.hex);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
   function render() {
     var main = document.getElementById("main"); main.textContent = "";
     document.body.className = none ? "none" : "";
     if (none) return sendSize();
-    if (!d) { main.appendChild(el("div", "m", "Loading…")); return sendSize(); }
-    main.appendChild(el("h1", null, d.company.name + " on social"));
+    if (!d) { main.appendChild(el("div", "t", "Loading…")); return sendSize(); }
+    var grid = el("div", "grid");
     d.networks.forEach(function (n) {
-      var row = el("div", "row");
-      row.appendChild(el("span", "name", n.label));
-      if (n.state === "connected") row.appendChild(el("span", "ok", "✓ " + n.who));
-      else if (n.state === "coming") row.appendChild(el("span", "m", "In review"));
+      var on = n.state === "connected" || n.again;
+      var tile = el("div", "tile" + (on ? "" : " off"));
+      tile.title = n.label;
+      tile.appendChild(logo(n.network));
+      tile.appendChild(el("span", "n", n.label));
+      if (n.state === "connected") tile.appendChild(el("span", "t ok", n.who || "✓"));
+      else if (n.state === "coming") tile.appendChild(el("span", "t", "soon"));
       else {
-        var b = btn("", busy ? "Opening…" : n.again ? "Connect again" : "Connect", function () { connect(n); });
+        var b = btn("", busy ? "…" : n.again ? "Reconnect" : "Connect", function () { connect(n); });
         b.disabled = busy;
-        row.appendChild(b);
+        tile.appendChild(b);
       }
-      if (n.state !== "connected" && n.signUp) {
-        var sub = el("span", "sub", "No account yet? ");
-        sub.appendChild(btn("a", "Create one", function () { openLink(n.signUp); }));
-        row.appendChild(sub);
-      }
-      main.appendChild(row);
+      grid.appendChild(tile);
     });
-    if (d.signup) main.appendChild(el("div", "foot", "New accounts: sign up with " + d.signup + " (its codes show on the Connect page)."));
+    main.appendChild(grid);
+    if (d.signup && d.open.length) main.appendChild(el("div", "foot", "No account yet? Sign up with " + d.signup + ", then Connect."));
     if (d.unipile) {
-      var u = el("div", "foot", "In review, or no official way? ");
-      u.appendChild(btn("a", "Your own login (Unipile)", function () { say("Connect my own " + d.unipile.networks.join(" or ") + " login through Unipile: tell me the risk first."); }));
+      var u = el("div", "foot");
+      u.appendChild(btn("a", "Own login (Unipile)", function () { say("Connect my own " + d.unipile.networks.join(" or ") + " login through Unipile: tell me the risk first."); }));
       main.appendChild(u);
     }
     if (error) main.appendChild(el("div", "err", error));

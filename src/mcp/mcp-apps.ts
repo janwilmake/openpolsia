@@ -106,7 +106,7 @@ import deleteCompanyHTML from "./mcp-apps/delete-company.html";
 import unipileHTML from "./mcp-apps/unipile.html";
 import { CONNECT_UNIPILE_TOOL, UNIPILE_URI, connectUnipileCall } from "../capabilities/social/unipile-app";
 import socialHTML from "./mcp-apps/social.html";
-import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall } from "../capabilities/social/social-app";
+import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall, socialView } from "../capabilities/social/social-app";
 import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
 
@@ -154,7 +154,7 @@ const RESOURCES = [
   { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false },
   { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false },
   { uri: UNIPILE_URI, name: "connectUnipile", title: "Connect through Unipile", description: "The risk to accept, then Unipile's sign-in", html: unipileHTML, connect: false, media: false },
-  { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialHTML, connect: false, media: false }
+  { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialView(socialHTML), connect: false, media: false }
 ];
 type ViewReach = { connect: boolean; media: boolean };
 

@@ -6864,6 +6864,10 @@ await test("connectSocial alone: a row per network (connected with its handle, o
     assert.deepEqual([bsky.state, bsky.who, bsky.signUp], ["connected", "@acme.bsky.social", undefined]);
     for (const n of s.networks.filter((n: any) => n.network !== "bluesky")) assert.equal(n.signUp, (SIGN_UP as any)[n.network], n.network);
     assert.equal(s.company.slug, "acme");
+    // The view has the logos (Simple Icons) in it, nothing loaded from outside
+    const view = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: SOCIAL_URI } })).json()) as any).result.contents[0].text as string;
+    assert.ok(!view.includes("{}/*ICONS*/"));
+    assert.match(view, /"linkedin":\{"hex":"#0A66C2","path":"M/);
     const text = r.result.content[0].text as string;
     assert.match(text, /- Bluesky: connected \(@acme\.bsky\.social\)/);
     assert.match(text, /no account yet\? https:\/\/x\.com\/i\/flow\/signup/);

@@ -3,11 +3,12 @@
 // view mcp-apps/social.html). Getting seen starts here, once the website is
 // live (founder-step.ts).
 //
-// - A row per network (SOCIAL_APP_NETWORKS): connected (its handle), or not
-//   yet with one button, or "in review" (the network's app isn't open to
-//   everyone yet). A row without an account says so in one line, with the
-//   network's own sign-up (SIGN_UP) and the company's sign-up email
-//   (signup-codes.ts), so the codes the networks send come to the company.
+// - A tile per network (SOCIAL_APP_NETWORKS), its logo (socialView):
+//   connected (its handle), or grey with one button, or "soon" (the
+//   network's app isn't open to everyone yet). One line under them: sign up
+//   with the company's sign-up email (signup-codes.ts), so the codes the
+//   networks send come to the company. The text has each network's own
+//   sign-up (SIGN_UP).
 // - The button opens the social link (social-link.ts, connectSocial link):
 //   one page where the founder, on any device, or whoever they send it to,
 //   signs up and connects every network, with no account here. The view
@@ -25,6 +26,7 @@ import { NETWORK_LABEL, accountProfile, companyAccounts, type AccountRow, type S
 import { linkConnectable } from "./social-link";
 import { signupAddress } from "./signup-codes";
 import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConfigured, unipileMonthly } from "./unipile";
+import { SIMPLE_ICONS } from "../../platform/pages/brand-icons";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
 export const SOCIAL_URI = "ui://openpolsia/social-1.html";
@@ -49,7 +51,7 @@ export const SOCIAL_APP_TOOL: McpToolDef = {
   name: SOCIAL_APP_NAME,
   title: "Social Accounts to Connect",
   description:
-    "The first step once the website is live: a panel for the founder with a row per network (LinkedIn, X, Bluesky, TikTok, Threads, Instagram, Facebook Page), connected or not, one button each that opens the social link (one page where they, on any device, or someone they send it to, sign up and connect), and the network's own sign-up for one they have no account on. Without a panel the same rows come as text. Once one is connected: draft 3 launch posts as post cards.",
+    "The first step once the website is live: a panel for the founder with a tile per network (LinkedIn, X, Bluesky, TikTok, Threads, Instagram, Facebook Page), connected or not, one button each that opens the social link (one page where they, on any device, or someone they send it to, sign up and connect), and the network's own sign-up for one they have no account on. Without a panel the same rows come as text. Once one is connected: draft 3 launch posts as post cards.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   _meta: { ui: { resourceUri: SOCIAL_URI, visibility: ["model", "app"] }, "ui/resourceUri": SOCIAL_URI }
@@ -120,3 +122,7 @@ export async function socialAppCall(env: Env, x: { company: { id: string; slug: 
     isError: false
   };
 }
+
+/** The view with the networks' logos in it (Simple Icons, CC0): served as one file */
+export const socialView = (html: string): string =>
+  html.replace("{}/*ICONS*/", JSON.stringify(Object.fromEntries(SOCIAL_APP_NETWORKS.map((n) => [n, { hex: SIMPLE_ICONS[n]?.hex, path: SIMPLE_ICONS[n]?.path }]))));
