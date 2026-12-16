@@ -34,9 +34,8 @@ export const LIVE_DAYS = 28;
  *  founder opened (mcp-upload.ts, social-connect.ts, mcp-secret.ts) and the
  *  views' tools (mcp-apps.ts); saveFile while it is off (mcp-file-transfer.ts) */
 const EXTRA_DOING = ["saveFile", "decideCard", "stripeRule", "postRule", "upload", "socialConnect", "secretLink", "routineLink"];
-/** Not read-only, but changes nothing about a company (screenshotPage:
- *  only with saveAs, mostly it looks) */
-export const NOT_DOING = new Set(["switchCompany", "screenshotPage"]);
+/** Not read-only, but changes nothing about a company */
+const NOT_DOING = new Set(["switchCompany"]);
 
 /** The tools that count as doing: every tool not marked readOnlyHint
  *  (mcp-tool-meta.ts), and the extra calls above. */

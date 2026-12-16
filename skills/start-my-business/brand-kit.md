@@ -22,7 +22,7 @@ Colors: `ink` (text), `paper` (background), `primary` (buttons, the icon), `acce
 1. Write the five files to apps/brand/: config.js, openpolsia.json and index.js from below, icon.svg (square, viewBox "0 0 64 64", no text, no outside links) and logo.svg (the icon left, the name right; viewBox about "0 0 320 64"). `deployApp` "brand".
 2. `testApp` "/" (the brand page: every pair's contrast), "/og.png" and "/icon.png" (each a 200 with image/png; the first time each takes a few seconds). `screenshotPage` app "brand" path "/" and path "/og-card": look at the icon, the logo and the preview card (on "/" the preview image may still be loading in a screenshot: "/og-card" is the card); fix what looks wrong (at most 3 rounds).
 3. Show the founder the brand page (the preview's address). With their yes: `promoteApp` "brand".
-4. Wire it into the website, with their yes: `writeFile` apps/site/favicon.svg with the icon's SVG, and in every page's `<head>` (the live brand app's address, from `listApps`):
+4. Wire it into the website, with their yes: `writeFile` apps/site/favicon.svg with the icon's SVG, and in every page's `<head>` (the live brand app's address, from `listApps`; replace the og:image line):
 
 ```html
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">

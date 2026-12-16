@@ -316,7 +316,7 @@ await test("the page check: testApp lists what a page misses (title over 60, des
     "<title> is 74 characters (search results cut it after about 60)",
     'no <meta name="description">',
     'no <meta property="og:title">',
-    'no <meta property="og:image"> (link previews show no picture: screenshotPage saveAs "apps/<app>/og.png" makes one)',
+    'no <meta property="og:image"> (link previews show no picture: writeFile title "apps/<app>/og.png" screenshotOf "<app>" makes one)',
     "2 <h1> elements (one is best)",
     'no lang on <html> (like <html lang="en">)',
     'no <meta name="viewport"> (phones show it zoomed out)'
