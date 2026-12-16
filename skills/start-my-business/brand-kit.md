@@ -9,7 +9,7 @@ Rules:
 - Text colors need a contrast of at least 4.5 to 1 (WCAG AA): the brand page shows each pair. Fix a "too low" pair before you show the founder.
 - Only the founder's facts in the tagline and on the preview image: no claims, numbers or reviews they didn't give.
 - Worker app: the trial or the Company plan (`deployApp`'s paywall answer says how).
-- A site just live, with a card: offer only the link preview (colors and font from the page, a one-shape icon, steps 2, 4, 5).
+- A site just live has a screenshot link preview; with a card, offer a nicer one (the page's colors and font, a one-shape icon).
 
 ## 1. Ask, then draw
 
@@ -22,7 +22,7 @@ Colors: `ink` (text), `paper` (background), `primary` (buttons, the icon), `acce
 1. Write the five files to apps/brand/: config.js, openpolsia.json and index.js from below, icon.svg (square, viewBox "0 0 64 64", no text, no outside links) and logo.svg (the icon left, the name right; viewBox about "0 0 320 64"). `deployApp` "brand".
 2. `testApp` "/" (the brand page: every pair's contrast), "/og.png" and "/icon.png" (each a 200 with image/png; the first time each takes a few seconds). `screenshotPage` app "brand" path "/" and path "/og-card": look at the icon, the logo and the preview card (on "/" the preview image may still be loading in a screenshot: "/og-card" is the card); fix what looks wrong (at most 3 rounds).
 3. Show the founder the brand page (the preview's address). With their yes: `promoteApp` "brand".
-4. Wire it into the website, with their yes: `writeFile` apps/site/favicon.svg with the icon's SVG, and in every page's `<head>` (the live brand app's address, from `listApps`):
+4. Wire it into the website, with their yes: `writeFile` apps/site/favicon.svg with the icon's SVG, and in every page's `<head>` (the live brand app's address, from `listApps`; replace the og:image line):
 
 ```html
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">

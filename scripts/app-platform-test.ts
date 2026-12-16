@@ -67,6 +67,8 @@ import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-s
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { BUILD_CLIENT_ID, buildRefuses } from "../src/mcp/mcp-oauth";
+import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { fakeCompany } from "./app-fakes";
 
 let passed = 0;
@@ -1115,6 +1117,68 @@ await test("screenshotPage: an app's preview or live address, or any public page
       assert.equal(bad.content.length, 1);
       assert.match(bad.content[0].text, re);
     }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("writeFile screenshotOf: an app's live page at 1200 x 630 saved as a company file through the upload path (no card needed); only a .png; a refused upload gives the render back", async () => {
+  const { d1, count } = fakeD1();
+  const realFetch = globalThis.fetch;
+  const asked: any[] = [];
+  globalThis.fetch = (async (_url: string, init: any) => (asked.push(JSON.parse(init.body)), new Response(PNG, { headers: { "content-type": "image/png", "x-browser-ms-used": "500" } }))) as any;
+  const uploads: any[] = [];
+  let answer: any = { status: 200, body: { saved: ["apps/site/og.png"] } };
+  const ctx: any = {
+    sql: { exec: () => [] },
+    db: d1,
+    env: { CF_ACCOUNT_ID: "acc", CF_BROWSER_TOKEN: "t" },
+    companyId: "c1",
+    companySlug: "acme",
+    paidSubscriber: false,
+    apps: { list: () => [{ name: "site", previewUrl: "https://site--preview-abc123def--acme.openpolsia.app", liveUrl: "https://acme.openpolsia.app" }, { name: "shop", previewUrl: "https://shop--preview-abc123def--acme.openpolsia.app" }], usage: { add: () => {} } },
+    mcp: { grantId: "g", origin: "https://openpolsia.com", saveFiles: async (u: any, entries: any[]) => (uploads.push({ u, entries }), answer) }
+  };
+  const shot = (args: object, c = ctx) => mcpRunTool(c, "writeFile", { title: "apps/site/og.png", ...args }) as Promise<any>;
+  try {
+    const r = await shot({ screenshotOf: "site" });
+    assert.equal(r.isError, false, r.content[0].text);
+    const meta = JSON.parse(r.content[0].text);
+    assert.deepEqual([meta.url, meta.saved, meta.size], ["https://acme.openpolsia.app", ["apps/site/og.png"], "1200 x 630"]);
+    assert.deepEqual([asked[0].url, asked[0].viewport.width, asked[0].viewport.height, asked[0].screenshotOptions], ["https://acme.openpolsia.app/", 1200, 630, { type: "png", fullPage: false }], "the link preview's size");
+    assert.deepEqual(uploads[0].u, { folder: "", replace: false });
+    assert.deepEqual([uploads[0].entries[0].path, Buffer.from(uploads[0].entries[0].bytes).equals(Buffer.from(PNG))], ["apps/site/og.png", true]);
+    assert.equal(count("browser:c1"), 1, "one of the company's daily renders");
+    // A public address, as screenshotPage's url
+    assert.equal((await shot({ screenshotOf: "https://example.com/" })).isError, false);
+    assert.equal(asked[1].url, "https://example.com/");
+    assert.equal(count("browser:c1"), 2);
+    // What the upload refuses (its own checks and limits) says why, and the render isn't counted
+    answer = { status: 200, body: { saved: [], notSaved: [{ path: "apps/site/og.png", reason: "the company's uploads for today are used up" }] } };
+    const refused = await shot({ screenshotOf: "site" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /Not saved: the company's uploads for today are used up/);
+    assert.equal(count("browser:c1"), 2, "a refused upload gives its render back");
+    const n = asked.length;
+    for (const [args, re] of [
+      [{ title: "apps/site/og.jpg", screenshotOf: "site" }, /saves a \.png/],
+      [{ title: "../og.png", screenshotOf: "site" }, /Not saved/],
+      [{ screenshotOf: "site", content: "x" }, /no content, fromUrl or id/],
+      [{ screenshotOf: "nope" }, /there is no app/],
+      [{ screenshotOf: "shop" }, /isn't live yet/]
+    ] as const) {
+      const bad = await shot(args);
+      assert.equal(bad.isError, true, JSON.stringify(args));
+      assert.match(bad.content[0].text, re);
+    }
+    assert.match((await shot({ screenshotOf: "site" }, { ...ctx, mcp: { grantId: "g", origin: "https://openpolsia.com" } })).content[0].text, /connected agents/);
+    assert.equal(asked.length, n, "a refused screenshotOf renders nothing");
+    // screenshotPage stays a read: no question before each screenshot
+    assert.equal(TOOL_META.screenshotPage.annotations.readOnlyHint, true);
+    // A Build connection (Jan builds v1): only the site's own page; trials not at all
+    const build = (a: object) => buildRefuses({ client_id: BUILD_CLIENT_ID }, "writeFile", { title: "apps/site/og.png", ...a });
+    assert.deepEqual([build({ screenshotOf: "site" }), build({ screenshotOf: "https://example.com/" })], [false, true]);
+    assert.equal(trialArgsProblem("writeFile", { title: "apps/site/og.png", screenshotOf: "site" }), "Saving a screenshot (screenshotOf)");
   } finally {
     globalThis.fetch = realFetch;
   }

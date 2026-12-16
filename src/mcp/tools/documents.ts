@@ -13,7 +13,8 @@ import { imageBytes, imageSummary, isBase64Title, isImageTitle, publicUrl } from
 import { docFilePathError, filesPrefix } from "../../capabilities/files/doc-files";
 import { FROM_URL_PER_DAY, editVersion, fetchPublicFile, fromUrlPath, pageInsteadOfFile, type KeptVersion } from "../mcp-upload";
 import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, SHOW_IMAGE_PX, shownImage } from "../../capabilities/hosting/app-browser-tool";
-import { reserveDailyLimit } from "../../platform/caps";
+import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
+import { BrowserError, renderPage, restRenderer } from "../../capabilities/hosting/app-browser";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
@@ -74,6 +75,9 @@ function documentText(sql: ToolContext["sql"], doc: { id: string; title: string 
 const FIRM_MD_NOTE = { renamed: `The document "Business Profile" is ${FIRM_MD} now: use that name.` };
 
 const BINARY = "This document is binary (an image, font, PDF or audio). Replace it with writeFile fromUrl (a public address), uploadFiles or uploadLink.";
+
+/** writeFile screenshotOf: the link preview's size (og:image) */
+export const OG_SIZE = { width: 1200, height: 630 };
 
 export function documentTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -203,6 +207,48 @@ export function documentTools(ctx: ToolContext) {
    *  run on the founder's site (images, fonts, PDFs, audio; text as .md,
    *  .txt or .csv): an SVG, HTML, script or style from elsewhere would be
    *  served from the founder's own address */
+  /** writeFile screenshotOf: an app's live page (or a public address) at
+   *  the link preview's size (og:image), saved at title as fromUrl saves:
+   *  an upload's one file. The screenshot counts as one of the company's
+   *  daily renders, unless the upload refuses it. */
+  const saveScreenshot = async (title: string, of: string) => {
+    if (!ctx.mcp?.saveFiles) return { error: "screenshotOf is for connected agents (MCP) only." };
+    const bad = newTitleError(title);
+    if (bad) return { error: `Not saved: ${bad}.` };
+    if (!/\.png$/i.test(title)) return { error: 'screenshotOf saves a .png, e.g. title "apps/site/og.png".' };
+    let url = String(of).trim();
+    if (!/^https?:\/\//i.test(url)) {
+      const app = ctx.apps?.list(ctx.companySlug).find((a) => a.name === url);
+      if (!app) return { error: `screenshotOf is an app's name (its live page) or a public address; there is no app "${oneLine(url, 40)}" (listApps).` };
+      if (!app.liveUrl) return { error: `${url} isn't live yet: promoteApp first (the link preview shows the live page).` };
+      url = app.liveUrl;
+    }
+    let shot: Uint8Array;
+    // (the day its render is counted on)
+    const day = capDay();
+    try {
+      shot = (
+        await renderPage(
+          { render: ctx.env ? restRenderer(ctx.env) : null, db: ctx.db, meter: (ms) => ctx.apps?.usage.add("", { browser_ms: ms }) },
+          { companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free" },
+          "screenshot",
+          { url, device: "desktop", ...OG_SIZE }
+        )
+      ).bytes;
+    } catch (e) {
+      if (e instanceof BrowserError) return { error: e.message };
+      throw e;
+    }
+    const out = await ctx.mcp.saveFiles({ folder: "", replace: false }, [{ path: title, bytes: shot }]);
+    const body = out.body as Record<string, any>;
+    if (out.status >= 400 || !(body.saved?.length || body.unchanged)) {
+      await releaseDailyAmount(ctx.db, `browser:${ctx.companyId}`, 1, day).catch(() => {});
+      const why = body.notSaved?.[0]?.reason;
+      return { ...body, error: why ? `Not saved: ${why}.` : String(body.error || "Not saved. Try again.") };
+    }
+    const image = shownImage(shot);
+    return { ...body, url, size: `${OG_SIZE.width} x ${OG_SIZE.height}`, ...(image && image !== "large" ? { ...image, check: `Saved as ${title}. ${IMAGE_UNTRUSTED}` } : {}) };
+  };
   const saveFromUrl = async (title: string, url: string) => {
     if (!ctx.mcp?.saveFiles) return { error: "fromUrl is for connected agents (MCP) only." };
     const bad = newTitleError(title);
@@ -275,7 +321,8 @@ export function documentTools(ctx: ToolContext) {
     writeFile: tool({
       description:
         "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. " +
-        "fromUrl instead of content: we fetch a public file (an image, font, PDF, audio, .md/.txt/.csv) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another.",
+        "fromUrl instead of content: we fetch a public file (an image, font, PDF, audio, .md/.txt/.csv) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another. " +
+        'screenshotOf instead of content: an app\'s live page (its name) or a public address, saved at title as a 1200 x 630 PNG, the link preview (og:image), e.g. title "apps/site/og.png", screenshotOf "site".',
       inputSchema: z.object({
         id: z
           .string()
@@ -283,9 +330,14 @@ export function documentTools(ctx: ToolContext) {
           .describe("The document to update (default: the one at this path)"),
         title: z.string().describe("Its path, e.g. apps/site/index.html"),
         content: z.string().optional().describe("Document content"),
-        fromUrl: z.string().optional().describe("Instead of content: a public https address of a file, e.g. an image; saved at title")
+        fromUrl: z.string().optional().describe("Instead of content: a public https address of a file, e.g. an image; saved at title"),
+        screenshotOf: z.string().optional().describe('Instead of content: an app\'s name (its live page) or a public address, saved at title as a 1200 x 630 PNG, e.g. "site"')
       }),
-      execute: async ({ content, fromUrl, ...input }) => {
+      execute: async ({ content, fromUrl, screenshotOf, ...input }) => {
+        if (screenshotOf !== undefined) {
+          if (content !== undefined || fromUrl !== undefined || input.id !== undefined) return { error: "screenshotOf saves the screenshot at title: give no content, fromUrl or id with it." };
+          return saveScreenshot(input.title, screenshotOf);
+        }
         if (fromUrl !== undefined) {
           if (content !== undefined || input.id !== undefined) return { error: "fromUrl saves the file at title: give no content or id with it." };
           return saveFromUrl(input.title, fromUrl);
