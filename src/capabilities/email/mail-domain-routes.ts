@@ -5,8 +5,8 @@
 //   POST   /api/company/:id/mail-domain/check        {domain?} check at Resend now
 //   POST   /api/company/:id/mail-domain/local-part   {localPart, domain?}
 //   DELETE /api/company/:id/mail-domain?domain=      remove one (no domain: only when there is one)
-// (domain left out: the company's default email domain; a company may have
-// several, see mail-domain.ts)
+// (domain left out: the default email domain, else the first one listed;
+// a company may have several, see mail-domain.ts)
 // Connect with Cloudflare for the records: /api/domains/cloudflare/mail-start
 // (domain-routes.ts). The section itself is on the domain page of the
 // website (pages/mail-panel.ts).

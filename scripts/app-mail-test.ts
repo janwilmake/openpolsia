@@ -501,7 +501,7 @@ await test("brand: a Firmkit company's app email goes from <slug>@firmkit.cloud 
     assert.equal(lastCall().body.from, '"Acme Bookings" <acme@firmkit.cloud>', "no from: the company's name, on its brand's mail domain");
     await t.send(t.gateway("site", "production"), email({ from: "Acme <acme@openpolsia.app>", to: "third@example.com" }));
     assert.equal(lastCall().body.from, '"Acme" <acme@openpolsia.app>', "every brand's address of the company is its own");
-    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'hello', 'verified', 0, '2026-01-01')`).run();
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'hello', 1, 'verified', 0, '2026-01-01')`).run();
     await t.send(t.gateway("site", "production"), email({ to: "second@example.com" }));
     assert.equal(lastCall().body.from, '"Acme" <hello@acme.com>');
     assert.equal(lastCall().body.reply_to, "acme@firmkit.cloud", "replies come back to the company inbox");
@@ -590,20 +590,32 @@ await test("an app without from sends from the domain it is served from when tha
     // Not served from it any more: the default again
     t.db.prepare(`UPDATE custom_domain SET status = 'pending' WHERE hostname = 'www.grokmake.com'`).run();
     assert.equal(await from("grokmake", "production"), "hello@acme.com");
+    // No default domain (grokmake.com set up for that app only): the app still
+    // sends from its own; every other app from the company's shared address
+    t.db.prepare(`UPDATE custom_domain SET status = 'active' WHERE hostname = 'www.grokmake.com'`).run();
+    t.db.prepare(`UPDATE mail_domain SET is_default = 0 WHERE company_id = 'c1'`).run();
+    assert.equal(await from("grokmake", "production"), "team@grokmake.com");
+    assert.equal(await from("site", "production"), "acme@openpolsia.app", "never another app's domain");
   } finally {
     t.c.cleanup();
   }
 });
 
 await test("appMailRows, mailDomainOfHost: the most specific verified domain a hostname is on first; unchanged without one", () => {
-  const row = (domain: string) => ({ domain, local_part: "hello", status: "verified", receiving: 1 });
-  const rows = [row("acme.com"), row("shop.acme.com"), row("grokmake.com")];
+  const row = (domain: string, is_default = 0) => ({ domain, local_part: "hello", status: "verified", receiving: 1, is_default });
+  const rows = [row("acme.com", 1), row("shop.acme.com"), row("grokmake.com")];
+  const sender = (r: { domain: string; is_default?: number }[]) => r.filter((x) => x.is_default === 1).map((x) => x.domain);
   assert.equal(mailDomainOfHost("www.shop.acme.com", rows.map((r) => r.domain)), "shop.acme.com");
   assert.equal(mailDomainOfHost("WWW.Grokmake.com.", rows.map((r) => r.domain)), "grokmake.com");
   assert.equal(mailDomainOfHost("notgrokmake.com", rows.map((r) => r.domain)), null);
   assert.deepEqual(appMailRows(rows, ["www.grokmake.com"]).map((r) => r.domain), ["grokmake.com", "acme.com", "shop.acme.com"]);
+  assert.deepEqual(sender(appMailRows(rows, ["www.grokmake.com"])), ["grokmake.com"], "its domain is the app's default");
   assert.deepEqual(appMailRows(rows, ["app.shop.acme.com"]).map((r) => r.domain), ["shop.acme.com", "acme.com", "grokmake.com"]);
-  assert.equal(appMailRows(rows, ["www.acme.com"]), rows, "already the default");
+  assert.deepEqual(sender(appMailRows(rows, ["www.acme.com"])), ["acme.com"], "already the default");
+  // No default domain: an app on one of them still sends from it
+  const none = rows.map((r) => ({ ...r, is_default: 0 }));
+  assert.deepEqual(sender(appMailRows(none, ["www.grokmake.com"])), ["grokmake.com"]);
+  assert.equal(appMailRows(none, ["www.other.example"]), none, "an app on no mail domain: no default (the shared address)");
   assert.equal(appMailRows(rows, ["acme.firmkit.cloud"]), rows);
   assert.deepEqual(appMailRows(rows, ["www.grokmake.com", "shop.acme.com"]).map((r) => r.domain)[0], "shop.acme.com", "of several: the one that came first");
 });
@@ -1520,7 +1532,7 @@ await test("preview: no one-click unsubscribe on email to the founder or the tea
   reset();
   const t = await withMailApp({ live: true });
   try {
-    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'hello', 'verified', 0, '2026-01-01')`).run();
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'hello', 1, 'verified', 0, '2026-01-01')`).run();
     // A founder's address that isn't an example one (founder@acme.example is never sent in a preview)
     t.db.prepare(`UPDATE "user" SET email = 'jan@acme-founder.com' WHERE id = 'u1'`).run();
     (t.c.apps.mail as any).factsCache = null;

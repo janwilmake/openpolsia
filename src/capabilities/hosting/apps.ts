@@ -123,7 +123,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
-import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows } from "../email/mail";
+import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows, appMayHaveOwnSender, senderRow } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
 import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -2124,8 +2124,8 @@ export class CompanyApps {
       const companyId = await this.o.companyId();
       const row = await this.o.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
       const verified = await verifiedMailDomains(this.o.env.DB, companyId);
-      const rows = verified.length > 1 ? appMailRows(verified, await this.mailAppHosts(app)) : verified;
-      if (row?.slug) from = mailIdentity(row.slug, rows[0] || null, await companyBrand(this.o.env.DB, companyId)).address;
+      const rows = appMayHaveOwnSender(verified) ? appMailRows(verified, await this.mailAppHosts(app)) : verified;
+      if (row?.slug) from = mailIdentity(row.slug, senderRow(rows), await companyBrand(this.o.env.DB, companyId)).address;
       fromDomains = rows.map((r) => r.domain);
     } catch {}
     return {
@@ -2133,7 +2133,7 @@ export class CompanyApps {
       ...(fromDomains.length ? { fromDomains } : {}),
       preview: `sent to the recipient too, at most ${APP_MAIL_LIMITS.previewDaily} a day; to an example.com address logged, not sent. env.APP_ENV is "preview" there`,
       production: "sent to the recipient",
-      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); without one (or with any other) it goes out from the app\'s default address (from: on the domain the live app is served from when that is set up for mail, else the company\'s default domain).',
+      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); without one (or with any other) it goes out from the app\'s default address (from: on the domain the live app is served from when that is set up for mail, else the company\'s default domain, or its shared address).',
       check: "appLogs emails shows what was sent (preview: with the body)."
     };
   }

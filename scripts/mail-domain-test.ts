@@ -29,6 +29,7 @@ import {
   MAIL_DOMAIN_SETUPS_PER_DAY,
   evaluate,
   getMailDomain,
+  defaultMailDomain,
   isDomainLimitError,
   nextState,
   parseRecords,
@@ -42,7 +43,9 @@ import {
   VERIFY_WINDOW_MS,
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
-import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, ownDomainAddress, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { signupAddress } from "../src/capabilities/social/signup-codes";
+import { promoteSiteMailDomain } from "../src/capabilities/domains/domains";
 import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
 import worker from "../src/worker";
@@ -122,7 +125,7 @@ function setupDb() {
     CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, subscribed_company_count INTEGER DEFAULT 1, last_company_switch_at TEXT);
     CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
-    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT, added_by TEXT);
+    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT, added_by TEXT, app_name TEXT, env TEXT, status TEXT);
     CREATE TABLE domain_alias (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, active_at TEXT);
     CREATE TABLE domain_oauth_state (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, app_name TEXT NOT NULL, env TEXT NOT NULL DEFAULT 'production',
       hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -407,6 +410,7 @@ await test("check: pending -> verified emails the founder once; 72 h without -> 
   assert.equal(live.length, 1);
   assert.equal(live[0].body.to[0], "u1@founder.example");
   assert.match(live[0].body.subject, /hello@acme\.com is ready/);
+  assert.doesNotMatch(JSON.stringify(live[0].body), /keeps sending/, "the default: nothing to add");
   // Checked again: no second email
   calls = [];
   await checkMailDomain(env, (await getMailDomain(env.DB, "c1"))!);
@@ -486,7 +490,7 @@ await test("sendCompanyEmail: From on the own domain once verified, Reply-To onl
   assert.equal(mail.from, "Acme <acme@openpolsia.app>");
   assert.equal(mail.reply_to, undefined);
   // Verified, receiving off (own mail): Reply-To the slug address
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 0, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 0, '2026-11-01')`).run();
   calls = [];
   out = await sendCompanyEmail(sender, { to: "b@customer.example", subject: "Hi", body: "Hello" });
   mail = sent("/emails")[0].body;
@@ -507,7 +511,7 @@ await test("eval company dry run: nothing leaves, the own-domain From is stored"
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const c = companySql();
   const out = await sendCompanyEmail(
     { sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: env.DB, companyId: "c1", mailDryRun: true },
@@ -653,7 +657,7 @@ await test("webhook: stored once per email (Resend retries), bad signature refus
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db, { RESEND_WEBHOOK_SECRET: SECRET });
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   receivedEmail = receivedFrom("buyer@shop.example");
   const body = JSON.stringify({ type: "email.received", created_at: "2026-11-30T10:00:00Z", data: { email_id: "e-1", from: "buyer@shop.example", to: ["hello@acme.com"], cc: [], bcc: [], received_for: [] } });
   const first = await handleResendInbound(webhookRequest(body), env);
@@ -687,7 +691,7 @@ await test("webhook: when Resend's API fails the claim is given back, so the ret
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db, { RESEND_WEBHOOK_SECRET: SECRET });
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const body = JSON.stringify({ type: "email.received", data: { email_id: "e-9", to: ["hello@acme.com"] } });
   receivedEmail = null; // 404
   assert.equal((await handleResendInbound(webhookRequest(body), env)).status, 502);
@@ -700,7 +704,7 @@ await test("inbound: the founder's authenticated email stays in the inbox (no ch
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const company = { id: "c1", slug: "acme", user_id: "u1" };
   // From the founder, DMARC pass: stored, and no chat turn (the company AI is gone)
   const founder = fromResend(receivedFrom("u1@founder.example"), "hello@acme.com");
@@ -981,10 +985,10 @@ await test("plan ended: the founder is emailed when it is paused and when it is 
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, records, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, ?, '2026-11-01')`).run(
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, records, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, ?, '2026-11-01')`).run(
     JSON.stringify(parseRecords("gone.dev", { records: resendRecords(true, "verified") }))
   );
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, records, created_at) VALUES ('c9', 'deleted.dev', 'rd-9', 'hello', 'verified', 0, '[]', '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, records, created_at) VALUES ('c9', 'deleted.dev', 'rd-9', 'hello', 1, 'verified', 0, '[]', '2026-11-01')`).run();
   const t0 = Date.parse("2026-12-09T07:00:00Z");
   assert.equal(await sweepMailDomains(env, t0), 1, "the deleted company's at once");
   let mails = sent("/emails").filter((c) => c.method === "POST");
@@ -1131,7 +1135,7 @@ await test("a failed delete at Resend is queued and tried again; an orphan is ne
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   db.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at) VALUES ('c3', 'u3', '2026-11-02')`).run();
   resendDeleteFails = true;
   await sweepMailDomains(env);
@@ -1313,7 +1317,7 @@ await test("grace: a paused monthly top-up pauses email on the own domain (the s
   // Without the pause table (migration 0109 not applied): nothing paused, the sweep removes nothing
   const old = setupDb();
   old.exec(`DROP TABLE mail_domain_pause`);
-  old.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  old.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const oldEnv = envFor(old).env;
   assert.equal((await verifiedMailDomain(oldEnv.DB, "c3"))?.domain, "gone.dev");
   await assert.rejects(sweepMailDomains(oldEnv));
@@ -1324,8 +1328,8 @@ await test("grace: one owner's companies only (the subscription.deleted webhook)
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u1'`).run();
   assert.equal(await mailDomainGate(env, { userId: "u3" }), 1);
   assert.deepEqual((db.prepare(`SELECT company_id FROM mail_domain_pause`).all() as any[]).map((r) => r.company_id), ["c3"], "u1's company waits for its own turn");
@@ -1338,7 +1342,7 @@ await test("grace: the paused email isn't lost: the shared cap used up or Resend
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const t0 = Date.parse("2026-12-09T07:00:00Z");
   const warned = () => (db.prepare(`SELECT warned_at FROM mail_domain_pause WHERE company_id = 'c3'`).get() as any)?.warned_at ?? null;
   const pausedMails = () => sent("/emails").filter((c) => c.method === "POST" && /is paused/.test(c.body.subject));
@@ -1368,7 +1372,7 @@ await test("grace: a handover restarts the clock for the new owner, who is the o
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const t0 = Date.parse("2026-12-09T07:00:00Z");
   const day = 86_400_000;
   await sweepMailDomains(env, t0);
@@ -1388,7 +1392,7 @@ await test("grace: a handover restarts the clock for the new owner, who is the o
   assert.ok(await getMailDomain(env.DB, "c3"));
   assert.equal(await sweepMailDomains(env, t0 + 24 * day), 1);
   // A row of the old owner the check hasn't seen yet never removes it either
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-1', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   db.prepare(`INSERT INTO mail_domain_pause (company_id, user_id, paused_at, warned_at) VALUES ('c1', 'u9', '2026-11-01', '2026-11-01')`).run();
   db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u1'`).run();
   assert.equal(await sweepMailDomains(env, t0 + 30 * day), 0);
@@ -1444,7 +1448,7 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db);
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const token = "sk-ant-oat01-MailRoutineToken_0123456789";
   // (the founder's connection that set them, mcp-oauth.ts)
   db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
@@ -1523,10 +1527,12 @@ await test("checkLocalPart: a plain ASCII subset; reserved, platform names, +tag
 
 await test("resolveFrom: the default without from; any part on a verified own domain; shared domains only <slug>@; unverified or another's refused", () => {
   const rows = [
-    { domain: "acme.com", local_part: "hello", status: "verified", receiving: 1 },
-    { domain: "acme.io", local_part: "team", status: "verified", receiving: 0 }
+    { domain: "acme.com", local_part: "hello", status: "verified", receiving: 1, is_default: 1 },
+    { domain: "acme.io", local_part: "team", status: "verified", receiving: 0, is_default: 0 }
   ];
   assert.deepEqual(resolveFrom("acme", rows), { address: "hello@acme.com", replyTo: null, custom: false });
+  // No default domain: the shared address, never the first verified one
+  assert.deepEqual(resolveFrom("acme", rows.map((r) => ({ ...r, is_default: 0 }))), { address: "acme@openpolsia.app", replyTo: null, custom: false });
   assert.deepEqual(resolveFrom("acme", []), { address: "acme@openpolsia.app", replyTo: null, custom: false });
   assert.deepEqual(resolveFrom("acme", rows, "Billing@ACME.com"), { address: "billing@acme.com", replyTo: null, custom: true });
   assert.deepEqual(resolveFrom("acme", rows, "Acme Sales <sales@acme.io>"), { address: "sales@acme.io", replyTo: "acme@openpolsia.app", custom: true }, "no receiving: Reply-To the slug address");
@@ -1605,11 +1611,13 @@ await test("approving a reply card sends from the address the customer wrote to 
 /** A zone the DNS stub knows (NS at Cloudflare) */
 const zone = (name: string) => record(name, 2, "ada.ns.cloudflare.com.");
 
-await test("several domains: up to the cap (failed ones don't count, the var changes it); the first is the default; removing it makes the next one the default", async () => {
+await test("several domains: up to the cap (failed ones don't count, the var changes it); the website's domain is the default; removing another default makes it the default again", async () => {
   reset();
   for (const z of ["gamma.org", "delta.org", "epsilon.org", "beta.io"]) zone(z);
   const db = setupDb();
   const { env } = envFor(db);
+  // The website (app "site") runs on www.acme.com
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('www.acme.com', 'c1', 'acme.com', 'site', 'production', 'active')`).run();
   assert.equal(mailDomainCap(env), MAIL_DOMAINS_PER_COMPANY);
   const verify = (d: string) => db.prepare(`UPDATE mail_domain SET status = 'verified', verified_at = created_at WHERE domain = ?`).run(d);
   // One at a time: the next only once the last is verified
@@ -1637,19 +1645,121 @@ await test("several domains: up to the cap (failed ones don't count, the var cha
   assert.ok((await createMailDomain(one, "c2", { domain: "beta.io" })).ok);
   verify("beta.io");
   assert.match((await createMailDomain(one, "c2", { domain: "delta.org" }) as any).error, /has 1 email domains/);
-  // Verified domains: the default sends; the default changes; removed, the next one is the default
+  // Verified domains: the default sends; the default changes; removed, the website's domain is the default again
   assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "acme.com");
   assert.ok((await setDefaultMailDomain(env.DB, "c1", "gamma.org")).ok);
   assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "gamma.org");
   assert.deepEqual((db.prepare(`SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).all() as any[]).map((r) => r.domain), ["gamma.org"]);
   const rm = await removeMailDomain(env, "c1", false, { domain: "gamma.org" });
   assert.deepEqual(rm, { ok: true, removed: ["gamma.org"] });
-  assert.equal((await getMailDomain(env.DB, "c1"))!.domain, "acme.com", "the oldest verified is the default now");
+  assert.equal((await getMailDomain(env.DB, "c1"))!.domain, "acme.com", "the website's domain is the default again");
   assert.equal((db.prepare(`SELECT is_default FROM mail_domain WHERE domain = 'acme.com'`).get() as any).is_default, 1);
   assert.ok(sent("/domains/rd-gamma.org").some((c) => c.method === "DELETE"));
   // A domain set up again after it failed is not counted twice
   assert.ok((await createMailDomain(env, "c1", { domain: "delta.org" })).ok, "the failed row is replaced");
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE domain = 'delta.org'`).get() as any).n, 1);
+});
+
+await test("the default: the first domain, unless only another app is on it (then the shared address, everywhere); removing or failing the default promotes the website's, never another app's; the website added later makes its domain the default", async () => {
+  reset();
+  for (const z of ["grokmake.com", "acme.com", "shop.io", "later.io"]) zone(z);
+  const db = setupDb();
+  const { env } = envFor(db);
+  const verify = (d: string) => db.prepare(`UPDATE mail_domain SET status = 'verified', receiving = 1, verified_at = created_at WHERE domain = ?`).run(d);
+  const defaults = () => (db.prepare(`SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).all() as any[]).map((r) => r.domain);
+  const dom = db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status, added_by) VALUES (?, 'c1', ?, ?, ?, 'active', ?)`);
+  // grokmake.com carries the app grokmake (a website's users' own hostname on shop.io doesn't count as an app there)
+  dom.run("www.grokmake.com", "grokmake.com", "grokmake", "production", null);
+  dom.run("crm.shop.io", "shop.io", "crm", "production", "user-1");
+  // Set up for that app: not the default, and nothing sends from it but the app
+  assert.ok((await createMailDomain(env, "c1", { domain: "grokmake.com" })).ok);
+  verify("grokmake.com");
+  assert.deepEqual(defaults(), []);
+  assert.equal(await verifiedMailDomain(env.DB, "c1"), null);
+  assert.equal(await ownDomainAddress(env.DB, "c1"), null, "whoami: no own-domain address");
+  assert.deepEqual(resolveFrom("acme", await verifiedMailDomains(env.DB, "c1")), { address: "acme@openpolsia.app", replyTo: null, custom: false }, "sendMail: the shared address");
+  assert.equal(await signupAddress(env.DB, { id: "c1", slug: "acme" }, BRANDS.openpolsia), "acme+social@openpolsia.app", "connectSocial: the shared sign-up address");
+  assert.equal(await defaultMailDomain(env.DB, "c1"), null);
+  // A domain with no app on it (the founder's website lives elsewhere): the default
+  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
+  assert.deepEqual(defaults(), ["acme.com"]);
+  assert.equal(await verifiedMailDomain(env.DB, "c1"), null, "not verified yet: still the shared address");
+  verify("acme.com");
+  assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "acme.com");
+  assert.equal(await signupAddress(env.DB, { id: "c1", slug: "acme" }, BRANDS.openpolsia), "social@acme.com");
+  // With a default: the next one isn't
+  assert.ok((await createMailDomain(env, "c1", { domain: "shop.io" })).ok);
+  verify("shop.io");
+  assert.deepEqual(defaults(), ["acme.com"]);
+  // makeDefault can still pick another app's domain
+  assert.ok((await setDefaultMailDomain(env.DB, "c1", "grokmake.com")).ok);
+  assert.equal(await ownDomainAddress(env.DB, "c1"), "hello@grokmake.com");
+  // Removed: the website's domain first (shop.io: the website is on www.shop.io now), not the older acme.com
+  dom.run("www.shop.io", "shop.io", "site", "production", null);
+  assert.ok((await removeMailDomain(env, "c1", false, { domain: "grokmake.com" })).ok);
+  assert.deepEqual(defaults(), ["shop.io"]);
+  // Removed again: the oldest left (acme.com, no app on it)
+  assert.ok((await removeMailDomain(env, "c1", false, { domain: "shop.io" })).ok);
+  assert.deepEqual(defaults(), ["acme.com"]);
+  // Only another app's domain left: none
+  assert.ok((await createMailDomain(env, "c1", { domain: "grokmake.com" })).ok);
+  verify("grokmake.com");
+  assert.ok((await removeMailDomain(env, "c1", false, { domain: "acme.com" })).ok);
+  assert.deepEqual(defaults(), [], "grokmake.com doesn't become the default by itself");
+  assert.equal(await ownDomainAddress(env.DB, "c1"), null);
+  // The website put on grokmake.com later (domains.ts calls this on connect): its domain is the default
+  await promoteSiteMailDomain(env.DB, "c1", "grokmake.com");
+  assert.deepEqual(defaults(), ["grokmake.com"]);
+});
+
+await test("the 'is ready' email of a domain that isn't the default says who keeps which address; 'Apps on' only when an app is on it", async () => {
+  const ready = async (db: ReturnType<typeof setupDb>) => {
+    const { env } = envFor(db);
+    assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
+    assert.equal((await getMailDomain(env.DB, "c1", "acme.com"))!.is_default, 0);
+    resendDomain = { id: "rd-acme.com", name: "acme.com", status: "verified", capabilities: { receiving: "enabled" }, records: resendRecords(true, "verified") };
+    calls = [];
+    await checkMailDomains(env);
+    const live = sent("/emails").filter((c) => c.method === "POST");
+    assert.equal(live.length, 1);
+    return String(live[0].body.text);
+  };
+  // The app shop runs on www.acme.com
+  reset();
+  let db = setupDb();
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('www.acme.com', 'c1', 'acme.com', 'shop', 'production', 'active')`).run();
+  assert.match(await ready(db), /Apps on acme\.com send from it; the rest keeps sending from acme@openpolsia\.app until you ask your AI to make acme\.com the default\./);
+  // No app on it, but the company has a default already
+  reset();
+  db = setupDb();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'other.com', 'rd-o', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
+  const text = await ready(db);
+  assert.match(text, /Company c1 keeps sending from hello@other\.com until you ask your AI to make acme\.com the default\./);
+  assert.doesNotMatch(text, /Apps on/);
+});
+
+await test("a default that fails (72 hours without its records) isn't the default any more: another takes over as on removal; none left that may be: none", async () => {
+  reset();
+  zone("later.io");
+  const db = setupDb();
+  const { env } = envFor(db);
+  const defaults = () => (db.prepare(`SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).all() as any[]).map((r) => r.domain);
+  const old = new Date(Date.now() - VERIFY_WINDOW_MS - 60_000).toISOString();
+  const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', ?, ?, 'hello', ?, ?, ?, ?)`);
+  ins.run("acme.com", "rd-acme.com", 1, "pending", 0, old);
+  ins.run("later.io", "rd-later", 0, "verified", 1, "2026-11-01");
+  resendDomain = { id: "rd-acme.com", name: "acme.com", status: "pending", capabilities: { receiving: "enabled" }, records: resendRecords(true, "pending") };
+  await checkMailDomain(env, (await getMailDomain(env.DB, "c1", "acme.com"))!);
+  assert.equal((await getMailDomain(env.DB, "c1", "acme.com"))!.status, "failed");
+  assert.deepEqual(defaults(), ["later.io"]);
+  assert.equal(await ownDomainAddress(env.DB, "c1"), "hello@later.io");
+  // Only another app's domain left: none
+  db.prepare(`DELETE FROM mail_domain`).run();
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('www.later.io', 'c1', 'later.io', 'shop', 'production', 'active')`).run();
+  ins.run("acme.com", "rd-acme.com", 1, "pending", 0, old);
+  ins.run("later.io", "rd-later", 0, "verified", 1, "2026-11-01");
+  await checkMailDomain(env, (await getMailDomain(env.DB, "c1", "acme.com"))!);
+  assert.deepEqual(defaults(), []);
 });
 
 await test("Resend's domain limit: counted here (companies, queued deletes, the brands' 5); 80% alerts the owner; at the limit Resend isn't asked", async () => {
@@ -1813,7 +1923,7 @@ await test("routing: a drop rule keeps nothing; a forward waits for the destinat
 
 await test("routing caps and refusals: own and shared domains, another company's domain, 5 destinations, a daily confirmation limit, forwards a day", async () => {
   const { db, env } = inboundSetup();
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd-b', 'hello', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd-b', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
   const err = async (input: any) => ((await setMailRoute(env, "c1", input)) as any).error as string;
   assert.match(await err({ domain: "beta.io", address: "x", action: "drop" }), /isn't one of this company's email domains/);
   assert.match(await err({ domain: "acme.com", address: "x@acme.io", action: "drop" }), /isn't an address on acme\.com/);
@@ -2029,7 +2139,7 @@ await test("company mail: a Firmkit company sends from <slug>@firmkit.cloud; an 
   assert.equal(mail.from, "Beta <beta@firmkit.cloud>");
   assert.equal(mail.reply_to, undefined);
   // Its own domain without receiving: Reply-To is the firmkit.cloud address
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd', 'hi', 'verified', 0, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd', 'hi', 1, 'verified', 0, '2026-11-01')`).run();
   calls = [];
   await sendCompanyEmail(beta, { to: "b@customer.example", subject: "Hi", body: "Hello" });
   mail = sent("/emails")[0].body;
@@ -2122,7 +2232,7 @@ await test("a Firmkit domain Resend refuses as not verified: sent once more from
   assert.ok("error" in out);
   assert.equal(sent("/emails").length, 1);
   // A Firmkit company's own domain refused: not retried from another address
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd', 'hi', 'verified', 1, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd', 'hi', 1, 'verified', 1, '2026-11-01')`).run();
   resendSend = refuseDomains("beta.io");
   calls = [];
   out = await sendCompanyEmail(beta, { to: "a@customer.example", subject: "Again", body: "Hello" });
@@ -2187,7 +2297,7 @@ await test("copies: a copy only when no To/Cc is the company's (all of them chec
   const db = setupDb();
   db.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
   db.prepare(`UPDATE "user" SET email = 'you@theirco.com' WHERE id = 'u1'`).run();
-  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 0, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 1, 'verified', 0, '2026-11-01')`).run();
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'theirco.io', 'rd2', 'hi', 'pending', 0, '2026-11-01')`).run();
   const invite = db.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, revoked_at) VALUES (?, ?, 'c1', ?, 'member', 'u1', '2026-12-01', ?, ?)`);
   invite.run("inv_1", "h1", "colleague@partner.example", Date.now() + 86400000, null);

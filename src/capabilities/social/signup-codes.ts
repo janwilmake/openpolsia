@@ -1,6 +1,6 @@
 // Sign-up codes for the social link (social-link.ts, migration 0149). Each
 // business on a social link has a sign-up address of its own, only for new
-// social accounts: social@<its own mail domain> once that domain receives,
+// social accounts: social@<its default mail domain> once that domain receives,
 // else <slug>+social@<the platform's mail domain> (never the company's
 // general address). Password resets go there too, so the accounts stay the
 // company's.
@@ -26,7 +26,7 @@
 import { seal, open } from "../../platform/secrets";
 import { companyAddress, companyAddresses } from "../../platform/hosts";
 import type { Brand } from "../../platform/brand";
-import { verifiedMailDomains } from "../email/mail";
+import { senderRow, verifiedMailDomains, type MailDomainIdentityRow } from "../email/mail";
 
 /** How long a code is shown */
 export const CODE_WINDOW_MS = 30 * 60_000;
@@ -122,18 +122,27 @@ export function codeIn(subject: string, text: string): string | null {
   return null;
 }
 
-/** The business's sign-up address: social@ its own domain once that domain
- *  receives mail, else <slug>+social@ the brand's mail domain. */
+/** The default email domain when it receives mail (signupAddress). */
+const signupRow = (rows: MailDomainIdentityRow[]): MailDomainIdentityRow | null => {
+  const r = senderRow(rows);
+  return r && Number(r.receiving) === 1 ? r : null;
+};
+
+/** The business's sign-up address: social@ its default email domain once
+ *  that domain receives mail (never another of its domains, e.g. one set up
+ *  for one app), else <slug>+social@ the brand's mail domain. */
 export async function signupAddress(db: D1Database, company: { id: string; slug: string }, brand: Brand): Promise<string> {
-  const own = (await verifiedMailDomains(db, company.id).catch(() => [])).find((r) => Number(r.receiving) === 1 && r.domain);
+  const own = signupRow(await verifiedMailDomains(db, company.id).catch(() => []));
   return own ? `${SIGNUP_LOCAL_PART}@${own.domain.toLowerCase()}` : companyAddress(company.slug + SIGNUP_TAG, brand);
 }
 
-/** The addresses a code may come in on: the sign-up address (the
- *  platform's: on every brand's mail domain). */
+/** The addresses a code may come in on: <slug>+social@ on every brand's
+ *  mail domain, and social@ on each of its receiving domains (an account
+ *  made with either before keeps getting its codes). */
 async function signupAddresses(db: D1Database, company: { id: string; slug: string }): Promise<string[]> {
-  const own = (await verifiedMailDomains(db, company.id).catch(() => [])).find((r) => Number(r.receiving) === 1 && r.domain);
-  return own ? [`${SIGNUP_LOCAL_PART}@${own.domain.toLowerCase()}`] : companyAddresses(company.slug + SIGNUP_TAG).map((a) => a.toLowerCase());
+  const rows = await verifiedMailDomains(db, company.id).catch(() => []);
+  const own = rows.filter((r) => Number(r.receiving) === 1 && r.domain).map((r) => `${SIGNUP_LOCAL_PART}@${r.domain.toLowerCase()}`);
+  return [...own, ...companyAddresses(company.slug + SIGNUP_TAG).map((a) => a.toLowerCase())];
 }
 
 /** An address on the platform's mail domain without its sign-up tag

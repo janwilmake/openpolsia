@@ -5344,6 +5344,8 @@ await test("domainSteps and removeDomain on a domain bought here: the bare domai
 await test("email on the company's domain: set up (records), change the address, status, remove; another company's domain refused and never shown", async () => {
   const at = new Date().toISOString();
   main.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, status, receiving, created_at, resend_domain_id) VALUES ('c2', 'other-co.com', 'hi', 'verified', 1, ?, 'rd_c2')`).run(at);
+  // The website is on www.acme-shop.com: its domain becomes the default
+  main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, status, created_at, updated_at) VALUES ('www.acme-shop.com', 'c1', 'tok', 'site', 'production', 'acme-shop.com', 'cloudflare', 'active', ?1, ?1)`).run(at);
   await withNet(async () => {
     await withPlan("active", 1, async () => {
       assert.equal((await s7("mailDomainStatus")).json.set, false);
@@ -5352,6 +5354,7 @@ await test("email on the company's domain: set up (records), change the address,
       const r = await s7("setupMailDomain", { domain: "acme-shop.com" });
       assert.equal(r.isError, false, JSON.stringify(r.json));
       assert.equal(r.json.address, "hello@acme-shop.com");
+      assert.equal(r.json.default, true, "the website's domain");
       assert.deepEqual(r.json.records.map((x: any) => x.type), ["TXT"]);
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) set up email on `acme-shop.com`.)");
       assert.match((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.error, /already set up/);
@@ -5373,6 +5376,11 @@ await test("email on the company's domain: set up (records), change the address,
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) removed email on `acme-shop.com`.)");
       assert.deepEqual(q(`SELECT company_id FROM mail_domain`).map((r) => r.company_id), ["c2"], "c2's stays");
       assert.match((await s7("removeMailDomain")).json.error, /no email domain/);
+      // Only another app's domain doesn't become the default
+      main.prepare(`UPDATE custom_domain SET app_name = 'shop' WHERE hostname = 'www.acme-shop.com'`).run();
+      assert.equal((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.default, false);
+      assert.equal(q(`SELECT is_default FROM mail_domain WHERE domain = 'acme-shop.com'`)[0].is_default, 0);
+      main.prepare(`DELETE FROM mail_domain WHERE domain = 'acme-shop.com'`).run();
       // Resend's shared rate limit: set-ups a company a day
       main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mail_domain_setup:c1', 10) ON CONFLICT(day, kind) DO UPDATE SET n = 10`).run(new Date().toISOString().slice(0, 10));
       assert.match((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.error, /10 times today/);
@@ -5380,6 +5388,7 @@ await test("email on the company's domain: set up (records), change the address,
     });
   });
   main.prepare(`DELETE FROM mail_domain`).run();
+  main.prepare(`DELETE FROM custom_domain WHERE hostname = 'www.acme-shop.com'`).run();
 });
 
 await test("setupDomain: nothing set up because of the daily limit is an error with the limit's message first, not a note", async () => {
@@ -5524,6 +5533,7 @@ await test("several email domains: any address on a verified one (sendMail from)
       assert.match((await s7("removeMailDomain")).json.error, /Say which domain/);
       const rm = await s7("removeMailDomain", { domain: "acme-two.com" });
       assert.equal(rm.json.removed, "acme-two.com");
+      // acme-shop.com has no app of its own on it (crm.acme-shop.com is a user's): the default now
       assert.equal(rm.json.sendsFrom, "hello@acme-shop.com", "the other one is the default now");
       assert.equal(q(`SELECT is_default FROM mail_domain WHERE domain = 'acme-shop.com'`)[0].is_default, 1);
       assert.equal(q(`SELECT COUNT(*) AS n FROM mail_route WHERE domain = 'acme-shop.com'`)[0].n, 1, "acme-shop.com's rule stays");

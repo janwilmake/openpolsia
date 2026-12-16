@@ -59,7 +59,8 @@
 //   from> when that is one of the company's verified email domains (www.grokmake.com:
 //   hello@grokmake.com; appMailRows), else the company's default (its
 //   default own domain, else the address on its brand's mail domain:
-//   <slug>@firmkit.cloud for a Firmkit company) and
+//   <slug>@firmkit.cloud for a Firmkit company; never another verified
+//   domain that isn't the default) and
 //   "from" is in OpenPolsia-Rewritten. The display name is the app's.
 //   Every cap, the pause and the suppression list are the company's,
 //   whatever address it sends from; app_email logs the address used.
@@ -86,7 +87,7 @@ import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
-import { addressKey, singleAddress, addressIn, resolveFrom, appMailRows, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { addressKey, singleAddress, addressIn, resolveFrom, appMailRows, appMayHaveOwnSender, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { companyBrand } from "../../platform/brand";
 import { FORWARD_KIND, forwardBounced } from "./mail-forward";
 import { COMPANY_MAIL_KIND, OUTREACH_KIND, companyPerson, outreachDoor, platformSuppress } from "./outreach";
@@ -1590,8 +1591,8 @@ export class CompanyAppMail {
     // email domain, else the company's default (and "from" stays in
     // OpenPolsia-Rewritten)
     const verified = await verifiedMailDomains(this.h.env.DB, companyId);
-    // (Only with several verified domains can the app's own one differ from the default)
-    const rows = verified.length > 1 ? appMailRows(verified, (await this.h.appHosts?.(app).catch(() => null)) || []) : verified;
+    // (Only when a verified domain isn't the default can the app's own one differ from it)
+    const rows = appMayHaveOwnSender(verified) ? appMailRows(verified, (await this.h.appHosts?.(app).catch(() => null)) || []) : verified;
     const brand = await companyBrand(this.h.env.DB, companyId);
     const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress, brand) : null;
     // (With no address asked for, resolveFrom always has the default)
