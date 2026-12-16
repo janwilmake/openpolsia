@@ -11,7 +11,7 @@ import { reserveDailyCap, reserveDailyLimit } from "../caps";
 import { footerStart } from "../email-layout";
 import { isAutomatedEmail } from "../cards";
 import { sendOwnerEmail } from "../owner-alert";
-import { fill, isLang, LANG_CODES, stringsOf } from "../strings";
+import { fill, isLang, LANG_CODES, langTag, stringsOf } from "../strings";
 import { adminEmails, escapeHtml, type Env } from "../types";
 import { fromCloudflare, isFromOwner, strictFromAddress, type InboundMail } from "../../capabilities/email/inbound-mail";
 import { sendPlatformEmail } from "../../capabilities/email/mail";
@@ -159,8 +159,9 @@ async function confirmOff(env: Env, userId: string): Promise<void> {
   const u = await env.DB.prepare(`SELECT u.email, u.brand, s.lang FROM "user" u LEFT JOIN ideas_state s ON s.user_id = u.id WHERE u.id = ?`).bind(userId).first<{ email: string; brand: string | null; lang: string | null }>();
   if (!u?.email || !(await reserveDailyLimit(env.DB, `ideas_off:${userId}`, 1)) || !(await reserveDailyCap(env.DB, "ideas_email"))) return;
   const brand = brandOf(u.brand);
-  const s = stringsOf(isLang(u.lang) ? u.lang : "en").ideas;
-  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: s.off, text: `${s.off}. ${fill(s.backOn, { url: `https://${brand.siteDomain}/dashboard` })}`, brand, textIsData: true });
+  const lang = isLang(u.lang) ? u.lang : "en";
+  const s = stringsOf(lang).ideas;
+  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: s.off, text: `${s.off}. ${fill(s.backOn, { url: `https://${brand.siteDomain}/dashboard` })}`, look: { lang: langTag(lang) }, brand, textIsData: true });
 }
 
 /** On to the first admin whose address takes forwarded mail, else its text by email */

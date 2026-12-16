@@ -7,7 +7,7 @@
 // scripts/check-dashboard.mjs.
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -132,7 +132,8 @@ const TESTS = {
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo
   trust: ["trust-test"], // security.txt, /security, /dpa, /status (live checks, incidents, 503), the footers' trust links; the real worker
   pricing: ["pricing-v3-test"], // pricing v3: the billing part's flag (PRICING_V3_BILLING_FROM) inert unset, the card gate, the shared allowance, auto-charge limits only the founder raises, reservations, a failed recharge's grace and overdraft, the monthly limit, the builder share, domains + 10%, the paywall, the subscribers' route
-  "email-layout": ["email-layout-test"], // the one look of our own emails (email-layout.ts): each with an HTML part rendered in both brands, no other HTML or door for platform mail; OP_EMAIL_PREVIEWS=<folder> writes the samples to look at
+  "email-layout": ["email-layout-test"], // the one look of our own emails (email-layout.ts): each with an HTML part rendered in both brands, every email with our look but the letters from Jan listed there, no other HTML or door for platform mail
+  "email-previews": ["email-previews"], // not a check: a page with every email the other sets' tests sent (OP_EMAIL_CAPTURE, OP_EMAIL_PREVIEWS)
   notices: ["notices-test"] //the notice mailer and terms versions: the template, recipients, the dry run, batches, retries, the stop on bounces (the real webhook), the dashboard OK
 };
 
@@ -177,6 +178,22 @@ try {
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
       // The Workers runtime is needed only for its classes: a stub is enough here
       plugins: [
+        // OP_EMAIL_CAPTURE=<folder>: each email of ours a test sends, as the code gave it to the sender, for scripts/email-previews.ts
+        ...(process.env.OP_EMAIL_CAPTURE
+          ? [
+              {
+                name: "email-capture",
+                setup(b) {
+                  b.onLoad({ filter: /\/src\/capabilities\/email\/platform-email\.ts$/ }, (a) => ({
+                    loader: "ts",
+                    contents:
+                      readFileSync(a.path, "utf8").replace("export async function postPlatformEmail(", "async function reallyPost(") +
+                      `\nimport { writeFileSync as __w } from "node:fs";\nexport const postPlatformEmail: typeof reallyPost = (k, m, i) => { __w(${JSON.stringify(process.env.OP_EMAIL_CAPTURE)} + "/" + crypto.randomUUID() + ".json", JSON.stringify({ test: ${JSON.stringify(test)}, key: i, mail: m })); return reallyPost(k, m, i); };\n`
+                  }));
+                }
+              }
+            ]
+          : []),
         {
           name: "cloudflare-workers-stub",
           setup(b) {

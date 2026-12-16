@@ -284,6 +284,7 @@ Darf etwas nicht fehlen? Antworte auf diese E-Mail: Jan liest sie.
 
 Anders überlegt? Klick auf "Remove Jan": {site}/dashboard`,
     readySubject: "Deine erste Version ist fertig",
+    see: "Ansehen",
     ready: `Die erste Version von "{company}" ist fertig. Sieh sie dir hier an (melde dich zuerst an):
 {preview}
 

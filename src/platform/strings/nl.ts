@@ -284,6 +284,7 @@ Moet er iets per se in? Beantwoord deze e-mail: Jan leest het.
 
 Toch liever niet? Klik op "Remove Jan": {site}/dashboard`,
     readySubject: "Je eerste versie is klaar",
+    see: "Bekijk het",
     ready: `De eerste versie van "{company}" is klaar. Bekijk die hier (log eerst in):
 {preview}
 

@@ -18,7 +18,11 @@ export async function postPlatformEmail(resendApiKey: string, mail: PlatformEmai
   try {
     const text = b(mail.text);
     const given = mail.html && b(mail.html);
-    const html = await finishEmail({ brand, to, text, html: given, look: mail.look });
+    const html = await finishEmail({ brand, to, text, html: given, look: mail.look, personal: mail.personal }).catch((e) => {
+      // (better plain than not sent)
+      console.error("platform email: no HTML made", String(e).slice(0, 160));
+      return given;
+    });
     const post = (address: string, key: string | undefined) =>
       fetch("https://api.resend.com/emails", {
         method: "POST",

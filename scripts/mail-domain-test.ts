@@ -2058,7 +2058,9 @@ await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmk
   calls = [];
   assert.equal(await sendPlatformEmail("re_test", { to: "u1@founder.example", subject: "OpenPolsia: done", text }, "key-2"), true);
   mail = sent("/emails")[0];
-  assert.equal(JSON.stringify(mail.body), JSON.stringify({ from: "OpenPolsia <noreply@openpolsia.com>", to: ["u1@founder.example"], subject: "OpenPolsia: done", text }));
+  const { html, ...plain } = mail.body;
+  assert.equal(JSON.stringify(plain), JSON.stringify({ from: "OpenPolsia <noreply@openpolsia.com>", to: ["u1@founder.example"], subject: "OpenPolsia: done", text }));
+  assert.match(html, /data-email-layout[^]*OpenPolsia/);
   assert.deepEqual(mail.headers, { Authorization: "Bearer re_test", "Content-Type": "application/json", "Idempotency-Key": "key-2" });
   // Through a real flow: the email domain that never verified, for the Firmkit company
   reset();

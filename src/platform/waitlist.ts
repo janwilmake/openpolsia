@@ -181,7 +181,7 @@ export async function welcomeNewSignup(env: WaitlistEnv, user: WaitlistUser, bra
   if (!env.RESEND_API_KEY || !(await claim(env.DB, user.id, "welcome_at", at))) return;
   const free = await reserveDailyLimit(env.DB, "waitlist_welcome_email", WELCOME_PER_DAY).catch(() => false);
   const out = free
-    ? await platformEmailOutcome(env.RESEND_API_KEY, { to: user.email, ...janWelcome(brand, user.name, link), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true }, `waitlist-welcome:${user.id}`)
+    ? await platformEmailOutcome(env.RESEND_API_KEY, { to: user.email, ...janWelcome(brand, user.name, link), brand, from: `jan@${brand.mailDomain}`, fromName: "Jan", replyTo: WELCOME_REPLY_TO, textIsData: true, personal: true }, `waitlist-welcome:${user.id}`)
     : "refused";
   // Not sent: free for a later thank-you page (the key keeps it to one email)
   if (out !== "sent") await env.DB.prepare(`UPDATE waitlist_contact SET welcome_at = NULL WHERE user_id = ?`).bind(user.id).run().catch(() => {});

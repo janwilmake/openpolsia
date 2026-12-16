@@ -46,8 +46,7 @@ export async function tellFounder(env: Env, userId: string, subject: string, lin
     brand,
     textIsData: true,
     subject: subject.replace(/\s+/g, " ").slice(0, 150),
-    text: [...lines, "", `Wasn't this you? Turn it off at https://${brand.siteDomain}/account and disconnect that AI at https://${brand.siteDomain}/mcp.`, "", brand.name].join("\n"),
-    look: {}
+    text: [...lines, "", `Wasn't this you? Turn it off at https://${brand.siteDomain}/account and disconnect that AI at https://${brand.siteDomain}/mcp.`, "", brand.name].join("\n")
   };
   const send = () => sendPlatformEmail(env.RESEND_API_KEY!, mail, key).catch(() => false);
   if (!((await send()) || (await send()))) console.error("confirm in chat: founder not emailed", userId);

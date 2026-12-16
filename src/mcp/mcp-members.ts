@@ -1034,8 +1034,9 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
   const what = `${row.role === "owner" ? "take over" : "join"} ${row.name} on OpenPolsia`;
   // The links on the brand's own site (authBaseURL: a fixed host, never the request's)
   const base = authBaseURL(env, url).baseURL;
-  let text: string[];
+  let text: string[], label = "Sign in";
   if (await signsInWithGoogle(env.DB, row.email)) {
+    label = "Open the invite";
     const words = (await providerWords(env.DB, row.email)) || "Google";
     text = [`${row.email} signs in with ${words} here. To ${what}, open the invite and choose Sign in with ${words}:`, base + INVITE_PATH + token];
   } else {
@@ -1050,6 +1051,7 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
     to: row.email,
     subject: `Sign in to ${row.name}`,
     text: ["Hi,", "", ...text, "", "Didn't ask for it? Ignore this email.", "", "OpenPolsia"].join("\n"),
+    look: { button: { label, url: text[1] }, fullLink: true },
     brand: await companyBrand(env.DB, row.company_id)
   }).catch(() => false);
   if (!sent) return pageOf("Not sent", "The email didn't go out. Try again in a minute, or sign in with Google.", 503, { button: google });

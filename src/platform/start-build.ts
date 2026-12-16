@@ -29,7 +29,7 @@ import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";
 import type { StartDraftHooks, StartOffer } from "./start-hooks";
-import { DEFAULT_LANG, fill, isLang, rich, stringsOf, type Lang, type Strings } from "./strings";
+import { DEFAULT_LANG, fill, isLang, langTag, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import { escapeHtml, type Env } from "./types";
 
@@ -90,13 +90,18 @@ const hi = (lang: Lang, brand: Brand, name: string | null) => {
 
 export const receivedEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string }) => ({
   subject: text(lang, brand, "receivedSubject"),
-  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "received", { company: o.company })}\n`
+  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "received", { company: o.company })}\n`,
+  look: { button: null, lang: langTag(lang) }
 });
 
-export const readyEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string; id: string }) => ({
-  subject: text(lang, brand, "readySubject"),
-  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "ready", { company: o.company, preview: `https://${brand.siteDomain}${appPreviewPath(o.id, "site")}` })}\n`
-});
+export const readyEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string; id: string }) => {
+  const preview = `https://${brand.siteDomain}${appPreviewPath(o.id, "site")}`;
+  return {
+    subject: text(lang, brand, "readySubject"),
+    text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "ready", { company: o.company, preview })}\n`,
+    look: { button: { label: text(lang, brand, "see"), url: preview }, lang: langTag(lang) }
+  };
+};
 
 /** What the visitor typed, without characters Jan can't see (they can spell
  *  a hidden message) */

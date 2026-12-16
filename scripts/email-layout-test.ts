@@ -6,13 +6,12 @@
 // - no way around it: only email-layout.ts makes a LaidOutHtml (so tsc
 //   refuses raw HTML to sendPlatformEmail), and only the files below send
 //   email by another door.
-// OP_EMAIL_PREVIEWS=<absolute folder> also writes the samples there as HTML
-// files with an index.html, to look at in a browser.
+// To look at every email in a browser: scripts/email-previews.ts.
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ALL_BRANDS, type Brand } from "../src/platform/brand";
-import { emailButton, emailLayout, finishEmail, isLaidOut, letterLayout } from "../src/platform/email-layout";
+import { emailButton, emailLayout, finishEmail, isLaidOut, letterLayout, type Look } from "../src/platform/email-layout";
 import { BV_ALL_FROM } from "../src/platform/entity";
 import { escapeHtml } from "../src/platform/types";
 import { ideasEmail } from "../src/platform/ideas/email";
@@ -108,25 +107,40 @@ await test("the footer names Wilmake B.V. on mail to an account made since 16 De
   for (const to of ["old@example.com", "nobody@example.com"]) assert.ok((await sent(to)).includes(`${brand.name} · <a`), to);
   reads = 0;
   assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi", html: at(from) }), at(from));
-  assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi" }), undefined, "no look: text only");
+  assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi", personal: true }), undefined, "a letter from Jan: text only");
   assert.equal(reads, 0, "no read when it is known");
   // The notice knows it from its recipient
   const n = (moves: boolean) => renderNotice({ subject: "x", body: "y" }, { userId: "u", email: "old@example.com", name: "A", brand, companies: 0, plan: "free", planCompanies: 0, planUnitCents: null, moves }) as { html: string };
   if (Date.now() < from) assert.deepEqual([n(true), n(false)].map((x) => x.html.includes(BV_FOOT)), [false, true]);
 });
 
-await test("a letter from its text: every word and link of it, the button under its line, once", () => {
+await test("a letter from its text: every word and link of it, one button, words on it not said twice", () => {
   const brand = ALL_BRANDS[1];
   const url = "https://firmkit.ai/x?a=1&b=2";
-  const html = letterLayout(brand, `Hi <b>,\n\nTwo things:\n- one, https://a.example/b.\n- two\n\nWasn't you? Remove it: ${url}\n\nFirmkit`, { button: { label: "Remove", url }, fullLink: true });
-  const body = html.slice(html.indexOf('class="el-body"'));
-  assert.ok(body.includes('<p>Hi &lt;b&gt;,</p><p>Two things:</p><ul><li>one, <a href="https://a.example/b">https://a.example/b</a>.</li><li>two</li></ul><p>Wasn\'t you? Remove it:</p><table'), body);
-  assert.equal(times(body, ">Remove</a>"), 1);
-  assert.equal(times(body, `>${escapeHtml(url)}</a>`), 1, "the whole link, small");
-  const only = (text: string, label: string) => letterLayout(brand, text, { button: { label, url } }).split('class="el-body"')[1];
-  assert.ok(!only(`Your domains: ${url}`, "Your domains").includes("<p>"), "words that are the label: only the button");
-  const inside = only(`See ${url} for more.\nBye`, "Open");
-  assert.ok(inside.includes(`See <a href="${escapeHtml(url)}">`) && inside.includes("for more.<br>Bye</p><table") && times(inside, ">Open</a>") === 1);
+  const body = (text: string, look?: Look) => {
+    const h = letterLayout(brand, text, look);
+    return h.slice(h.indexOf('class="el-body"'), h.indexOf('class="el-foot"')).replace(/^[^>]*>|<\/td><\/tr><tr><td $/g, "").replace(/<table.*?<a class="el-btn-a" href="([^"]*)"[^>]*>(.*?)<\/a>.*?<\/table>|<table.*?<a href="([^"]*)" class="el-btn-a"[^>]*>(.*?)<\/a>.*?<\/table>/g, (_m, a, b, c, d) => `[${d ?? b}](${c ?? a})`);
+  };
+  assert.equal(body("Hi <b>,\n\nTwo things:\n- one, https://a.example/b.\n- two\n\nFirmkit"), '<p>Hi &lt;b&gt;,</p><p>Two things:</p><ul><li>one, <a href="https://a.example/b">https://a.example/b</a>.</li><li>two</li></ul><p>Firmkit</p>', "no page of ours: no button");
+  const btn = { button: { label: "Remove", url } };
+  assert.equal(body(`Wasn't you? Remove it (7 days): ${url}\n\nBye`, btn), `<p>Wasn't you? Remove it (7 days):</p>[Remove](${escapeHtml(url)})<p>Bye</p>`);
+  assert.equal(body(`See ${url} for more.\nBye`, btn), `<p>See <a href="${escapeHtml(url)}">${escapeHtml(url)}</a> for more.</p>[Remove](${escapeHtml(url)})<p>Bye</p>`, "a link inside a sentence stays there");
+  assert.equal(times(body(`Remove: ${url}`, { ...btn, fullLink: true }), `>${escapeHtml(url)}</a>`), 1, "the whole link, small");
+  // The button found in the text: the words before its link, in any language, else the page's
+  assert.equal(body("It is off. Turn it on: https://firmkit.ai/dashboard"), "<p>It is off.</p>[Turn it on](https://firmkit.ai/dashboard)");
+  assert.equal(body("Raise it: https://firmkit.ai/pay/c1 Or it starts again on 1 January."), "[Raise it](https://firmkit.ai/pay/c1)<p>Or it starts again on 1 January.</p>");
+  assert.equal(body("To keep it, click Retry next to it on your billing page: https://firmkit.ai/billing\nOr pay: https://firmkit.ai/dashboard/c1/domains"), '<p>To keep it, click Retry next to it on your billing page:</p>[Open billing](https://firmkit.ai/billing)<p>Or pay: <a href="https://firmkit.ai/dashboard/c1/domains">https://firmkit.ai/dashboard/c1/domains</a></p>', "one button");
+  for (const no of ["- Pay: https://firmkit.ai/billing", "Add a card (https://firmkit.ai/billing) first.", "Pay: https://evil.example/billing", "Terms: https://firmkit.ai/terms"]) assert.ok(!body(no).includes("]("), no);
+  assert.ok(!body("Pay: https://firmkit.ai/billing", { button: null }).includes("]("), "none when the caller says so");
+});
+
+await test("the emails that sign in or confirm something: a button, and the whole link under it", () => {
+  const brand = ALL_BRANDS[1];
+  for (const path of ["/account/delete/x", "/mail-forward/confirm?t=x", "/report/confirm?n=1&t=x", "/connect/invite/x?v=y"]) {
+    const url = escapeHtml(`https://firmkit.ai${path}`);
+    const html = letterLayout(brand, `To go on, open this:\n\nhttps://firmkit.ai${path}`);
+    assert.deepEqual([times(html, `href="${url}"`), times(html, `>${url}</a>`)], [2, 1], path);
+  }
 });
 
 await test("sent: the text as it is, the HTML made from it in the mail's brand", async () => {
@@ -183,32 +197,28 @@ await test("no file sends email by another door, unless it is listed here with t
   assert.deepEqual(Object.keys(OTHER_DOORS).filter((p) => !doors.includes(p)), [], "listed, but sends nothing any more");
 });
 
+/** Letters from a person: text only, no look (PlatformEmail.personal) */
+const LETTERS: Record<string, string> = {
+  "src/platform/waitlist.ts": "Jan's welcome to the waiting list, from jan@"
+};
+await test("only a letter from Jan goes without the look", () => {
+  const found = files.filter((f) => /\bpersonal: true\b/.test(f.code) && !f.path.endsWith("/mail.ts")).map((f) => f.path);
+  assert.deepEqual(found, Object.keys(LETTERS), "every platform email has our look; only a person's own letter may go without: add it to LETTERS with the reason");
+  for (const p of found) assert.equal(times(files.find((f) => f.path === p)!.code, /\bpersonal: true\b/), 1, p);
+  // (nothing else turns it off)
+  assert.match(files.find((f) => f.path === "src/capabilities/email/platform-email.ts")!.code, /const html = await finishEmail\(\{ brand, to, text, html: given, look: mail\.look, personal: mail\.personal \}\)/);
+});
+
 await test("every file that uses emailLayout has a sample above", () => {
   const users = files.filter((f) => f.path !== "src/platform/email-layout.ts" && /\bemailLayout\(/.test(f.code)).map((f) => f.path).sort();
   assert.deepEqual(users, [...new Set([...all.values()].flat().map((s) => s.from))].sort());
 });
 
-// ---------- The previews ----------
-
-const out = process.env.OP_EMAIL_PREVIEWS;
-if (out) {
-  mkdirSync(out, { recursive: true });
-  // The footer as it reads once the BV runs every account
-  const later = (html: string, b: Brand) => html.replace(new RegExp(`>${b.name} · (<!--el-party-->)?<a`), `>${b.name} · ${BV_FOOT} · <a`);
-  const rows: string[] = [];
-  for (const [brand, list] of all)
-    for (const s of list) {
-      const file = `${brand.id}-${s.name}.html`;
-      writeFileSync(join(out, file), later(s.html, brand));
-      rows.push(`<tr><td>${brand.name}</td><td><a href="${file}">${escapeHtml(s.subject)}</a></td><td>${s.name}</td></tr>`);
-    }
-  writeFileSync(
-    join(out, "index.html"),
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Email previews</title>` +
-      `<style>body{font:16px/1.5 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px}td{padding:6px 16px 6px 0;vertical-align:top}</style>` +
-      `<h1>Email previews</h1><p>Made-up names and numbers. The footer is shown as from ${new Date(BV_ALL_FROM).toISOString().slice(0, 10)}; before that date it leaves out Wilmake B.V.</p><table>${rows.join("")}</table></html>`
-  );
-  console.log(`previews: ${join(out, "index.html")}`);
+// For the previews (email-previews.ts): the notice has its own sender
+const keep = process.env.OP_EMAIL_CAPTURE;
+if (keep) {
+  const { subject, text, html } = all.get(ALL_BRANDS[1])!.find((s) => s.name === "notice")!;
+  writeFileSync(join(keep, "notice.json"), JSON.stringify({ test: "email-layout-test", key: "notice", mail: { subject, text, html } }));
 }
 
 process.exit(failed ? 1 : 0);

@@ -76,6 +76,7 @@ import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertAdmins } from "../../platform/owner-alert";
 import { isPrivateIp } from "../../platform/net-guard";
 import { sendPlatformEmail, undeliverable } from "../email/mail";
+import type { Look } from "../../platform/email-layout";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
@@ -1272,7 +1273,7 @@ async function emailOnce(
 }
 
 /** One platform email to the company's founder (counts against the daily cap). */
-async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string) => string, key: string): Promise<boolean> {
+async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string) => string, key: string, look?: Look): Promise<boolean> {
   const f = await founderOf(env.DB, companyId);
   if (!f?.email) console.log("domain email skipped: no address");
   // (an address nothing reaches, e.g. an eval account's: no slot of the daily cap)
@@ -1280,7 +1281,7 @@ async function emailFounder(env: Env, companyId: string, subject: string, body: 
   else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
   else {
     const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
-    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name), brand: await companyBrand(env.DB, companyId) }, key));
+    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name), look, brand: await companyBrand(env.DB, companyId) }, key));
   }
   return false;
 }
@@ -1373,7 +1374,7 @@ function appLabel(row: DomainRow): string {
 }
 
 /** The "is live" email for a company's entries (each: liveEntry's addresses). */
-function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: string, company: string) => string } {
+function liveEmail(entries: DomainRow[][]): { subject: string; look?: Look; body: (name: string, company: string) => string } {
   if (entries.length === 1) {
     const [main, ...more] = entries[0];
     const preview = envOf(main) === "preview";
@@ -1382,6 +1383,7 @@ function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: stri
     const extra = !preview && !entries[0].some((r) => r.is_primary === 1);
     return {
       subject: `${main.hostname} is live`,
+      look: { button: { label: "See it live", url: `https://${main.hostname}` }, fullLink: true },
       body: (name, company) =>
         [
           `Hi ${name},`,
@@ -1474,14 +1476,14 @@ async function emailLiveOnce(env: Env, companyId: string, entries: DomainRow[][]
       kept.push(entry);
     }
     if (!kept.length) return false;
-    const { subject, body } = liveEmail(kept);
+    const { subject, body, look } = liveEmail(kept);
     // One entry: the key it always had (a retry of the same email is one email)
     const first = kept[0][0];
     const key =
       kept.length === 1
         ? `domain-live_emailed_at-${first.hostname}-${first.created_at}`
         : `domain-live-${companyId}-${await shortHash(kept.flat().map((r) => r.hostname).sort().join(","))}`;
-    sent = await emailFounder(env, companyId, subject, body, key);
+    sent = await emailFounder(env, companyId, subject, body, key, look);
   } finally {
     if (!sent) {
       for (const h of claimed) await env.DB.prepare(`UPDATE custom_domain SET live_emailed_at = NULL WHERE hostname = ? AND live_emailed_at = ?`).bind(h, at).run();

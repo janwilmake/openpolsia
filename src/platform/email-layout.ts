@@ -5,19 +5,22 @@
 // caller gives one, why they get this email. Letter-like: no banners, no
 // grids. The plain-text part of each email is the caller's, unchanged.
 //
-// Every platform email with an HTML part goes through emailLayout: its
+// Every platform email has it. Most are written as text only: their HTML is
+// made from that text as they are sent (finishEmail, letterLayout), so both
+// parts say the same. A few write their own body and call emailLayout: its
 // answer is the only LaidOutHtml, and PlatformEmail.html (mail.ts) takes only
-// that, so raw HTML to sendPlatformEmail fails the typecheck. The check set
-// email-layout (scripts/email-layout-test.ts) renders each one in both brands
-// and fails on email HTML written anywhere else in src/ (its list says which
-// files may, and why: apps' and founders' own mail, alerts to the admins).
+// that, so raw HTML to sendPlatformEmail fails the typecheck. A letter from
+// Jan himself (personal) has none: it reads as one person's mail. The check
+// set email-layout (scripts/email-layout-test.ts) fails on email sent around
+// this, and lists the letters and the other doors with their reasons (apps'
+// and founders' own mail, alerts to the admins).
 //
 // Mail clients: tables for the frame and the button (Outlook), styles inline
 // with the dark-mode colours in a <style> on top (clients that drop it keep
 // the light ones: dark text on white, never white on white), color-scheme
 // meta for Apple Mail and Outlook's dark mode.
 import { env as workerEnv } from "cloudflare:workers";
-import { brandText, type Brand, type BrandId } from "./brand";
+import { ALL_BRANDS, brandText, siteHostsOf, type Brand, type BrandId } from "./brand";
 import { BV, BV_ALL_FROM, partyOf } from "./entity";
 import { escapeHtml, type Env } from "./types";
 
@@ -119,7 +122,7 @@ export function emailLayout(o: EmailLayout): LaidOutHtml {
     `<td style="padding:0 10px 0 0;vertical-align:middle"><img src="${e(logoUrl(b))}" width="28" height="28" alt="${e(b.name)}" style="display:block;border:0;border-radius:7px"></td>` +
     `<td class="el-ink" style="vertical-align:middle;font-family:${FONT};font-size:16px;font-weight:700;color:${INK}">${e(b.name)}</td>` +
     `</tr></table></td></tr>` +
-    `<tr><td class="el-body" style="font-family:${FONT};font-size:16px;line-height:1.6;color:${INK}">${o.bodyHtml}</td></tr>` +
+    `<tr><td class="el-body" style="font-family:${FONT};font-size:16px;line-height:1.6;color:${INK};word-break:break-word;overflow-wrap:anywhere">${o.bodyHtml}</td></tr>` +
     `<tr><td class="el-foot" style="padding:20px 0 0;border-top:1px solid ${RULE};font-family:${FONT};font-size:12px;line-height:1.6;color:${MUTED}">` +
     `${footer}${o.why ? `<br>${e(o.why)}` : ""}</td></tr>` +
     `</table><!--[if mso]></td></tr></table><![endif]-->` +
@@ -129,16 +132,40 @@ export function emailLayout(o: EmailLayout): LaidOutHtml {
 /** True for HTML made by emailLayout (for the checks). */
 export const isLaidOut = (html: unknown): boolean => typeof html === "string" && html.startsWith("<!doctype html>") && html.includes(`${LAYOUT_MARK}="1"`);
 
-/** How an email made from its text looks: the one button (its link must be
- *  in the text), and whether that link is also written out under it. */
+/** How an email made from its text looks. button: its link is one in the
+ *  text; left out: the text's first link to a page of ours (mainLink);
+ *  null: none. */
 export interface Look {
-  button?: { label: string; url: string };
+  button?: { label: string; url: string } | null;
+  /** The link also written out, small, under the button */
   fullLink?: boolean;
   why?: string;
   lang?: string;
 }
 
+/** Pages of ours an email can have its button to, with the button's words
+ *  when the text has none right before the link. full: a link that signs in
+ *  or confirms something is also written out. */
+const PAGES: { at: RegExp; label: string; full?: true }[] = [
+  { at: /^\/billing$/, label: "Open billing" },
+  { at: /^\/pay\/[^/]+$/, label: "Open its billing page" },
+  { at: /^\/dashboard$/, label: "Open your dashboard" },
+  { at: /^\/dashboard\/[^/]+\/domains?$/, label: "Open the domain page" },
+  { at: /^\/account\/export\//, label: "Download your data" },
+  { at: /^\/account\/delete\//, label: "Open the delete page", full: true },
+  { at: /^\/mail-forward\/confirm$/, label: "Review and confirm", full: true },
+  { at: /^\/report\/confirm$/, label: "Confirm your email address", full: true },
+  { at: /^\/connect\/invite\//, label: "Open the invite", full: true },
+  { at: /^\/connect\/approve\//, label: "Read and decide" },
+  { at: /^\/payments-setup\//, label: "Start with Stripe" },
+  { at: /^\/(?:invite|transfer)\//, label: "Review and accept" }
+];
+const HOSTS = ALL_BRANDS.flatMap(siteHostsOf);
+/** Words right before a link as long as a button's: they go on it */
+const LABEL_MAX = 30;
+
 const URLS = /https:\/\/[^\s<>"]*[^\s<>".,;:!?)\]]/g;
+const isItem = (line: string): boolean => /^\s*- /.test(line);
 const linked = (line: string): string => {
   let out = "", at = 0;
   for (const m of line.matchAll(URLS)) {
@@ -148,48 +175,73 @@ const linked = (line: string): string => {
   return out + escapeHtml(line.slice(at));
 };
 
+/** The words right before a link, "Pay for it: https://..." or "Off now.
+ *  Turn it on: https://...": the label and what comes before it */
+function wordsBefore(before: string): { rest: string; label: string } | null {
+  const m = before.match(/^(?:(.*[.?!)])\s+)?([^.?!:()]+?)\s*:\s*$/);
+  return m && m[2].length <= LABEL_MAX ? { rest: m[1] ?? "", label: m[2].trim() } : null;
+}
+
+/** The text's first link to a page of ours (not one in a list or in brackets) */
+function mainLink(text: string): Look {
+  for (const line of text.split("\n").filter((l) => !isItem(l)))
+    for (const [url] of line.matchAll(URLS)) {
+      const u = URL.canParse(url) ? new URL(url) : null;
+      const page = u && HOSTS.includes(u.hostname) && PAGES.find((p) => p.at.test(u.pathname));
+      if (page && line[line.indexOf(url) - 1] !== "(") return { button: { label: wordsBefore(line.slice(0, line.indexOf(url)))?.label ?? page.label, url }, fullLink: page.full };
+    }
+  return {};
+}
+
 /** An email's HTML from its text part, so both say the same: paragraphs,
- *  "- " lists, links. The line that ends on the button's link keeps its
- *  words and gets the button under it (words that are the label: only the
- *  button); a link inside a sentence stays there, the button follows. */
+ *  "- " lists, links. The words on the button aren't said twice; words
+ *  after its link in the line follow it. */
 export function letterLayout(brand: Brand, text: string, look: Look = {}): LaidOutHtml {
-  const btn = look.button;
-  const withUrl = (l: string) => !!btn && [...l.matchAll(URLS)].some((m) => m[0] === btn.url);
-  let placed = false;
+  const { button: btn, fullLink } = look.button === undefined ? mainLink(text) : look;
+  let placed = !btn;
   const button = (): string => {
     placed = true;
-    const e = escapeHtml;
-    return emailButton(brand, btn!.label, btn!.url) + (look.fullLink ? `<p class="el-muted" style="${MUTED_STYLE};word-break:break-all"><a href="${e(btn!.url)}" class="el-muted" style="${MUTED_STYLE}">${e(btn!.url)}</a></p>` : "");
+    const url = escapeHtml(btn!.url);
+    return emailButton(brand, btn!.label, btn!.url) + (fullLink ? `<p class="el-muted" style="${MUTED_STYLE};word-break:break-all"><a href="${url}" class="el-muted" style="${MUTED_STYLE}">${url}</a></p>` : "");
   };
-  const body = text.trim().split(/\n\s*\n/).map((block) => {
-    let html = "", p: string[] = [], li: string[] = [];
+  let html = "";
+  for (const block of text.trim().split(/\n\s*\n/)) {
+    let p: string[] = [], li: string[] = [];
     const flush = () => {
       if (p.length) html += `<p>${p.join("<br>")}</p>`;
       if (li.length) html += `<ul>${li.map((l) => `<li>${l}</li>`).join("")}</ul>`;
       p = [], li = [];
     };
-    let after = false;
-    for (const l of block.split("\n")) {
-      if (!placed && !after && withUrl(l) && !/^\s*- /.test(l)) {
-        const words = l.trim().endsWith(btn!.url) ? l.trim().slice(0, -btn!.url.length).trim() : null;
-        if (words === null) p.push(linked(l)), (after = true);
-        else {
-          if (words && words.replace(/:$/, "").toLowerCase() !== btn!.label.toLowerCase()) p.push(linked(words));
-          flush();
-          html += button();
-        }
-      } else if (/^\s*- /.test(l)) {
+    for (const line of block.split("\n").map((l) => l.trim())) {
+      if (isItem(line)) {
         if (p.length) flush();
-        li.push(linked(l.replace(/^\s*- /, "")));
-      } else {
-        if (li.length) flush();
-        p.push(linked(l));
+        li.push(linked(line.replace(/^- /, "")));
+        continue;
       }
+      if (li.length) flush();
+      if (placed || ![...line.matchAll(URLS)].some((m) => m[0] === btn!.url)) {
+        if (line) p.push(linked(line));
+        continue;
+      }
+      const at = line.indexOf(btn!.url);
+      const before = line.slice(0, at).trim(), after = line.slice(at + btn!.url.length).replace(/^[.,;]?\s*/, "");
+      const words = wordsBefore(before);
+      if (words?.label.toLowerCase() === btn!.label.toLowerCase()) {
+        if (words.rest) p.push(linked(words.rest));
+      } else if (after) {
+        // Inside a sentence: the link stays in it
+        p.push(linked(line));
+        flush();
+        html += button();
+        continue;
+      } else if (before) p.push(linked(before));
+      flush();
+      html += button();
+      if (after) p.push(linked(after));
     }
     flush();
-    return html + (after ? button() : "");
-  });
-  return emailLayout({ brand, bodyHtml: body.join(""), why: look.why, lang: look.lang });
+  }
+  return emailLayout({ brand, bodyHtml: html, why: look.why, lang: look.lang });
 }
 
 /** The recipient's account is the BV's (entity.ts partyOf); no account, or
@@ -202,10 +254,13 @@ async function bvAccount(to: string): Promise<boolean> {
 }
 
 /** The HTML part as it is sent (mail.ts platformEmailOutcome): made from
- *  the text when the caller gave a look, the footer's party filled in. */
-export async function finishEmail(o: { brand: Brand; to: string; text: string; html?: string; look?: Look }): Promise<string | undefined> {
+ *  the text when the caller gave none, the footer's party filled in.
+ *  personal: none, it stays a plain letter. */
+export async function finishEmail(o: { brand: Brand; to: string; text: string; html?: string; look?: Look; personal?: boolean }): Promise<string | undefined> {
+  if (o.personal) return undefined;
   // (a text in the brand's words has its link in them too)
-  const button = o.look?.button && { ...o.look.button, url: o.text.includes(o.look.button.url) ? o.look.button.url : brandText(o.look.button.url, o.brand) };
-  const html = o.html ?? (o.look ? letterLayout(o.brand, o.text, { ...o.look, button }) : undefined);
-  return html?.includes(PARTY) ? html.replace(PARTY, (await bvAccount(o.to)) ? escapeHtml(BV_LINE) : "") : html;
+  const b = o.look?.button;
+  const look = b && !o.text.includes(b.url) ? { ...o.look, button: { ...b, url: brandText(b.url, o.brand) } } : o.look;
+  const html = o.html ?? letterLayout(o.brand, o.text, look);
+  return html.includes(PARTY) ? html.replace(PARTY, (await bvAccount(o.to)) ? escapeHtml(BV_LINE) : "") : html;
 }
