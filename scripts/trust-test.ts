@@ -120,7 +120,7 @@ await test("/security on both brands: every section, the sub-processors, the con
   }
 });
 
-await test("/dpa on both brands: controller and processor, the party named as /terms names it, sub-processors on /security, 30 days, 48 hours, deletion, audits, SCCs", async () => {
+await test("/dpa on both brands: controller and processor, the party named as /terms names it, the one admin, sub-processors on /security (Annex 3), 30 days, 48 hours, deletion and the history's 30 days, audits, SCCs, the annexes", async () => {
   const flat = (s: string) => s.replace(/\s+/g, " ");
   const party = "W, a sole proprietorship in Groningen, the Netherlands";
   // Before and after the new accounts are the BV's (entity.ts; the two dates: notices-test)
@@ -135,7 +135,21 @@ await test("/dpa on both brands: controller and processor, the party named as /t
       const html = flat(await res.text());
       assert.ok(html.includes(party) && html.includes("(KvK 64843769, VAT NL002291615B66)"), `${host}: the party`);
       assert.equal(html.includes("made on or after 1 December 2026: Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands (KvK 42216559, VAT NL870221140B01)"), !!BV_FROM);
-      if (!BV_FROM) assert.ok(!/Wilmake B\.V\./.test(html), "no other party than the terms name");
+      // The party is the one the terms name; Wilmake B.V. otherwise only as whose director is the one admin
+      if (!BV_FROM) assert.ok(!/Herengracht|KvK 42216559/.test(html), "no other party than the terms name");
+      assert.ok(html.includes("Only one person has platform-admin access: the director of Wilmake B.V."), `${host}: who has admin access`);
+      assert.ok(html.includes("also shows in that company's own activity once it ran") && html.includes("Direct access to our Cloudflare account"), `${host}: admin access visible to the company, and what isn't logged`);
+      assert.ok(html.includes("a delete that fails is retried until it is done") && html.includes("kept 7 years after the company is deleted"), `${host}: retried deletes; the acceptance record`);
+      for (const id of ["annex-1", "tom", "annex-3"]) assert.ok(html.includes(`id="${id}"`), `${host}: #${id}`);
+      assert.ok(html.includes("<td>Cloudflare</td>"), `${host}: Annex 3 has the sub-processors of /security`);
+      assert.ok(html.includes("Module 3 (processor to processor)") && html.includes("Government requests."), `${host}: transfers`);
+      assert.ok(html.includes("don't train AI models on it") && html.includes("<strong>Your part.</strong>"), `${host}: no own use; the customer's part`);
+      assert.ok(html.includes("Deleted data can stay up to 30 days in our databases' point-in-time history"), `${host}: the history's 30 days`);
+      // Jan's decisions of 15 Dec 2026: no special-category, criminal or children's data; €1,000 at least; audits after our breach on us; Amsterdam; Claude listed
+      assert.ok(html.includes("<strong>Not allowed for now:</strong> special categories of personal data"), `${host}: sensitive data not allowed`);
+      assert.ok(html.includes("the greater of what you paid us in the 12 months before the claim and €1,000") && html.includes("disputes go to the Rechtbank Amsterdam"), `${host}: liability and court`);
+      assert.ok(html.includes("unless it is needed because of a breach of ours or a supervisory authority orders it: then we do"), `${host}: who pays an audit`);
+      assert.ok(html.includes("Anthropic is then our sub-processor"), `${host}: Claude for building and support`);
       assert.ok(html.includes("<strong>controller</strong>") && html.includes("<strong>processor</strong>"));
       assert.ok(html.includes('href="/security#subprocessors"'));
       assert.ok(html.includes("at least 30 days before we add or replace one"));
@@ -147,6 +161,13 @@ await test("/dpa on both brands: controller and processor, the party named as /t
       if (host === "firmkit.ai") assert.ok(!/Open ?Polsia/.test(html), "Firmkit's brand");
       const sub = flat(await (await call(`https://${host}/security`)).text());
       assert.equal(sub.includes("runs the systems for Wilmake B.V."), !!BV_FROM, "W, the BV's sub-processor until the move");
+      // One list: /dpa's Annex 3 is /security's table, row for row (the BV's rows too)
+      const subsOf = (h: string) => {
+        const t = h.slice(h.indexOf('<table class="subs">'), h.indexOf("</table>", h.indexOf('<table class="subs">')));
+        return [...t.matchAll(/<tr>[\s\S]*?<\/tr>/g)].map((m) => m[0].replace(/\s+/g, " "));
+      };
+      assert.ok(subsOf(html).length > 8, `${host}: Annex 3 has the list`);
+      assert.deepEqual(subsOf(html), subsOf(sub), `${host}: Annex 3 equals /security's list`);
       assert.doesNotMatch(sub, /\{\{|<!--\/?if:/);
     }
   }
