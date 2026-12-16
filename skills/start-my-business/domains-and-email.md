@@ -96,10 +96,10 @@ async function connectDomain(request, env) {
 
 ## Email on the company's own domain (`setupEmail domain`, `emailSetupStatus`)
 
-- As the domain page does; a few domains per company (`emailSetupStatus` says how many). Once the founder added the records at the provider, the company sends from any address at the domain and receives mail to every address there.
+- As the domain page does (`emailSetupStatus` says how many domains). Once the records are in, the company sends from and receives at every address there.
 - The answer has the records; `emailSetupStatus` checks them at the mail provider (at most every 20 seconds per domain) and gives a Connect with Cloudflare link when that adds them. For a domain bought here we add the records ourselves.
 - A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. Adding one for one app changes no other app's sender (no separate company); the answer's `apps` lists its apps. `sendMail` and newsletters use the default (makeDefault moves it). localPart (default "hello") sets its address.
-- When another company once started on the same domain and never finished, the answer can have a takeover link: the founder opens it in the browser where they are signed in.
+- When another company once started on the same domain and never finished, the answer can have a takeover link for the founder to open where they are signed in.
 - `emailSetupStatus domains`: per domain the default address, whether it is the default domain, verified and receiving, each record (ok or not), `apps`, and the address the company sends from when it asks for none.
 
 ## Where mail to each address goes (`setupEmail address`, `emailSetupStatus addresses`)
@@ -109,5 +109,5 @@ async function connectDomain(request, env) {
 - Replies from the inbox go out from the address the mail was sent to.
 - Mail arrives only on domains that are receiving (`emailSetupStatus domains`).
 - `setupEmail removeAddress`: the address's rule goes; its mail follows the catch-all again. "*" sets the catch-all back to the inbox.
-- `setupEmail replyCopy`: for an address that keeps its own mailbox elsewhere (Google Workspace or Microsoft 365, such as each salesperson's lisa@example.com; give it in full). Replies to mail sent from it also go to that mailbox, besides the company inbox (two Reply-To addresses; the recipient sees both). The company inbox keeps the reply. Off by default.
+- `setupEmail replyCopy`: for an address that keeps its own mailbox elsewhere (Google Workspace or Microsoft 365, e.g. each salesperson's lisa@example.com; give it in full). Replies to mail sent from it also go to that mailbox, besides the company inbox (two Reply-To addresses; the recipient sees both). Off by default.
 - `setupEmail removeDomain`: stops email on one domain with its rules, right away. When it was the default, the oldest other domain becomes the default; with none left the company sends from its shared address again. `setupEmail domain` sets it up again (the records are checked again).
