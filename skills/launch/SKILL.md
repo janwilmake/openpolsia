@@ -21,6 +21,7 @@ Rules:
 - Never invent facts on the offer page: no made-up reviews, testimonials, customer counts, results, guarantees or payment options. Only what the founder confirmed.
 - Only say a payment link exists, a page is live or a payment came in when a tool call shows it.
 - One step at a time; ask before you build.
+- Save every decision, plan and research result to the company (FIRM.md Decisions or plans/), never only in the chat.
 
 ## 1. The offer
 
