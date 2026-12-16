@@ -147,7 +147,7 @@ export interface EmailLink {
    *  the text. Two for one address: the one the text says before it */
   button?: string;
   /** With button, for what signs in or confirms: also written out, small, so they see where it goes or can copy it */
-  full?: true;
+  full?: boolean;
   /** Shown in its place, for an address that is the news itself (a domain's name) */
   show?: string;
 }
@@ -169,8 +169,17 @@ const anchor = (url: string, words: string): string => `<a href="${escapeHtml(ur
  *  on", with "Off now." before it. Also for one of our own texts with the
  *  address still to be filled in (wordsFor) */
 function clause(before: string): { rest: string; words: string } {
-  const m = before.match(/^(?:(.*[.?!])\s+)?(.*?)\s*:?\s*$/s);
-  return { rest: m?.[1] ?? "", words: m?.[2] ?? "" };
+  const t = led(before).colon;
+  // The last sentence that ended before it (a loop: the text can be anyone's, and as long)
+  let i = t.length - 1;
+  while (i > 0 && !(/\s/.test(t[i]) && ".?!".includes(t[i - 1]))) i--;
+  return i > 0 ? { rest: t.slice(0, i), words: t.slice(i).trim() } : { rest: "", words: t.trim() };
+}
+/** What was before an address, without what led to it: its colon, and "at" too */
+function led(before: string): { colon: string; all: string; was: boolean } {
+  const t = before.trimEnd(), colon = t.endsWith(":") ? t.slice(0, -1).trimEnd() : t;
+  const all = /\sat$/.test(colon) ? colon.slice(0, -3).trimEnd() : colon;
+  return { colon, all, was: all !== t };
 }
 /** In a text of ours (strings/), the words before this address: they are
  *  the link in every language */
@@ -179,29 +188,44 @@ export const wordsFor = (template: string, address: string): string => {
   return clause(line.slice(0, line.indexOf(address)).replace(/^- /, "")).words;
 };
 
-/** A line without an address: what was before it and after it, without
- *  what led to it (":", "at", a bracket) */
-function without(before: string, after: string): string {
-  const bracket = /\($/.test(before);
-  const b = (bracket ? before.slice(0, -1) : before).replace(/(\s+at)?\s*:?\s*$/, "");
-  if (bracket) return after.startsWith(")") ? b + after.slice(1) : `${b} (${after.replace(/^[,;]?\s*/, "")}`;
-  return after.trim() || !/(:|\sat)\s*$/.test(before) ? b + after : `${b}.`;
-}
-
-/** A line as HTML: the words of ours as links, any other address as it is */
-function linked(line: string, links: EmailLink[]): string {
-  const m = line.match(new RegExp(URLS.source));
-  if (!m) return escapeHtml(line);
-  const [url] = m, at = m.index!, before = line.slice(0, at), after = line.slice(at + url.length);
-  const ours = links.filter((l) => l.url === url);
-  const l = ours.find((l) => l.words && before.includes(l.words));
-  if (l) {
-    const w = before.lastIndexOf(l.words!), head = before.slice(0, w), between = before.slice(w + l.words!.length);
-    const rest = without(between, after);
-    // (words that are the whole line need no full stop)
-    return escapeHtml(head) + anchor(url, l.words!) + (rest === "." && !head ? "" : linked(rest, links));
+/** A line as HTML: the words of ours as links, any other address as it is.
+ *  gone: this address only goes (the button under it has it). Once through
+ *  the line, however long and however many addresses (it can be anyone's) */
+function linked(line: string, links: EmailLink[], gone?: string): string {
+  const end = line.trimEnd().length;
+  // held: what stays between the words and their address, still to be written
+  let out = "", held = "", at = 0;
+  for (const m of line.matchAll(URLS)) {
+    if (m.index < at) continue;
+    const [url] = m, before = held + line.slice(at, m.index);
+    held = "";
+    at = m.index + url.length;
+    const ours = links.filter((l) => l.url === url);
+    const l = url === gone ? { words: "" } : ours.find((l) => l.words && before.includes(l.words));
+    if (!l) {
+      out += escapeHtml(before) + anchor(url, ours.find((l) => l.show)?.show ?? url);
+      continue;
+    }
+    if (url === gone) gone = undefined;
+    const w = l.words ? before.lastIndexOf(l.words) : 0, head = before.slice(0, w), between = before.slice(w + l.words!.length);
+    const whole = !out && !head;
+    out += escapeHtml(head) + (l.words ? anchor(url, l.words) : "");
+    if (between.endsWith("(")) {
+      // "(https://...)" goes, "(https://..., section 5)" keeps the rest
+      held = led(between.slice(0, -1)).all;
+      if (line[at] === ")") at++;
+      else {
+        held += " (";
+        if (",;".includes(line[at] || " ")) at++;
+        while (at < end && /\s/.test(line[at])) at++;
+      }
+    } else {
+      const was = led(between);
+      // (words that are the whole line need no full stop)
+      held = was.all + (was.was && at >= end && !whole ? "." : "");
+    }
   }
-  return escapeHtml(before) + anchor(url, ours.find((l) => l.show)?.show ?? url) + linked(after, links);
+  return out + escapeHtml(held + line.slice(at));
 }
 
 /** A letter from a person (PlatformEmail.personal): paragraphs, the words
@@ -254,8 +278,8 @@ export function letterLayout(brand: Brand, text: string, look: Look = {}): LaidO
         if (rest) p.push(linked(rest, links));
         continue;
       }
-      const said = rest ? without(before, after) : before.trim();
-      if (said) p.push(linked(said, links));
+      const said = rest ? linked(line, links, main.url) : linked(before.trim(), links);
+      if (said) p.push(said);
       flush();
       html += button(main);
     }

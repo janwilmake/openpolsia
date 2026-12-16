@@ -8,6 +8,7 @@
 // one-time sign-in storing a sealed refresh token.
 // Node's SQLite stands in for D1, with every migration applied.
 // Run: node scripts/check.mjs ads
+import { BRANDS } from "../src/platform/brand";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -2675,7 +2676,7 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   reset();
   const d = fresh(500);
   const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.ai", RESEND_API_KEY: "re_test" });
-  const brand = { name: "Firmkit" } as any;
+  const brand = BRANDS.firmkit;
   const post = (fields: Record<string, string>, ip = "1.2.3.4") =>
     handleNotice(new Request("https://firmkit.cc/report", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip }, body: new URLSearchParams(fields).toString() }), e, brand);
   const form = await handleNotice(new Request("https://firmkit.cc/report?url=https://acme.example/x"), e, brand);

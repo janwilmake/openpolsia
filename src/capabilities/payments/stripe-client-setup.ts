@@ -268,7 +268,7 @@ export async function startClientSetup(
       ].join("\n"),
       look: {
         links: [
-          { url, button: "Start here" },
+          { url, button: "Start here", full: true },
           { url: `${base}/privacy`, words: "How we handle your details" }
         ]
       },

@@ -25,6 +25,8 @@ export const FULL_LINK: { mail: RegExp; why: string }[] = [
   { mail: /^Confirm forwarding of email for /, why: "to someone who may not know us: they see where it goes" },
   { mail: /^We received your report/, why: "to someone who may not know us: they see where it goes" },
   { mail: / invites you to connect your social accounts$/, why: "confirms their address, to someone who may not know us" },
+  { mail: /^Take over .*\?$/, why: "to someone who may not know us: they see where it goes before they own a company" },
+  { mail: /^Set up payments for /, why: "to a client who may not know us, about their bank and identity: they see where it goes" },
   { mail: /^Hand .* over to .*\?$/, why: "gives a company away: they see it is our site" }
 ];
 

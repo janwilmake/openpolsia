@@ -501,7 +501,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     ].join("\n"),
     look: {
       links: [
-        { url, button: "Review and accept" },
+        { url, button: "Review and accept", full: true },
         { url: billingUrl(state.origin), words: "your card with auto-recharge" }
       ]
     }

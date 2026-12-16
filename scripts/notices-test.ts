@@ -173,7 +173,7 @@ await test("values can't add markup: a name that isn't one plain word is \"there
   assert.ok(!("error" in r) && r.subject === "there" && !r.html.includes("evil"));
 });
 
-await test("template errors: an unknown placeholder or flag, a block that doesn't close, nesting; [brackets] are reported", () => {
+await test("template errors: an unknown placeholder or flag, a block that doesn't close, nesting; [brackets] are reported", async () => {
   const e1 = renderNotice({ subject: "x", body: "{{last_name}}" }, rec());
   assert.ok("error" in e1 && /unknown placeholder \{\{last_name\}\}/.test(e1.error));
   const e2 = renderNotice({ subject: "x", body: "{{#if rich}}a{{/if}}" }, rec());
@@ -188,6 +188,12 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   // The words are the link, the template's own only; saveNotice refuses an address that stays
   assert.equal(markdownToMail("Object? Reply. The full list: https://b.example/x").html, '<p>Object? Reply. <a href="https://b.example/x">The full list</a>.</p>');
   assert.match(renderNotice({ subject: "x", body: "{{first_name}} says: https://b.example" }, rec()) as any && (renderNotice({ subject: "x", body: "{{first_name}} says: https://b.example" }, rec()) as any).html, />https:\/\/b\.example<\/a>/, "never with a value in the words");
+  for (const body of ["The new {{brand}} terms: https://{{site}}/terms", "See https://{{site}}/terms.", "Hi.\n\n{{#if unpaid}}Pay at https://{{site}}/billing{{/if}}"]) {
+    const r = await saveNotice({ DB: env.DB, BV_FROM: env.BV_FROM } as any, { id: "shows-it", subject: "x", body }, "t");
+    assert.ok("error" in r && /The words are the link/.test(r.error) && /\(https:\/\/openpolsia\.com\/(terms|billing)\)/.test(r.error), `${body}: ${JSON.stringify(r)}`);
+  }
+  assert.ok(!("error" in (await saveNotice({ DB: env.DB, BV_FROM: env.BV_FROM } as any, { id: "words-only", subject: "x", body: "The new terms: https://{{site}}/terms. [The {{brand}} prices](https://{{site}}/pricing)." }, "t"))));
+  main.exec(`DELETE FROM notice WHERE id = 'words-only'`);
   assert.match(markdownToMail("[see https://a.example](https://b.example)").html, /<a href="https:\/\/b\.example">see https:\/\/a\.example<\/a>/, "no link inside a link");
 });
 

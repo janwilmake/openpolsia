@@ -151,6 +151,27 @@ await test("nobody else's words hide an address: only a link our code gave, to e
   }
 });
 
+await test("a text as long as anyone makes it: once through it", () => {
+  const card = { url: "https://firmkit.ai/billing", words: "your card" }, pay = { url: "https://firmkit.ai/pay/c1", button: "Pay for it" };
+  const n = 20_000;
+  for (const [what, text, has] of [
+    ["spaces before a link", `Add your card${" ".repeat(200_000)}${card.url}`, ">your card</a>"],
+    ["spaces before the button", `${" ".repeat(200_000)}x${" ".repeat(200_000)}: ${pay.url}`, ">Pay for it</a>"],
+    ["sentences before the button", `${"Off. ".repeat(50_000)}Pay for it: ${pay.url}`, "Off.</p><table"],
+    ["addresses on one line", "https://a.example/x ".repeat(n), "</a> <a"],
+    ["our words, again and again", `your card (${card.url}) `.repeat(n), "your card</a> <a"],
+    ["our words once, then addresses", `your card ${`${card.url} `.repeat(n)}`, ">your card</a>"],
+    ["what starts as an address", `https://${".".repeat(200_000)}`, "https://"],
+    ["empty lines", "a\n" + " \n".repeat(100_000) + "b", "<p>b</p>"]
+  ]) {
+    const t = performance.now(), html = bodyOf(text, [card, pay]);
+    letterLayout(ALL_BRANDS[1], text, { links: [card, pay] });
+    const ms = performance.now() - t;
+    assert.ok(letterLayout(ALL_BRANDS[1], text, { links: [card, pay] }).includes(has), `${what}: ${html.slice(0, 120)}`);
+    assert.ok(ms < 1500, `${what}: ${Math.round(ms)} ms`);
+  }
+});
+
 await test("one button, its words not said twice; the rest of the line and the lines after it follow", () => {
   const url = "https://firmkit.ai/x?a=1&b=2", e = escapeHtml(url);
   assert.equal(bodyOf("Hi <b>,\n\nTwo things:\n- one, https://a.example/b.\n- two\n\nFirmkit"), '<p>Hi &lt;b&gt;,</p><p>Two things:</p><ul><li>one, <a href="https://a.example/b">https://a.example/b</a>.</li><li>two</li></ul><p>Firmkit</p>', "no links given: none made");

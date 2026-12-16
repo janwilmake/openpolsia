@@ -195,7 +195,7 @@ try {
                   `import { appendFileSync as __add, writeFileSync as __keep } from "node:fs";\nimport { addressProblem as __problem } from ${JSON.stringify(join(root, "scripts/email-addresses.ts"))};\n` +
                   code.replace(
                     seen,
-                    `    { const __p = html && __problem(b(mail.subject), html); if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
+                    `    { const __p = html ? __problem(b(mail.subject), html) : "\\"" + mail.subject + "\\" has no HTML: making it failed (see the log)"; if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
                       (capture ? `    __keep(${JSON.stringify(capture)} + "/" + crypto.randomUUID() + ".json", JSON.stringify({ test: ${JSON.stringify(test)}, key: idempotencyKey, mail }));\n` : "") +
                       seen
                   )

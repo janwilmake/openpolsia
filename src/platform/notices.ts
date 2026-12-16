@@ -57,7 +57,7 @@
 // - sent: user_terms gets the notice's terms version as notified
 //   (terms-versions.ts).
 import { EARLY_BUILDER_MONTHS } from "./pricing";
-import { brandMail, brandOf, type Brand } from "./brand";
+import { ALL_BRANDS, brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
 import { BV_ALL_FROM, bvFrom, bvSignsUp, day, madeUnderW } from "./entity";
@@ -282,6 +282,18 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   return { subject, text, html, variant, unfilled: unfilled(`${subject}\n${text}`) };
 }
 
+/** The first address a reader would see written out, in any brand and plan, or null */
+function addressShown(n: Pick<Draft, "subject" | "body">): string | null {
+  for (const brand of ALL_BRANDS)
+    for (const plan of ["free", "paid_one", "paid_many", "unpaid"] as PlanGroup[])
+      for (const moves of [true, false]) {
+        const r = renderNotice(n, { userId: "", email: "", name: "Ann", brand, companies: 2, plan, planCompanies: plan === "free" ? 0 : 2, planUnitCents: null, moves });
+        const shown = "error" in r ? [] : writtenOut(r.html);
+        if (shown.length) return shown[0];
+      }
+  return null;
+}
+
 /** What a send must confirm: the text as stored, the pages of its terms
  *  version as published (a version can be published again in place until a
  *  send is claimed, terms-versions.ts: that needs a new dry run), and the
@@ -407,8 +419,8 @@ export async function saveNotice(env: Pick<Env, "DB" | "BV_FROM">, b: Record<str
   if ("error" in d) return { error: d.error, status: 400 };
   const move = moveProblem(d, now);
   if (move) return { error: move, status: 400 };
-  const shown = writtenOut(markdownToMail(d.body).html);
-  if (shown.length) return { error: `The words are the link, not the address: write [words](${shown[0]})`, status: 400 };
+  const shown = addressShown(d);
+  if (shown) return { error: `The words are the link, not the address: write [words](${shown})`, status: 400 };
   const started = await db.prepare(`SELECT 1 AS x FROM notice_send WHERE notice_id = ? LIMIT 1`).bind(id).first();
   if (started) return { error: "This notice has sends: its text can't change. Make a new notice.", status: 409 };
   const iso = new Date(now).toISOString();
