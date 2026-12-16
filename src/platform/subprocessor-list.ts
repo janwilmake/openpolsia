@@ -11,7 +11,7 @@
 // Not here at all: models Cloudflare hosts itself on Workers AI (Deepgram's
 // included: Cloudflare runs them on its own infrastructure, under its DPA) and the social networks a company
 // connects with its own accounts (subprocessors.ts).
-import { PROCESSORS, type SubprocessorId } from "./subprocessors";
+import { AI_MAKERS_FROM, PROCESSORS, type SubprocessorId } from "./subprocessors";
 
 interface Detail {
   id: SubprocessorId;
@@ -48,6 +48,7 @@ const DETAILS: readonly Detail[] = [
   { id: "anthropic", row: "ai-models", uses: "Only when an app uses one of their AI models, through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare's sub-processors for AI Gateway, under Cloudflare's data processing agreement (Cloudflare holds the accounts with them); the gateway's log keeps no prompts or answers", region: "US", listedFrom: LISTED, off: "Anthropic's models in apps" },
   { id: "openai", row: "ai-models", listedFrom: LISTED, off: "OpenAI's models in apps" },
   { id: "google-ai", row: "ai-models", listedFrom: LISTED, off: "Google's models in apps" },
+  { id: "ai-makers", row: "ai-makers", uses: "Only when an app uses a model of another maker in Cloudflare's catalog (such as xAI, Black Forest Labs, Alibaba, ByteDance, MiniMax, ElevenLabs), through Cloudflare AI Gateway: what the app sends to the model, and its answer. Cloudflare holds the accounts with them; the gateway's log keeps no prompts or answers", region: "Mostly the US, also China and elsewhere: each maker's own", listedFrom: AI_MAKERS_FROM, off: "AI models in apps of makers other than Cloudflare, Anthropic, OpenAI and Google" },
   { id: "stripe", row: "stripe", uses: "The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)", region: "US, Ireland", listedFrom: LISTED, off: null, stays: "payments: the company's own Stripe account, under Stripe's own terms" },
   { id: "resend", row: "resend", uses: "Sending email; email to your own domain", region: "US", listedFrom: LISTED, off: "Email from the company and its apps (only sign-in links still go out)" },
   { id: "twilio", row: "twilio", uses: "Phone numbers, calls and texts, when a company turns phone on", region: "US", listedFrom: LISTED, off: "Phone: numbers, calls and texts" },

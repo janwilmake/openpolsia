@@ -110,7 +110,7 @@
 // read and its files written as the signed-in team member (app-company.ts).
 //
 // AI, screenshots and PDFs: openpolsia.json "ai": true gives a worker app
-// env.AI (Workers AI, app-ai.ts), "browser": true env.BROWSER (Browser
+// env.AI (Cloudflare's AI catalog, app-ai.ts), "browser": true env.BROWSER (Browser
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
@@ -507,7 +507,7 @@ const TEST_BODY_BYTES = 2048;
 /** deployApp without the card gate: what a saved card adds, before the
  *  agent works around a limit it read about */
 export const FREE_PLAN_NOTE =
-  "Without a saved card (a monthly top-up or auto-recharge): static files (HTML, CSS, JS) only. A saved card adds code on the server (index.js), a database, AI in the app (env.AI: Claude, GPT, Gemini and open models, no API key) and payments. If the app needs one of these, ask the founder once to add one (whoami autoCharge; walletSettings monthlyTopUp) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
+  "Without a saved card (a monthly top-up or auto-recharge): static files (HTML, CSS, JS) only. A saved card adds code on the server (index.js), a database, AI in the app (env.AI: every model in Cloudflare's catalog, Claude, GPT and Gemini too, text and images, no API key) and payments. If the app needs one of these, ask the founder once to add one (whoami autoCharge; walletSettings monthlyTopUp) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
 /** deployApp and listApps while an app has no live version */
 export const NOT_LIVE_NOTE =
   "Nothing is live yet: the preview address is secret and for the founder only (its emails do reach real recipients). To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
@@ -4245,7 +4245,7 @@ export class CompanyApps {
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): text (stream: true, tools), embeddings, speech-to-text and vision models, and Claude, GPT and Gemini (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): every model in Cloudflare's catalog, Workers AI's and other makers' (Claude, GPT, Gemini, ...): text (stream: true, tools), images ({ image, contentType }), speech, embeddings (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
       ...(appPlaces
         ? { places: `fetch places.googleapis.com/v1 with X-Goog-Api-Key env.GOOGLE_MAPS_API_KEY and an X-Goog-FieldMask (it sets the price: Google's + 10%, from the monthly budget; at most ${PLACES_LIMITS.perMinute} calls a minute per app, $${PLACES_LIMITS.dailyUsd} a day per company). Store only place_id; show Google's attribution. Skill start-my-business, google-places.md.` }

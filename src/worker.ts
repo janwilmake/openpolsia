@@ -1,4 +1,5 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
@@ -339,6 +340,8 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // The models apps' env.AI can call, with their prices: Cloudflare's catalog (app-ai-catalog.ts)
+      ctx.waitUntil(refreshAiCatalog(env).then((m) => console.log("ai catalog", m.length)).catch((e) => console.log("ai catalog failed", String(e).slice(0, 120))));
       // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
       // ... and account choices (Pages, boards, locations) nobody made, past their time

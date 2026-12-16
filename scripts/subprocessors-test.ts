@@ -41,7 +41,6 @@ import { aiDpaCheck, aiProcessor } from "../src/capabilities/hosting/app-ai";
 import { sendCompanyEmail } from "../src/capabilities/email/mail";
 import { handleAppPlacesApi } from "../src/capabilities/hosting/app-places-api";
 import { appAuthEnv } from "../src/capabilities/hosting/app-auth";
-import { FRONTIER_MODELS } from "../src/capabilities/hosting/app-ai-frontier";
 import { AD_PROCESSOR } from "../src/capabilities/ads/ads";
 import { consentPageHTML } from "../src/mcp/pages/connect-pages";
 import { companyInfoTools } from "../src/mcp/tools/company";
@@ -260,19 +259,16 @@ await test("every requireDpa names a listed processor; every processor the switc
     for (const m of src.matchAll(/subprocessor\("([a-z-]+)"\)\.dpa/g)) named.add(m[1]);
   }
   for (const id of Object.values(AD_PROCESSOR)) named.add(id);
-  for (const m of Object.keys(FRONTIER_MODELS)) {
-    const id = aiProcessor(m);
-    if (id) named.add(id);
-  }
+  // app-ai.ts: each gateway model's maker (anthropic, openai, google, any other)
+  for (const maker of ["anthropic", "openai", "google", "xai"]) named.add(aiProcessor({ via: "gateway", maker })!);
   for (const id of named) assert.ok(SUBPROCESSORS.some((s) => s.id === id), `requireDpa(…, "${id}") names a processor of the list`);
   for (const s of SUBPROCESSORS) if (s.off && !s.dpa) assert.ok(named.has(s.id), `${s.id}: the company page says the switch turns it off, but nothing checks it`);
 });
 
-await test("the AI models' makers; models Cloudflare hosts (its own, Deepgram's) need none", () => {
-  assert.equal(aiProcessor("@cf/deepgram/aura-2-en"), null, "Deepgram's models: hosted by Cloudflare");
-  assert.equal(aiProcessor("@cf/deepgram/nova-3"), null);
-  assert.equal(aiProcessor("@cf/meta/llama-3.1-8b-instruct"), null);
-  assert.equal(aiProcessor("@cf/openai/whisper"), null);
+await test("the AI models' makers; models Cloudflare hosts (its own, Deepgram's) need none; every other maker is one processor", () => {
+  for (const maker of ["deepgram", "meta", "openai"]) assert.equal(aiProcessor({ via: "workers-ai", maker }), null, `@cf/${maker}: hosted by Cloudflare`);
+  assert.deepEqual(["anthropic", "openai", "google", "xai", "black-forest-labs"].map((maker) => aiProcessor({ via: "gateway", maker })), ["anthropic", "openai", "google-ai", "ai-makers", "ai-makers"]);
+  assert.equal(subprocessor("ai-makers").dpa, false);
 });
 
 await test("the sign-in link app email still sends: the helper's own email exactly, one of the app's hosts, a token sealed with its secret for this recipient; next becomes \"/\"; nothing else goes", async () => {
@@ -374,21 +370,22 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
 
 await test("at the call sites: app AI by the model's maker (Cloudflare's own models and those behind its AI Gateway go on), company email, Places, app sign-in", async () => {
   await setCustomerData(DB, "c2", true, { kind: "user", userId: "u1" });
-  const anthropic = Object.keys(FRONTIER_MODELS).find((m) => FRONTIER_MODELS[m].provider === "anthropic")!;
+  const gw = (maker: string) => ({ via: "gateway" as const, maker });
+  const anthropic = gw("anthropic");
   // Claude, GPT and Gemini go on: through Cloudflare AI Gateway, Cloudflare's sub-processors (dpa: true)
-  for (const m of Object.keys(FRONTIER_MODELS)) await aiDpaCheck({ db: DB }, "c2", m);
+  for (const m of ["anthropic", "openai", "google"]) await aiDpaCheck({ db: DB }, "c2", gw(m));
+  // Any other maker doesn't, and the refusal says which do
+  await assert.rejects(aiDpaCheck({ db: DB }, "c2", gw("xai")), /xai has none yet\. Allowed: Cloudflare's models \(@cf\/\.\.\.\) and anthropic\/\.\.\., openai\/\.\.\., google\/\.\.\./);
   // A maker without a DPA would still be refused at this call site
   (subprocessor("anthropic") as { dpa: boolean }).dpa = false;
   try {
-    await assert.rejects(aiDpaCheck({ db: DB }, "c2", anthropic), /Anthropic has none yet/);
+    await assert.rejects(aiDpaCheck({ db: DB }, "c2", anthropic), /anthropic has none yet\. Allowed: Cloudflare's models \(@cf\/\.\.\.\) and openai/);
   } finally {
     (subprocessor("anthropic") as { dpa: boolean }).dpa = true;
   }
   // Deepgram's models are Cloudflare-hosted on Workers AI (Cloudflare's DPA): no maker to ask
-  await aiDpaCheck({ db: DB }, "c2", "@cf/deepgram/aura-2-en");
-  await aiDpaCheck({ db: DB }, "c2", "@cf/deepgram/nova-3");
-  await aiDpaCheck({ db: DB }, "c2", "@cf/meta/llama-3.1-8b-instruct");
-  await aiDpaCheck({ db: DB }, "c1", anthropic);
+  for (const maker of ["deepgram", "meta", "black-forest-labs"]) await aiDpaCheck({ db: DB }, "c2", { via: "workers-ai", maker });
+  await aiDpaCheck({ db: DB }, "c1", gw("xai"));
   const sent = await sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "beta", companyName: "Beta", db: DB, companyId: "c2" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" });
   assert.match((sent as { error: string }).error, /^Not sent: .*Resend has none yet/);
   const places = await handleAppPlacesApi(new Request("https://places.googleapis.com/v1/places:searchText", { method: "POST" }), { companyId: "c2", app: "site", env: "production" }, { key: "k", db: DB, fetch, hold: async () => null, settle: async () => {} });

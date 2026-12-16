@@ -1,55 +1,20 @@
-// Tests for AI, screenshots and PDFs in apps (src/app-ai.ts and
-// app-ai-frontier.ts: text, vision, embeddings, speech to text, text to
-// speech, frontier models through AI Gateway;
-// src/app-browser.ts) and how a worker app gets them (openpolsia.json
-// "ai" and "browser", sandboxBindings and withBindings in
-// src/app-serve.ts, deployApp in src/apps.ts), and the agent's
-// screenshotPage over MCP (an image in the answer, src/mcp-tools.ts).
-// Workers AI and Browser Rendering are mocks: what they really answer was
-// read from Cloudflare's docs (the prices: app-ai.ts, app-browser.ts).
+// Tests for AI, screenshots and PDFs in apps (app-ai.ts, app-ai-catalog.ts
+// and app-ai-gateway.ts: every model in Cloudflare's catalog, Workers AI's
+// on the binding and other makers' through AI Gateway; app-browser.ts) and
+// how a worker app gets them (openpolsia.json "ai" and "browser",
+// sandboxBindings and withBindings in app-serve.ts, deployApp in apps.ts),
+// and the agent's screenshotPage over MCP (an image in the answer,
+// mcp-tools.ts). Workers AI, AI Gateway and Browser Rendering are mocks:
+// what they answer was recorded from Cloudflare (16 Dec 2026: the catalog
+// in scripts/fixtures/ai-catalog.json, the neurons Workers AI reports).
 // D1 is Node's SQLite; the app's code really runs (scripts/app-fakes.ts).
 // Run: node scripts/check.mjs app-platform
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import {
-  AI_DAILY_NEURONS,
-  AI_DEFAULT_MAX_TOKENS,
-  AI_MAX_TEXTS,
-  AI_MODELS,
-  AppAI,
-  NEURON_USD,
-  aiModelList,
-  availableModels,
-  failureText,
-  AI_AUDIO_CONCURRENCY,
-  checkAiInputs,
-  neuronsFor,
-  REPLACED_MODELS,
-  runAppAi,
-  usedAmount,
-  readAudioInputs,
-  sniffAudio,
-  audioMinutesAtMost,
-  AI_MAX_AUDIO_BYTES,
-  AI_MAX_IMAGES,
-  AI_MAX_IMAGE_BYTES,
-  AI_IMAGE_TOKENS,
-  AI_MAX_TTS_CHARS,
-  AI_REASONING_MAX_TOKENS,
-  AUDIO_BYTES_PER_MINUTE,
-  estimateTokens,
-  toBase64
-} from "../src/capabilities/hosting/app-ai";
-import {
-  FRONTIER_MIN_MAX_TOKENS,
-  FRONTIER_MODELS,
-  UNIFIED_BILLING_FEE,
-  bindingBody,
-  frontierConfig,
-  frontierNeurons,
-  frontierUsd,
-  parseFrontierOutput
-} from "../src/capabilities/hosting/app-ai-frontier";
+import { AI_DAILY_NEURONS, AI_HOLD_USD, AppAI, NEURON_USD, aiModelList, failureText, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
+import { LICENCE_EXCLUDED, aiCatalog, forgetAiCatalog, kindOf, parseGateway, parseWorkersAi, refreshAiCatalog, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
+import { COST_WAITS_MS, UNIFIED_BILLING_FEE, gatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
 import {
   AppBrowser,
   BROWSER_DAILY,
@@ -62,7 +27,8 @@ import {
   restRenderer
 } from "../src/capabilities/hosting/app-browser";
 import { MCP_IMAGE, screenshotPageTool } from "../src/capabilities/hosting/app-browser-tool";
-import { USAGE_PRICES, usageCost } from "../src/platform/usage";
+import { forgetSwitch } from "../src/platform/subprocessors";
+import { USAGE_MARKUP_BPS, USAGE_PRICES, markupOf, usageCost } from "../src/platform/usage";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
@@ -86,797 +52,275 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b)), `${what}: ${a} vs ${b}`);
 
 /** D1 on Node's SQLite, with the daily_cap table. */
-function fakeD1() {
+function fakeD1(customerData = false) {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind))");
-  const d1 = {
-    prepare: (q: string) => ({
-      bind: (...args: any[]) => ({
-        first: async () => (db.prepare(q).get(...args) as any) ?? null,
-        run: async () => db.prepare(q).run(...args)
-      })
-    })
-  } as unknown as D1Database;
+  // The company switch "holds customer data" (subprocessors.ts)
+  db.exec("CREATE TABLE company (id TEXT PRIMARY KEY, customer_data_at TEXT)");
+  db.prepare("INSERT INTO company (id, customer_data_at) VALUES ('c1', ?)").run(customerData ? "2026-12-16" : null);
+  const stmt = (q: string, args: any[]) => ({ first: async () => (db.prepare(q).get(...args) as any) ?? null, run: async () => db.prepare(q).run(...args) });
+  const d1 = { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }) } as unknown as D1Database;
   const count = (key: string, day?: string) =>
     Number(((day ? db.prepare("SELECT n FROM daily_cap WHERE kind = ? AND day = ?").get(key, day) : db.prepare("SELECT SUM(n) AS n FROM daily_cap WHERE kind = ?").get(key)) as any)?.n ?? 0);
   return { d1, count };
 }
 
-const TEXT = "@cf/meta/llama-3.2-3b-instruct";
-const EMBED = "@cf/baai/bge-base-en-v1.5";
-const VISION = "@cf/google/gemma-4-26b-a4b-it";
-const WHISPER = "@cf/openai/whisper-large-v3-turbo";
-const NOVA = "@cf/deepgram/nova-3";
-const AURA = "@cf/deepgram/aura-2-en";
+// ---------- env.AI: Cloudflare's catalog ----------
+
+/** Cloudflare's two catalog answers, recorded 16 Dec 2026 (a part of each) */
+const FIXTURE = JSON.parse(readFileSync("scripts/fixtures/ai-catalog.json", "utf8")) as { workersAi: any[]; gateway: any[] };
+const CATALOG = [...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gateway)];
+const byId = new Map(CATALOG.map((m) => [m.id, m]));
+/** The catalog's table (migration 0171) */
+const MIGRATION = readFileSync("migrations/0171_ai_catalog.sql", "utf8");
+
+const TEXT = "@cf/mistralai/mistral-small-3.1-24b-instruct";
+const FLUX = "@cf/black-forest-labs/flux-1-schnell";
+const LUCID = "@cf/leonardo/lucid-origin";
+const PHOENIX = "@cf/leonardo/phoenix-1.0";
+const GPT_IMAGE = "openai/gpt-image-2";
+const GROK_IMAGE = "xai/grok-imagine-image";
 const caller = { companyId: "c1", tier: "paid" as const };
-/** Neurons of a token call */
-const nf = (model: string, inTokens: number, outTokens: number) => neuronsFor(model, { inTokens, outTokens });
+const hold = (kind: keyof typeof AI_HOLD_USD) => Math.ceil(AI_HOLD_USD[kind] / NEURON_USD);
 
-// ---------- env.AI: what may be asked ----------
-
-await test("AI: only the allowed models, each with a price for its kind; image generation, deprecated models and a stream of embeddings refused", () => {
-  for (const m of Object.values(AI_MODELS)) {
-    if (m.kind === "text" || m.kind === "vision") assert.ok(m.inPerM > 0 && m.outPerM > 0);
-    else if (m.kind === "embeddings") assert.ok(m.inPerM > 0 && m.dimensions > 0);
-    else if (m.kind === "stt") assert.ok(m.perMinute > 0);
-    else assert.ok(m.perKChars > 0 && m.speakers.length > 0);
-  }
-  const img = checkAiInputs("@cf/black-forest-labs/flux-1-schnell", { prompt: "a cat" });
-  assert.ok("error" in img && /isn't available\. Image generation isn't available/.test(img.error), "no image models");
-  assert.ok(!Object.keys(AI_MODELS).some((k) => /flux|diffusion|lucid|phoenix|nano-banana|veo|lyria/i.test(k)), "no generation of images, video or music");
-  assert.deepEqual(
-    [...new Set(Object.values(AI_MODELS).map((m) => m.kind))].sort(),
-    ["embeddings", "stt", "text", "tts", "vision"],
-    "the five kinds"
-  );
-  // Deprecated by Cloudflare (gemma-3 on 30 May 2026, melotts on 20 Nov
-  // 2026), or not licensed for EU companies (Llama's vision models)
-  for (const gone of ["@cf/google/gemma-3-12b-it", "@cf/myshell-ai/melotts", "@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-4-scout-17b-16e-instruct"]) {
-    assert.ok("error" in checkAiInputs(gone, { prompt: "x" }), gone);
-  }
-  const stream = checkAiInputs("@cf/baai/bge-m3", { text: "hi", stream: true });
-  assert.ok("error" in stream && /Only text models stream/.test(stream.error));
-  const raw = checkAiInputs(TEXT, { prompt: "hi", raw: true, lora: "x" });
-  assert.ok("error" in raw && /Not available: raw, lora/.test(raw.error));
-  const both = checkAiInputs(TEXT, { prompt: "hi", messages: [{ role: "user", content: "x" }] });
-  assert.ok("error" in both && /one of them/.test(both.error));
-  const image = checkAiInputs(TEXT, { messages: [{ role: "user", content: [{ type: "image_url" }] }] });
-  assert.ok("error" in image && /reads text only\. For images use .*gemma-4/.test(image.error), image as any);
-  const badRole = checkAiInputs(TEXT, { messages: [{ role: "admin", content: "x" }] });
-  assert.ok("error" in badRole);
-});
-
-await test("AI: max_tokens defaults to 512 and is at most 4096; the input at most 100,000 characters; embeddings at most 100 texts", () => {
-  const ok = checkAiInputs(TEXT, { messages: [{ role: "user", content: "Hello there" }] });
-  assert.ok(!("error" in ok));
-  if (!("error" in ok)) {
-    assert.equal(ok.inputs.max_tokens, AI_DEFAULT_MAX_TOKENS);
-    assert.equal(ok.most.outTokens, 512);
-    assert.ok(ok.most.inTokens! > 0);
-  }
-  for (const n of [0, 4097, 1.5, "10"]) assert.ok("error" in checkAiInputs(TEXT, { prompt: "x", max_tokens: n }), `max_tokens ${n}`);
-  assert.ok("error" in checkAiInputs(TEXT, { prompt: "x".repeat(100_001) }));
-  const e = checkAiInputs(EMBED, { text: "one" });
-  assert.ok(!("error" in e) && Array.isArray(e.inputs.text) && e.most.outTokens === undefined, "a string becomes a list");
-  assert.ok("error" in checkAiInputs(EMBED, { text: Array(AI_MAX_TEXTS + 1).fill("x") }));
-  assert.ok("error" in checkAiInputs(EMBED, { text: ["x"], messages: [] }));
-  assert.ok("error" in checkAiInputs(EMBED, { text: [1] }));
-});
-
-await test("AI: neurons by Cloudflare's numbers per million tokens; the model's own count wins over the estimate", () => {
-  near(nf(TEXT, 1e6, 0), 4625, "input");
-  near(nf(TEXT, 0, 1e6), 30475, "output");
-  near(nf(EMBED, 1e6, 1e6), 6058, "embeddings have no output");
-  assert.deepEqual(usedAmount(TEXT, { inTokens: 99 }, { response: "x", usage: { prompt_tokens: 10, completion_tokens: 20 } }), { inTokens: 10, outTokens: 20 });
-  assert.deepEqual(usedAmount(TEXT, { inTokens: 99 }, { response: "123456789" }), { inTokens: 99, outTokens: 3 }, "3 bytes a token");
-  assert.equal(estimateTokens("日本語"), 3, "a CJK character is 3 bytes: one token, not a quarter");
-  assert.equal(estimateTokens("🙂"), 2, "an emoji is 4 bytes");
-  assert.deepEqual(usedAmount(EMBED, { inTokens: 7 }, { shape: [1, 768], data: [[0]] }), { inTokens: 7, outTokens: 0 });
-  near(USAGE_PRICES.ai_neurons * 1000, 0.011, "$0.011 per 1,000 neurons");
-  near(usageCost({ ai_neurons: 1000 }).total, 0.011, "in the budget");
-  const list = aiModelList();
-  const llama = list.find((m) => m.id === TEXT) as any;
-  assert.equal(llama.usdPerMillionInputTokens, 0.051);
-  assert.equal(llama.usdPerMillionOutputTokens, 0.335);
-  assert.equal((list.find((m) => m.id === EMBED) as any).dimensions, 768);
-  near(AI_DAILY_NEURONS.paid * NEURON_USD, 2.2, "paid: about $2.20 a day");
-});
-
-// ---------- env.AI: running, the daily cap, metering ----------
-
-await test("AI: a call reserves its most, runs, meters what it used and gives the rest back", async () => {
-  const { d1, count } = fakeD1();
-  const metered: number[] = [];
-  const asked: any[] = [];
-  const ai = {
-    run: async (model: string, inputs: any) => {
-      asked.push({ model, inputs });
-      return { response: "Hi!", usage: { prompt_tokens: 100, completion_tokens: 50 } };
-    }
+/** A platform: Workers AI answering `cf`, the gateway answering `gateway`
+ *  (its log answering `cost`), the company's budget remembering. */
+function platform(o: { cf?: (model: string, inputs: any) => unknown; gateway?: (url: string, body: any) => Response; cost?: number | null; customerData?: boolean; noGateway?: boolean; now?: number } = {}) {
+  forgetSwitch();
+  const { d1, count } = fakeD1(o.customerData);
+  const held = new Map<string, number>();
+  const settled: number[] = [];
+  const sent: { url: string; body: any; headers: Record<string, string> }[] = [];
+  const deps: AiDeps = {
+    ai: { run: async (model: string, inputs: any, opts?: any) => (sent.push({ url: "binding", body: { model, inputs, opts }, headers: {} }), o.cf!(model, inputs)) },
+    db: d1,
+    catalog: async () => byId,
+    meter: () => assert.fail("held in the budget, not metered"),
+    budget: { hold: async (id, n) => (held.set(id, n), null), settle: async (id, n) => void (held.delete(id) && settled.push(n)) },
+    ...(o.noGateway ? {} : { gateway: { gatewayId: "gw", accountId: "acc", token: "tok" } }),
+    ...(o.now ? { now: () => o.now! } : {}),
+    fetch: (async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/logs/")) return o.cost === null ? new Response("{}", { status: 404 }) : Response.json({ result: { cost: o.cost } });
+      if (String(url).startsWith("https://images.example/")) return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]));
+      const body = JSON.parse(String(init?.body));
+      sent.push({ url: String(url), body, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      return o.gateway!(String(url), body);
+    }) as any,
+    wait: async () => {}
   };
-  const out: any = await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, caller, TEXT, { messages: [{ role: "user", content: "Hello" }] });
+  return { deps, held, settled, sent, count };
+}
+/** A raw Workers AI answer, as the binding gives it with returnRawResponse */
+const raw = (body: unknown, neurons?: string, type = "application/json") =>
+  new Response(body instanceof Uint8Array ? body : JSON.stringify(body), { headers: { "content-type": type, ...(neurons !== undefined ? { "cf-ai-neurons": neurons } : {}) } });
+
+await test("AI catalog: Cloudflare's two lists parsed: Workers AI's tasks and USD prices, the gateway's makers and modalities; byok-only models and Workers AI's own rows in the gateway's list left out", () => {
+  const text = byId.get(TEXT)!;
+  assert.deepEqual(text, { id: TEXT, kind: "text", via: "workers-ai", maker: "mistralai", price: { "per M input tokens": 0.351, "per M output tokens": 0.555 } });
+  assert.equal(byId.get(FLUX)!.kind, "image");
+  assert.equal(byId.get(FLUX)!.price, undefined, "the catalog gives FLUX schnell no price (16 Dec 2026)");
+  assert.deepEqual(byId.get(LUCID)!.price, { "per 512 by 512 tile": 0.007, "per step": 0.000132 });
+  assert.equal(byId.get("@cf/openai/whisper-large-v3-turbo")!.kind, "speech");
+  assert.equal(byId.get("@cf/deepgram/aura-2-en")!.kind, "audio");
+  assert.equal(byId.get("@cf/baai/bge-m3")!.kind, "other");
+  assert.deepEqual({ ...byId.get(GPT_IMAGE)!, price: undefined }, { id: GPT_IMAGE, kind: "image", via: "gateway", maker: "openai", price: undefined });
+  assert.equal(byId.get("google/veo-3.1")!.kind, "video");
+  assert.equal(byId.get("anthropic/claude-haiku-5.5")!.kind, "text");
+  assert.ok(!byId.has("@cf/cloudflare/clairic") || byId.get("@cf/cloudflare/clairic")!.via === "workers-ai", "Workers AI's rows come from its own list");
+  assert.ok(!CATALOG.some((m) => m.id === "acme/byok-only-model"), "only with one's own key: not offered");
+  for (const [task, kind] of [["Text Generation", "text"], ["Image-to-Text", "text"], ["Text-to-Image", "image"], ["image-to-image", "image"], ["Image Classification", "other"], ["text-to-video", "video"], ["music-generation", "audio"], ["Automatic Speech Recognition", "speech"], ["Text Embeddings", "other"]] as const) assert.equal(kindOf(task), kind, task);
+  assert.ok(LICENCE_EXCLUDED.test("@cf/meta/llama-3.2-11b-vision-instruct") && LICENCE_EXCLUDED.test("@cf/meta/llama-4-scout-17b-16e-instruct") && !LICENCE_EXCLUDED.test(TEXT));
+});
+
+await test("AI catalog: read once a day into D1 with the gateway's token (both lists, every page); a failed read keeps the one before; read on the spot when there is none", async () => {
+  const { d1 } = fakeD1();
+  await d1.prepare(MIGRATION).run();
+  const env = { DB: d1, AI_GATEWAY_ID: "gw", AI_GATEWAY_ACCOUNT_ID: "acc", AI_GATEWAY_TOKEN: "tok" };
+  const asked: string[] = [];
+  let fail = false;
+  const many = Array.from({ length: 130 }, (_, i) => ({ ...FIXTURE.workersAi[0], name: `@cf/test/m${i}` }));
+  const cf = (async (url: string, init: RequestInit) => {
+    asked.push(url);
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer tok");
+    if (fail) return new Response("no", { status: 500 });
+    const page = Number(new URL(url).searchParams.get("page"));
+    const list = url.includes("/ai/models/search") ? many : FIXTURE.gateway;
+    return Response.json({ success: true, result: list.slice((page - 1) * 100, page * 100) });
+  }) as typeof fetch;
+  const got = await refreshAiCatalog(env, cf, 1000);
+  assert.equal(got.filter((m) => m.via === "workers-ai").length, 130, "two pages of Workers AI");
+  assert.ok(asked.every((u) => u.startsWith("https://api.cloudflare.com/client/v4/accounts/acc/ai/models")));
+  forgetAiCatalog();
+  assert.equal((await aiCatalog(env, 2000)).size, got.length, "from D1");
+  fail = true;
+  await assert.rejects(refreshAiCatalog(env, cf, 3000), /catalog wasn't read/);
+  forgetAiCatalog();
+  assert.equal((await aiCatalog(env, 4000)).size, got.length, "the one before is kept");
+  await assert.rejects(refreshAiCatalog({ DB: d1 }, cf), /AI_GATEWAY_ACCOUNT_ID/);
+  forgetAiCatalog();
+});
+
+await test("AI: a Workers AI model is billed the neurons Cloudflare reports for the call (cf-ai-neurons or usage.neurons); its text answer has response", async () => {
+  const p = platform({ cf: () => raw({ choices: [{ message: { content: "Hi!" } }], usage: { prompt_tokens: 3, completion_tokens: 5, neurons: 0.161623 } }, "0.16") });
+  const out: any = await runAppAi(p.deps, caller, TEXT, { messages: [{ role: "user", content: "Hello" }] });
   assert.equal(out.response, "Hi!");
-  assert.equal(asked[0].inputs.max_tokens, 512, "the model gets the max_tokens that was reserved");
-  const want = nf(TEXT, 100, 50);
-  near(metered[0], want, "metered by the model's count");
-  assert.equal(count("app_ai:c1"), Math.ceil(want), "the daily count holds what was used");
+  assert.deepEqual(p.sent[0].body.opts, { returnRawResponse: true }, "the raw answer, for its header");
+  near(p.settled[0], 0.161623, "the answer's own count over the header's two decimals");
+  const q = platform({ cf: () => raw(new Uint8Array([0xff, 0xf3, 1, 2]), "30.00", "audio/mpeg") });
+  const mp3: any = await runAppAi(q.deps, caller, "@cf/deepgram/aura-2-en", { text: "Hello" });
+  assert.ok(mp3 instanceof Uint8Array && mp3.length === 4, "speech comes back as bytes");
+  near(q.settled[0], 30, "the header's neurons");
+  assert.equal(q.held.size, 0);
 });
 
-await test("AI: the daily cap per company refuses a call before it runs; a failed call gives everything back", async () => {
-  const { d1, count } = fakeD1();
+await test("AI: an unpriced Workers AI model is refused before it runs ('no price known'); not in the catalog, the licence exception and a stream of a model that doesn't exist too; none of them listed", async () => {
+  let ran = 0;
+  const p = platform({ cf: () => (ran++, raw({ image: "aGk=", usage: { neurons: 96 } }, "96.00")) });
+  await assert.rejects(runAppAi(p.deps, caller, FLUX, { prompt: "a red bicycle" }), (e: any) => /^No price known for @cf\/black-forest-labs\/flux-1-schnell yet/.test(e.message) && e.status === 404);
+  await assert.rejects(runAppAi(p.deps, caller, "@cf/acme/nothing", { prompt: "x" }), /isn't in Cloudflare's catalog/);
+  await assert.rejects(runAppAi(p.deps, caller, "@cf/meta/llama-4-scout-17b-16e-instruct", { prompt: "x" }), /Meta's licence doesn't grant/);
+  await assert.rejects(runAppAi(p.deps, caller, TEXT, "hello"), /second argument of env.AI.run is an object/);
+  assert.equal(ran, 0);
+  assert.equal(p.count("app_ai:c1"), 0, "nothing held");
+  const listed = (await aiModelList(p.deps)).map((m) => m.id);
+  assert.ok(listed.includes(TEXT) && listed.includes(GPT_IMAGE) && listed.includes(LUCID));
+  assert.ok(![FLUX, "@cf/meta/llama-4-scout-17b-16e-instruct", GROK_IMAGE].some((id) => listed.includes(id)), "refused ones aren't offered");
+  const off = platform({ noGateway: true });
+  assert.ok(!(await aiModelList(off.deps)).some((m) => m.id === GPT_IMAGE), "no gateway: only Workers AI");
+  await assert.rejects(runAppAi(off.deps, caller, GPT_IMAGE, { prompt: "x" }), /need the AI Gateway, which is off/);
+});
+
+await test("AI images: Workers AI's base64 or bytes and the gateway's link all come back as { image: Uint8Array, contentType }", async () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9]);
+  const p = platform({ cf: (m) => (m === LUCID ? raw({ image: Buffer.from(jpeg).toString("base64") }, "3617.58") : raw(jpeg, undefined, "image/jpeg")) });
+  const a: any = await runAppAi(p.deps, caller, LUCID, { prompt: "a product photo of a mug", steps: 10 });
+  assert.deepEqual([...a.image], [...jpeg]);
+  assert.equal(a.contentType, "image/jpeg");
+  near(p.settled[0], 3617.58, "billed the neurons Cloudflare reported");
+  // An answer in bytes without a count (phoenix-1.0, 16 Dec 2026): billed its hold, and our logs say so
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (s: string) => void warned.push(s);
+  try {
+    const b: any = await runAppAi(p.deps, caller, PHOENIX, { prompt: "an og image", num_steps: 4 });
+    assert.equal(b.contentType, "image/jpeg");
+    assert.equal(p.settled[1], hold("image"));
+    assert.match(warned.join(), /app_ai_cost_unknown/);
+  } finally {
+    console.warn = warn;
+  }
+  const g = platform({ gateway: () => Response.json({ success: true, result: { image: "https://images.example/1.png", state: "Completed" } }, { headers: { "cf-aig-log-id": "log9" } }), cost: 0.04 });
+  const c: any = await runAppAi(g.deps, caller, GPT_IMAGE, { prompt: "an og image for a bakery", quality: "low" });
+  assert.equal(c.contentType, "image/png");
+  assert.equal(c.image.length, 6);
+  assert.equal(g.sent[0].url, "https://api.cloudflare.com/client/v4/accounts/acc/ai/run");
+  assert.deepEqual(g.sent[0].body, { model: GPT_IMAGE, input: { prompt: "an og image for a bakery", quality: "low" } });
+  assert.equal(g.sent[0].headers["cf-aig-gateway-id"], "gw");
+  assert.equal(g.sent[0].headers["cf-aig-collect-log-payload"], "false");
+  assert.deepEqual(JSON.parse(g.sent[0].headers["cf-aig-metadata"]), { companyId: "c1", app: "" });
+});
+
+await test("AI gateway: billed the cost its log gives (+5% Unified Billing fee); the wallet adds 10% above the included amount; no cost in time: the hold", async () => {
+  const ok = () => Response.json({ result: { image: "aGVsbG8=" } }, { headers: { "cf-aig-log-id": "log1" } });
+  const p = platform({ gateway: ok, cost: 0.2 });
+  await runAppAi(p.deps, caller, GPT_IMAGE, { prompt: "x" });
+  const neurons = (0.2 * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD;
+  near(p.settled[0], neurons, "the logged cost plus 5%, in neurons");
+  assert.equal(p.count("app_ai:c1"), Math.ceil(neurons), "past the hold: the day's count gets the difference");
+  const cost = neurons * USAGE_PRICES.ai_neurons;
+  near(cost, 0.21, "USD at cost");
+  near(markupOf({ total: cost, byMetric: { ai_neurons: cost } }, 0, true), cost * (USAGE_MARKUP_BPS / 10_000), "the wallet's 10% on it");
+  assert.equal(USAGE_MARKUP_BPS, 1000);
+  const late = platform({ gateway: ok, cost: null });
+  await runAppAi(late.deps, caller, GPT_IMAGE, { prompt: "x" });
+  assert.equal(late.settled[0], hold("image"), "the log gave no cost: billed the hold");
+  assert.ok(COST_WAITS_MS.reduce((a, b) => a + b, 0) < 25_000, "read within the 30 s after the answer");
+  // A refusal of the gateway gives the hold back and the provider's words about the request
+  const no = platform({ gateway: () => Response.json({ errors: [{ message: "Model 'openai/gpt-image-2' has been deprecated. Please use 'openai/gpt-image-2.6-sunburst' instead.", code: 7010 }] }, { status: 410 }) });
+  await assert.rejects(runAppAi(no.deps, caller, GPT_IMAGE, { prompt: "x" }), (e: any) => /Please use 'openai\/gpt-image-2.6-sunburst' instead/.test(e.message) && e.status === 404);
+  assert.equal(no.count("app_ai:c1"), 0);
+  assert.equal(no.held.size, 0);
+});
+
+await test("AI customer data: with the switch on, a maker without a DPA is refused (saying which are allowed); Cloudflare's and DPA makers' models still run; other makers wait for their notice", async () => {
+  const ok = () => Response.json({ result: { image: "aGVsbG8=" } }, { headers: { "cf-aig-log-id": "log1" } });
+  const on = platform({ customerData: true, gateway: ok, cost: 0.01, cf: () => raw({ response: "ok", usage: { neurons: 1 } }) });
+  const xai: AiModelInfo = { id: "xai/grok-imagine-image", kind: "image", via: "gateway", maker: "xai" };
+  const { aiDpaCheck } = await import("../src/capabilities/hosting/app-ai");
+  await assert.rejects(aiDpaCheck(on.deps, "c1", xai), (e: any) => e.code === "dpa_required" && /xai has none yet\. Allowed: Cloudflare's models \(@cf\/\.\.\.\) and anthropic\/\.\.\., openai\/\.\.\., google\/\.\.\./.test(e.message));
+  await aiDpaCheck(on.deps, "c1", byId.get(GPT_IMAGE)!);
+  await aiDpaCheck(on.deps, "c1", byId.get(TEXT)!);
+  await runAppAi(on.deps, caller, GPT_IMAGE, { prompt: "x" });
+  await runAppAi(on.deps, caller, TEXT, { prompt: "x" });
+  const off = platform({ gateway: ok });
+  await aiDpaCheck(off.deps, "c1", xai);
+  // Before the notice (AI_MAKERS_FROM): no company's app may use them yet
+  await assert.rejects(runAppAi(off.deps, caller, GROK_IMAGE, { prompt: "x" }), /xai's models aren't available yet/);
+});
+
+await test("AI: the daily allowance caps: a free day holds a few images, then refuses before running; a video is more than a free day; the next day is new; a failure gives the hold back", async () => {
   let runs = 0;
-  const ai = {
-    run: async () => {
-      runs++;
-      return { response: "x".repeat(12_000) };
-    }
-  };
-  const free = { companyId: "c2", tier: "free" as const };
-  const big = { prompt: "x", max_tokens: 4096 };
-  // Free: 10,000 neurons a day; each call reserves 4096 output tokens' worth (~107 neurons)
-  const each = Math.ceil(nf(TEXT, Math.ceil(JSON.stringify({ ...big }).length / 4), 4096));
+  const free = { companyId: "f1", tier: "free" as const };
+  const p = platform({ cf: () => (runs++, raw({ image: "aGk=" }, String(hold("image")))) });
+  let refused: any = null;
   let ok = 0;
-  let refused: Error | null = null;
-  for (let i = 0; i < 200 && !refused; i++) {
+  for (let i = 0; i < 10 && !refused; i++) {
     try {
-      await runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, big);
+      await runAppAi(p.deps, free, LUCID, { prompt: "x" });
       ok++;
     } catch (e) {
-      refused = e as Error;
+      refused = e;
     }
   }
-  assert.ok(refused && /daily AI limit \(10,000 neurons, about \$0\.11\) is reached/.test(refused.message), String(refused));
-  assert.ok(ok > 10 && count("app_ai:c2") <= AI_DAILY_NEURONS.free, `${ok} calls, ${count("app_ai:c2")} neurons`);
+  assert.equal(ok, Math.floor(AI_DAILY_NEURONS.free / hold("image")));
+  assert.match(refused.message, /daily AI limit \(10,000 neurons, about \$0\.11\) is reached/);
+  assert.equal(refused.status, 429);
   assert.equal(runs, ok, "the refused call never ran");
-  assert.ok(each > 0);
-  // Another company has its own
-  await runAppAi({ ai, db: d1, meter: () => {} }, { companyId: "c3", tier: "free" }, TEXT, { prompt: "x" });
-  // A failure gives the reservation back
-  const before = count("app_ai:c3");
-  const broken = {
-    run: async () => {
-      throw new Error("5007: model overloaded");
-    }
-  };
-  await assert.rejects(runAppAi({ ai: broken, db: d1, meter: () => assert.fail("not metered") }, { companyId: "c3", tier: "free" }, TEXT, { prompt: "x" }), /AI: the model failed \(5007\). Try again/);
-  assert.equal(count("app_ai:c3"), before);
-  // The largest call there can be fits in a free day many times over
-  const most = nf("@cf/meta/llama-3.3-70b-instruct-fp8-fast", 100_000 / 4, 4096);
-  assert.ok(most < AI_DAILY_NEURONS.free / 5, `${most}`);
-  await assert.rejects(runAppAi({ ai: undefined, db: d1, meter: () => {} }, caller, TEXT, { prompt: "x" }), /isn't available right now/);
+  await assert.rejects(runAppAi(p.deps, free, "google/veo-3.1", { prompt: "x" }), /A video call is held at 90,910 neurons \(about \$1\.00\) until its cost is known: more than this company's daily AI limit of 10,000/);
+  const tomorrow = platform({ cf: () => raw({ image: "aGk=" }, "100"), now: Date.now() + 86_400_000 });
+  await runAppAi({ ...tomorrow.deps, db: p.deps.db }, free, LUCID, { prompt: "x" });
+  const broken = platform({ cf: () => raw({ internalCode: 3040, message: "AiError: Capacity temporarily exceeded" }, undefined) });
+  (broken.deps.ai as any).run = async () => new Response(JSON.stringify({ internalCode: 5006, message: "AiError: Bad input: required properties at '/' are 'prompt'" }), { status: 400, headers: { "content-type": "application/json" } });
+  await assert.rejects(runAppAi(broken.deps, caller, LUCID, {}), (e: any) => e.message === "@cf/leonardo/lucid-origin: Bad input: required properties at '/' are 'prompt'" && e.status === 400);
+  assert.equal(broken.count("app_ai:c1"), 0);
+  assert.equal(broken.held.size, 0);
 });
 
-await test("AI: when the model's own count is over the reservation, the day's count gets the difference (past the limit); a call settles on the day it reserved", async () => {
-  const { d1, count } = fakeD1();
-  // 99,000 CJK characters: 297,000 bytes, so about 99,000 tokens estimated
-  // (characters / 4 would have said 24,750); the model says 150,000
-  const text = "漢".repeat(99_000);
-  const real = 150_000;
-  const checked = checkAiInputs(TEXT, { prompt: text, max_tokens: 1 });
-  assert.ok(!("error" in checked));
-  if (!("error" in checked)) assert.ok(checked.most.inTokens! >= 99_000, `${checked.most.inTokens!} tokens estimated`);
-  const ai = { run: async () => ({ response: "好", usage: { prompt_tokens: real, completion_tokens: 1 } }) };
-  const metered: number[] = [];
-  const free = { companyId: "o1", tier: "free" as const };
-  await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, free, TEXT, { prompt: text, max_tokens: 1 });
-  const used = nf(TEXT, real, 1);
-  near(metered[0], used, "metered by the model's count");
-  assert.equal(count("app_ai:o1"), Math.ceil(used), "the day's count holds all of it, not the estimate");
-  // Past the limit too: a free day (10,000) after a few of these
-  for (let i = 0; i < 20; i++) {
-    try {
-      await runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, { prompt: text, max_tokens: 1 });
-    } catch {
-      break;
-    }
-  }
-  assert.ok(count("app_ai:o1") > AI_DAILY_NEURONS.free - Math.ceil(used), `${count("app_ai:o1")}`);
-  await assert.rejects(runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, { prompt: text, max_tokens: 1 }), /daily AI limit/);
-  // Reserved at 23:59:59 UTC: settled on that day, not the next
-  const late = Date.parse("2026-01-01T23:59:59Z");
-  const small = { run: async () => ({ response: "ok", usage: { prompt_tokens: 10, completion_tokens: 10 } }) };
-  await runAppAi({ ai: small, db: d1, meter: () => {}, now: () => late }, { companyId: "o2", tier: "paid" }, TEXT, { prompt: "hi" });
-  assert.equal(count("app_ai:o2", "2026-01-01"), Math.ceil(nf(TEXT, 10, 10)));
-  assert.equal(count("app_ai:o2"), Math.ceil(nf(TEXT, 10, 10)), "no other day touched");
+await test("AI errors: the app gets the status or code only for a failure; a refused input in the model's own words", () => {
+  assert.equal(failureText("5007: model overloaded with your prompt 'secret'"), "AI: the model failed (5007). Try again, or try another model.");
+  assert.equal(failureText("weird"), "AI: the model failed. Try again, or try another model.");
 });
 
-await test("AI: a model Cloudflare switched off runs on its replacement, at the replacement's price, and isn't listed", async () => {
+await test("AppAI (env.AI): props fix company and app; errors reach the app as our words; models() from the catalog; the hold goes to the company's budget", async () => {
   const { d1 } = fakeD1();
-  const metered: number[] = [];
-  const asked: string[] = [];
-  const ai = { run: async (m: string) => (asked.push(m), { response: "ok", usage: { prompt_tokens: 100, completion_tokens: 10 } }) };
-  for (const [old, now] of Object.entries(REPLACED_MODELS)) {
-    await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, caller, old, { prompt: "x" });
-    assert.equal(asked.pop(), now);
-    near(metered.pop()!, nf(now, 100, 10), "the price of what ran");
-    assert.ok(AI_MODELS[now] && !AI_MODELS[old]);
-  }
-});
-
-await test("AppAI (env.AI): props fix company and app; errors reach the app as our words; usage goes to the company's budget", async () => {
-  const { d1 } = fakeD1();
-  const reports: any[] = [];
-  const env = {
-    DB: d1,
-    AI: { run: async () => ({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 1000 } }) },
-    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appEdgeReport: async (r: any) => reports.push({ id, r }), appAiHold: async (app: string, env: string, hold: string, n: number) => (holds.push({ id, app, env, hold, n }), null), appAiSettle: async (hold: string, n: number) => void settled.push({ id, hold, n }) }) }
-  };
+  await d1.prepare(MIGRATION).run();
+  await d1.prepare("INSERT INTO ai_catalog (id, models, at) VALUES (1, ?, 0)").bind(JSON.stringify(CATALOG)).run();
+  forgetAiCatalog();
   const holds: any[] = [];
   const settled: any[] = [];
+  const env = {
+    DB: d1,
+    AI: { run: async () => raw({ response: "ok", usage: { prompt_tokens: 1000, completion_tokens: 1000, neurons: 12.5 } }, "12.50") },
+    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appAiHold: async (app: string, env: string, h: string, n: number) => (holds.push({ id, app, env, h, n }), null), appAiSettle: async (h: string, n: number) => void settled.push({ id, h, n }) }) }
+  };
   const waits: Promise<unknown>[] = [];
   const e = new (AppAI as any)();
   e.env = env;
   e.ctx = { props: { companyId: "c9", app: "chat", env: "preview", tier: "paid" }, waitUntil: (p: Promise<unknown>) => waits.push(p) };
   assert.equal((await e.run(TEXT, { prompt: "hello" })).response, "ok");
-  await assert.rejects(e.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", { prompt: "x" }), (err: Error) => err.constructor === Error && /Image generation isn't available/.test(err.message));
-  assert.equal((await e.models()).length, availableModels().length, "read aloud off without AI_TTS");
+  await assert.rejects(e.run(FLUX, { prompt: "x" }), (err: Error) => err.constructor === Error && /No price known/.test(err.message));
+  const models = await e.models();
+  assert.ok(models.some((m: any) => m.id === TEXT && m.kind === "text" && m.price["per M input tokens"] === 0.351));
+  assert.ok(models.every((m: any) => m.id.startsWith("@cf/")), "no gateway set: Workers AI's only");
   await Promise.all(waits);
-  assert.equal(reports.length, 0, "a text model's use goes with its hold, not in a report");
-  assert.equal(holds.length, 1);
-  assert.deepEqual({ ...holds[0], hold: "", n: 0 }, { id: "c9", app: "chat", env: "preview", hold: "", n: 0 });
-  assert.equal(settled.length, 1);
-  assert.equal(settled[0].id, "c9");
-  assert.equal(settled[0].hold, holds[0].hold);
-  near(settled[0].n, nf(TEXT, 1000, 1000), "metered for the app");
+  assert.deepEqual({ ...holds[0], h: "" }, { id: "c9", app: "chat", env: "preview", h: "", n: hold("text") });
+  assert.deepEqual(settled, [{ id: "c9", h: holds[0].h, n: 12.5 }]);
   const none = new (AppAI as any)();
   none.env = env;
   none.ctx = { props: {} };
   await assert.rejects(none.run(TEXT, { prompt: "x" }), /isn't available for this app/);
-});
-
-// ---------- env.AI: vision, speech to text, text to speech ----------
-
-const png = (bytes: number) => "data:image/png;base64," + toBase64(new Uint8Array(bytes).fill(7));
-const imageMsg = (...urls: string[]) => ({ messages: [{ role: "user", content: [{ type: "text", text: "What is on it?" }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))] }] });
-
-await test("AI vision: images as data URLs in a user message, at most 4 of 4 MB; each taken at 3,200 tokens before the call; their bytes don't count toward the 100,000 characters", () => {
-  const ok = checkAiInputs(VISION, imageMsg(png(3 * 1024 * 1024), png(1000)));
-  assert.ok(!("error" in ok), (ok as any).error);
-  if (!("error" in ok)) {
-    assert.ok(ok.most.inTokens! >= 2 * AI_IMAGE_TOKENS && ok.most.inTokens! < 2 * AI_IMAGE_TOKENS + 100, `${ok.most.inTokens} tokens`);
-    assert.equal(ok.most.outTokens, AI_REASONING_MAX_TOKENS, "a model that thinks first gets 2048 by default");
-    assert.equal((ok.inputs.messages as any)[0].content[1].image_url.url.length > 4_000_000, true, "the image goes to the model whole");
-  }
-  const mistral = checkAiInputs("@cf/mistralai/mistral-small-3.1-24b-instruct", imageMsg(png(10)));
-  assert.ok(!("error" in mistral) && mistral.most.outTokens === 512, "Mistral reads images too, default max_tokens");
-  const refuse = (inputs: unknown, re: RegExp) => {
-    const r = checkAiInputs(VISION, inputs);
-    assert.ok("error" in r && re.test(r.error), `${JSON.stringify(r).slice(0, 200)} vs ${re}`);
-  };
-  refuse(imageMsg("https://example.com/cat.jpg"), /data URL.*Links to images aren't accepted/);
-  refuse(imageMsg("data:image/svg+xml;base64,PHN2Zz4="), /data URL/);
-  refuse(imageMsg(png(AI_MAX_IMAGE_BYTES + 1)), /at most 4 MB/);
-  refuse(imageMsg(...Array(AI_MAX_IMAGES + 1).fill(png(10))), /At most 4 images/);
-  refuse(imageMsg("data:image/png;base64,not base64!"), /must be base64/);
-  refuse({ messages: [{ role: "system", content: [{ type: "image_url", image_url: { url: png(10) } }] }] }, /Images go in a user message/);
-  refuse({ messages: [{ role: "user", content: [{ type: "input_audio", input_audio: {} }] }] }, /Each part of a message/);
-  refuse({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: png(10) }, text: "x" }] }] }, /Each part of a message/);
-  refuse({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: png(10), detail: "max" } }] }] }, /detail/);
-  refuse({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: png(10) } }] }], max_tokens: 5000 }, /max_tokens/);
-  // The text around the images still counts
-  refuse({ messages: [{ role: "user", content: [{ type: "text", text: "x".repeat(100_001) }] }] }, /100,000 per call/);
-});
-
-await test("AI vision: an answer in OpenAI's shape also gets response; metered by the model's own count (images included)", async () => {
-  const { d1, count } = fakeD1();
-  const metered: number[] = [];
-  const ai = { run: async () => ({ choices: [{ message: { role: "assistant", content: "A receipt for $12." } }], usage: { prompt_tokens: 900, completion_tokens: 40 } }) };
-  const out: any = await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, caller, VISION, imageMsg(png(50_000)));
-  assert.equal(out.response, "A receipt for $12.");
-  assert.equal(out.choices[0].message.content, "A receipt for $12.", "the model's own answer kept");
-  near(metered[0], nf(VISION, 900, 40), "by usage");
-  assert.equal(count("app_ai:c1"), Math.ceil(nf(VISION, 900, 40)));
-  // gpt-oss may answer in the Responses shape: response too
-  const oss = { run: async () => ({ output: [{ type: "reasoning", content: [] }, { type: "message", content: [{ type: "output_text", text: "42" }] }], usage: { input_tokens: 10, output_tokens: 5 } }) };
-  const o2: any = await runAppAi({ ai: oss, db: d1, meter: (n) => metered.push(n) }, caller, "@cf/openai/gpt-oss-120b", { prompt: "6 x 7?" });
-  assert.equal(o2.response, "42");
-  near(metered[1], nf("@cf/openai/gpt-oss-120b", 10, 5), "input_tokens and output_tokens");
-  // No usage: the estimate (3,200 a image) and the answer's text with its thinking
-  const used = usedAmount(VISION, { inTokens: 3300 }, { choices: [{ message: { content: "123", reasoning_content: "456789" } }] });
-  assert.deepEqual(used, { inTokens: 3300, outTokens: 3 });
-});
-
-
-const wav = (seconds: number, opts: { sampleRate?: number; blockAlign?: number; byteRate?: number; format?: number } = {}) => {
-  const sampleRate = opts.sampleRate ?? 16_000;
-  const blockAlign = opts.blockAlign ?? 2;
-  const byteRate = opts.byteRate ?? sampleRate * blockAlign;
-  const b = new Uint8Array(44 + Math.round(seconds * sampleRate * blockAlign));
-  const dv = new DataView(b.buffer);
-  b.set([..."RIFF"].map((c) => c.charCodeAt(0)), 0);
-  b.set([..."WAVE"].map((c) => c.charCodeAt(0)), 8);
-  b.set([..."fmt "].map((c) => c.charCodeAt(0)), 12);
-  dv.setUint16(20, opts.format ?? 1, true);
-  dv.setUint32(24, sampleRate, true);
-  dv.setUint32(28, byteRate, true);
-  dv.setUint16(32, blockAlign, true);
-  return b;
-};
-const mp3 = (bytes: number) => {
-  const b = new Uint8Array(bytes);
-  b.set([0x49, 0x44, 0x33], 0);
-  return b;
-};
-
-await test("AI speech to text (Whisper): bytes, ArrayBuffer, base64 or a stream; given to the model as base64; at most 5 MB; only Whisper's own options", async () => {
-  const bytes = mp3(2000);
-  for (const audio of [bytes, bytes.buffer, toBase64(bytes), "data:audio/mpeg;base64," + toBase64(bytes)]) {
-    const r = checkAiInputs(WHISPER, { audio, language: "nl", task: "transcribe" });
-    assert.ok(!("error" in r), (r as any).error);
-    if (!("error" in r)) assert.equal(r.inputs.audio, toBase64(bytes));
-  }
-  // A stream (request.body, an env.FILES object's body) is read first
-  const fromStream: any = await readAudioInputs(WHISPER, { audio: new Response(bytes).body });
-  assert.ok(fromStream.audio instanceof Uint8Array && fromStream.audio.length === 2000);
-  await assert.rejects(readAudioInputs(WHISPER, { audio: new Response(new Uint8Array(AI_MAX_AUDIO_BYTES + 1)).body }), /over 5 MB/);
-  assert.match((checkAiInputs(WHISPER, { audio: new Uint8Array(AI_MAX_AUDIO_BYTES + 1) }) as any).error, /over 5 MB: send it in parts/);
-  assert.match((checkAiInputs(WHISPER, { audio: "not base64!" }) as any).error, /base64/);
-  assert.match((checkAiInputs(WHISPER, { audio: [1, 2, 3] }) as any).error, /recording's bytes/);
-  assert.match((checkAiInputs(WHISPER, {}) as any).error, /Give audio/);
-  assert.match((checkAiInputs(WHISPER, { audio: new Uint8Array(0) }) as any).error, /empty/);
-  assert.match((checkAiInputs(WHISPER, { audio: bytes, task: "summarize" }) as any).error, /transcribe" or "translate/);
-  assert.match((checkAiInputs(WHISPER, { audio: bytes, diarize: true }) as any).error, /Not available: diarize/);
-  assert.match((checkAiInputs(WHISPER, { audio: bytes, vad_filter: "yes" }) as any).error, /vad_filter must be a boolean/);
-  // Through runAppAi: the model gets base64, the call is metered by its duration
-  const { d1, count } = fakeD1();
-  const metered: number[] = [];
-  const asked: any[] = [];
-  const ai = {
-    run: async (model: string, inputs: any) => {
-      asked.push(inputs);
-      return { text: "Hallo", transcription_info: { language: "nl", duration: 90 }, segments: [{ start: 0, end: 88, text: "Hallo" }] };
-    }
-  };
-  const out: any = await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, caller, WHISPER, { audio: new Response(bytes).body, language: "nl" });
-  assert.equal(out.text, "Hallo");
-  assert.equal(asked[0].audio, toBase64(bytes));
-  near(metered[0], 1.5 * 46.63, "90 seconds at 46.63 neurons a minute");
-  assert.equal(count("app_ai:c1"), Math.ceil(1.5 * 46.63));
-});
-
-await test("AI speech to text: minutes before the call from the size (5 kbit/s) or a consistent WAV header (a forged one can't shrink it); after it, the model's duration, else the larger of the estimate and the last word's end", () => {
-  near(audioMinutesAtMost(1_200_000, mp3(64)), 1_200_000 / AUDIO_BYTES_PER_MINUTE, "MP3: by size");
-  assert.equal(AUDIO_BYTES_PER_MINUTE, 37_500, "5 kbit/s");
-  const w = wav(30);
-  near(audioMinutesAtMost(w.length, w.subarray(0, 64)), 0.5, "WAV: 30 seconds exactly");
-  const ok = checkAiInputs(WHISPER, { audio: w });
-  assert.ok(!("error" in ok) && Math.abs(ok.most.audioMinutes! - 0.5) < 1e-9);
-  // Forged or odd headers: the size at 5 kbit/s
-  const bySize = (b: Uint8Array) => b.length / AUDIO_BYTES_PER_MINUTE;
-  for (const [what, b] of [
-    ["a byteRate that doesn't add up", wav(30, { byteRate: 384_000 })],
-    ["a huge byteRate", wav(1, { sampleRate: 384_000, blockAlign: 8 })],
-    ["a tiny byteRate", wav(30, { sampleRate: 2000, blockAlign: 2 })],
-    ["not PCM", wav(30, { format: 0x55 })]
-  ] as const) {
-    near(audioMinutesAtMost(b.length, b.subarray(0, 64)), bySize(b), what);
-  }
-  near(neuronsFor(WHISPER, { audioMinutes: 1 }), 46.63, "Whisper: 46.63 neurons a minute");
-  near(neuronsFor(NOVA, { audioMinutes: 1 }), 472.73, "Nova-3: 472.73 neurons a minute");
-  assert.deepEqual(usedAmount(NOVA, { audioMinutes: 9 }, { metadata: { duration: 120 } }), { audioMinutes: 2 }, "the model's duration");
-  const words = { results: { channels: [{ alternatives: [{ transcript: "hi there", words: [{ word: "hi", end: 1.5 }, { word: "there", end: 30 }] }] }] } };
-  assert.deepEqual(usedAmount(NOVA, { audioMinutes: 9 }, words), { audioMinutes: 9 }, "no duration: never below the estimate");
-  assert.deepEqual(usedAmount(NOVA, { audioMinutes: 0.2 }, words), { audioMinutes: 0.5 }, "the last word later than the estimate");
-  assert.deepEqual(usedAmount(WHISPER, { audioMinutes: 9 }, { text: "?" }), { audioMinutes: 9 }, "no duration: the estimate");
-  assert.deepEqual(usedAmount(WHISPER, { audioMinutes: 4 }, { text: "Hallo", transcription_info: { duration: 0 } }), { audioMinutes: 4 }, "0 seconds with words heard is no duration");
-  assert.deepEqual(usedAmount(WHISPER, { audioMinutes: 4 }, { text: "", transcription_info: { duration: 0 } }), { audioMinutes: 0 }, "silence: 0");
-  // Many words: no spread (a stack overflow at a few hundred thousand)
-  const many = { results: { channels: [{ alternatives: [{ transcript: "x", words: Array.from({ length: 300_000 }, (_, i) => ({ end: i / 10 })) }] }] } };
-  near(usedAmount(NOVA, { audioMinutes: 0 }, many).audioMinutes!, 29_999.9 / 60, "the last word");
-  assert.equal(sniffAudio(wav(0)), "audio/wav");
-  assert.equal(sniffAudio(new Uint8Array([0x4f, 0x67, 0x67, 0x53])), "audio/ogg");
-  assert.equal(sniffAudio(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), null);
-});
-
-await test("AI speech to text (Nova-3): { body, contentType } or bytes (type from the first bytes); a stream reaches the model; add-ons with their own price and raw audio refused", async () => {
-  const bytes = mp3(3000);
-  const given = checkAiInputs(NOVA, { audio: { body: bytes, contentType: "audio/mpeg" }, diarize: true, smart_format: true });
-  assert.ok(!("error" in given) && (given.inputs.audio as any).contentType === "audio/mpeg" && (given.inputs.audio as any).body === bytes);
-  const sniffed = checkAiInputs(NOVA, { audio: bytes });
-  assert.ok(!("error" in sniffed) && (sniffed.inputs.audio as any).contentType === "audio/mpeg");
-  assert.match((checkAiInputs(NOVA, { audio: new Uint8Array(100).fill(1) }) as any).error, /Unknown audio type/);
-  assert.match((checkAiInputs(NOVA, { audio: { body: bytes, contentType: "text/html" } }) as any).error, /contentType/);
-  for (const k of ["mip_opt_out", "topics", "sentiment", "custom_intent", "interim_results", "multichannel", "encoding", "channels"]) {
-    assert.match((checkAiInputs(NOVA, { audio: bytes, [k]: k === "encoding" ? "linear16" : k === "channels" ? 2 : true }) as any).error, new RegExp(`Not available: ${k}`), k);
-  }
-  const { d1 } = fakeD1();
-  const metered: number[] = [];
-  let body: any;
-  const ai = {
-    run: async (_m: string, inputs: any) => {
-      body = inputs.audio;
-      return { results: { channels: [{ alternatives: [{ transcript: "hi", words: [{ word: "hi", start: 0, end: 59 }] }] }] }, metadata: { duration: 60 } };
-    }
-  };
-  await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, caller, NOVA, { audio: { body: new Response(bytes).body, contentType: "audio/mpeg" }, diarize: true });
-  assert.equal(typeof body.body.getReader, "function", "Deepgram gets a stream");
-  assert.equal(body.contentType, "audio/mpeg");
-  assert.equal((await new Response(body.body).arrayBuffer()).byteLength, 3000);
-  near(metered[0], 472.73, "one minute");
-});
-
-await test("AI speech to text: a call that never ends (its visitor left and it was stopped) gives its place back after 3 minutes", async () => {
-  const { d1 } = fakeD1();
-  const who = { companyId: "left", tier: "paid" as const };
-  const gone = { ai: { run: () => new Promise<unknown>(() => {}) }, db: d1, meter: () => {} };
-  const fine = { ai: { run: async () => ({ text: "ok", transcription_info: { duration: 1 } }) }, db: d1, meter: () => {} };
-  const realNow = Date.now;
-  // (what is gone has no timers either)
-  const realTimeout = globalThis.setTimeout;
-  (globalThis as any).setTimeout = (fn: any, ms?: number, ...a: any[]) => (ms === 3 * 60_000 ? 0 : realTimeout(fn, ms, ...a));
-  for (let i = 0; i < 2; i++) runAppAi(gone, who, WHISPER, { audio: mp3(100) }).catch(() => {});
-  await assert.rejects(runAppAi(fine, who, WHISPER, { audio: mp3(100) }), /At most 2 recordings/);
-  try {
-    Date.now = () => realNow() + 3 * 60_000 + 5000;
-    for (let i = 0; i < 3; i++) await runAppAi(fine, who, WHISPER, { audio: mp3(100) });
-  } finally {
-    globalThis.setTimeout = realTimeout;
-    Date.now = realNow;
-  }
-});
-
-await test("AI speech to text: a slow upload gets 15 minutes and takes no model place; the model gets 3: then it is stopped with a clear error, nothing charged, its place free", async () => {
-  const { d1 } = fakeD1();
-  const who = { companyId: "long", tier: "paid" as const };
-  const metered: number[] = [];
-  const signals: AbortSignal[] = [];
-  const hangs = { ai: { run: (_m: string, _i: any, o?: any) => (signals.push(o.signal), new Promise<unknown>(() => {})) }, db: d1, meter: (n: number) => void metered.push(n) };
-  const fine = { ai: { run: async () => ({ text: "ok", transcription_info: { duration: 1 } }) }, db: d1, meter: () => {} };
-  const realTimeout = globalThis.setTimeout;
-  const realNow = Date.now;
-  let later = 0;
-  const stops: { ms: number; stop: () => void }[] = [];
-  (globalThis as any).setTimeout = (fn: any, ms?: number, ...a: any[]) => (ms && ms >= 60_000 ? (stops.push({ ms, stop: fn }), 0) : realTimeout(fn, ms, ...a));
-  Date.now = () => realNow() + later;
-  const tick = () => new Promise((r) => realTimeout(r, 5));
-  const uploading = () => {
-    const u = { cancelled: false } as { cancelled: boolean; send: ReadableStreamDefaultController<Uint8Array>; body: ReadableStream<Uint8Array> };
-    u.body = new ReadableStream<Uint8Array>({ start: (c) => void (u.send = c), cancel: () => void (u.cancelled = true) });
-    return u;
-  };
-  try {
-    // Uploads of 190 and 600 seconds, and one that never ends; others are transcribed meanwhile
-    const ups = [uploading(), uploading(), uploading()];
-    const [a, b, c] = ups.map((u) => runAppAi(fine, who, WHISPER, { audio: u.body }).catch((e) => e));
-    await tick();
-    assert.deepEqual(stops.map((x) => x.ms / 60_000), [15, 15, 15]);
-    for (const [i, at] of [190_000, 600_000].entries()) {
-      later = at;
-      await runAppAi(fine, who, WHISPER, { audio: mp3(100) });
-      ups[i].send.enqueue(mp3(100));
-      ups[i].send.close();
-    }
-    assert.deepEqual([(await a).text, (await b).text], ["ok", "ok"]);
-    later = 900_000;
-    stops[2].stop();
-    assert.match((await c).message, /^Uploading the audio took over 15 minutes and was stopped/);
-    assert.equal(ups[2].cancelled, true, "the rest isn't read");
-    // At most 8 uploads at once
-    const many = Array.from({ length: 8 }, uploading);
-    const all = many.map((u) => runAppAi(fine, who, WHISPER, { audio: u.body }));
-    await assert.rejects(runAppAi(fine, who, WHISPER, { audio: uploading().body }), /At most 8 recordings are uploaded at once/);
-    // The model's 3 minutes: from its start; until then it holds its place
-    for (const u of many) u.send.enqueue(mp3(100));
-    for (const [i, u] of many.entries()) {
-      u.send.close();
-      assert.equal(((await all[i]) as any).text, "ok");
-    }
-    stops.length = 0;
-    const slow = [1, 2].map(() => runAppAi(hangs, who, WHISPER, { audio: mp3(100) }).catch((e) => e));
-    await tick();
-    later += 179_000;
-    await assert.rejects(runAppAi(fine, who, WHISPER, { audio: mp3(100) }), /At most 2 recordings are transcribed/);
-    later += 1_000;
-    for (const x of stops) if (x.ms === 3 * 60_000) x.stop();
-    for (const e of await Promise.all(slow)) {
-      assert.match(e.message, /^The transcription took over 3 minutes and was stopped: send a shorter recording/);
-      assert.deepEqual([e.status, e.code], [504, "timeout"]);
-    }
-    assert.ok(signals.length === 2 && signals.every((x) => x.aborted), "the model's calls are told to stop");
-    assert.equal(((await runAppAi(fine, who, WHISPER, { audio: mp3(100) })) as any).text, "ok", "places free");
-    assert.deepEqual(metered, []);
-  } finally {
-    globalThis.setTimeout = realTimeout;
-    Date.now = realNow;
-  }
-});
-
-await test("AI speech to text: at most 2 recordings at once per company (memory); the slot comes back after each call, failed ones too", async () => {
-  const { d1 } = fakeD1();
-  const gates: (() => void)[] = [];
-  const slow = { run: () => new Promise<unknown>((r) => gates.push(() => r({ text: "ok", transcription_info: { duration: 1 } }))) };
-  const deps = { ai: slow, db: d1, meter: () => {} };
-  const a = runAppAi(deps, caller, WHISPER, { audio: mp3(100) });
-  const b = runAppAi(deps, caller, NOVA, { audio: mp3(100) });
-  await assert.rejects(runAppAi(deps, caller, WHISPER, { audio: mp3(100) }), /At most 2 recordings are transcribed at once/);
-  assert.equal(AI_AUDIO_CONCURRENCY, 2);
-  // Another company, and text, aren't held up
-  const other = runAppAi(deps, { companyId: "other", tier: "paid" }, WHISPER, { audio: mp3(100) });
-  await runAppAi({ ai: { run: async () => ({ response: "x" }) }, db: d1, meter: () => {} }, caller, TEXT, { prompt: "hi" });
-  while (gates.length < 3) await new Promise((r) => setTimeout(r, 1));
-  gates.forEach((g) => g());
-  await Promise.all([a, b, other]);
-  // Free again; a refused call (too big) gives its slot back too
-  await assert.rejects(runAppAi(deps, caller, WHISPER, { audio: new Uint8Array(AI_MAX_AUDIO_BYTES + 1) }), /over 5 MB/);
-  await assert.rejects(runAppAi(deps, caller, WHISPER, { audio: new Uint8Array(AI_MAX_AUDIO_BYTES + 1) }), /over 5 MB/);
-  const c = runAppAi(deps, caller, WHISPER, { audio: mp3(100) });
-  while (gates.length < 4) await new Promise((r) => setTimeout(r, 1));
-  gates[3]();
-  await c;
-});
-
-await test("AI errors: the app gets the status or code only; our logs too (a provider's message can quote the prompt)", async () => {
-  assert.equal(failureText("5007: model overloaded, internal host gpu-17"), "AI: the model failed (5007). Try again, or try another model.");
-  assert.equal(failureText("529: {\"error\":\"overloaded\"}"), "AI: the model failed (529). Try again, or try another model.");
-  assert.equal(failureText("something odd at /internal/path"), "AI: the model failed. Try again, or try another model.");
-  const { d1 } = fakeD1();
-  const errors: string[] = [];
-  const orig = console.error;
-  console.error = (s: string) => void errors.push(String(s));
-  try {
-    await assert.rejects(
-      runAppAi({ ai: { run: async () => { throw new Error("3010: Invalid input at internal-host-9"); } }, db: d1, meter: () => {} }, { ...caller, app: "chat" }, TEXT, { prompt: "x" }),
-      (e: Error) => !/internal-host/.test(e.message) && /\(3010\)/.test(e.message)
-    );
-  } finally {
-    console.error = orig;
-  }
-  assert.ok(errors.some((l) => l.includes('"3010"') && l.includes('"app":"chat"')), "the code in our logs");
-  assert.ok(!errors.some((l) => l.includes("internal-host-9")), "not the message");
-});
-
-await test("AI text to speech (Aura 2): off until AI_TTS; then text up to 2,000 characters, its speakers, encodings, sample and bit rates; metered per character; the audio comes back as bytes", async () => {
-  // Off: refused like any unknown model, not listed
-  assert.match((checkAiInputs(AURA, { text: "hi" }) as any).error, /isn't available/);
-  assert.ok(!(checkAiInputs(AURA, { text: "hi" }) as any).error.split("Models:")[1].includes("aura"), "not offered in the list either");
-  assert.ok(!aiModelList().some((m: any) => m.kind === "tts"));
-  const { d1, count } = fakeD1();
-  await assert.rejects(runAppAi({ ai: { run: async () => assert.fail("must not run") }, db: d1, meter: () => {} }, caller, AURA, { text: "hi" }), /isn't available/);
-  // On
-  const on = { tts: true };
-  const tts = (inputs: unknown, model = AURA) => checkAiInputs(model, inputs, on);
-  const ok = tts({ text: "Hello there", speaker: "luna", encoding: "mp3", sample_rate: 24000, bit_rate: 48000 });
-  assert.ok(!("error" in ok) && ok.most.chars === 11, (ok as any).error);
-  assert.ok(!("error" in tts({ text: "x".repeat(AI_MAX_TTS_CHARS) })));
-  assert.match((tts({ text: "x".repeat(AI_MAX_TTS_CHARS + 1) }) as any).error, /at most 2,000 characters/);
-  assert.match((tts({ text: "hi", speaker: "aquila" }) as any).error, /speaker is one of/);
-  assert.ok(!("error" in tts({ text: "hola", speaker: "aquila" }, "@cf/deepgram/aura-2-es")), "Spanish speakers on the Spanish model");
-  assert.match((tts({ text: "hi", encoding: "wma" }) as any).error, /encoding is one of/);
-  assert.match((tts({ text: "hi", sample_rate: 12345 }) as any).error, /sample_rate is one of/);
-  assert.match((tts({ text: "hi", sample_rate: 1e9 }) as any).error, /sample_rate is one of/);
-  assert.match((tts({ text: "hi", bit_rate: 1e9 }) as any).error, /bit_rate is a whole number from 4,000 to 192,000/);
-  assert.match((tts({ text: "  " }) as any).error, /words to read aloud/);
-  assert.match((tts({ prompt: "hi" }) as any).error, /Not available: prompt/);
-  near(neuronsFor(AURA, { chars: 1000 }), 2727.27, "2,727.27 neurons per 1,000 characters ($0.03)");
-  const metered: number[] = [];
-  const audio = new Uint8Array([0xff, 0xfb, 1, 2, 3]);
-  const ai = { run: async () => new Response(audio).body };
-  const out = await runAppAi({ ai, db: d1, meter: (n) => metered.push(n), tts: true }, caller, AURA, { text: "Héllo 🙂" });
-  assert.ok(out instanceof Uint8Array && out.length === 5, "bytes, ready for new Response(out)");
-  near(metered[0], (7 * 2727.27) / 1000, "7 characters (an emoji is one)");
-  assert.equal(count("app_ai:c1"), Math.ceil((7 * 2727.27) / 1000));
-  assert.ok(aiModelList(undefined, on).some((m: any) => m.id === AURA));
-});
-
-await test("AI budget per kind: a call that could cost more than the day allows is refused before it runs (audio, images, speech alike)", async () => {
-  const { d1 } = fakeD1();
-  let runs = 0;
-  const ai = {
-    run: async () => {
-      runs++;
-      return { text: "x" };
-    }
-  };
-  const free = { companyId: "f1", tier: "free" as const };
-  // 1 MB of MP3 is taken at 26.7 minutes (5 kbit/s): 12,607 neurons with Nova-3, over a free day
-  const nova = Math.ceil((1_000_000 / AUDIO_BYTES_PER_MINUTE) * 472.73);
-  assert.equal(nova, 12_607);
-  await assert.rejects(runAppAi({ ai, db: d1, meter: () => {} }, free, NOVA, { audio: mp3(1_000_000) }), /could use 12,607 neurons, more than the daily 10,000/);
-  // 5 MB with Whisper is 6,520
-  await runAppAi({ ai, db: d1, meter: () => {} }, free, WHISPER, { audio: mp3(AI_MAX_AUDIO_BYTES) });
-  assert.equal(runs, 1, "the refused call never ran");
-  // Text to speech: 2,000 characters is 5,455 neurons; the second of the day is refused
-  const tts = { run: async () => new Uint8Array(1) };
-  await runAppAi({ ai: tts, db: d1, meter: () => {}, tts: true }, { companyId: "f2", tier: "free" }, AURA, { text: "x".repeat(2000) });
-  await assert.rejects(runAppAi({ ai: tts, db: d1, meter: () => {}, tts: true }, { companyId: "f2", tier: "free" }, AURA, { text: "x".repeat(2000) }), /daily AI limit/);
-});
-
-
-await test("AI models(): every model with the price of its kind", () => {
-  const list = aiModelList(undefined, { tts: true }) as any[];
-  assert.equal(list.length, Object.keys(AI_MODELS).length, "no frontier models while the gateway is off");
-  assert.equal(aiModelList().length, availableModels().length, "read aloud only with AI_TTS");
-  const by = (id: string) => list.find((m) => m.id === id);
-  assert.equal(by(WHISPER).usdPerAudioMinute, 0.00051);
-  assert.equal(by(NOVA).usdPerAudioMinute, 0.0052);
-  assert.equal(by(AURA).usdPer1000Characters, 0.03);
-  assert.ok(by(AURA).speakers.includes("luna"));
-  assert.equal(by(VISION).kind, "vision");
-  assert.equal(by(VISION).usdPerMillionInputTokens, 0.1);
-  assert.equal(by(VISION).usdPerMillionOutputTokens, 0.3);
-  assert.ok(by(VISION).usdPerImageAtMost > 0 && by(VISION).usdPerImageAtMost < 0.001);
-  assert.equal(by("@cf/openai/gpt-oss-120b").usdPerMillionInputTokens, 0.35);
-  assert.equal(by("@cf/openai/gpt-oss-120b").usdPerMillionOutputTokens, 0.75);
-});
-
-// ---------- env.AI: frontier models through AI Gateway (off until set up) ----------
-
-const SONNET = "anthropic/claude-sonnet-5.5";
-const HAIKU = "anthropic/claude-haiku-5.5";
-const GPT = "openai/gpt-5.5";
-const GEMINI = "google/gemini-3.1-pro";
-
-await test("AI frontier: off unless AI_GATEWAY_ID is set (and a half-done other-account setup stays off); then listed with the provider's price plus 5%", async () => {
-  assert.equal(frontierConfig({}), undefined);
-  assert.equal(frontierConfig({ AI_GATEWAY_ID: " " }), undefined);
-  assert.deepEqual(frontierConfig({ AI_GATEWAY_ID: "apps" }), { gatewayId: "apps" });
-  assert.equal(frontierConfig({ AI_GATEWAY_ID: "apps", AI_GATEWAY_ACCOUNT_ID: "acc" }), undefined, "an account without its token");
-  assert.deepEqual(frontierConfig({ AI_GATEWAY_ID: "apps", AI_GATEWAY_ACCOUNT_ID: "acc", AI_GATEWAY_TOKEN: "t" }), { gatewayId: "apps", accountId: "acc", token: "t" });
-  // Off: not listed, refused like any unknown model, nothing runs
-  const { d1 } = fakeD1();
-  const ai = { run: async () => assert.fail("must not run") };
-  await assert.rejects(runAppAi({ ai, db: d1, meter: () => {} }, caller, SONNET, { prompt: "hi" }), /isn't available/);
-  assert.ok(!aiModelList().some((m: any) => m.id === SONNET));
-  // On: listed with the fee
-  const list = aiModelList({ gatewayId: "apps" }) as any[];
-  const sonnet = list.find((m) => m.id === SONNET);
-  assert.equal(sonnet.usdPerMillionInputTokens, 2.1);
-  assert.equal(sonnet.usdPerMillionOutputTokens, 10.5);
-  const haiku = list.find((m) => m.id === HAIKU);
-  assert.equal(haiku.longPromptFromTokens, 100_000);
-  assert.equal(haiku.longUsdPerMillionOutputTokens, 2.625);
-  for (const id of Object.keys(FRONTIER_MODELS)) assert.ok(list.some((m) => m.id === id), id);
-});
-
-await test("AI frontier: priced per million tokens from the providers' pages, long prompts at the long price, plus Unified Billing's 5%, in neurons", () => {
-  near(frontierUsd(SONNET, 1e6, 1e6, false), 12, "Sonnet 5.5: $2 in, $10 out");
-  near(frontierUsd(SONNET, 1e6, 1e6), 12.6, "with the 5% fee");
-  near(frontierUsd(HAIKU, 100_000, 1e6, false), 0.01 + 0.5, "Haiku 5.5 at 100,000 tokens: the short price");
-  near(frontierUsd(HAIKU, 100_001, 0, false), (100_001 * 0.5) / 1e6, "over 100,000: the long price");
-  near(frontierUsd(GPT, 272_000, 0, false), 1.36, "GPT-5.5 up to 272K: $5");
-  near(frontierUsd(GPT, 272_001, 1e6, false), (272_001 * 10) / 1e6 + 45, "past it: $10 and $45");
-  near(frontierUsd(GEMINI, 200_001, 0, false), (200_001 * 4) / 1e6, "Gemini 3.1 Pro over 200k: $4");
-  near(frontierNeurons(SONNET, 1e6, 0), (2 * 1.05) / NEURON_USD, "in neurons");
-  assert.equal(UNIFIED_BILLING_FEE, 0.05);
-});
-
-await test("AI frontier (binding): the gateway and the company's metadata on the call; Claude gets Anthropic's shape; the answer reads like a Workers AI text model; metered and reconciled", async () => {
-  const { d1, count } = fakeD1();
-  const metered: number[] = [];
-  const asked: any[] = [];
-  const logs: string[] = [];
-  const origLog = console.log;
-  const waits: Promise<unknown>[] = [];
-  const ai: any = {
-    // Another call in this isolate set the shared id: never read
-    aiGatewayLogId: "someone-elses-log",
-    run: async (model: string, inputs: any, options: any) => {
-      asked.push({ model, inputs, options });
-      return Response.json({ content: [{ type: "text", text: "Hello from Claude" }], usage: { input_tokens: 1000, output_tokens: 500 } }, { headers: { "cf-aig-log-id": "log-1" } });
-    },
-    gateway: (id: string) => ({ getLog: async (logId: string) => (assert.equal(id, "apps"), assert.equal(logId, "log-1"), { cost: 0.0069 }) })
-  };
-  console.log = (s: string) => void logs.push(String(s));
-  try {
-    const out: any = await runAppAi(
-      { ai, db: d1, meter: (n) => metered.push(n), frontier: { gatewayId: "apps" }, waitUntil: (p) => waits.push(p), wait: async () => {} },
-      { ...caller, app: "chat" },
-      SONNET,
-      { messages: [{ role: "system", content: "Be brief." }, { role: "user", content: "Hi" }], max_tokens: 800 }
-    );
-    await Promise.all(waits);
-    assert.equal(out.response, "Hello from Claude");
-    assert.deepEqual(out.usage, { prompt_tokens: 1000, completion_tokens: 500 });
-    assert.deepEqual(asked[0].options, { gateway: { id: "apps", metadata: { companyId: "c1", app: "chat" } }, returnRawResponse: true, extraHeaders: { "cf-aig-collect-log-payload": "false" } });
-    // 800 is raised to the floor: room for the thinking before the answer
-    assert.deepEqual(asked[0].inputs, { messages: [{ role: "user", content: "Hi" }], system: "Be brief.", max_tokens: FRONTIER_MIN_MAX_TOKENS });
-    const usd = (1000 * 2 + 500 * 10) / 1e6;
-    near(metered[0], (usd * 1.05) / NEURON_USD, "the provider's price plus 5%, in neurons");
-    assert.equal(count("app_ai:c1"), Math.ceil((usd * 1.05) / NEURON_USD));
-    const line = JSON.parse(logs.find((l) => l.includes("ai_gateway_cost"))!).ai_gateway_cost;
-    assert.deepEqual(line, { model: SONNET, company: "c1", app: "chat", log: "log-1", ours_usd: 0.007, gateway_usd: 0.0069, diff_usd: 0.0001 });
-    assert.equal(metered.length, 1, "the gateway's cost is logged, never billed");
-  } finally {
-    console.log = origLog;
-  }
-  // OpenAI: max_completion_tokens; temperature refused (its reasoning models take only the default)
-  const gpt: any[] = [];
-  const oa = { run: async (_m: string, inputs: any) => (gpt.push(inputs), Response.json({ success: true, result: { choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } } })) };
-  const out2: any = await runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GPT, { prompt: "hi" });
-  assert.equal(out2.response, "ok");
-  assert.deepEqual(gpt[0], { messages: [{ role: "user", content: "hi" }], max_completion_tokens: 1024 });
-  await assert.rejects(runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GPT, { prompt: "hi", temperature: 1 }), /temperature isn't available for OpenAI/);
-  // Claude 5.5 takes only the default temperature and top_p too (else the provider's 400): refused before anything runs
-  const never = { run: async () => assert.fail("must not run") };
-  for (const id of [SONNET, HAIKU]) {
-    await assert.rejects(runAppAi({ ai: never, db: d1, meter: () => assert.fail("not metered"), frontier: { gatewayId: "apps" } }, caller, id, { prompt: "hi", temperature: 0.2 }), /temperature isn't available for Claude's models: leave it out/);
-    await assert.rejects(runAppAi({ ai: never, db: d1, meter: () => assert.fail("not metered"), frontier: { gatewayId: "apps" } }, caller, id, { prompt: "hi", top_p: 0.9 }), /top_p isn't available for Claude's models: leave it out/);
-  }
-  // Gemini takes them; a max_tokens above the floor is kept
-  const gem: any[] = [];
-  const gg = { run: async (_m: string, inputs: any) => (gem.push(inputs), Response.json({ choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } })) };
-  await runAppAi({ ai: gg, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GEMINI, { prompt: "hi", temperature: 0.2, top_p: 0.9, max_tokens: 2000 });
-  assert.deepEqual(gem[0], { messages: [{ role: "user", content: "hi" }], temperature: 0.2, top_p: 0.9, max_tokens: 2000 });
-  // A small max_tokens can't leave no room for the answer after the thinking: raised to the floor (every provider)
-  await runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GPT, { prompt: "hi", max_tokens: 20 });
-  assert.equal(gpt[gpt.length - 1].max_completion_tokens, FRONTIER_MIN_MAX_TOKENS);
-  assert.equal(FRONTIER_MIN_MAX_TOKENS, 1024);
-  const listed = (aiModelList({ gatewayId: "apps" }) as any[]).filter((m) => Object.prototype.hasOwnProperty.call(FRONTIER_MODELS, m.id));
-  assert.ok(listed.length === Object.keys(FRONTIER_MODELS).length && listed.every((m) => m.minMaxTokens === FRONTIER_MIN_MAX_TOKENS), "models() says so");
-  // Only text, only these keys
-  await assert.rejects(runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, SONNET, { prompt: "hi", tools: [] }), /Not available: tools/);
-  await assert.rejects(runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, SONNET, imageMsg(png(10))), /content is text/);
-  // Gemini's own shape is read too
-  const g = parseFrontierOutput(GEMINI, { candidates: [{ content: { parts: [{ text: "thinking", thought: true }, { text: "Answer" }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3, thoughtsTokenCount: 7 } });
-  assert.deepEqual(g, { response: "Answer", usage: { prompt_tokens: 10, completion_tokens: 10 }, model: GEMINI });
-  // Gemini over chat completions: thinking left out of completion_tokens is in total_tokens
-  assert.equal(parseFrontierOutput(GEMINI, { choices: [{ message: { content: "A" } }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 40 } }).usage.completion_tokens, 30);
-  assert.equal(parseFrontierOutput(GEMINI, { choices: [{ message: { content: "A" } }], usage: { prompt_tokens: 10, completion_tokens: 3, completion_tokens_details: { reasoning_tokens: 20 } } }).usage.completion_tokens, 23);
-  assert.equal(parseFrontierOutput(GPT, { choices: [{ message: { content: "A" } }], usage: { prompt_tokens: 10, completion_tokens: 30, total_tokens: 40, completion_tokens_details: { reasoning_tokens: 20 } } }).usage.completion_tokens, 30, "OpenAI counts reasoning in already");
-  assert.equal(bindingBody(GEMINI, { messages: [{ role: "user", content: "x" }], max_tokens: 5 }).max_tokens, 5);
-});
-
-await test("AI frontier (another account): the REST API with the token, gateway and metadata headers; the log id from the answer; a failure gives the reservation back; the daily limit applies", async () => {
-  const { d1, count } = fakeD1();
-  const calls: { url: string; init: any }[] = [];
-  const logs: string[] = [];
-  const origLog = console.log;
-  const fakeFetch = (async (url: string, init: any) => {
-    calls.push({ url, init });
-    if (url.includes("/ai-gateway/gateways/")) return Response.json({ success: true, result: { cost: 0.01 } });
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Hi" } }], usage: { prompt_tokens: 100, completion_tokens: 10 } }), { headers: { "cf-aig-log-id": "L9" } });
-  }) as unknown as typeof fetch;
-  const cfg = { gatewayId: "apps", accountId: "acc1", token: "tok" };
-  const waits: Promise<unknown>[] = [];
-  console.log = (s: string) => void logs.push(String(s));
-  try {
-    // No AI binding needed on this path
-    const out: any = await runAppAi({ ai: undefined, db: d1, meter: () => {}, frontier: cfg, fetch: fakeFetch, waitUntil: (p) => waits.push(p), wait: async () => {} }, { ...caller, app: "bot" }, SONNET, { prompt: "hi" });
-    await Promise.all(waits);
-    assert.equal(out.response, "Hi");
-  } finally {
-    console.log = origLog;
-  }
-  assert.equal(calls[0].url, "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1/chat/completions");
-  assert.equal(calls[0].init.headers.authorization, "Bearer tok");
-  assert.equal(calls[0].init.headers["cf-aig-gateway-id"], "apps");
-  assert.equal(calls[0].init.headers["cf-aig-collect-log-payload"], "false", "no prompts or answers kept in the gateway's log");
-  assert.deepEqual(JSON.parse(calls[0].init.headers["cf-aig-metadata"]), { companyId: "c1", app: "bot" });
-  assert.deepEqual(JSON.parse(calls[0].init.body), { model: SONNET, messages: [{ role: "user", content: "hi" }], max_tokens: 1024 });
-  assert.equal(calls[1].url, "https://api.cloudflare.com/client/v4/accounts/acc1/ai-gateway/gateways/apps/logs/L9");
-  const line = JSON.parse(logs.find((l) => l.includes("ai_gateway_cost"))!).ai_gateway_cost;
-  assert.equal(line.gateway_usd, 0.01);
-  near(line.ours_usd, (100 * 2 + 10 * 10) / 1e6, "ours, without the fee");
-  // A token without AI Gateway Read: the cost check is skipped at once (one try), the call is fine
-  const noRead: string[] = [];
-  let logReads = 0;
-  const forbidden = (async (url: string) => {
-    if (url.includes("/ai-gateway/gateways/")) return logReads++, new Response("forbidden", { status: 403 });
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Hi" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { headers: { "cf-aig-log-id": "L10" } });
-  }) as unknown as typeof fetch;
-  const waits2: Promise<unknown>[] = [];
-  console.log = (s: string) => void noRead.push(String(s));
-  try {
-    const out: any = await runAppAi({ ai: undefined, db: d1, meter: () => {}, frontier: cfg, fetch: forbidden, waitUntil: (p) => waits2.push(p), wait: async () => {} }, caller, SONNET, { prompt: "hi" });
-    await Promise.all(waits2);
-    assert.equal(out.response, "Hi");
-  } finally {
-    console.log = origLog;
-  }
-  assert.equal(logReads, 1, "no retry on 403");
-  const skipped = JSON.parse(noRead.find((l) => l.includes("ai_gateway_cost"))!).ai_gateway_cost;
-  assert.equal(skipped.gateway_usd, null);
-  assert.match(skipped.skipped, /AI Gateway Read/);
-  // A failure: everything given back
-  const before = count("app_ai:c1");
-  const failing = (async () => new Response("overloaded", { status: 529 })) as unknown as typeof fetch;
-  await assert.rejects(runAppAi({ ai: undefined, db: d1, meter: () => assert.fail("not metered"), frontier: cfg, fetch: failing }, caller, SONNET, { prompt: "hi" }), /AI: the model failed \(529\). Try again/);
-  assert.equal(count("app_ai:c1"), before);
-  // Free: 100,000 characters to Sonnet with 4,096 out is over a free day
-  await assert.rejects(
-    runAppAi({ ai: undefined, db: d1, meter: () => {}, frontier: cfg, fetch: fakeFetch }, { companyId: "f9", tier: "free" }, SONNET, { prompt: "x".repeat(99_000), max_tokens: 4096 }),
-    /more than the daily 10,000/
-  );
+  assert.equal(gatewayConfig({ AI_GATEWAY_ID: "gw", AI_GATEWAY_ACCOUNT_ID: "acc" }), undefined, "a half-done setup stays off");
+  forgetAiCatalog();
 });
 
 // ---------- env.BROWSER: what may be rendered ----------

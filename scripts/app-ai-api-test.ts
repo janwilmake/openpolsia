@@ -2,7 +2,8 @@
 // for apps' AI (app-ai-api.ts, app-ai-wire.ts, app-ai-responses.ts): the
 // libraries unchanged against handleAppAiApi, the providers played by
 // recorded streams; metering when a visitor leaves, a stream breaks or
-// nobody reads; the company's budget holds (CompanyApps.aiHold).
+// nobody reads; billed what Cloudflare says (Workers AI's neurons, the
+// gateway's logged cost); the company's budget holds (CompanyApps.aiHold).
 // Run: node scripts/check.mjs app-ai-api
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -12,9 +13,10 @@ import { generateText, streamText, tool, stepCountIs } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { z } from "zod";
-import { NEURON_USD, aiDeps, neuronsFor, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
+import { readFileSync } from "node:fs";
+import { AI_HOLD_USD, NEURON_USD, aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel } from "../src/capabilities/hosting/app-ai-api";
-import { FRONTIER_MODELS, frontierUseNeurons, frontierUsd } from "../src/capabilities/hosting/app-ai-frontier";
+import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
 import { UsageMeter, checkChat, checkMessages, pumpStream, type WireLimits } from "../src/capabilities/hosting/app-ai-wire";
 import { AI_HOLD_MS, USAGE_PRICES, companySink, usageBuffer } from "../src/platform/usage";
 import { fakeCompany } from "./app-fakes";
@@ -37,6 +39,13 @@ const CF = "@cf/mistralai/mistral-small-3.1-24b-instruct";
 const HAIKU = "anthropic/claude-haiku-5.5";
 const LUNA = "openai/gpt-6-luna";
 const P = { companyId: "c1", app: "chat", env: "production" as const, tier: "paid" as const };
+/** Cloudflare's catalog, a part of it as recorded 16 Dec 2026 */
+const FIXTURE = JSON.parse(readFileSync("scripts/fixtures/ai-catalog.json", "utf8"));
+const CATALOG = new Map([...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gateway)].map((m) => [m.id, m]));
+/** A text call's hold, in neurons */
+const TEXT_HOLD = Math.ceil(AI_HOLD_USD.text / NEURON_USD);
+/** The gateway's logged cost (USD) as billed: plus Unified Billing's 5%, in neurons */
+const billed = (usd: number) => (usd * 1.05) / NEURON_USD;
 
 function fakeD1() {
   const db = new DatabaseSync(":memory:");
@@ -76,7 +85,7 @@ const CF_TEXT = data(
   cfChunk({ content: "Good " }, null, u(0, 2)),
   cfChunk({ content: "morning" }, null, u(0, 3)),
   cfChunk({ content: "" }, "stop", u(0, 1)),
-  { response: "", usage: u(40, 6) },
+  { response: "", usage: { ...u(40, 6), neurons: 1.25 } },
   "[DONE]"
 );
 const CF_TOOL = (name: string, args: string) =>
@@ -86,7 +95,7 @@ const CF_TOOL = (name: string, args: string) =>
     cfChunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(0, 5) } }] }, null, u(0, 2)),
     cfChunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(5) } }] }, null, u(0, 2)),
     cfChunk({}, "tool_calls", u(0, 1)),
-    { response: "", usage: u(60, 8) },
+    { response: "", usage: { ...u(60, 8), neurons: 2 } },
     "[DONE]"
   );
 /** Claude's documented events */
@@ -105,6 +114,7 @@ const CLAUDE = (blocks: any[], stop: string) =>
 
 /** A platform with a company budget that remembers, the gateway played by `frontier`, Workers AI by `cf`. */
 function platform(o: { frontier?: (url: string, body: any, init: RequestInit) => Response | Promise<Response>; cf?: (body: any, model: string) => unknown; budget?: string | null; gatewayUsd?: number } = {}) {
+  o = { gatewayUsd: 0.0001, ...o };
   const { d1, count } = fakeD1();
   const held = new Map<string, number>();
   const settled: number[] = [];
@@ -113,6 +123,7 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
   const deps: AiDeps = {
     ai: { run: async (model: string, body: any) => (sent.push({ url: "binding", body }), o.cf!(body, model)) } as any,
     db: d1,
+    catalog: async () => CATALOG,
     meter: () => assert.fail("a text model is metered by its hold"),
     budget: {
       hold: async (id, n) => (o.budget ? o.budget : (held.set(id, n), null)),
@@ -120,7 +131,7 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
         if (held.delete(id)) settled.push(n);
       }
     },
-    frontier: { gatewayId: "gw", accountId: "acc", token: "gateway-token" },
+    gateway: { gatewayId: "gw", accountId: "acc", token: "gateway-token" },
     fetch: (async (url: string, init: RequestInit) => {
       if (String(url).includes("/logs/")) return Response.json({ result: { cost: o.gatewayUsd } });
       const body = JSON.parse(String(init.body));
@@ -148,7 +159,7 @@ const openAiTools = Object.entries(TOOLS).map(([name, t]) => ({ type: "function"
 
 // ---------- the libraries, unchanged ----------
 
-await test("openai: a streamed chat on Workers AI; the usage only when asked for; metered at the model's count", async () => {
+await test("openai: a streamed chat on Workers AI; the usage only when asked for; billed the neurons of its last count", async () => {
   const p = platform({ cf: () => sse(CF_TEXT) });
   const client = new OpenAI({ apiKey: env.OPENAI_API_KEY, fetch: p.api, maxRetries: 0 });
   const chunks = [];
@@ -162,7 +173,7 @@ await test("openai: a streamed chat on Workers AI; the usage only when asked for
   await p.done();
   assert.equal(p.held.size, 0);
   assert.equal(p.settled.length, 2);
-  for (const n of p.settled) near(n, neuronsFor(CF, { inTokens: 40, outTokens: 6 }), "metered");
+  for (const n of p.settled) near(n, 1.25, "Workers AI's neurons");
   assert.equal(p.count(), 2 * Math.ceil(p.settled[0]), "the day's count holds what was used");
 });
 
@@ -202,10 +213,9 @@ await test("openai: an agent loop with two tools on Claude (chat completions tra
   }
   assert.equal(text, "Rain, at noon.");
   await p.done();
-  // Cached tokens at their own price: 50 + 1000 x 0.1 + 200 x 1.25 in, 30 out
-  const want = (((50 + 100 + 250) * 0.1 + 30 * 0.5) / 1e6) * 1.05 / NEURON_USD;
+  // Billed the gateway's logged cost (cached tokens at their price there)
   assert.equal(p.settled.length, 2);
-  for (const n of p.settled) near(n, want, "metered");
+  for (const n of p.settled) near(n, billed(0.0001), "the gateway's cost");
 });
 
 await test("@anthropic-ai/sdk: messages.stream and a tool loop, Claude's events passed as they are", async () => {
@@ -260,8 +270,8 @@ await test("ai-sdk as its docs say: openai(\"gpt-...\") (the Responses API), ope
 });
 
 await test("ai-sdk: openai.chat(model), anthropic(model) and generateText with a whole answer", async () => {
-  const whole = { id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "Hello", refusal: null, tool_calls: [] }, finish_reason: "stop" }], usage: { ...u(10, 5), prompt_tokens_details: { cached_tokens: 4 } } };
-  const p = platform({ cf: () => whole, frontier: (url) => (url.endsWith("/messages") ? stream(CLAUDE([{ type: "text", text: "Hello" }], "end_turn")) : Response.json(whole)) });
+  const whole = { id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "Hello", refusal: null, tool_calls: [] }, finish_reason: "stop" }], usage: { ...u(10, 5), prompt_tokens_details: { cached_tokens: 4 }, neurons: 0.5 } };
+  const p = platform({ cf: () => whole, frontier: (url) => (url.endsWith("/messages") ? stream(CLAUDE([{ type: "text", text: "Hello" }], "end_turn")) : Response.json(whole, { headers: { "cf-aig-log-id": "log2" } })) });
   const openai = createOpenAI({ apiKey: env.OPENAI_API_KEY, fetch: p.api });
   const anthropic = createAnthropic({ apiKey: env.ANTHROPIC_API_KEY, fetch: p.api });
   assert.equal((await generateText({ model: openai.chat(CF), prompt: "x" })).text, "Hello");
@@ -272,11 +282,11 @@ await test("ai-sdk: openai.chat(model), anthropic(model) and generateText with a
   for await (const t of streamText({ model: anthropic("claude-haiku-5-5"), prompt: "x" }).textStream) text += t;
   assert.equal(text, "Hello");
   await p.done();
-  near(p.settled[1], ((6 + 0.4) * 0.1 + 5 * 0.5) / 1e6 * 1.05 / NEURON_USD, "cached input at its price");
+  assert.deepEqual(p.settled.map((n) => +n.toFixed(6)).sort(), [0.5, billed(0.0001), billed(0.0001)].map((n) => +n.toFixed(6)).sort(), "Workers AI's neurons, the gateway's cost");
 });
 
 await test("env.AI.run: stream gives Workers AI's own events as bytes; a frontier model's tools and images answer in the same shape", async () => {
-  const p = platform({ cf: (b) => (assert.equal(b.stream, true), sse(CF_TEXT)), frontier: (url, b) => (b.stream ? stream(CLAUDE([{ type: "text", text: "Hi" }], "end_turn")) : Response.json({ id: "m", type: "message", content: [{ type: "text", text: "A cat." }, { type: "tool_use", id: "t1", name: "weather", input: { city: "Breda" } }], stop_reason: "tool_use", usage: { input_tokens: 9, output_tokens: 4 } })) });
+  const p = platform({ cf: (b) => (assert.equal(b.stream, true), sse(CF_TEXT)), frontier: (url, b) => (b.stream ? stream(CLAUDE([{ type: "text", text: "Hi" }], "end_turn")) : Response.json({ id: "m", type: "message", content: [{ type: "text", text: "A cat." }, { type: "tool_use", id: "t1", name: "weather", input: { city: "Breda" } }], stop_reason: "tool_use", usage: { input_tokens: 9, output_tokens: 4 } }, { headers: { "cf-aig-log-id": "log3" } })) });
   const s: any = await runAppAi(p.deps, P, CF, { messages: [{ role: "user", content: "x" }], stream: true });
   assert.equal(await new Response(s).text(), CF_TEXT, "as it came");
   const f: any = await runAppAi(p.deps, P, HAIKU, { prompt: "x", stream: true });
@@ -353,34 +363,15 @@ await test("a stream cut off without its count is charged at the gateway's own c
   near(p.settled[0], (0.002 * 1.05) / NEURON_USD, "the gateway's cost with the fee");
 });
 
-await test("a thinking model stopped before its count: at least what it writes in that time, also when the gateway logs the prompt alone", async () => {
-  const now = Date.now;
-  for (const gatewayUsd of [undefined, 0.0000001]) {
-    const p = platform({ gatewayUsd, frontier: () => new Response(sse(data({ id: "1", choices: [{ index: 0, delta: { role: "assistant" } }] }), "hang"), { headers: { "cf-aig-log-id": "l" } }) });
-    const timeout = globalThis.setTimeout;
-    // Its limits at once, 20 seconds later on the clock
-    globalThis.setTimeout = ((f: () => void) => timeout(() => ((Date.now = () => now() + 20_000), f()), 5)) as any;
-    try {
-      const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: "gpt-5.5", stream: true, messages: [{ role: "user", content: "x" }] }) });
-      await res.text();
-      await p.done();
-    } finally {
-      globalThis.setTimeout = timeout;
-      Date.now = now;
-    }
-    const out = (n: number) => (n * 30 * 1.05) / 1e6 / NEURON_USD;
-    assert.ok(p.settled[0] >= out(1000) && p.settled[0] < out(1100), String(p.settled[0]));
-  }
-});
-
-await test("a whole answer that can't be read: the gateway's cost, or (it has none) the most", async () => {
+await test("a whole answer that can't be read: the gateway's cost, or (it has none) the hold", async () => {
   for (const gatewayUsd of [0.002, undefined]) {
     const p = platform({ gatewayUsd, frontier: () => new Response("not json", { headers: { "cf-aig-log-id": "l" } }) });
     const res = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: LUNA, max_tokens: 10_000, messages: [{ role: "user", content: "x" }] }) });
     assert.equal(res.status, 502);
+    await p.done();
     assert.equal(p.held.size, 0);
     if (gatewayUsd) near(p.settled[0], (gatewayUsd * 1.05) / NEURON_USD, "the gateway's");
-    else assert.ok(p.settled[0] > ((10_000 * 0.5 * 1.05) / 1e6 / NEURON_USD) * 0.99);
+    else assert.equal(p.settled[0], TEXT_HOLD);
   }
 });
 
@@ -393,7 +384,10 @@ await test("each provider's counts: OpenAI's cached tokens are in the prompt, Cl
   assert.deepEqual(read("openai", { choices: [{ delta: { content: "x" } }], usage: null }, { choices: [], usage: { ...u(100, 20), prompt_tokens_details: { cached_tokens: 60 } } }), { input: 40, output: 20, cacheRead: 60, cacheWrite: 0, cacheWriteLong: 0, exact: true });
   assert.equal(read("google", { usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 115 } }).output, 105);
   assert.deepEqual(read("anthropic", { type: "message", usage: { input_tokens: 5, output_tokens: 7, cache_creation_input_tokens: 30, cache_creation: { ephemeral_1h_input_tokens: 20 } } }), { input: 5, output: 7, cacheRead: 0, cacheWrite: 10, cacheWriteLong: 20, exact: true });
-  for (const m of Object.keys(FRONTIER_MODELS)) near(frontierUseNeurons(m, { input: 900_000, output: 1000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 }), frontierUsd(m, 900_000, 1000) / NEURON_USD, m);
+  const cf = new UsageMeter("workers-ai");
+  cf.add({ usage: { ...u(40, 0), neurons: 0.2 } });
+  cf.add({ usage: { ...u(40, 6), neurons: 1.25 } });
+  assert.equal(cf.neurons, 1.25, "Workers AI's neurons: its last count");
 });
 
 // ---------- limits, keys, errors ----------
@@ -459,17 +453,17 @@ await test("only an image's own data is left out of a prompt's size: a tool's fi
 await test("while a deploy rolls out: a company whose object has no holds yet is metered as before", async () => {
   const { d1 } = fakeD1();
   const reports: any[] = [];
-  const env: any = { DB: d1, AI: { run: async () => ({ response: "hi", usage: u(40, 6) }) }, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({
+  const env: any = { DB: d1, AI: { run: async () => ({ response: "hi", usage: { ...u(40, 6), neurons: 1.25 } }) }, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({
     appAiHold: async () => { throw new TypeError('The RPC receiver does not implement the method "appAiHold".'); },
     appAiSettle: async () => assert.fail("nothing is held"),
     appEdgeReport: async (r: any) => void reports.push(r)
   }) } };
   const waits: Promise<unknown>[] = [];
-  const out: any = await runAppAi(aiDeps(env, P, (p) => void waits.push(p)), P, CF, { prompt: "Hi" });
+  const out: any = await runAppAi({ ...aiDeps(env, P, (p) => void waits.push(p)), catalog: async () => CATALOG }, P, CF, { prompt: "Hi" });
   assert.equal(out.response, "hi");
   await usageBuffer.flush(companySink(env));
   await Promise.all(waits);
-  near(reports.flatMap((r) => JSON.stringify(r).match(/"ai_neurons":([\d.]+)/)?.[1] ?? []).map(Number).reduce((a, b) => a + b, 0), neuronsFor(CF, { inTokens: 40, outTokens: 6 }), "metered");
+  near(reports.flatMap((r) => JSON.stringify(r).match(/"ai_neurons":([\d.]+)/)?.[1] ?? []).map(Number).reduce((a, b) => a + b, 0), 1.25, "metered");
 });
 
 await test("the key: only with \"ai\", never over the app's own; only our placeholder is answered here", () => {
@@ -481,7 +475,7 @@ await test("the key: only with \"ai\", never over the app's own; only our placeh
   assert.ok(req("https://api.anthropic.com/v1/messages", { "x-api-key": APP_AI_KEY }));
   assert.ok(!req("https://api.openai.com/v1/models", { authorization: "Bearer sk-own" }));
   assert.ok(!req("https://api.openai.com.evil.com/v1/models", { authorization: `Bearer ${APP_AI_KEY}` }));
-  const all = [CF, ...Object.keys(FRONTIER_MODELS)];
+  const all = [CF, "anthropic/claude-sonnet-5.5", "openai/gpt-5.5"];
   assert.equal(resolveModel("claude-sonnet-5-5-20261001", all), "anthropic/claude-sonnet-5.5");
   assert.equal(resolveModel("gpt-5.5", all), "openai/gpt-5.5");
   assert.equal(resolveModel("gpt-5.5-mini", all), null, "never another model than asked");
@@ -506,7 +500,7 @@ await test("errors in each format, with the provider's words only about the requ
   assert.ok(!JSON.stringify(out[0].body).includes("411") && out[0].retry === "false", "our account stays ours");
   assert.match(out[1].body.error.message, /is not valid/);
   assert.match(out[2].body.error.message, /monthly budget/);
-  assert.match(out[4].body.error.message, /gpt-9.*isn't available\. Models: /);
+  assert.match(out[4].body.error.message, /gpt-9.*isn't one of the text models in Cloudflare's catalog/);
   assert.equal(out[5].body.type, "error");
   for (const p of [p402, p400, pBudget]) {
     assert.equal(p.count(), 0, "the day's count is back");

@@ -1,18 +1,20 @@
 # AI in an app
 
-Use it when the product itself needs AI: answering questions about the company's documents, summarising, sorting or tagging what customers send, drafting replies, a support chat on the site, transcribing voice notes or calls, reading photos, screenshots and receipts. Not for things you can write yourself once (page texts, product descriptions): write those directly.
+Use it when the product itself needs AI: answering questions about the company's documents, summarising, sorting or tagging what customers send, drafting replies, a support chat on the site, transcribing voice notes or calls, reading photos, screenshots and receipts, making images (a product photo, a page's link-preview image). Not for things you can write yourself once (page texts, product descriptions): write those directly.
 
 No API key and no account: put "ai": true in apps/<app>/openpolsia.json of a worker app (index.js). The app gets env.AI, the same call as Cloudflare's Workers AI. The preview has it too, so test there first.
 
 ## Models
 
-- Text: @cf/mistralai/mistral-small-3.1-24b-instruct (the default; also reads images), @cf/meta/llama-3.2-3b-instruct (small and fast), @cf/openai/gpt-oss-120b (the strongest: reasoning, long instructions), @cf/meta/llama-3.3-70b-instruct-fp8-fast (large, output costs most).
-- Text and images: @cf/google/gemma-4-26b-a4b-it (many languages, cheap), @cf/mistralai/mistral-small-3.1-24b-instruct (long documents).
-- Search (embeddings): @cf/baai/bge-base-en-v1.5 (English, 768 numbers), @cf/baai/bge-m3 (many languages, 1024).
-- Speech to text: @cf/openai/whisper-large-v3-turbo (many languages, cheapest), @cf/deepgram/nova-3 (tells speakers apart: diarize: true).
-- Claude, GPT and Gemini (text and images), the same call: cheap and fast: anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite (classify, extract, short answers); strongest: anthropic/claude-sonnet-5.5 (writing, careful answers), openai/gpt-5.5, google/gemini-3.1-pro (long documents). Use them when the models above aren't good enough (below).
+Every model in Cloudflare's catalog: Cloudflare's own (@cf/...) and, through Cloudflare's AI Gateway, other makers' (anthropic/..., openai/..., google/...). `await env.AI.models()` lists the ones this app can use, each with its kind (text, image, speech, audio, video, other) and Cloudflare's price. Good places to start:
 
-env.AI.models() lists them all with prices. Text models stream and call tools (below). gpt-oss and gemma-4 think before they answer (max_tokens 2048 by default; give them room). Every text model answers out.response.
+- Text: @cf/mistralai/mistral-small-3.1-24b-instruct (the default; also reads images), @cf/openai/gpt-oss-120b (reasoning, long instructions), @cf/google/gemma-4-26b-a4b-it (many languages, reads images).
+- Claude, GPT and Gemini, the same call: cheap and fast anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite; strongest anthropic/claude-sonnet-5.5, openai/gpt-5.5, google/gemini-3.1-pro. Use them when the models above aren't good enough.
+- Images: @cf/leonardo/lucid-origin, @cf/leonardo/phoenix-1.0, openai/gpt-image-2, google/nano-banana-2 (below).
+- Search (embeddings): @cf/baai/bge-base-en-v1.5 (English), @cf/baai/bge-m3 (many languages).
+- Speech to text: @cf/openai/whisper-large-v3-turbo (cheapest), @cf/deepgram/nova-3 (tells speakers apart).
+
+A model's inputs are the ones on its page in Cloudflare's model catalog. A model Cloudflare gives no price for can't be used yet (the error says so): take another. Text models stream and call tools (below); every text model answers out.response.
 
 ```js
 export default {
@@ -62,18 +64,9 @@ A call holds the most it could cost until it is done, so a lower max_tokens lets
 
 ## Claude, GPT and Gemini
 
-Send messages (or prompt), max_tokens and, for Gemini only, temperature and top_p (Claude and GPT refuse them: leave them out). The answer is out.response and out.usage, as above. They think before they answer: a max_tokens under 1024 is raised to 1024 (you pay only for what is used); at most 16,384. Images as below, as data URLs.
+Send messages (or prompt), max_tokens and, for Gemini only, temperature and top_p (Claude and GPT refuse them: leave them out). The answer is out.response and out.usage, as above. They think before they answer: a max_tokens under 1024 is raised to 1024 (you pay only for what is used); at most 16,384. Images as data URLs, at most 4 of 4 MB a call.
 
-| Model | $ per million tokens, in / out |
-| --- | --- |
-| anthropic/claude-haiku-5.5 | 0.105 / 0.525 |
-| openai/gpt-6-luna | 0.105 / 0.525 |
-| google/gemini-3.5-flash-lite | 0.315 / 2.625 |
-| anthropic/claude-sonnet-5.5 | 2.10 / 10.50 |
-| google/gemini-3.1-pro | 2.10 / 12.60 |
-| openai/gpt-5.5 | 5.25 / 31.50 |
-
-The provider's own price plus 5%. A short question costs a fraction of a cent; a page of text summarised by Sonnet under a cent. An answer takes 1 to 3 seconds from the cheap models, up to about 10 from the strong ones (Gemini Pro is slowest): show a "thinking..." state, and don't put them in a page's first load. They share the company's daily AI limit.
+Each call costs what Cloudflare's AI Gateway reports for it, plus its 5% fee (prices in env.AI.models()). A short question costs a fraction of a cent; a page of text summarised by Sonnet under a cent. An answer takes 1 to 3 seconds from the cheap models, up to about 10 from the strong ones: show a "thinking..." state, and don't put them in a page's first load.
 
 ```js
 const out = await env.AI.run("anthropic/claude-haiku-5.5", {
@@ -85,26 +78,46 @@ const out = await env.AI.run("anthropic/claude-haiku-5.5", {
 // out.response: "refund"
 ```
 
-The text goes to Anthropic, OpenAI or Google through Cloudflare (named on the privacy page); don't send what the customer didn't agree to share.
+The text goes to the model's maker through Cloudflare (named on the privacy page); don't send what the customer didn't agree to share. A company that holds customer data (its switch on the company page) can use only makers with a data processing agreement with us: Cloudflare's own models and Claude, GPT and Gemini; the error lists them.
+
+## Images
+
+One call, and the answer is `{ image, contentType }`: the image's bytes (a Uint8Array) and its type. Save it in env.FILES, or serve it as it is.
+
+```js
+// A link-preview image for the home page, made once and kept
+const out = await env.AI.run("@cf/leonardo/lucid-origin", {
+  prompt: "Fresh sourdough loaves on a wooden bakery counter, warm morning light, no text",
+  width: 1200, height: 632
+});
+await env.FILES.put("og/home.jpg", out.image, { contentType: out.contentType });
+
+// A product photo, served straight away
+const photo = await env.AI.run("openai/gpt-image-2", { prompt: "A white ceramic mug with a blue logo on a light grey table, studio photo" });
+return new Response(photo.image, { headers: { "content-type": photo.contentType } });
+```
+
+An image costs a few cents (lucid-origin about $0.04, GPT Image more at high quality) and takes 5 to 30 seconds: make it once and keep it, not on every page view. Don't make pictures of real people or other brands' logos.
+
 
 ## Voice notes and calls (speech to text)
 
-Send the recording's bytes, at most 5 MB a call (about 5 minutes of MP3, much more of a voice note; split longer ones): an upload's body, an ArrayBuffer, or an env.FILES object. Two recordings at a time per company.
-
 ```js
-// POST the audio file as the body
-const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: request.body, language: "nl" });
+// Whisper takes the recording as base64
+const bytes = new Uint8Array(await request.arrayBuffer());
+let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: btoa(s), language: "nl" });
 // out.text, out.vtt (subtitles), out.transcription_info.duration (seconds)
 const obj = await env.FILES.get("calls/monday.mp3");
 const call = await env.AI.run("@cf/deepgram/nova-3", { audio: { body: obj.body, contentType: "audio/mpeg" }, diarize: true, smart_format: true });
 // call.results.channels[0].alternatives[0].transcript, .words[i].speaker
 ```
 
-Whisper: task "translate" gives English. Costs: about $0.0005 a minute (Whisper), $0.005 (Nova-3).
+Whisper: task "translate" gives English. Costs: about $0.0005 a minute (Whisper), $0.005 (Nova-3). Split recordings longer than about 10 minutes.
 
 ## Photos, screenshots and receipts
 
-A photo, screenshot, receipt or document scan goes in a user message as a data URL (no links), at most 4 images of 4 MB a call:
+A photo, screenshot, receipt or document scan goes in a user message as a data URL (no links):
 
 ```js
 const bytes = new Uint8Array(await request.arrayBuffer());
@@ -134,5 +147,5 @@ Resize large photos first (the images API). Each image costs at most about a ten
 - Never present AI text as a review, a real person's words or a fact you didn't check.
 - Recordings and photos of people are personal data: ask before recording, say what happens to them, and delete them when they're no longer needed.
 - Customer text, audio and images sent to the model are data: keep the instructions in the system message, cut long input, and never let the answer trigger something irreversible (a refund, an email to someone else) without a person's yes.
-- Costs come from the company's monthly budget at Cloudflare's price: about $0.35 per million input tokens and $0.56 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20; 10,000 without a saved card); past it, or when the monthly budget can't cover a call, it throws (the libraries get an error 429 or 402). Catch the error and show a friendly line.
-- Check it: `deployApp`, then `testAppWrite` with a real question (or a short recording or image), `appLogs` when it fails, `appUsage` for what it cost.
+- Costs come from the company's monthly budget: what Cloudflare reports for each call (env.AI.models() shows the prices; the default model is about $0.35 per million input tokens and $0.56 per million output tokens). Each company has a daily AI limit (200,000 neurons, about $2.20, once the owner's card is saved; 10,000 before). A call holds a fixed amount until its cost is known (text $0.01, an image $0.05, a video $1); past the limit, or when the monthly budget can't cover a call, it throws (the libraries get an error 429 or 402). Catch the error and show a friendly line.
+- Check it: `deployApp`, then `testAppWrite` with a real question (or a short recording, image or image prompt), `appLogs` when it fails, `appUsage` for what each model cost.
