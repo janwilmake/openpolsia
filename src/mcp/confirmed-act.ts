@@ -37,7 +37,7 @@ export async function waitForAct(
   const cf = await addConfirmation(db, { userId: o.userId, companyId: o.companyId, kind: "act", key: `${o.does.act}:${subject}`, title: o.title, askedBy: client?.n || null, grantId: o.grantId, payload: { ...o.does, origin: o.origin } });
   if ("error" in cf) return { error: `${cf.error} Nothing was changed.` };
   const url = confirmUrl(o.origin, cf.id);
-  const approvals = await inboxLine(db, o.userId, o.origin);
+  const approvals = await inboxLine(db, o.userId, o.origin, o.grantId ?? null);
   return {
     waiting: true,
     confirmationId: cf.id,

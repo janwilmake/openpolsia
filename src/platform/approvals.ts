@@ -21,11 +21,12 @@ import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
-import { CARD_ACTION_LABEL, INBOX_PATH, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { CARD_ACTION_LABEL, INBOX_PATH, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
 import { handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { liveGrant } from "../mcp/grants";
-import { confirmedTeamAction } from "../mcp/mcp-members";
+import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
+import { ATTEST_NOTE, attestText, customerDataSince } from "./customer-data";
 import { confirmedDelete } from "../mcp/delete-company";
 import { confirmedAct } from "../mcp/confirmed-act";
 import type { Card } from "./cards";
@@ -112,11 +113,19 @@ const MEANS: Record<string, string> = {
   delete: "A restore from the trash doesn't undo this part.",
   act: "This can't be undone.",
   owner: "They would own the company; you stay in it as an admin.",
-  team: "Admins also change settings, domains, social accounts and the team."
+  team: "Admins also change settings, domains, social accounts and the team.",
+  autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Compare the address with the Issuer URL in Claude's own settings."
 };
 
+/** The box for a Claude organisation let into a company that holds customer
+ *  data (customer-data.ts), or "": ticked once, for everyone who joins by it */
+async function attestBox(env: Env, r: ConfirmationRow & { company_name: string | null }): Promise<string> {
+  if (!autoConnectAsk(r) || !(await customerDataSince(env.DB, r.company_id))) return "";
+  return `<p><label><input type="checkbox" name="attest" value="1" required> ${escapeHtml(attestText(r.company_name || "this company"))}</label></p><p class="muted">${escapeHtml(ATTEST_NOTE)}</p>`;
+}
+
 /** A team, delete or act confirmation's own page */
-async function itemPage(r: ConfirmationRow & { company_name: string | null }, banner: string, path: string): Promise<Response> {
+async function itemPage(r: ConfirmationRow & { company_name: string | null }, banner: string, path: string, box = ""): Promise<Response> {
   const e = escapeHtml;
   const what = r.kind === "delete" ? "Delete it" : "Confirm";
   let said: string[] = [];
@@ -124,10 +133,12 @@ async function itemPage(r: ConfirmationRow & { company_name: string | null }, ba
     const p = JSON.parse(r.payload);
     said = [p.why ? `What they should do: ${p.why}` : "", p.task ? `The first message for their AI: ${p.task}` : ""].filter(Boolean);
   } catch {}
+  const org = autoConnectAsk(r);
+  if (org) said = [`Claude organisation: ${org.issuer}`, `Addresses at: ${org.domain}`];
   const body = `${banner}<h1>${e(r.title)}</h1>
 <p class="muted">${e(r.company_name || "")}${r.asked_by ? ` · asked by ${e(r.asked_by)}` : ""} · ${e(at(r.created_at))} · until ${e(at(r.expires_at))}</p>
-${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[isHandover(r) ? "owner" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
-<form method="post" action="${e(path)}">${seenField(await seenOf(r))}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">${what}</button><button type="submit" name="decision" value="reject">Decline</button></div></form>`;
+${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[org ? "autoConnect" : isHandover(r) ? "owner" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
+<form method="post" action="${e(path)}">${seenField(await seenOf(r))}${box}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">${what}</button><button type="submit" name="decision" value="reject" formnovalidate>Decline</button></div></form>`;
   return new Response(consentPage(r.title, body), { headers: CONSENT_HEADERS });
 }
 
@@ -160,7 +171,9 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (row.expires_at <= Date.now()) return pageOf("Expired", "This waited 7 days, the most. Ask your AI again if you still want it.", 410);
   const only = needsOwnCheck(row) ? row.id : null;
   const stepped = await hasStepup(request, env, user.id, only ? { purpose: only } : {});
-  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path);
+  const org = autoConnectAsk(row);
+  const box = await attestBox(env, row);
+  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path, box);
 
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 2000 ? body : "");
@@ -168,9 +181,10 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Decline on the page.", 400);
   if (decision === "approve") {
     if (form.get("seen") !== (await seenOf(row))) return pageOf("It changed", "Your AI asked for this again with other details after this page was made. Nothing was done: open it again and look.", 409);
+    if (box && form.get("attest") !== "1") return pageOf("Tick the box", "This company holds customer data: it needs your word about the data processing agreement. Nothing was done: go back and tick it.", 400);
     if (!stepped) return back303(verifyHref(path, only));
-    // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts)
-    const own = row.kind === "act" && !row.grant_id;
+    // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts; on the company page: auto-connect-page.ts)
+    const own = (row.kind === "act" || !!org) && !row.grant_id;
     const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
     if (!own && (!grant || grant.user_id !== user.id)) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
     // A handover's or an admin's check is for it alone, once
@@ -178,7 +192,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   }
   if (!(await claimConfirmation(env.DB, row.id, user.id, decision === "approve" ? "approved" : "declined", decision === "approve" ? row : undefined))) return pageOf("Already handled", "This isn't waiting any more, or it changed just now. Nothing was done.", 410);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
-  const out = decision === "reject" ? { ok: true, text: "Declined: nothing was done." } : row.kind === "team" ? await confirmedTeamAction(env, waitUntil, row) : row.kind === "act" ? await confirmedAct(env, row) : await confirmedDelete(env, waitUntil, row);
+  const out = decision === "reject" ? { ok: true, text: "Declined: nothing was done." } : org ? await confirmedAutoConnect(env, row, org, !!box) : row.kind === "team" ? await confirmedTeamAction(env, waitUntil, row) : row.kind === "act" ? await confirmedAct(env, row) : await confirmedDelete(env, waitUntil, row);
   await settleConfirmation(env.DB, row.id, out.text, !out.ok);
   // The company's activity (audit.ts): the owner's click, done or not (a deleted company's goes with it)
   await recordAudit(env.DB, {

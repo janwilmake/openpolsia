@@ -147,7 +147,7 @@ export async function makeApprovalLink(
   if (o.post) return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES };
   // It waits in the founder's inbox too (/approvals), for CONFIRM_TTL_MS
   await indexCard(db, { userId: o.userId, companyId: o.companyId, cardId: o.cardId, grantId: o.grantId }, now).catch((e) => console.error("confirmation not indexed", String(e).slice(0, 120)));
-  const approvals = await inboxLine(db, o.userId, o.origin).catch(() => undefined);
+  const approvals = await inboxLine(db, o.userId, o.origin, o.grantId).catch(() => undefined);
   return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES, ...(approvals ? { approvals } : {}) };
 }
 

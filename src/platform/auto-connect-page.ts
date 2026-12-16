@@ -1,0 +1,64 @@
+// The company page's card "Let your Claude team in automatically"
+// (pages/account-pages.ts autoConnectCard): its buttons, plain form posts
+// from that page only (worker.ts isCrossSiteWrite). Turning it on makes
+// nothing here but an ask that waits on /approvals for the owner's passkey
+// (confirmations.ts); turning off and letting someone back in are done at
+// once, by the owner or an admin.
+import type { Auth } from "./auth";
+import { autoConnectOn, letBackIn, turnOffTrust } from "./claude-org";
+import { INBOX_PATH } from "./confirmations";
+import { companyWithRole } from "./members";
+import type { Env } from "./types";
+import { askAutoConnect } from "../mcp/mcp-members";
+import { CONSENT_HEADERS, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
+
+const PATH = /^\/api\/company\/([^/]{1,100})\/auto-connect$/;
+export const autoConnectPath = (companyId: string) => `/api/company/${encodeURIComponent(companyId)}/auto-connect`;
+
+export async function handleAutoConnectPage(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
+  const m = url.pathname.match(PATH);
+  if (!m || !autoConnectOn(env)) return null;
+  const to = (href: string) => new Response(null, { status: 303, headers: { Location: href, "Cache-Control": "no-store" } });
+  const back = { href: `/dashboard/${m[1]}`, label: "Back" };
+  const page = (title: string, text: string, status = 400) => new Response(deleteMessagePageHTML(title, text, back), { status, headers: CONSENT_HEADERS });
+  if (request.method !== "POST") return page("Not here", "Use the buttons on the company's page.", 405);
+  // A browser that says the post is from our own page (a missing header isn't enough here)
+  if (request.headers.get("origin") !== url.origin) return page("Try again", "Use the buttons on the company's page.", 403);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return page("Signed out", "Sign in, then try again.", 401);
+  let id = "";
+  try {
+    id = decodeURIComponent(m[1]);
+  } catch {}
+  const c = await companyWithRole<{ id: string; name: string }>(env.DB, id, session.user.id, "admin", "c.id, c.name");
+  if (!c) return page("Not yours", "Only the company's owner and admins change this.", 404);
+  const form = new URLSearchParams((await request.text().catch(() => "")).slice(0, 2000));
+  const by = { id: session.user.id, email: session.user.email, via: "page" };
+  if (form.get("off")) {
+    await turnOffTrust(env, c.id, by, { id: form.get("off")! });
+    return to(back.href);
+  }
+  if (form.get("back")) {
+    await letBackIn(env.DB, c.id, form.get("back")!, by);
+    return to(back.href);
+  }
+  if (c.role !== "owner") return page("Only the owner", "Only the company's owner lets a Claude organisation in.", 403);
+  const ask = await askAutoConnect(env, { userId: session.user.id, companyId: c.id, companyName: c.name, issuer: form.get("issuer"), domain: form.get("domain"), askedBy: null, grantId: null, origin: url.origin });
+  return "error" in ask ? page("Not yet", ask.error) : to(`${INBOX_PATH}/${ask.id}`);
+}
+
+// ---------- The how-to in /docs (public/docs.html) ----------
+
+const DOCS_MARK = "<!-- claude-team -->";
+/** The steps, only while it is on: the mark in docs.html */
+export const docsWithAutoConnect = (html: string, on: boolean): string => html.replace(DOCS_MARK, on ? DOCS_HTML : "");
+const DOCS_HTML = `<h3 id="claude-team">Let your Claude team in automatically</h3>
+    <p>On Claude Team or Enterprise, your colleagues join your company here by themselves, without signing in. You need to own the company here, a <a href="/approvals/passkeys">passkey</a> (a new one works after 24 hours), a domain of your own connected here (or email on it), and an admin of your Claude organisation.</p>
+    <ol>
+      <li>In Claude: <strong>Organization settings → Connectors</strong>. Add <code>https://openpolsia.com/mcp</code> for the organisation, exactly like this.</li>
+      <li>Open the connector, and click <strong>Set up</strong> next to <strong>Auto-connect</strong>. Under <strong>Identity source</strong>, choose <strong>Claude-issued</strong> and copy the <strong>Issuer URL</strong>. Leave <strong>Tenant ID</strong> empty.</li>
+      <li>On your company's page in the <a href="/dashboard">dashboard</a>: paste it, pick your domain, and confirm with your passkey.</li>
+      <li>Back in Claude: <strong>Test connection</strong>, choose who gets it, and save.</li>
+    </ol>
+    <p>They join as members; you or an admin change that. Someone you remove from the team stays out until you let them back in. Someone who leaves your Claude organisation loses access within an hour: remove them from the team here too, since they could still sign in themselves.</p>
+`;

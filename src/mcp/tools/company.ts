@@ -59,8 +59,9 @@ const platformOrigin = (ctx: ToolContext) => ctx.mcp?.origin || `https://${PLATF
 
 /** The owner's account secrets as this company sees them now (secrets.ts). */
 const accountOf = async (ctx: ToolContext): Promise<AccountSecrets> => (ctx.apps ? await ctx.apps.accountSecrets(true).catch(() => NO_ACCOUNT_SECRETS) : NO_ACCOUNT_SECRETS);
-/** The caller is the company's owner (the account level is theirs). */
-const callerOwns = (ctx: ToolContext, account: AccountSecrets) => !!account.ownerId && (ctx.mcp?.userId ?? "") === account.ownerId;
+/** The caller is the company's owner (the account level is theirs), with a
+ *  connection for their account (not by auto-connect: there they are an admin). */
+const callerOwns = (ctx: ToolContext, account: AccountSecrets) => !!account.ownerId && (ctx.mcp?.userId ?? "") === account.ownerId && (ctx.mcp?.role ?? "owner") === "owner";
 /** A slug another company has or holds: a few to try instead, made from the
  *  requested one alone (no other company's slug is read or named). */
 const slugTaken = (slug: string) => ({

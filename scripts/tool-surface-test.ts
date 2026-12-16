@@ -32,7 +32,8 @@ async function test(name: string, fn: () => void | Promise<void>) {
 }
 
 const companyTools = [...appTools(), ...(await mcpToolListWithoutCompany())].map(withCompanyArg);
-const working: McpToolDef[] = [...accountTools(), ...companyTools];
+// With Claude's auto-connect on (EMA_FROM): its actions are in the surface; off: claude-auto-connect-test.ts
+const working: McpToolDef[] = [...accountTools(false, false, true), ...companyTools];
 const listed = listedTools(working).map(withToolMeta);
 const LISTED = new Set(listed.map((t) => t.name));
 const WORKING = new Set(working.map((t) => t.name));

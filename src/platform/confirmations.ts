@@ -9,7 +9,8 @@
 //   indexed here when its link is made (makeApprovalLink).
 // - kind "team": an owner invite (a handover), an admin invite, a transfer,
 //   a member made admin (mcp-members.ts). The invite is made and emailed
-//   only at the confirm.
+//   only at the confirm. Also the owner's Claude organisation let in for a
+//   domain's people (claude-org.ts): a standing permission.
 // - kind "delete": deleting a company when it does something a restore
 //   doesn't undo (delete-company.ts lasting).
 // - kind "act": closing the phone, releasing a number, turning a bought
@@ -63,6 +64,17 @@ export function isHandover(r: Pick<ConfirmationRow, "kind" | "payload">): boolea
     return p.action === "transfer" || p.role === "owner";
   } catch {
     return true;
+  }
+}
+
+/** The payload of a Claude organisation let in (claude-org.ts), or null */
+export function autoConnectAsk(r: Pick<ConfirmationRow, "kind" | "payload">): { issuer: string; domain: string } | null {
+  if (r.kind !== "team") return null;
+  try {
+    const p = JSON.parse(r.payload);
+    return p.action === "autoConnect" ? { issuer: String(p.claudeOrganisation || ""), domain: String(p.domain || "") } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -143,18 +155,23 @@ export async function closeCardConfirmation(db: D1Database, companyId: string, c
 
 /** The founder's own pending confirmations, as far as they still own the
  *  company (a handover since: no longer theirs to confirm). */
-export async function pendingCount(db: D1Database, userId: string, now = Date.now()): Promise<number> {
+export async function pendingCount(db: D1Database, userId: string, now = Date.now(), grantId: string | null = null): Promise<number> {
   const row = await db
-    .prepare(`SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ? AND f.status = 'pending' AND f.expires_at > ?`)
-    .bind(userId, now)
+    .prepare(
+      `SELECT COUNT(*) AS n FROM confirmation f JOIN "company" c ON c.id = f.company_id AND c.user_id = f.user_id WHERE f.user_id = ?1 AND f.status = 'pending' AND f.expires_at > ?2
+         AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.id = ?3 AND g.client_id = 'claude-auto-connect' AND g.company_id IS NOT f.company_id)`
+    )
+    .bind(userId, now, grantId)
     .first<{ n: number }>()
     .catch(() => null);
   return Number(row?.n || 0);
 }
 
-/** For MCP answers: how many wait, and where (never a token or an approve link) */
-export async function inboxLine(db: D1Database, userId: string, origin: string): Promise<{ pending: number; inbox: string }> {
-  return { pending: await pendingCount(db, userId), inbox: inboxUrl(origin) };
+/** For MCP answers: how many wait, and where (never a token or an approve
+ *  link). grantId: who asks; a connection by auto-connect (auto-connect.ts)
+ *  hears only of its own company's */
+export async function inboxLine(db: D1Database, userId: string, origin: string, grantId: string | null): Promise<{ pending: number; inbox: string }> {
+  return { pending: await pendingCount(db, userId, Date.now(), grantId), inbox: inboxUrl(origin) };
 }
 
 /** The inbox's rows: pending (and expired in the last CONFIRM_TTL_MS),

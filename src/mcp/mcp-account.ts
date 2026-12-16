@@ -58,6 +58,7 @@ import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TT
 import { b64url, sha256Hex } from "../platform/encode";
 import { connectionApp } from "./mcp-clients";
 import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isBoundGrant, isBuildGrant, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
+import { AUTO_ACCOUNT_TOOLS, autoConnectOn, autoRefusal, isAutoGrant } from "./auto-connect";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
@@ -83,7 +84,7 @@ import { contextShown, readContexts } from "../platform/company-context";
 import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { invitedFor } from "../platform/invite-why";
-import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
+import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool, withAutoConnect } from "./mcp-members";
 import { CONFIRM_TOOL, INVITES_TOOL } from "../platform/confirm-switch";
 import { runConfirmTool, runInvitesTool } from "./confirm-in-chat";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
@@ -442,11 +443,14 @@ export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). payers: the
- *  owner may let someone in the team pay (payer-of.ts payersOn). */
-export const accountTools = (chatgpt = false, payers = false): McpToolDef[] =>
-  ACCOUNT_TOOLS.map((t) =>
-    t.name !== MEMBERS_TOOL.name ? { ...t } : chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t }
-  );
+ *  owner may let someone in the team pay (payer-of.ts payersOn). auto: the
+ *  owner may let their Claude organisation in (claude-org.ts autoConnectOn). */
+export const accountTools = (chatgpt = false, payers = false, auto = false): McpToolDef[] =>
+  ACCOUNT_TOOLS.map((t) => {
+    if (t.name !== MEMBERS_TOOL.name) return { ...t };
+    const m = chatgpt ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : payers ? withBilling(t) : { ...t };
+    return auto ? withAutoConnect(m) : m;
+  });
 
 /** Stripe for billing, replaced in the checks (no network there). */
 export const billingApi = {
@@ -537,8 +541,14 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
   const userId = state.grant.user_id;
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
-  const argSchema = accountTools(!!state.chatgpt, payersOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  const argSchema = accountTools(!!state.chatgpt, payersOn(env), autoConnectOn(env)).find((t) => t.name === name)!.inputSchema as ArgsSchema;
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
+  // A colleague's by their Claude organisation: its one company, nothing of
+  // the person's own account (auto-connect.ts)
+  if (isAutoGrant(state.grant)) {
+    if (!AUTO_ACCOUNT_TOOLS.includes(name)) return fail(autoRefusal(state.company?.name ?? "this company", state.origin));
+    if (a.company !== undefined && a.company !== null && (await findCompany(db, userId, a.company))?.id !== state.grant.company_id) return notFound(a.company);
+  }
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a
   // company named in the call must be its own
@@ -609,7 +619,8 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
           })),
           parents
         ),
-        plan: await v3Plan(env, userId, plan.subscribed),
+        // (the person's own card and allowance: not by auto-connect)
+        ...(isAutoGrant(state.grant) ? {} : { plan: await v3Plan(env, userId, plan.subscribed) }),
         workingOn: current ? current.slug : null,
         // Their own deleted ones: restoreFromTrash {id} brings one back
         ...(trash.length ? { deleted: trash } : {}),
