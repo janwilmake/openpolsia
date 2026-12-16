@@ -657,8 +657,8 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
     if (d.k === "doc" || (d.k === "any" && isImagePath(d.p))) {
       const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(d.c)) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
       const doc = await stub.socialMedia(d.p);
-      if (d.t?.startsWith("doc:") && (!doc || `doc:${await sha256Hex(doc.base64)}` !== d.t)) return fail(404);
-      if (doc && media(doc.contentType)) {
+      // A link for one version: a document only when it is that one (else the file below, checked the same way)
+      if (doc && media(doc.contentType) && (!d.t || `doc:${await sha256Hex(doc.base64)}` === d.t)) {
         const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
         return new Response(request.method === "HEAD" ? null : bytes, { headers: headers(doc.contentType, bytes.byteLength) });
       }

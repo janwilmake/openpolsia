@@ -676,6 +676,11 @@ await test("Instagram: an image document (an uploaded image) is fetched from the
   co.sql.exec("UPDATE document SET content = ? WHERE id = ?", Buffer.from(new Uint8Array([...JPEG, 1, 2, 3])).toString("base64"), row.id);
   assert.equal((await call(igCreated.at(-1)!.image_url)).status, 404, "swapped since: not served");
   co.sql.exec("UPDATE document SET content = ? WHERE id = ?", row.content, row.id);
+  // A link for a file's version never gives a document that has its path now
+  for (const kind of ["any", "doc"] as const) {
+    assert.equal((await call(await mediaLink(env, "c1", { path: "brand/hero.jpg", kind, etag: '"the-file"' }))).status, 404, kind);
+    assert.equal((await call(await mediaLink(env, "c1", { path: "brand/hero.jpg", kind }))).status, 200, `${kind}, no version named`);
+  }
   const png = (await tool("proposeCard", { kind: "post", title: "PNG", payload: { text: "Logo", media: ["images/logo.png"], channels: ["instagram", "threads"] } })).json.card.id;
   const before = seen.filter((s) => s.method === "POST").length;
   const r = await app("decideCard", { id: png, decision: "approve" });
