@@ -20,6 +20,7 @@ import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
+import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
@@ -316,8 +317,10 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
-      // The social inbox's old messages (social/inbox.ts): also where nothing new came
+      // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
+      // ... and account choices (Pages, boards, locations) nobody made, past their time
+      ctx.waitUntil(pruneExpiredChoices(env.DB).catch((e) => console.log("social choice prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears
       // (site-pages.ts); none changed, nothing sent
       const get = selfFetch(env, ctx);
@@ -486,6 +489,8 @@ const worker = {
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
+      // Disconnected social accounts whose data the company's object didn't delete yet: asked again (within 24 hours: social-retention.ts)
+      ctx.waitUntil(sweepSocialForgets(env).then((r) => (r.done || r.failed) && console.log("social forgets", JSON.stringify(r))).catch((e) => console.log("social forget sweep failed", String(e).slice(0, 120))));
       // The social inbox (social/inbox.ts): comments, mentions and DMs read from the networks that are polled
       ctx.waitUntil(pollSocialInboxes(env).then((r) => r.added && console.log("social inbox", r.polled, "polled", r.added, "new")).catch((e) => console.log("social inbox poll failed", String(e).slice(0, 120))));
       // ... and comments on the own posts of accounts through Unipile (inbox-unipile.ts; their DMs come by webhook)

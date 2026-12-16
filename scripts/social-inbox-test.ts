@@ -840,17 +840,22 @@ await test("a colleague's personal account is never read by the poll (no consent
   main.exec("DELETE FROM social_inbox");
 });
 
-await test("old messages go: DMs after 90 days, the rest after 180", async () => {
+await test("old messages go before 30 days (at 29), DMs and comments alike (social-retention.ts); one that old isn't stored", async () => {
   const d = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
   storeInboxMessages(co.sql, [
-    base({ kind: "dm", externalId: "old-dm", receivedAt: d(100) }),
-    base({ kind: "comment", externalId: "old-c", receivedAt: d(100) }),
-    base({ kind: "comment", externalId: "older-c", receivedAt: d(200) })
+    base({ kind: "dm", externalId: "fresh-dm", receivedAt: d(28) }),
+    base({ kind: "comment", externalId: "fresh-c", receivedAt: d(28) }),
+    base({ kind: "comment", externalId: "older-c", receivedAt: d(29.5) })
   ]);
+  assert.ok(msgByExt("fresh-dm"));
+  assert.ok(msgByExt("fresh-c"));
+  assert.equal(msgByExt("older-c"), undefined, "29 days old when it came: not stored");
+  // Two days on, the 28-day-old ones are past 29: the next ingest prunes them
+  co.sql.exec("UPDATE social_message SET received_at = ? WHERE external_id IN ('fresh-dm', 'fresh-c')", d(30));
   storeInboxMessages(co.sql, [base({ externalId: "new-1" })]);
-  assert.equal(msgByExt("old-dm"), undefined);
-  assert.ok(msgByExt("old-c"));
-  assert.equal(msgByExt("older-c"), undefined);
+  assert.equal(msgByExt("fresh-dm"), undefined);
+  assert.equal(msgByExt("fresh-c"), undefined);
+  assert.ok(msgByExt("new-1"));
 });
 
 await test("listCards: an answer card's title has no outside text and its payload is wrapped as untrusted", async () => {
@@ -990,7 +995,7 @@ await test("X and Bluesky: a burst past what a poll reads leaves a note that the
 });
 
 await test("the daily cron prunes old messages also where nothing new came", async () => {
-  const old = new Date(Date.now() - 200 * 86400_000).toISOString();
+  const old = new Date(Date.now() - 31 * 86400_000).toISOString();
   co.sql.exec("INSERT INTO social_message (id, network, account_key, kind, external_id, author_id, body, received_at) VALUES ('sm_old', 'bluesky', ?, 'comment', 'ext-old-cron', 'x', 'b', ?)", K.bluesky, old);
   assert.ok(msgByExt("ext-old-cron"));
   assert.ok((await pruneSocialInboxes(env)) >= 1);

@@ -44,6 +44,7 @@ import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/a
 import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
+import { forgetSocialAccountData } from "../social/social-retention";
 
 /** Our mark-up on Twilio's prices, in basis points: 1000 = 10% (Jan, 7 Dec
  *  2026: every third-party service resold through the platform carries a
@@ -776,6 +777,8 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     env.DB.prepare(`UPDATE whatsapp_sender SET status = 'closed', signup_nonce = NULL, otp_sealed = NULL, updated_at = ? WHERE company_id = ?`).bind(nowIso(now), at),
     env.DB.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?`).bind(at)
   ]).catch(() => {});
+  // ... and its WhatsApp messages leave the social inbox within 24 hours (social-retention.ts)
+  await forgetSocialAccountData(env, at, { network: "whatsapp" });
   await notifyPhoneChanged(env, at);
   return true;
 }
