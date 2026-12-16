@@ -674,8 +674,9 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs the argument text (the founder's words), e.g. createCompany {"method": "${method}", "text": "<${method === "idea" ? "the idea" : "the business and its website"} in their words>"}.`);
       if (text.length > 2000 || link.length > 500) return fail("text: at most 2,000 characters; link: at most 500.");
       if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
-      // Kept with the founder's profile, as the waiting list keeps its links (founder-intro.ts), when it is a public https page
-      const kept = link ? introLink(link) : null;
+      // Kept with the founder's profile, as the waiting list keeps its links (founder-intro.ts), when it is a public https page;
+      // never for a company made under another (parent: a client's, built by an agency): that link isn't the founder's
+      const kept = link && !a.parent ? introLink(link) : null;
       // Under another company of theirs (company-tree.ts): checked before it is made
       if (a.parent !== undefined && a.parent !== null && typeof a.parent !== "string") return fail("parent: the id or slug of another company of the founder's.");
       const placed = a.parent ? await checkPlacement(db, userId, null, a.parent) : null;

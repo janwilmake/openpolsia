@@ -3939,8 +3939,16 @@ await test("connecting without a company: Allow at once, as for everyone, in Eng
   // A question's step sent with Allow's fields: a Cancel, no code, nothing stored
   const step = await postConsent(five, first.fields, { page: "new", step: "new", decision: "" });
   assert.equal(new URL(step.headers.get("location")!).searchParams.get("error"), "access_denied");
-  // A question page from before 16 December 2026 was signed otherwise: expired
-  assert.equal((await postConsent(five, { ...first.fields, sig: (first.fields.sig[0] === "x" ? "y" : "x") + first.fields.sig.slice(1) }, { page: "choose", step: "new" })).status, 400);
+  // A question page from before 16 December 2026 was signed with the label "ask": expired, whatever it asks
+  const f = first.fields;
+  const signed = async (label: string) => {
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode([label, "ob5", f.ts, f.client_id, f.redirect_uri, f.code_challenge, f.state, f.resource].join("\n")))));
+  };
+  assert.equal(await signed("mcp-consent-full"), f.sig, "the recipe is the server's");
+  for (const extra of [{ page: "choose", step: "new" }, { page: "new", onboarding: "idea", onboarding_text: "Old", decision: "allow" }, { decision: "allow" }]) {
+    assert.equal((await postConsent(five, { ...f, sig: await signed("mcp-consent-ask") }, extra)).status, 400, JSON.stringify(extra));
+  }
   assert.equal(codeCount(), codes);
   // An Allow page from before carried the answer: the connection is made, the answer isn't kept
   const allowed = await postConsent(five, first.fields, { onboarding: "idea", onboarding_text: "Dog treats in Ghent" });
@@ -3982,6 +3990,10 @@ await test("no company: whoami and the server instructions say to ask the one qu
   // ... once, and a link that isn't a public https page isn't kept
   await sessionTool(g6.access_token, s6.sid, "createCompany", { method: "idea", text: "Second", link: "http://localhost:8080/x" });
   assert.equal(JSON.parse(q(`SELECT links FROM founder_intro WHERE user_id = 'ob6'`)[0].links).length, 2);
+  // A client's company, under one of theirs (parent): the client's link isn't the founder's
+  const client = await sessionTool(g6.access_token, s6.sid, "createCompany", { method: "existing", text: "A client's florist", link: "https://florist.example.com", parent: made6.json.company.id });
+  assert.equal(client.isError, false, JSON.stringify(client.json));
+  assert.ok(!q(`SELECT links FROM founder_intro WHERE user_id = 'ob6'`)[0].links.includes("florist"));
   main.prepare(`DELETE FROM "company" WHERE user_id = 'ob6'`).run();
   // A choice stored before 16 December 2026 (at most 7 days old): made now, without asking
   main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'ob5'`).run(JSON.stringify({ method: "idea", text: "Dog treats in Ghent", at: now }));
