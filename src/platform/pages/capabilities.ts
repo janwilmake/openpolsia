@@ -296,7 +296,7 @@ export const CAPABILITIES: Capability[] = [
     can: [
       ["Connect your accounts", "A one-time link: you sign in at the network in your browser. Tokens are never shown, not even to your AI.", ["connectSocial", "socialMedia"]],
       ["Your team's accounts", "Several accounts per network. A colleague connects their own by an invite link and approves posts for it by email, or you do.", ["connectSocial", "socialMedia"]],
-      ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it, and the post's link is kept.", ["requestApproval", "listApprovals", "decideApproval"]],
+      ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it (or by your AI, on the networks you let it), and the post's link is kept.", ["requestApproval", "listApprovals", "decideApproval"]],
       ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["changePost"]],
       ["Numbers per post", "Views, clicks and sign-ups per post; links carry ?ref=<network>, so visits show per network.", ["socialMedia", "getAnalytics"]]
     ],
@@ -307,12 +307,12 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Limits", "10 posts a day per account (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5); a company at most 3 accounts' worth per network"],
-      ["Approval", "Every post waits for your approval (on a colleague's account: theirs or yours)"],
+      ["Approval", "Every post waits for your approval, unless you let your AI post on the networks you pick (a colleague's account and TikTok: always theirs or yours)"],
       ["Media", "X, LinkedIn and Bluesky post images; Threads, Mastodon, Instagram and Facebook images or videos; TikTok and YouTube a video. From your files or dropped in the chat"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [
-      ["Can my AI post without me?", "A post waits as a card. Say yes in the chat and your AI approves it for you; it is told never to do that without your yes."],
+      ["Can my AI post without me?", "Only if you let it. A post waits as a card and your AI asks you first; you approve it by its link, or by your yes in the chat with Confirm in the chat on. You can also let it post on the networks you pick, and stop that any time."],
       ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Threads, Mastodon, Telegram and Discord. TikTok posts privately until TikTok has reviewed our app; YouTube is in Google's testing; Pinterest, Instagram, Facebook Pages and LinkedIn company pages wait for the networks' approval."],
       ["Does it schedule posts?", "Yes. A post can wait for a time you pick; you still approve it first, and you can move or delete it."]
     ]

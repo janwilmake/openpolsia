@@ -639,6 +639,17 @@ export async function copiedFrom(
 
 // --- Cloudflare Email Routing ---
 
+/** What follows the first blank line of a message or a MIME part (its
+ *  body), with CRLF or bare LF line ends, whichever blank line comes first;
+ *  null: there is none. (indexOf's -1 is truthy: "a || b" never fell back
+ *  to LF, so a message with LF line ends was stored without its body.) */
+export function afterBlankLine(s: string): string | null {
+  const crlf = s.indexOf("\r\n\r\n");
+  const lf = s.indexOf("\n\n");
+  if (crlf === -1 && lf === -1) return null;
+  return crlf !== -1 && (lf === -1 || crlf < lf) ? s.slice(crlf + 4) : s.slice(lf + 2);
+}
+
 /** The InboundMail of a Cloudflare email (subject decoded, a plain text
  *  body from the raw message: text/plain, else text/html without tags). */
 export async function fromCloudflare(message: ForwardableEmailMessage): Promise<InboundMail> {
@@ -654,9 +665,9 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
       const parts = rawEmail.split("--" + boundaryMatch[1]);
       for (const part of parts) {
         if (part.includes("text/plain")) {
-          const bodyStart = part.indexOf("\r\n\r\n") || part.indexOf("\n\n");
-          if (bodyStart !== -1) {
-            body = part.slice(bodyStart + 4).trim();
+          const text = afterBlankLine(part);
+          if (text !== null) {
+            body = text.trim();
             break;
           }
         }
@@ -665,9 +676,9 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
         // Fallback: the text/html part
         for (const part of parts) {
           if (part.includes("text/html")) {
-            const bodyStart = part.indexOf("\r\n\r\n") || part.indexOf("\n\n");
-            if (bodyStart !== -1) {
-              body = htmlToText(part.slice(bodyStart + 4)).trim();
+            const text = afterBlankLine(part);
+            if (text !== null) {
+              body = htmlToText(text).trim();
               break;
             }
           }
@@ -676,8 +687,8 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
     }
   } else {
     // Simple single-part email
-    const bodyStart = rawEmail.indexOf("\r\n\r\n") || rawEmail.indexOf("\n\n");
-    if (bodyStart !== -1) body = rawEmail.slice(bodyStart + 4).trim();
+    const text = afterBlankLine(rawEmail);
+    if (text !== null) body = text.trim();
   }
 
   // From the raw block: every From header, and the topmost

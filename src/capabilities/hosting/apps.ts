@@ -516,7 +516,8 @@ const REDIRECT_REPORT_DAYS = 30;
 
 /** testApp's note on missing pages the preview's redirects cover. */
 function redirectedNote(list: string[]): Record<string, unknown> {
-  return list.length ? { redirected: list, redirectedNote: `Pages people got a 404 for live (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that this preview redirects; promoteApp puts that live.` } : {};
+  // The paths are what visitors asked for: wrapped as untrusted input
+  return list.length ? { redirected: wrapUntrusted("missing pages people asked for (paths from visitors), each with the redirect that covers it", list.join("\n")), redirectedNote: `Pages people got a 404 for live (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that this preview redirects; promoteApp puts that live.` } : {};
 }
 
 /** testApp reads this much of a page for its SEO check (app-seo.ts) */
@@ -4356,7 +4357,7 @@ export class CompanyApps {
       liveSince: at,
       ...(crons.length ? { crons: crons.map((c) => ({ name: c.name, schedule: c.schedule, nextRunAt: c.nextRunAt })) } : {}),
       ...(seo.length ? { seo } : {}),
-      ...(redirected.length ? { redirected, redirectedNote: `Pages people got a 404 for (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that go on now.` } : {}),
+      ...(redirected.length ? { redirected: wrapUntrusted("missing pages people asked for (paths from visitors), each with the redirect that covers it", redirected.join("\n")), redirectedNote: `Pages people got a 404 for (getAnalytics missingPages, ${REDIRECT_REPORT_DAYS} days) that go on now.` } : {}),
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
       ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
       ...this.pageSpeedShown(name, speed),

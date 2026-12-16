@@ -167,6 +167,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   setupPayments: "owner",
   stripeWrite: "owner",
   stripeRule: "owner",
+  // The posting rule (post-rule.ts): asking for it is the owner's; stopping it an admin's (toolRole)
+  postRule: "owner",
   // Phone (phone-tools.ts): the wallet pays, and the paperwork holds the
   // business's and its representative's details; reads by toolRole
   phone: "owner",
@@ -187,6 +189,7 @@ const CONTEXT_ARGS = ["oneLiner", "stage", "kpis", "source"];
 export function toolRole(name: string, args: Record<string, unknown> = {}): Need {
   if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
   if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
+  if (name === "postRule") return args.action === "revoke" ? "admin" : "owner";
   // Live code and live data: admins and the owner (members.ts). A member's
   // deploy is a preview; the live database changes by a script or an
   // import only by an admin's or the owner's hand (a production cron run is

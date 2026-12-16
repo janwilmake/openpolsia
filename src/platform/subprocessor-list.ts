@@ -37,6 +37,8 @@ export interface Subprocessor extends Detail {
 
 /** On the page since before this list (the sub-processors of 13 December 2026) */
 const LISTED = "2026-12-13";
+/** Announced by email on 16 December 2026 (notice move-subprocessors-2027-01, 30 days) */
+const NOTICED = "2027-01-16";
 
 const DETAILS: readonly Detail[] = [
   // ----- Our sub-processors (dpa.html §5): they process the data only for us -----
@@ -52,10 +54,10 @@ const DETAILS: readonly Detail[] = [
   // Wilmake's own Claude (Jan, 15 Dec 2026): building in a company when asked ("Jan builds", start-build.ts) and support;
   // on the page from the day its notice (move-subprocessors-2027-01) gives, 30 days after it
   { id: "anthropic-claude", row: "anthropic-claude", uses: "Only when you ask us to build in your company, or for support: what Claude reads there for that work (Claude Team, under Anthropic's commercial terms and data processing addendum)", region: "US", listedFrom: "2027-01-16", off: null, stays: "only on your request; with the switch on, our connection too needs the AI confirmation" },
-  // Not on the public page yet: 30 days' notice first (dpa.html §5)
+  // On the public page from 16 January 2027 (NOTICED)
   // Unipile: DPA requested 15 Dec 2026; it connects through proxy providers, also outside the EU
-  { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: null, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
-  { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: null, off: "WhatsApp" },
+  { id: "unipile", row: "unipile", uses: "Only for LinkedIn and Instagram accounts connected through it: the account's session, its messages, comments and posts. Unipile connects through proxy providers, also outside the EU", region: "France; proxies also outside the EU", listedFrom: NOTICED, off: "LinkedIn and Instagram through Unipile: inbox, messages, comments, posts" },
+  { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: NOTICED, off: "WhatsApp" },
   // ----- Separate controllers (Jan, 15 Dec 2026): not our sub-processors; each decides on the data under its own
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },
@@ -64,10 +66,10 @@ const DETAILS: readonly Detail[] = [
   { id: "meta-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Meta" },
   { id: "snap-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Snapchat" },
   { id: "microsoft-ads", row: "ads", controller: true, listedFrom: LISTED, off: "New ads on Microsoft" },
-  // Not on the public page yet
-  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: null, off: "Sign-in with Microsoft in its apps (email links still work)" },
-  { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: null, off: "Google Places and PageSpeed in its apps; Search Console" },
-  { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: null, off: "New ads on TikTok" }
+  // On the public page from 16 January 2027 (NOTICED)
+  { id: "microsoft-signin", row: "microsoft-signin", controller: true, uses: "Sign-in with a Microsoft account (personal or work), yours and your apps' customers', under Microsoft's own terms", region: "US", listedFrom: NOTICED, off: "Sign-in with Microsoft in its apps (email links still work)" },
+  { id: "google-apis", row: "google-apis", controller: true, uses: "Places and PageSpeed Insights for apps, Search Console for own domains: the places searched, the pages measured, the domain's search data, under Google's own terms (Google Maps Platform's controller terms for the EEA)", region: "US", listedFrom: NOTICED, off: "Google Places and PageSpeed in its apps; Search Console" },
+  { id: "tiktok-ads", row: "tiktok-ads", controller: true, uses: "Only when a company runs ads there: the approved ads (text, images, landing page, audience, budget) and the advertiser's name, under TikTok's advertiser terms", region: "US, Singapore", listedFrom: NOTICED, off: "New ads on TikTok" }
 ];
 
 /** Every sub-processor, in the page's order, with its name and dpa as subprocessors.ts says (read live) */

@@ -385,8 +385,9 @@ const planHTML = (s: Strings, plan: StartPlan | null) =>
 /** Claude asks before each tool call until its founder sets the connector's
  *  tools to Always allow. Shown here: after Allow the browser goes straight
  *  back to Claude, so this is the first page of ours they see again. What
- *  still waits then: stripe-approval-link.ts LINK_ONLY_ACTIONS; a post card
- *  doesn't (decideCard), so it says only what Claude is told. */
+ *  still waits then: stripe-approval-link.ts LINK_ONLY_ACTIONS, and a post
+ *  card (its confirm link, unless the founder's posting rule covers it:
+ *  post-rule.ts); the page says what Claude is told: to ask first. */
 const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
   `<section class="allow"><h2>${esc(s.done.allow)}</h2>
 <p><a class="btn plain less" href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">${esc(s.done.allowOpen)}</a></p><p>${rich(s.done.allowSteps, vars)}</p>${v.phone ? `<p class="note">${esc(s.done.allowPhone)}</p>` : ""}

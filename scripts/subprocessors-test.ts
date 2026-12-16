@@ -211,13 +211,15 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   const html = readFileSync(join(ROOT, "public/security.html"), "utf8");
   assert.ok(html.includes("{{SUBPROCESSORS}}"), "the table's rows come from subprocessors.ts");
   assert.doesNotMatch(html, /<td>(Twilio|Resend|Stripe)<\/td>/, "no row written by hand");
-  const page = await renderPricePage("/security", html, env);
+  // A fixed day: five rows come on the page by themselves on 16 January 2027
+  const day = Date.parse("2026-12-20T12:00:00Z");
+  const page = await renderPricePage("/security", html, env, day);
   assert.doesNotMatch(page, /\{\{SUBPROCESSORS\}\}/);
   const table = page.slice(page.indexOf('<table class="subs">'), page.indexOf("</table>", page.indexOf('<table class="subs">')));
   for (const s of SUBPROCESSORS) {
-    const on = !!s.listedFrom && Date.parse(s.listedFrom) <= Date.now();
+    const on = !!s.listedFrom && Date.parse(s.listedFrom) <= day;
     if (on) assert.ok(table.includes(s.name), `${s.id} on /security`);
-    else console.log(`     waiting for notice (listedFrom null): ${s.id}`);
+    else console.log(`     not on the page yet (${s.listedFrom ?? "no notice sent"}): ${s.id}`);
   }
   // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026,
   // the separate controllers (Jan, 15 Dec 2026) apart under their own heading, after the sub-processors
@@ -230,15 +232,18 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   assert.ok(!SUBPROCESSORS.some((s) => /deepgram/i.test(s.id + s.name)), "Deepgram: Cloudflare-hosted on Workers AI, under Cloudflare's DPA");
   assert.match(table, /Workers AI[^<]*Deepgram/, "Cloudflare's row says it hosts Deepgram's models");
   assert.match(table, /Separate controllers/);
-  // A processor's day comes: its row appears then, and not before. Only
-  // Anthropic for our building and support work has a day (Jan, 15 Dec
-  // 2026: after the notice of 16 Dec, from 16 January 2027)
+  // A processor's day comes: its row appears then, and not before. These are
+  // the ones the email of 16 December 2026 announced, 30 days ahead
+  // (notice move-subprocessors-2027-01): from 16 January 2027
   const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["anthropic-claude", "2027-01-16"]]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), ["anthropic-claude", "unipile", "whatsapp", "microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"]));
   assert.ok(!at("2027-01-15T23:59:59Z").includes("Anthropic (Claude)") && at("2027-01-16T00:00:00Z").includes("Anthropic (Claude)"), "Anthropic (Claude) from 16 January 2027");
   const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
   const firstController = today.indexOf("Cloudflare Registrar and the registry");
-  assert.deepEqual(at("2099-01-01"), [...today.slice(0, firstController), "Anthropic (Claude)", ...today.slice(firstController)], "nothing else has a day");
+  assert.deepEqual(at("2027-01-15T23:59:59Z"), today, "the list doesn't change before the day");
+  const later = [...today.slice(0, firstController), "Anthropic (Claude)", "Unipile", "Meta (WhatsApp)", ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
+  assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
+  assert.deepEqual(at("2099-01-01"), later, "nothing else has a day");
   // Unipile: no DPA yet (requested 15 Dec 2026), and its proxies outside the EU said
   const unipile = SUBPROCESSORS.find((s) => s.id === "unipile")!;
   assert.ok(!unipile.dpa && !unipile.controller && /proxy providers, also outside the EU/.test(unipile.uses!));
