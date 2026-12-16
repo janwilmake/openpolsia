@@ -35,7 +35,7 @@ const SAVE: McpToolDef = {
     type: "object",
     properties: {
       intro: { type: "string", description: `Two or three lines they approved (at most ${INTRO_MAX} characters)` },
-      links: { type: "array", items: { type: "string" }, maxItems: LINKS_MAX, description: `Up to ${LINKS_MAX} https pages about them, which they gave` },
+      links: { type: "array", items: { type: "string" }, maxItems: LINKS_MAX, description: `Https pages about them, which they gave (at most ${LINKS_MAX}; replaces the list)` },
       skip: { type: "boolean", description: "true: they don't want one; nobody asks again" }
     },
     additionalProperties: false

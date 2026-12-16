@@ -30,6 +30,13 @@ export const en = {
     callGot: "Got it, I'll call you on {phone}.",
     badPhone: "That doesn't look like a phone number. Try it with the country code, like +44 7700 900123.",
     callFailed: "Your number wasn't saved, sorry. Try again in a bit, or pick a time.",
+    // Their links, on the waiting list's page and the dashboard (waitlist.ts)
+    linksAsk: "What else do you have? Websites, shops, socials.",
+    linksFirst: "What do you have? Websites, shops, socials.",
+    linksAdd: "Add",
+    linksRemove: "Remove {link}",
+    linksMany: "At most {max}.",
+    linksFailed: "That wasn't saved, sorry. Try again in a bit.",
     home: "Back to the home page",
     cap1: "Your website in minutes",
     cap2: "Your story, in everyone's inbox",

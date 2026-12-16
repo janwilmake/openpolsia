@@ -11,7 +11,8 @@
 // (No imports: the account page bundles this without the server.)
 
 export const INTRO_MAX = 600;
-export const LINKS_MAX = 5;
+/** Also those of the waiting list (waitlist.ts) */
+export const LINKS_MAX = 30;
 export const LINK_MAX = 300;
 /** Their AI gets the question at most this often, this far apart */
 export const ASKS_MAX = 2;
