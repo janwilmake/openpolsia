@@ -975,12 +975,23 @@ await test("a team invite and a company handed over: listed without a code argum
   assert.deepEqual(members(), [{ user_id: "u3", role: "member" }], "a member, as the invite says: no more");
   // The handover to them: the accepted one becomes the owner
   run(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c2', 'hash-of-the-transfer', 'u1', 'u3', ?, ?)`, now, Date.now() + 86400_000);
+  // Someone who never accepted the terms: only on the page, where the line is
+  run(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', '')`);
+  const not = await tool(cas, "listInvites");
+  assert.equal(not.actions[0]?.code, undefined);
+  assert.match(not.raw, /Open the link in the email from us: you agree to our terms there\./);
+  run(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u3', '2026-12-01', 'accepted', 'consent', '2026-12-02')`);
   const t = await tool(cas, "listInvites");
   assert.ok(t.raw.includes("Beta"), t.raw);
+  // No box to tick for them: the old owner leaves, and it says so
+  assert.match(t.actions[0].what, /leaves the team(: [^\n]* stop)?\. To let them stay as an admin to help, use the link in the email instead\./);
+  assert.doesNotMatch(t.actions[0].what, /They confirm/);
   if (t.actions[0]?.code) {
     const over = await confirm(cas, t.actions[0].code);
     assert.ok(!over.isError, over.raw);
     assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c2'`)[0].user_id, "u3");
+    assert.deepEqual(members(), [], "the old owner isn't in it any more");
+    assert.deepEqual(q(`SELECT how FROM user_terms WHERE user_id = 'u3'`), [{ how: "consent" }]);
   } else assert.fail("no code: " + t.raw);
 });
 

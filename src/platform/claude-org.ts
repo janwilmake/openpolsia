@@ -413,9 +413,14 @@ export async function usableGrant(env: AutoConnectEnv, grantId: string): Promise
 const personKey = (email: string): string => {
   const e = email.trim().toLowerCase();
   const at = e.lastIndexOf("@");
-  return e.slice(0, at).split("+")[0] + e.slice(at);
+  const plus = e.indexOf("+");
+  return plus > 0 && plus < at ? e.slice(0, plus) + e.slice(at) : e;
 };
 const hashedKey = async (companyId: string, key: string) => "sha256:" + (await sha256Hex(`team-block:${companyId}:${key}`));
+/** personKey in SQL, for "user" u (a handover's batch: handover.ts; the same
+ *  as migration 0162's backfill) */
+export const PERSON_SQL = `lower(CASE WHEN instr(u.email, '+') > 1 THEN substr(u.email, 1, instr(u.email, '+') - 1) || substr(u.email, instr(u.email, '@')) ELSE u.email END)`;
+
 /** The two ways a person can be in team_block */
 export async function blockKeys(companyId: string, email: string): Promise<[string, string]> {
   const key = personKey(email);

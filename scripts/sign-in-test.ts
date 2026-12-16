@@ -13,7 +13,8 @@
 // account as a first Google sign-in makes one; the rate limits (per IP and
 // per address, a minute and a day); same-origin POSTs only; how each
 // session started (session.sign_in) and the admin pages taking only
-// Google's.
+// Google's; the line about the terms under every way in, in each language,
+// and the acceptance stored when such a sign-in completes, only then.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -24,6 +25,7 @@ import { MICROSOFT_CONSUMER_TENANT, microsoftNonce, microsoftUserInfo, microsoft
 import { SIGN_IN_EMAILS_PER_ADDRESS_DAY, SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY, SIGN_IN_EMAILS_PER_IP_DAY, ipPrefix, linkNext, safeNext } from "../src/platform/sign-in";
 import { DAILY_CAPS } from "../src/platform/caps";
 import { googleSession } from "../src/platform/admin";
+import { LANGS, LANG_CODES } from "../src/platform/strings";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -83,7 +85,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT)`);
-for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in"]) {
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0087_notices"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -531,7 +533,7 @@ await test("the link: opening it shows whom it signs in and uses nothing; its bu
   assert.match(html, /<h1>Sign in\?<\/h1>/);
   assert.match(html, /As lena@example\.com\./);
   const raw = new URL(lenaLink).searchParams.get("token")!;
-  assert.match(html, new RegExp(`<form method="post" action="/sign-in/link"><input type="hidden" name="token" value="${raw}"><input type="hidden" name="next" value="/dashboard/c1"><div class="actions"><button type="submit" class="primary">Sign in</button>`));
+  assert.match(html, new RegExp(`<form method="post" action="/sign-in/link"><input type="hidden" name="token" value="${raw}"><input type="hidden" name="next" value="/dashboard/c1"><input type="hidden" name="agreed" value="1"><div class="actions"><button type="submit" class="primary">Sign in</button></div></form>\\s*<p class="agree">By signing in you agree`));
   assert.equal(links(), before, "nothing used by opening it (a mail scanner)");
   // The button, in a browser with no cookies at all (not the one that asked): signs in
   const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard%2Fc1`);
@@ -834,6 +836,98 @@ await test("a sign-in whose method can't be stored fails: no session left, no co
 });
 
 // ---------- The admin pages: Google only ----------
+
+// ---------- The terms: signing in from a page with the line accepts the version in force ----------
+
+const termsRows = (email: string) => q(`SELECT t.version_id AS v, t.status, t.how FROM user_terms t JOIN "user" u ON u.id = t.user_id WHERE lower(u.email) = ? ORDER BY t.version_id`, email);
+/** Google's button (form) and its callback, as this account */
+async function google(email: string, form: string, start: () => Promise<Response> = () => post("/sign-in", form)): Promise<Response> {
+  const res = await start();
+  const state = new URL(res.headers.get("location")!).searchParams.get("state")!;
+  googleIdToken = `${b64({ alg: "none", typ: "JWT" })}.${b64({ iss: "https://accounts.google.com", sub: "g-" + email, email, email_verified: true, name: "Someone", aud: "google-client", exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
+  try {
+    return await call(`${ORIGIN}/api/auth/callback/google?code=c&state=${encodeURIComponent(state)}`, { headers: { cookie: cookiesOf(res) } });
+  } finally {
+    googleIdToken = "";
+  }
+}
+
+await test("the terms: until here no version was in force, so nothing was stored and nobody was held up", () => {
+  assert.equal(q(`SELECT COUNT(*) AS n FROM user_terms`)[0].n, 0);
+  main.prepare(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-08', '2026-12-08T00:00:00.000Z', 'a', 'b', ?), ('2026-12-16', '2026-12-09T00:00:00.000Z', 'a', 'b', ?), ('2099-02-01', '2099-02-01T00:00:00.000Z', 'a', 'b', ?)`).run(nowIso, nowIso, nowIso);
+});
+
+await test("the terms: one line with the three links on every page with a way in, in each language, after the buttons and before the page ends; on the emailed link's page too", async () => {
+  for (const lang of LANG_CODES) {
+    const w = LANGS[lang].build;
+    const want = LANGS[lang].signIn.agree.replace("{terms}", w.terms).replace("{privacy}", w.privacy).replace("{dpa}", w.dpa);
+    for (const next of ["/dashboard", "/start", "/waitlist/thanks", "/oauth/authorize?client_id=x"]) {
+      const html = await (await call(`${ORIGIN}/sign-in?next=${encodeURIComponent(next)}`, { headers: { cookie: "op_lang=" + lang } })).text();
+      const line = html.match(/<p class="agree">([^]*?)<\/p>/)![1];
+      assert.equal(line.replace(/<[^>]*>/g, "").replaceAll("&#39;", "'").replaceAll("&amp;", "&"), want, `${lang} ${next}`);
+      for (const p of ["/terms", "/privacy", "/dpa"]) assert.ok(line.includes(`<a href="${p}" target="_blank" rel="noopener">`), `${lang} ${p}`);
+      assert.ok(html.indexOf('class="agree"') > html.indexOf('value="email"') && html.indexOf('name="agreed"') < html.indexOf('value="google"'), lang);
+      assert.match(want, /18/);
+    }
+  }
+});
+
+await test("the terms: Google and Microsoft from the page: a new account, an old one and one only notified accept the version in force when they come back; an accepted one stays as it was; a later version isn't touched", async () => {
+  assert.equal((await google("new-g@example.com", "via=google&next=%2Fdashboard&agreed=1")).status, 302);
+  assert.deepEqual(termsRows("new-g@example.com"), [{ v: "2026-12-16", status: "accepted", how: "sign-in" }]);
+  const at = q(`SELECT at FROM user_terms t JOIN "user" u ON u.id = t.user_id WHERE u.email = 'new-g@example.com'`)[0].at;
+  await google("new-g@example.com", "via=google&next=%2Fdashboard&agreed=1");
+  assert.equal(q(`SELECT at FROM user_terms t JOIN "user" u ON u.id = t.user_id WHERE u.email = 'new-g@example.com'`)[0].at, at, "accepted once");
+  // Told by notices about the one in force and a later one
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u40', 'Told', 'told@example.com', 1, ?, ?)`).run(nowIso, nowIso);
+  main.prepare(`INSERT INTO "account" (id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES ('a40', 'g-told@example.com', 'google', 'u40', ?, ?)`).run(nowIso, nowIso);
+  for (const v of ["2026-12-16", "2099-02-01"]) main.prepare(`INSERT INTO user_terms (user_id, version_id, status, how, notice_id, at) VALUES ('u40', ?, 'notified', 'notice', 'n', ?)`).run(v, nowIso);
+  await google("told@example.com", "via=google&next=%2Fdashboard&agreed=1");
+  assert.deepEqual(termsRows("told@example.com"), [{ v: "2026-12-16", status: "accepted", how: "sign-in" }, { v: "2099-02-01", status: "notified", how: "notice" }]);
+  const s = await post("/sign-in", "via=microsoft&next=%2Fdashboard&agreed=1");
+  await msCallback({ res: s, url: new URL(s.headers.get("location")!), cookies: cookiesOf(s) }, (nonce) => ({ nonce, email: "new-ms@outlook.example" }));
+  assert.deepEqual(termsRows("new-ms@outlook.example"), [{ v: "2026-12-16", status: "accepted", how: "sign-in" }]);
+});
+
+await test("the terms: nothing stored for a sign-in without the line: a page from before it, Better Auth's own address (also when its body says so), one that isn't finished", async () => {
+  await google("old-page@example.com", "via=google&next=%2Fdashboard");
+  assert.equal(usersOf("old-page@example.com").length, 1);
+  const json = (extra: object) => () => call(ORIGIN + "/api/auth/sign-in/social", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ provider: "google", callbackURL: "/dashboard", ...extra }) }).then(async (r) => {
+    const out = new Response(null, { status: 302, headers: { location: ((await r.json()) as any).url } });
+    for (const c of r.headers.getSetCookie()) out.headers.append("set-cookie", c);
+    return out;
+  });
+  await google("direct@example.com", "", json({ additionalData: { serverContext: { termsShown: true }, termsShown: true } }));
+  assert.equal(usersOf("direct@example.com").length, 1);
+  for (const e of ["old-page@example.com", "direct@example.com"]) assert.deepEqual(termsRows(e), [], e);
+  const n = q(`SELECT COUNT(*) AS n FROM user_terms`)[0].n;
+  await post("/sign-in", "via=google&next=%2Fdashboard&agreed=1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM user_terms`)[0].n, n, "started, never finished");
+});
+
+await test("the terms: an emailed link, opened in another browser: its own page has the line and its button accepts; opening or asking for it doesn't; a button from before the line signs in without", async () => {
+  freshLimits();
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=mail-new%40example.com&next=%2Fwaitlist%2Fthanks");
+  const link = linkIn(mails[0].text)!;
+  assert.match(await (await call(link)).text(), /By signing in you agree to the <a href="\/terms"/);
+  assert.equal(usersOf("mail-new@example.com").length, 0, "asked for and opened: no account, nothing accepted");
+  const raw = new URL(link).searchParams.get("token")!;
+  assert.equal((await post("/sign-in/link", `token=${raw}&next=%2Fdashboard&agreed=1`)).status, 303);
+  assert.deepEqual(termsRows("mail-new@example.com"), [{ v: "2026-12-16", status: "accepted", how: "sign-in" }]);
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=mail-old%40example.com&next=%2Fdashboard");
+  assert.equal((await post("/sign-in/link", `token=${new URL(linkIn(mails[0].text)!).searchParams.get("token")}&next=%2Fdashboard`)).status, 303);
+  assert.deepEqual(termsRows("mail-old@example.com"), []);
+});
+
+await test("the terms: not stored (the database down): the sign-in goes on, the dashboard asks", async () => {
+  main.exec(`ALTER TABLE user_terms RENAME TO user_terms_away`);
+  const res = await google("later@example.com", "via=google&next=%2Fdashboard&agreed=1");
+  main.exec(`ALTER TABLE user_terms_away RENAME TO user_terms`);
+  assert.ok(sessionTokenOf(res), "signed in");
+  assert.deepEqual(termsRows("later@example.com"), []);
+});
 
 await test("admin: only a session that started with Google; one from before sessions said how (NULL), Microsoft's or an emailed link's goes to Google", async () => {
   const g = await sessionCookie("u9", "google");

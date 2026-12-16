@@ -193,14 +193,18 @@ async function phoneOf(db: D1Database, userId: string): Promise<string | null> {
 }
 
 /** The waiting list for the admins (GET /admin/api/waitlist): people with
- *  a link or a waitlist row, no company and no AI connected, newest first */
-type AdminRow = { email: string; name: string; brand: string | null; created_at: string; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null };
+ *  a link or a waitlist row, no company and no AI connected, newest first.
+ *  terms_at, terms_version: when they last accepted the terms and which
+ *  (terms-versions.ts; null: never), for Jan before a call */
+type AdminRow = { email: string; name: string; brand: string | null; created_at: string; phone: string | null; phone_at: string | null; consented_at: string | null; consent_text: string | null; welcome_at: string | null; terms_at: string | null; terms_version: string | null };
 export async function waitlistForAdmin(db: D1Database, limit = 500): Promise<(AdminRow & { links: string[] })[]> {
   const rows =
     (
       await db
         .prepare(
-          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at
+          `SELECT u.email, u.name, u.brand, u."createdAt" AS created_at, fi.links, w.phone, w.phone_at, w.consented_at, w.consent_text, w.welcome_at,
+                  (SELECT t.at FROM user_terms t WHERE t.user_id = u.id AND t.status = 'accepted' ORDER BY t.at DESC, t.version_id DESC LIMIT 1) AS terms_at,
+                  (SELECT t.version_id FROM user_terms t WHERE t.user_id = u.id AND t.status = 'accepted' ORDER BY t.at DESC, t.version_id DESC LIMIT 1) AS terms_version
              FROM "user" u LEFT JOIN founder_intro fi ON fi.user_id = u.id LEFT JOIN waitlist_contact w ON w.user_id = u.id
             WHERE (w.user_id IS NOT NULL OR (fi.links IS NOT NULL AND fi.links != '[]'))
               AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = u.id)

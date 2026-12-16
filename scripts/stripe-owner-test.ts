@@ -18,7 +18,8 @@ import { bracketFee, monthOf, monthRange, previousMonth } from "../src/capabilit
 import { forgetChargeReads } from "../src/capabilities/payments/stripe-connect";
 import { runMembersTool, sendHeldInvites } from "../src/mcp/mcp-members";
 import { founderCard } from "../src/platform/founder-cards";
-import { acceptInvite, completeOwnerInvite, completeTransfer, insertInvite, transferBlockers } from "../src/platform/members";
+import { acceptInvite, insertInvite } from "../src/platform/members";
+import { completeOwnerInvite, completeTransfer, transferBlockers } from "../src/platform/handover";
 import { CARD_TABLE_SQL, formatCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, seal } from "../src/platform/secrets";
 import { sha256Hex } from "../src/platform/encode";

@@ -20,13 +20,22 @@
 // - user_terms, per user and version:
 //   - accepted, how "consent": Allow on the MCP consent page, under "By
 //     allowing, you agree to the Terms, the Privacy policy and the DPA" (mcp-oauth.ts):
-//     the version in force at that moment. Signing in to the dashboard
-//     alone records nothing: no agreement is shown there.
+//     the version in force at that moment.
+//   - accepted, how "sign-in": a sign-in that completed from a page of ours
+//     with the line "By signing in you agree to ..." (sign-in.ts): Google
+//     and Microsoft from /sign-in's buttons (the sign-in's own state says so,
+//     auth.ts signInPageAuth), an emailed link by its own page's button.
+//     New and existing accounts. A sign-in from anywhere else (an invite's
+//     page, the admin's) records nothing: no line there; nor does an app's
+//     visitor (app-auth.ts: they have no account here).
+//   - accepted, how "takeover": Take over on a handover's page, under the
+//     same line (mcp-members.ts handoverPage).
 //   - accepted, how "start": the button of the start flow, above the same
 //     line, when a company is made there (start-build.ts).
-//   - accepted, how "accept": OK on the dashboard's one line about new
-//     terms (POST /api/terms/accept), shown after a notice until the
-//     version takes effect.
+//   - accepted, how "accept": OK on the dashboard's one line (POST
+//     /api/terms/accept): about new terms, shown after a notice until the
+//     version takes effect; or about the terms in force, for an account
+//     that never accepted any (unacceptedTerms).
 //   - notified, how "notice": the notice email about that version was
 //     sent to them (notices.ts). Existing users never accepted a recorded
 //     version: the notice is what the record holds for them, and terms §16
@@ -160,10 +169,10 @@ const lockedSql = (idExpr: string) =>
   `(EXISTS (SELECT 1 FROM user_terms WHERE version_id = ${idExpr})
     OR EXISTS (SELECT 1 FROM notice_send s JOIN notice n ON n.id = s.notice_id WHERE n.terms_version = ${idExpr} AND s.status <> 'skipped'))`;
 
-/** Accepted: the version in force (consent) or a given published version
+/** Accepted: the version in force (consent, sign-in, takeover, start) or a given published version
  *  (the dashboard's OK). A notified row becomes accepted; an accepted one
  *  stays as it was. Returns the version id, or null when there is none. */
-export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start", versionId?: string, now = Date.now()): Promise<string | null> {
+export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept" | "start" | "sign-in" | "takeover", versionId?: string, now = Date.now()): Promise<string | null> {
   const v = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
   if (!v || !userId) return null;
   await db
@@ -200,14 +209,30 @@ export async function pendingTerms(db: D1Database, userId: string, now = Date.no
   return row ? { id: row.id, effectiveAt: row.effective_at, url: row.url } : null;
 }
 
+/** The version in force, for an account that never accepted one that took
+ *  effect (being notified isn't accepting); else null. A failed read: null. */
+export async function unacceptedTerms(db: D1Database, userId: string, now = Date.now()): Promise<string | null> {
+  const at = new Date(now).toISOString();
+  const row = await db
+    .prepare(
+      `SELECT id FROM terms_version WHERE effective_at <= ?2
+          AND NOT EXISTS (SELECT 1 FROM user_terms t JOIN terms_version v ON v.id = t.version_id WHERE t.user_id = ?1 AND t.status = 'accepted' AND v.effective_at <= ?2)
+        ORDER BY effective_at DESC, id DESC LIMIT 1`
+    )
+    .bind(userId, at)
+    .first<{ id: string }>()
+    .catch(() => null);
+  return row?.id ?? null;
+}
+
 /** POST /api/terms/accept {version}: the signed-in user's OK (worker.ts
  *  checks the session and that the request is same-origin). Only a
- *  version they were notified of. */
+ *  version they were notified of, or the one in force (unacceptedTerms). */
 export async function acceptTerms(db: D1Database, userId: string, body: unknown, now = Date.now()): Promise<{ ok: true; version: string } | { error: string; status: number }> {
   const version = body && typeof body === "object" && typeof (body as any).version === "string" ? String((body as any).version) : "";
   if (!VERSION_ID.test(version)) return { error: "version", status: 400 };
   const mine = await db.prepare(`SELECT status FROM user_terms WHERE user_id = ? AND version_id = ?`).bind(userId, version).first<{ status: string }>();
-  if (!mine) return { error: "Not a version you were asked about", status: 404 };
+  if (!mine && (await unacceptedTerms(db, userId, now)) !== version) return { error: "Not a version you were asked about", status: 404 };
   await recordAccepted(db, userId, "accept", version, now);
   return { ok: true, version };
 }

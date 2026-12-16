@@ -191,8 +191,8 @@ export const en = {
     emailLabel: "Email",
     send: "Email me a link",
     trust: "No password. We never see one.",
-    terms: "Terms",
-    privacy: "Privacy",
+    // Under every way in (sign-in.ts): signing in accepts them; the links' words are build's (agreeHTML)
+    agree: "By signing in you agree to the {terms}, the {privacy} and the {dpa}, and confirm you are 18 or older.",
     back: "Back",
     signedInAs: "You're signed in as {email}.",
     sameBrowser: "Open it in this browser to go on where you are.",

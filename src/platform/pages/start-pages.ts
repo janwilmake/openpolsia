@@ -6,8 +6,8 @@
 // (no brandText here: a page can show the visitor's own line).
 import { brandText, inConfig, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
-import { GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
-import { DEFAULT_LANG, LANG_MENU_CSS, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
+import { AGREED_FIELD, GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
+import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { PLAN_STEPS, type StartOffer, type StartPlan } from "../start-hooks";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
 import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
@@ -233,15 +233,16 @@ export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o:
     { nonce: "", phone: false, agree: "", ...v },
     s.title,
     `<h1>${esc(s.title)}</h1>${o.signedInAs ? `<p class="who">${esc(fill(s.signedInAs, { email: o.signedInAs }))}</p>` : ""}
-<form method="post" action="${esc(o.action)}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${esc(s.google)}</span></button>${
+<form method="post" action="${esc(o.action)}">${next}${AGREED_FIELD}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${esc(s.google)}</span></button>${
       o.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${esc(s.microsoft)}</span></button>` : ""
     }</div></form>
 <div class="or">${esc(s.or)}</div>
 <form method="post" action="${esc(o.action)}" class="mail">${next}<input class="line" type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${esc(s.emailLabel)}" value="${esc(o.email ?? "")}"${o.error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
       o.error ? `<p class="err" id="err" role="alert">${esc(o.error)}</p>` : ""
     }
-<button class="btn plain full" type="submit" name="via" value="email">${esc(s.send)}</button></form>${o.note ? `<p class="agree">${o.note}</p>` : ""}
-<p class="foot">${o.back ? `<a href="${esc(o.back)}">${esc(s.back)}</a>` : ""}<a href="/terms">${esc(s.terms)}</a><a href="/privacy">${esc(s.privacy)}</a></p>`
+<button class="btn plain full" type="submit" name="via" value="email">${esc(s.send)}</button></form>
+<p class="agree">${agreeHTML(v.lang, s.agree)}</p>${o.note ? `<p class="agree">${o.note}</p>` : ""}${o.back ? `
+<p class="foot"><a href="${esc(o.back)}">${esc(s.back)}</a></p>` : ""}`
   );
 }
 
@@ -268,13 +269,13 @@ ${how}<p class="note">${esc(w.inAppCopy)}</p>${copyBox(s, o.link, { one: true })
       o.error ? `<p class="err" id="err" role="alert">${esc(w.badEmail)}</p>` : ""
     }
 <button class="btn plain full" type="submit" name="via" value="email">${esc(w.send)}</button></form>
-<p class="foot"><a href="/terms">${esc(w.terms)}</a><a href="/privacy">${esc(w.privacy)}</a></p>`,
+<p class="agree">${agreeHTML(v.lang, w.agree)}</p>`,
     { script: copyScript(s) }
   );
 }
 
 /** ... and its messages: check your email, sign in as, expired */
-export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { title: string; line: string; button?: { label: string; action: string; fields?: Record<string, string> } }): string {
+export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { title: string; line: string; /** Under the button, HTML (agreeHTML) */ agree?: string; button?: { label: string; action: string; fields?: Record<string, string> } }): string {
   const b = o.button;
   return shell(
     { nonce: "", phone: false, agree: "", ...v },
@@ -283,9 +284,9 @@ export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">,
       b
         ? `<form method="post" action="${esc(b.action)}">${Object.entries(b.fields ?? {})
             .map(([k, x]) => `<input type="hidden" name="${esc(k)}" value="${esc(x)}">`)
-            .join("")}<button class="btn full" type="submit">${esc(b.label)}</button></form>`
+            .join("")}${o.agree ? AGREED_FIELD : ""}<button class="btn full" type="submit">${esc(b.label)}</button></form>`
         : ""
-    }`,
+    }${o.agree ? `<p class="agree">${o.agree}</p>` : ""}`,
     { still: true }
   );
 }

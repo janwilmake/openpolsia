@@ -22,7 +22,7 @@ import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import { CARD_ACTION_LABEL, INBOX_PATH, autoConnectAsk, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
-import { handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
+import { approvalsMenu, handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
@@ -90,8 +90,8 @@ ul.ap b{display:block;overflow-wrap:anywhere}ul.ap .muted{margin:2px 0 8px}ul.ap
 
 const seenField = (seen: string) => `<input type="hidden" name="seen" value="${seen}">`;
 
-/** banner: what to do before approving (empty: checked) */
-function inboxPage(list: Item[], banner: string, done: string | null, now = Date.now()): Response {
+/** banner: what to do before approving (empty: checked). top: the menu */
+function inboxPage(top: string, list: Item[], banner: string, done: string | null, now = Date.now()): Response {
   const e = escapeHtml;
   const line = (i: Item) => {
     const expired = i.expires <= now;
@@ -107,15 +107,15 @@ function inboxPage(list: Item[], banner: string, done: string | null, now = Date
   const body = `${STYLE}<h1>Approvals</h1>
 ${done ? `<p class="done">${e(done)}</p>` : ""}${list.some((i) => i.expires > now) ? banner : ""}
 ${list.length ? `<ul class="ap">${list.map(line).join("")}</ul>` : `<p class="muted">Nothing waits for you.</p>`}
-<p class="can"><a href="${PASSKEYS_PATH}">Passkeys</a> · <a href="/dashboard">Dashboard</a></p>`;
-  return new Response(consentPage("Approvals", body), { headers: CONSENT_HEADERS });
+<p class="can"><a href="${PASSKEYS_PATH}">Passkeys</a></p>`;
+  return new Response(consentPage("Approvals", body, top), { headers: CONSENT_HEADERS });
 }
 
 /** What approving means, under the title */
 const MEANS: Record<string, string> = {
   delete: "A restore from the trash doesn't undo this part.",
   act: "This can't be undone.",
-  owner: "They would own the company; you stay in it as an admin.",
+  owner: "They would own the company, and choose whether you stay as an admin.",
   team: "Admins also change settings, domains, social accounts and the team.",
   less: "They lose an admin's rights here.",
   autoConnect: "It stays on until you turn it off. Everyone this Claude organisation has, now or later, with an address at that domain joins as a member and sees the documents, email and app data. Admins, and you, keep an admin's rights through it: whoever runs that Claude organisation can act here as any of you. Compare the address with the Issuer URL in Claude's own settings."
@@ -154,8 +154,9 @@ async function attestBox(env: Env, r: ConfirmationRow & { company_name: string |
   return `<p><label><input type="checkbox" name="attest" value="1" required> ${escapeHtml(attestText(r.company_name || "this company"))}</label></p><p class="muted">${escapeHtml(ATTEST_NOTE)}</p>`;
 }
 
-/** A team, delete or act confirmation's own page */
-async function itemPage(r: ConfirmationRow & { company_name: string | null }, banner: string, path: string, box = ""): Promise<Response> {
+/** A team, delete or act confirmation's own page. top: the menu, only where
+ *  it takes more than one visit (a Claude organisation: a DNS record first) */
+async function itemPage(r: ConfirmationRow & { company_name: string | null }, banner: string, path: string, box = "", top = ""): Promise<Response> {
   const e = escapeHtml;
   const what = r.kind === "delete" ? "Delete it" : "Confirm";
   let said: string[] = [];
@@ -169,7 +170,7 @@ async function itemPage(r: ConfirmationRow & { company_name: string | null }, ba
 <p class="muted">${e(r.company_name || "")}${r.asked_by ? ` · asked by ${e(r.asked_by)}` : ""} · ${e(at(r.created_at))} · until ${e(at(r.expires_at))}</p>
 ${said.length ? `<ul class="gone">${said.map((l) => `<li>${e(l)}</li>`).join("")}</ul>` : ""}<div class="box">${MEANS[org ? "autoConnect" : isHandover(r) ? "owner" : lessRights(r) ? "less" : r.kind] ?? ""} Only approve what you asked for yourself.</div>
 <form method="post" action="${e(path)}">${seenField(await seenOf(r))}${box}<div class="actions"><button type="submit" name="decision" value="approve" class="primary">${what}</button><button type="submit" name="decision" value="reject" formnovalidate>Decline</button></div></form>`;
-  return new Response(consentPage(r.title, body), { headers: CONSENT_HEADERS });
+  return new Response(consentPage(r.title, body, top), { headers: CONSENT_HEADERS });
 }
 
 /** Everything under /approvals, or null for other paths. */
@@ -188,7 +189,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
     const done = doneId ? await confirmationOf(env.DB, doneId, user.id) : null;
     const doneLine = done && done.status !== "pending" ? `${done.title}: ${done.result || (done.status === "declined" ? "declined" : "done")}` : null;
     const banner = (await hasStepup(request, env, user.id)) ? "" : await stepupBanner(env, user.id, url, path);
-    return inboxPage(await items(env, user.id), banner, doneLine);
+    return inboxPage(await approvalsMenu(env, url, user), await items(env, user.id), banner, doneLine);
   }
 
   // "Add it with Cloudflare" on a Claude organisation's page: to Cloudflare's
@@ -213,7 +214,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   const stepped = await hasStepup(request, env, user.id, only ? { purpose: only } : {});
   const org = autoConnectAsk(row);
   const box = await attestBox(env, row);
-  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path, codeBox(env, row, url) + box);
+  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path, codeBox(env, row, url) + box, autoConnectAsk(row) ? await approvalsMenu(env, url, user) : "");
 
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 2000 ? body : "");

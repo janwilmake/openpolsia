@@ -26,7 +26,7 @@
 //   We can't verify who filled in Stripe's form beyond that address (said
 //   so in the docs and terms).
 // - A transfer to the owner whose verified Google email is onboarded_by_email
-//   isn't blocked by live payments (members.ts transferBlockers); nothing
+//   isn't blocked by live payments (handover.ts transferBlockers); nothing
 //   changes at Stripe then.
 import type { Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";

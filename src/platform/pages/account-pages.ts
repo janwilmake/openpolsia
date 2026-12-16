@@ -33,7 +33,8 @@
 // The return addresses of Stripe and Cloudflare that land on /dashboard
 // (and /dashboard/<company>) get one line (NOTICES), from a fixed list:
 // nothing from the URL is shown. New terms the founder was notified of get
-// a line with OK. The site's look (public/pricing.html, the billing page).
+// a line with OK, and so do the terms themselves for an account that never
+// accepted them (from before sign-in asked; it blocks nothing). The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
 import type { PasskeyLine } from "../stepup";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
@@ -43,6 +44,7 @@ import { BUILDER_EMAIL, REMOVE_BUILDER_PATH } from "../members";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
+import { agreeEnglish } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
@@ -76,16 +78,20 @@ export function movedNotice(params: URLSearchParams): string | null {
   return null;
 }
 
-export type TermsNotice = { id: string; effectiveAt: string; url: string | null };
+/** agree: the version in force, for an account that never accepted one
+ *  (terms-versions.ts unacceptedTerms); else new terms (pendingTerms) */
+export type TermsNotice = { id: string; agree: true } | { id: string; agree?: undefined; effectiveAt: string; url: string | null };
 
 /** "New terms from 1 Feb 2027. Read · OK": a notice about new terms went
  *  out to this founder and they haven't OK'd it (terms-versions.ts
  *  pendingTerms). url: a path on the site or an https link, else /terms. */
 export function termsLine(t: TermsNotice): string {
+  const ok = `<button type="button" class="sec sm" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button>`;
+  if (t.agree) return `<p class="terms" id="terms"><span>${agreeEnglish("With OK")}</span> ${ok}</p>`;
   const d = new Date(t.effectiveAt);
   const date = Number.isFinite(d.getTime()) ? `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}` : "";
   const href = t.url && (/^\/(?!\/)[A-Za-z0-9/_.#-]*$/.test(t.url) || /^https:\/\/[^\s"'<>]+$/.test(t.url)) ? t.url : "/terms";
-  return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> <button type="button" class="sec sm" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button></p>`;
+  return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> ${ok}</p>`;
 }
 
 const TERMS_SCRIPT = `function acceptTerms(btn) {
@@ -247,6 +253,7 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 .crumb a{color:var(--muted)}
 .notice,.terms{font-size:14px;border-radius:12px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--leaf-line);background:var(--leaf)}
 .terms{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.terms span{flex:1;min-width:min(100%,260px)}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:6px 20px;min-width:0}
 .card+.card{margin-top:16px}
 .card h2{margin-top:12px}
@@ -381,7 +388,7 @@ const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
 export type Me = { id?: string; name?: string | null; image?: string | null } | null;
 
-function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[]; approvals?: number }): string {
+function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[]; approvals: number }): string {
   const t = brandTemplate(o.brand);
   const scripts = (o.scripts || []).filter(Boolean);
   return t`<!DOCTYPE html>
@@ -715,7 +722,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
 
 /** /dashboard: every company of the founder's, one row each; none: the
  *  signed-in address, Get started and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals?: number; passkey?: PasskeyLine }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -807,7 +814,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals?: number }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -884,12 +891,12 @@ function agentRows(grants: GrantListItem[]): string {
 }
 
 /** /mcp in a browser, signed in: the connected agents and how to add one. */
-export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListItem[]; brand?: Brand }): string {
+export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListItem[]; brand?: Brand; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Connected agents</h1></div>
 <div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span>${alsoWorksIn()}</div></div>
 <div class="card"><ul class="rows" id="agents">${agentRows(i.grants)}</ul></div>`;
-  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
+  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
 }
 
 /** Who the founder is (founder-intro.ts): their words and links, escaped;
@@ -907,7 +914,7 @@ function aboutCard(intro: FounderIntro | null): string {
 /** /account: who the founder is, whether their AI may confirm for them
  *  (confirm-switch.ts), and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; confirmInChat?: boolean; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${aboutCard(i.intro ?? null)}
@@ -915,5 +922,5 @@ ${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, approvals: i.approvals, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT] });
 }

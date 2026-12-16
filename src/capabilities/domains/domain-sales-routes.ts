@@ -14,6 +14,7 @@ import { pricingV3BillingOn } from "../../platform/pricing";
 import type { createAuth } from "../../platform/auth";
 import { signInRedirect } from "../../platform/sign-in";
 import { brandOfHost } from "../../platform/brand";
+import { pendingCount } from "../../platform/confirmations";
 import { noStoreJson as json, type Company, type Env } from "../../platform/types";
 import {
   DOMAIN_SALES,
@@ -259,6 +260,6 @@ async function render(
     regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3BillingOn(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null, retry: failedRenewalOpen(r) }))
   );
   const identity = { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm };
-  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity, email: user.email });
+  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity, email: user.email, approvals: await pendingCount(env.DB, user.id) });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }

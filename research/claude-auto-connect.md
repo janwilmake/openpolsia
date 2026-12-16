@@ -45,6 +45,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 | Someone removed | Comes back by opening Claude, or with a +tag | `team_block`, also for who left before this existed, as far as our rows show |
 | The account's later owner | Finds something planted | The account has no session, password, provider, passkey or token; the connection works on that one company. Account tools are an allowlist |
 | An old owner after a handover | Keeps their organisation's people coming in, or gets them back with the company | Turned off at the handover; a trust also counts only while who set it owns the company |
+| An old owner the new one didn't keep as an admin (the tick on the takeover page, #671) | Comes back as a member once the new owner lets the same organisation in | Out and in `team_block` in the handover's one batch (`handover.ts`) |
 | Whoever runs the Claude organisation | Acts as the owner or an admin of the company | See "Admins and the owner" |
 | A link made by such a connection | Works on after it ended (an upload, a secret, a file, a social or confirm link) | Each asks `usableGrant` when it is used |
 | Off, suspended, a removal, mid-token | Goes on for an hour | Every request asks again |
@@ -52,6 +53,7 @@ Read on 16 December 2026: [Claude's docs][claude], the [MCP extension][mcp] (202
 ## Choices
 
 - **One company per organisation and domain.** The assertion names no company. With a new code in the DNS, the pair can't be squatted, and several companies can share one organisation with their own domains. Two companies on the same domain: the owner chooses one.
+- **The terms.** Who comes in this way never saw our sign-in page, so nothing is stored in `user_terms` and they don't count as having accepted. The dashboard asks them with its one line the first time they open the site signed in (`unacceptedTerms`); signing in with the buttons on `/sign-in` counts there, as for anyone. Their use through Claude doesn't wait for it.
 - **Admins and the owner.** They keep an admin's rights for the daily work. So whoever runs the Claude organisation can act there as any of them: the confirm page and the docs say so. Such a connection never counts as the owner's own AI: no posting rule, no owner's cards, nothing of their wallet. Live Stripe, handovers, new admins, and taking an admin out or down wait for the owner's passkey.
 - **Tools are two allowlists.** A new tool is closed to such a connection until someone decides (a test fails until then).
 - **A new code for each confirm.** One TXT record, its own name each time, 24 hours to add it. We make it where the domain's DNS is in our account; at Cloudflare it is one click; else the owner adds it. It replaces what we asked before (verified email, a connected address): those can be left over from someone else. So the domain needn't be connected here either.

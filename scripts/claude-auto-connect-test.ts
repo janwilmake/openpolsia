@@ -21,12 +21,14 @@ import { AUTO_ACCOUNT_TOOLS, AUTO_CLIENT_ID, AUTO_CLOSED_TOOLS, AUTO_COMPANY_TOO
 import { ACCOUNT_TOOL_NAMES, accountTools } from "../src/mcp/mcp-account";
 import { listedTools } from "../src/mcp/tool-surface";
 import { pruneMcpAuth } from "../src/mcp/mcp-oauth";
-import { autoConnectFor, autoConnectHolds, autoConnectOn, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
+import { autoConnectFor, autoConnectHolds, autoConnectOn, blockKeys, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, PERSON_SQL, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
 import { codeInDns, newCode } from "../src/platform/domain-proof";
 import { handleCallback } from "../src/capabilities/domains/domain-cloudflare";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
 import { appTools } from "../src/mcp/mcp-apps";
-import { completeTransfer, insertTransfer } from "../src/platform/members";
+import { completeTransfer } from "../src/platform/handover";
+import { insertTransfer } from "../src/platform/members";
+import { unacceptedTerms } from "../src/platform/terms-versions";
 import { afterTransfer } from "../src/mcp/mcp-members";
 import { addConfirmation, seenOf } from "../src/platform/confirmations";
 import { attestText, setCustomerData } from "../src/platform/customer-data";
@@ -1255,6 +1257,114 @@ await test("review 3: the company goes to someone else and comes back: what was 
   assert.equal(await works(tok), false);
   await refused("after it came back", assertion());
   await turnOn();
+});
+
+await test("round 4: a takeover without the tick: the old owner is out and blocked in the same batch, so auto-connect doesn't bring them back; with the tick they are an admin, not blocked; both end what the old owner let in", async () => {
+  uncap();
+  const role = (u: string) => q(`SELECT role FROM company_member WHERE company_id = 'c1' AND user_id = ?`, u)[0]?.role ?? null;
+  const blocked = () => q(`SELECT person FROM team_block WHERE company_id = 'c1' AND person IN ('owner@acme-care.com', 'ada@acme-care.com')`).map((r) => r.person);
+  const ownerOf = () => q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id;
+  /** The old owner's link, and the new owner's click on its page (the real routes) */
+  const takeOver = async (way: "transfer" | "invite", from: string, to: string, stays: boolean) => {
+    const tok = (way === "transfer" ? "opxf_" : "opiv_") + crypto.randomUUID().replace(/-/g, "") + "abcdefghijk";
+    const hash = createHash("sha256").update(`team-${way}:${tok}`).digest("hex");
+    if (way === "transfer") assert.equal(await insertTransfer(DB, { companyId: "c1", tokenHash: hash, fromUser: from, toUser: to }), true);
+    else run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES (?, ?, 'c1', (SELECT email FROM "user" WHERE id = ?), 'owner', ?, ?, ?)`, crypto.randomUUID(), hash, to, from, nowIso, Date.now() + 3600_000);
+    const res = await call(`${ORIGIN}/${way}/${tok}`, post(await sessionCookie(to), `agreed=1${stays ? "&stays=1" : ""}`));
+    assert.match(await res.text(), /is yours/);
+    assert.equal(ownerOf(), to);
+  };
+  // (its email on its own domain is a paid thing: who takes it over has a card)
+  for (const u of ["u1", "u2"]) run(`INSERT INTO wallet (user_id, auto_on, payment_method_id, created_at, updated_at) VALUES (?, 1, 'pm_test', ?, ?) ON CONFLICT(user_id) DO UPDATE SET auto_on = 1, payment_method_id = 'pm_test'`, u, nowIso, nowIso);
+  assert.deepEqual(blocked(), []);
+  const colleague = await token("new.person@acme-care.com");
+  const own = await token("owner@acme-care.com");
+  assert.equal(live().length, 1);
+
+  // Without the tick
+  await takeOver("transfer", "u1", "u2", false);
+  assert.deepEqual([role("u1"), blocked(), live()], [null, ["owner@acme-care.com"], []]);
+  assert.equal(trustOf("acme-care.com").off_by, "handover");
+  assert.deepEqual([await works(colleague), await works(own)], [false, false]);
+  // The new owner lets the same Claude organisation in: colleagues come, the old owner doesn't
+  const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u2"), `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`));
+  assert.equal(r.status, 303);
+  assert.equal((await confirm(r.headers.get("location")!.split("/").pop()!, { userId: "u2" })).status, 303);
+  assert.equal(await works(await token("new.person@acme-care.com")), true);
+  for (const email of ["owner@acme-care.com", "Owner+again@acme-care.com"]) assert.equal((await exchange(await assertion({ claims: { email } }))).body.error, "access_denied", email);
+  assert.equal(role("u1"), null);
+
+  // With the tick, the other way (an owner invite)
+  await takeOver("invite", "u2", "u1", true);
+  assert.deepEqual([role("u2"), blocked(), live()], ["admin", ["owner@acme-care.com"], []], "Ada isn't blocked");
+  assert.equal(trustOf("acme-care.com").off_by, "handover");
+  assert.equal((await turnOn()).res.status, 303);
+  assert.equal(await works(await token("ada@acme-care.com")), true);
+  assert.equal(role("u2"), "admin");
+  // The block from before doesn't stop who is in again (here: the owner)
+  assert.equal(await works(await token("owner@acme-care.com")), true);
+
+  // A link that moves nothing blocks nobody
+  assert.equal(await completeTransfer(DB, "c1", "nothing", "u2", Date.now(), false), null);
+  assert.deepEqual(blocked(), ["owner@acme-care.com"]);
+  run(`DELETE FROM team_block WHERE company_id = 'c1' AND person = 'owner@acme-care.com'`);
+});
+
+await test("round 4: the block is all or nothing with the handover, works before migration 0162, and knows an address the same way in SQL and here", async () => {
+  // The block can't be written: nothing moves
+  assert.equal(await insertTransfer(DB, { companyId: "c1", tokenHash: "t9", fromUser: "u1", toUser: "u2" }), true);
+  main.exec(`CREATE TRIGGER no_block BEFORE INSERT ON team_block BEGIN SELECT RAISE(ABORT, 'disk'); END`);
+  await assert.rejects(completeTransfer(DB, "c1", "t9", "u2", Date.now(), false));
+  main.exec(`DROP TRIGGER no_block`);
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id, "u1");
+  run(`DELETE FROM company_transfer WHERE company_id = 'c1'`);
+  // No such table yet: the handover goes as before
+  assert.equal(await insertTransfer(DB, { companyId: "c2", tokenHash: "t10", fromUser: "u1", toUser: "u3" }), true);
+  run(`INSERT OR IGNORE INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u3', 'member', ?)`, nowIso);
+  main.exec(`ALTER TABLE team_block RENAME TO team_block_later`);
+  try {
+    assert.ok(await completeTransfer(DB, "c2", "t10", "u3", Date.now(), false));
+  } finally {
+    main.exec(`ALTER TABLE team_block_later RENAME TO team_block`);
+  }
+  run(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c2'`);
+  for (const email of ["Bob@x.com", "bob+2@x.com", "bob+a+b@x.com", "+odd@x.com"]) assert.equal(q(`SELECT ${PERSON_SQL} AS p FROM (SELECT ? AS email) u`, email)[0].p, (await blockKeys("c1", email))[0], email);
+  assert.ok(readFileSync(join(MIGRATIONS, "0162_claude_org.sql"), "utf8").includes(PERSON_SQL), "the backfill's");
+});
+
+await test("round 4: the confirm page of a Claude organisation has the site's menu, with the number that waits; other single approvals keep none", async () => {
+  const r = await call(`${ORIGIN}/api/company/c1/auto-connect`, post(await sessionCookie("u1"), `issuer=${encodeURIComponent(OTHER_ORG)}&domain=acme-care.com`));
+  const id = r.headers.get("location")!.split("/").pop()!;
+  const cookie = await sessionCookie("u1");
+  const menu = (html: string) => html.match(/<a [^>]*href="\/approvals"[^>]*>.*?<\/a>/)?.[0].replace(/<[^>]+>/g, "").trim();
+  await call(`${ORIGIN}/approvals`, { headers: { cookie } }); // (it closes a card another test left)
+  const inbox = menu(await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text());
+  assert.match(String(inbox), /^Approvals\s*[1-9]/);
+  assert.equal(menu(await (await call(`${ORIGIN}/approvals/${id}`, { headers: { cookie } })).text()), inbox);
+  const other = await tool(await token("owner@acme-care.com"), "manageTeam", { action: "remove", email: "ada@acme-care.com" });
+  assert.equal(menu(await (await call(`${ORIGIN}/approvals/${other.data.confirmationId}`, { headers: { cookie } })).text()), undefined);
+  for (const x of [id, other.data.confirmationId]) assert.equal((await confirm(x, { decision: "reject", dns: false })).status, 303);
+});
+
+await test("round 4: who comes in by auto-connect didn't accept the terms; the site asks them the first time, as any account that never did", async () => {
+  uncap();
+  run(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', '')`);
+  const tok = await token("terms.person@acme-care.com");
+  const id = q(`SELECT id FROM "user" WHERE email = 'terms.person@acme-care.com'`)[0].id;
+  const stored = () => q(`SELECT version_id, status, how FROM user_terms WHERE user_id = ?`, id);
+  assert.equal(await works(tok), true);
+  await token("terms.person@acme-care.com");
+  assert.deepEqual(stored(), [], "not once, not at the next hour");
+  assert.equal(await unacceptedTerms(DB, id), "2026-12-01");
+  const cookie = await sessionCookie(id);
+  const line = async () => /<p class="terms" id="terms">/.test(await (await call(`${ORIGIN}/dashboard`, { headers: { cookie } })).text());
+  assert.equal(await line(), true);
+  const ok = await call(`${ORIGIN}/api/terms/accept`, { method: "POST", headers: { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify({ version: "2026-12-01" }) });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(stored(), [{ version_id: "2026-12-01", status: "accepted", how: "accept" }]);
+  assert.equal(await line(), false);
+  run(`DELETE FROM user_terms`);
+  run(`DELETE FROM terms_version WHERE id = '2026-12-01'`);
 });
 
 await test("review 4: admins and the owner keep an admin's rights by it, but taking an admin out or down waits for the owner's passkey; the confirm page says so", async () => {
