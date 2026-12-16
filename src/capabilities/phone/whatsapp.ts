@@ -51,6 +51,7 @@ import { META_API_VERSION } from "../social/social-meta";
 import { phoneOrigin } from "./phone-keys";
 import { mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { ingestSocialMessages, type InboxMessage } from "../social/inbox";
+import { forgetSocialAccountData } from "../social/social-retention";
 
 /** What sendWhatsApp answers; final: it can never go as it is (the inbox closes its card) */
 export type WaSendResult = { ok: true; external_id?: string } | { ok: false; error: string; final?: boolean };
@@ -826,5 +827,7 @@ export async function whatsappOff(env: WaEnv, companyId: string, now = Date.now(
   }
   await updateSender(env.DB, companyId, { status: "closed", signup_nonce: null, otp_sealed: null }, now);
   await env.DB.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // Its messages leave the social inbox within 24 hours (social-retention.ts)
+  await forgetSocialAccountData(env, companyId, { network: "whatsapp" });
   return { ok: true };
 }

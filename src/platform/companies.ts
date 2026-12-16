@@ -177,7 +177,8 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
 // - deleteCompany: the row moves to company_trash, out of use at once; money
 //   settled, its agents, triggers, ideas, social accounts, calls, domains,
 //   email domain and Stripe test account end (company-trash.ts). The data
-//   stays 7 days for restoreFromTrash.
+//   stays 7 days for restoreFromTrash, except what was read from its social
+//   accounts: that goes at once (company-do.ts trashOn, social-retention.ts).
 // - Day 7 (the 15-minute cron) or an account deleted (account.ts: own
 //   companies at once, no trash): deleteCompanyEverything below. The
 //   object's SQLite is emptied (documents, email, chat, cards, log, secrets,

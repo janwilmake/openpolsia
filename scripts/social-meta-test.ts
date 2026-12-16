@@ -852,8 +852,14 @@ const metaPost = (path: string, sr: string, headers: Record<string, string> = {}
   call(`${ORIGIN}/connect/meta/${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: `signed_request=${encodeURIComponent(sr)}` });
 
 await test("signed_request: the app's secret and HMAC-SHA256 only", async () => {
-  const good = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: 1 });
-  assert.deepEqual(await verifySignedRequest("fb-secret", good), { userId: FB_USER, issuedAt: 1 });
+  const at = Math.floor(Date.now() / 1000) - 60;
+  const good = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: at });
+  assert.deepEqual(await verifySignedRequest("fb-secret", good), { userId: FB_USER, issuedAt: at });
+  // A replayed old one (or one from the future) is refused; one without issued_at passes on the signature
+  assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: at - 2 * 86400 })), null);
+  assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: at + 2 * 86400 })), null);
+  assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: "soon" })), null);
+  assert.deepEqual(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER })), { userId: FB_USER, issuedAt: undefined });
   assert.equal(await verifySignedRequest("other", good), null);
   assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "none", user_id: FB_USER })), null);
   assert.equal(await verifySignedRequest("fb-secret", good.replace(".", ".x")), null);
@@ -867,7 +873,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const forged = await metaPost("data-deletion", signed("not-our-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER }));
   assert.equal(forged.status, 400);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'facebook'")[0].n, 2);
-  const r = await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: 1 }), { origin: "https://www.facebook.com" });
+  const r = await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: Math.floor(Date.now() / 1000) }), { origin: "https://www.facebook.com" });
   assert.equal(r.status, 200);
   const body = (await r.json()) as { url: string; confirmation_code: string };
   assert.match(body.confirmation_code, /^[0-9a-z]+$/);
@@ -880,7 +886,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const status = await call(body.url);
   assert.equal(status.status, 200);
   const said = await status.text();
-  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\), the comments and messages they received in our inbox, and any Page choice in progress\\.`));
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
   assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
   assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");
