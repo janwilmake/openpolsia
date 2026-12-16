@@ -2,7 +2,8 @@
 // here, an admin's grant, Use Firmkit DNS): nobody has to go to a provider,
 // the zone is in our account.
 //
-// A preview's address (setupDomain env "preview"): we make its record. Only
+// A preview's address (setupDomain env "preview", the domain page, the
+// preview tick: connectAppDomain): we make its record. Only
 // a missing one: a CNAME to our target, DNS only (Cloudflare for SaaS serves
 // the hostname). Any other record at the name stays as it is, also MX or TXT
 // (a CNAME next to them would take their answers).

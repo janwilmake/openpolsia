@@ -24,6 +24,8 @@ import { grantZone, handleCatchallAdmin, setCatchall } from "../src/capabilities
 import { catchallTarget } from "../src/capabilities/domains/host-routes";
 import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
 import { mcpDashboardTools } from "../src/mcp/mcp-dashboard";
+import { connectAppDomain, setupDomain } from "../src/capabilities/domains/domain-setup";
+import { DOMAIN_PANEL_SCRIPT, domainPanelHTML } from "../src/capabilities/domains/pages/domain-panel";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
 
 let passed = 0;
@@ -706,6 +708,26 @@ await test("a preview never takes a name with other records (also MX, TXT), and 
   const old = await t.setupDomain.execute({ ...setupArgs, domain: "old.bought.com", env: "preview" });
   assert.match(old.notice, /Until now old\.bought\.com showed another site, through a "\*" record in bought\.com's DNS/);
   assert.ok(recs("bought.com").includes("CNAME old.bought.com fallback.openpolsia.com"));
+});
+
+await test("the domain page's preview (its one-click address and the preview tick) in a zone that is here: we make the record, never Connect with Cloudflare", async () => {
+  // As grokmake.com: moved in (imported), a proxied "*" left over from its old zone
+  for (const how of ["connect", "tick"] as const) {
+    const { db, env } = boughtHereDb();
+    db.prepare(`UPDATE domain_registration SET imported_at = ? WHERE id = 'dr_1'`).run(new Date().toISOString());
+    rec("AAAA", "*.bought.com", "100::", { proxied: true });
+    a("preview.bought.com", "104.21.93.153");
+    const r: any =
+      how === "connect"
+        ? await connectAppDomain(env, "c2", "grokmake", "preview", "preview.bought.com", { replace: true })
+        : await setupDomain(env, "c2", "grokmake", "bought.com", { preview: true });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(recs("bought.com").includes("CNAME preview.bought.com fallback.openpolsia.com"), how);
+    assert.deepEqual(q(db, `SELECT env, verified_at IS NOT NULL AS proven, cf_id IS NOT NULL AS made FROM custom_domain WHERE hostname = 'preview.bought.com'`), [{ env: "preview", proven: 1, made: 1 }]);
+  }
+  const html = domainPanelHTML({ companyId: "c2", app: "grokmake", cloudflare: true, env: "preview", here: ["bought.com"] });
+  assert.match(html, /data-here="bought\.com"/);
+  assert.match(DOMAIN_PANEL_SCRIPT, /d\.stage === 'record' && !d\.inMain && !isHere\(p, d\.zone\)/);
 });
 
 await test("a preview in a zone that left our account, or that Cloudflare can't show: nothing is proven or made", async () => {

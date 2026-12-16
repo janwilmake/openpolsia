@@ -13,7 +13,8 @@
 // What a panel does: connect (www by default, the bare domain with it; the
 // other way round for a domain bought here: domain-setup.ts bareIsMain), the
 // short steps for the founder's DNS provider with the records in one table
-// (copy buttons), "Connect with Cloudflare" when the domain is there, live
+// (copy buttons), "Connect with Cloudflare" when the domain is there (not
+// for a domain bought or moved here: its DNS is in our account), live
 // checks every 30 s (60 s after 10 minutes) while it isn't live, one line
 // per problem, the share link, remove, and after Connect with Cloudflare the
 // replace question or Cloudflare's own words with "Try again" (the token
@@ -46,13 +47,16 @@ export interface DomainPanelOpts {
   cloudflare?: boolean;
   /** Ticks offered for a new address (bare, www, preview, email, wildcard) */
   ticks?: string[];
+  /** The company's domains bought or moved here: their DNS is in our account,
+   *  so never Connect with Cloudflare (a preview's record we make ourselves) */
+  here?: string[];
 }
 
 /** The container of one panel. `status` is the server's DomainStatus (or
  *  null); the browser fetches a fresh one right away. */
 export function domainPanelHTML(opts: DomainPanelOpts & { env: "production" | "preview"; status?: unknown }): string {
   const a = (k: string, v: string) => ` data-${k}="${escapeHtml(v)}"`;
-  return `<div class="domain-panel"${a("company", opts.companyId)}${a("app", opts.app)}${a("env", opts.env)}${a("cf", opts.cloudflare ? "1" : "0")}${a("ticks", (opts.ticks || []).join(","))}${a("status", JSON.stringify(opts.status ?? null))}></div>`;
+  return `<div class="domain-panel"${a("company", opts.companyId)}${a("app", opts.app)}${a("env", opts.env)}${a("cf", opts.cloudflare ? "1" : "0")}${a("ticks", (opts.ticks || []).join(","))}${a("here", (opts.here || []).join(","))}${a("status", JSON.stringify(opts.status ?? null))}></div>`;
 }
 
 /** The "*" panel: the company's "*" (WildcardStatus[], domain-wildcard.ts)
@@ -60,7 +64,7 @@ export function domainPanelHTML(opts: DomainPanelOpts & { env: "production" | "p
 export function wildcardPanelHTML(opts: DomainPanelOpts & { status: unknown[]; offer: string[] }): string {
   const a = (k: string, v: string) => ` data-${k}="${escapeHtml(v)}"`;
   // Also a .domain-panel for its styles, marked bound so it isn't taken for an address panel
-  return `<div class="domain-panel wildcard-panel" data-dp-bound="1"${a("company", opts.companyId)}${a("app", opts.app)}${a("cf", opts.cloudflare ? "1" : "0")}${a(
+  return `<div class="domain-panel wildcard-panel" data-dp-bound="1"${a("company", opts.companyId)}${a("app", opts.app)}${a("cf", opts.cloudflare ? "1" : "0")}${a("here", (opts.here || []).join(","))}${a(
     "status",
     JSON.stringify(opts.status)
   )}${a("offer", JSON.stringify(opts.offer))}></div>`;
@@ -178,12 +182,14 @@ export const DOMAIN_PANEL_SCRIPT = `
   function api(p) { return '/api/company/' + encodeURIComponent(p.company) + '/domains/' + encodeURIComponent(p.app) + '/' + p.env; }
   function key(company, app, env) { return company + ':' + app + ':' + env; }
   function startUrl(p) { return '/api/domains/cloudflare/start?company=' + encodeURIComponent(p.company) + '&app=' + encodeURIComponent(p.app) + '&env=' + p.env; }
+  /** The zone's DNS is in our account (bought or moved here) */
+  function isHere(p, zone) { return !!zone && (p.here || []).indexOf(zone) >= 0; }
   /** The production panel of the same app (for the preview suggestion) */
   function prodOf(p) { return PANELS[key(p.company, p.app, 'production')]; }
   function previewSuggestion(p) {
     var prod = prodOf(p);
     var z = prod && prod.status && prod.status.zone;
-    return p.env === 'preview' && z ? { hostname: 'preview.' + z, cloudflare: !!(p.cf && prod.status.provider && prod.status.provider.key === 'cloudflare') } : null;
+    return p.env === 'preview' && z ? { hostname: 'preview.' + z, cloudflare: !!(p.cf && prod.status.provider && prod.status.provider.key === 'cloudflare' && !isHere(p, z)) } : null;
   }
 
   function req(method, url, body) {
@@ -435,7 +441,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       html += '<div class="dp-line">' + e(d.stageLabel) + (d.checkedAt ? ' <span class="dp-muted">Checked at ' + e(when(d.checkedAt)) + '.</span>' : '') + '</div>';
       html += problems(d);
       if (d.releaseAt) html += '<div class="dp-problem">Not connected by ' + e(new Date(d.releaseAt).toLocaleDateString()) + '? Then we remove it (you can add it again).</div>';
-      var cfHere = p.cf && d.provider && d.provider.key === 'cloudflare' && d.stage === 'record' && !d.inMain;
+      var cfHere = p.cf && d.provider && d.provider.key === 'cloudflare' && d.stage === 'record' && !d.inMain && !isHere(p, d.zone);
       if (cfHere) {
         var names = [d.hostname];
         if (d.bare && d.bare.added && d.bare.hostname) names.push(d.bare.hostname);
@@ -640,6 +646,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     }
     p.el = el;
     if (first) p.cf = el.getAttribute('data-cf') === '1';
+    p.here = (el.getAttribute('data-here') || '').split(',').filter(Boolean);
     p.ticks = (el.getAttribute('data-ticks') || '').split(',').filter(Boolean);
     el.setAttribute('data-dp-bound', '1');
     if (!el.getAttribute('data-dp-listen')) {
@@ -709,7 +716,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       if (s.live) out += '<div class="dp-muted">The AI can put an app on any subdomain of ' + e(s.zone) + ', for example shop.' + e(s.zone) + '.</div>';
       else if (wcInMain(w, s)) out += '<div class="dp-muted">Its record is in the table above.</div>';
       else {
-        if (w.cf && s.provider && s.provider.key === 'cloudflare') {
+        if (w.cf && s.provider && s.provider.key === 'cloudflare' && !isHere(w, s.zone)) {
           out += '<div class="dp-actions" style="margin-top:4px"><a class="dp-btn dp-btn-cf" href="' + e('/api/domains/cloudflare/start?company=' + encodeURIComponent(w.company) + '&app=' + encodeURIComponent(w.app) + '&env=production&zone=' + encodeURIComponent(s.zone)) + '">Connect with Cloudflare</a></div>';
         }
         out += recordTable(w, { table: s.records, labels: s.labels, proxy: s.proxy });
@@ -739,7 +746,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     })).then(function() { w.busy = false; paintWildcard(w); });
   }
   function bindWildcard(el) {
-    var w = { el: el, company: el.getAttribute('data-company') || '', app: el.getAttribute('data-app') || 'site', cf: el.getAttribute('data-cf') === '1', status: [], offer: [] };
+    var w = { el: el, company: el.getAttribute('data-company') || '', app: el.getAttribute('data-app') || 'site', cf: el.getAttribute('data-cf') === '1', here: (el.getAttribute('data-here') || '').split(',').filter(Boolean), status: [], offer: [] };
     try { w.status = JSON.parse(el.getAttribute('data-status') || '[]') || []; } catch (x) {}
     try { w.offer = JSON.parse(el.getAttribute('data-offer') || '[]') || []; } catch (x) {}
     el.setAttribute('data-wc-bound', '1');

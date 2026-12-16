@@ -236,7 +236,7 @@ export async function connectAppDomain(
    *  without downtime (default: when the address serves a site elsewhere
    *  now); primary, replace: see connectDomain */
   opts: { other?: boolean | "keep"; exact?: boolean; move?: boolean; primary?: boolean; replace?: boolean } = {}
-): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; row: DomainRow | null; own?: OwnDns | null } | { ok: false; error: string; status: number }> {
   let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
   if (opts.exact && c.bareTyped) {
@@ -269,7 +269,9 @@ export async function connectAppDomain(
     const b = await addAlias(env, row);
     if (!b.ok) console.log(`${bareOf(row) ? "bare domain with www" : "www with the bare domain"} skipped`, b.status);
   }
-  return { ok: true, row: row && (await getRow(env.DB, row.hostname)) };
+  const now = row && (await getRow(env.DB, row.hostname));
+  // A preview's address in a zone that is here: its record too, by every way in (the domain page, ticks, the AI)
+  return { ok: true, row: now, own: domainEnv === "preview" && now ? await pointPreview(env, now) : null };
 }
 
 /** A production www address whose provider can point the bare domain to us
@@ -369,7 +371,7 @@ async function setupPreview(env: Env, companyId: string, app: string, hostname: 
   // "*" sent it to a site elsewhere (a move, domain-move.ts) or to an app here
   const all = had ? null : await catchallTarget(env.DB, hostname).catch(() => null);
   const elsewhere = !had && !all && r.row.move === MOVE_WAITING;
-  const d = await pointPreview(env, r.row);
+  const d = r.own;
   const here = all && all.companyId === companyId;
   return {
     ok: true,

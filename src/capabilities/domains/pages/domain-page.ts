@@ -60,7 +60,7 @@ const PAGE_CSS = `
 
 export function domainPageHTML(i: DomainPageInput): string {
   const main = i.app === "site";
-  const base = { companyId: i.company.id, app: i.app, cloudflare: i.cloudflare };
+  const base = { companyId: i.company.id, app: i.app, cloudflare: i.cloudflare, here: (i.catchall || []).map((r) => r.zone) };
   const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
   const brand = i.brand || DEFAULT_BRAND;
   const t = brandTemplate(brand);
