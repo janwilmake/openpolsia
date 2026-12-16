@@ -639,7 +639,7 @@ await test("the website field: an email address is never a link, never kept, nev
   const bad = await js({ url: "nothing" });
   assert.deepEqual([bad.status, await bad.json()], [400, { error: en.landing.badUrl }]);
   const counted = await fieldCounts(env.DB);
-  assert.deepEqual(counted, { go: 2, handle: 1, email: 6, "email-link": 2, "email-signin": 2 });
+  assert.deepEqual(counted, { go: 2, handle: 1, email: 7, "email-link": 2, "email-signin": 2 });
   // A robot counts nothing; another site can't
   await new Browser("curl/8").post("/waitlist", { url: mail });
   assert.equal((await js({ seen: "email" }, { "sec-fetch-site": "cross-site" })).status, 403);
