@@ -40,6 +40,7 @@ import { requireDpa } from "./subprocessors";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { BUILDER_EMAIL } from "./members";
+import { mayEmailSteps, setMailSteps } from "./mail-steps";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { brandOf, brandOfHost, type Brand } from "./brand";
 import { sendPlatformEmail } from "../capabilities/email/mail";
@@ -363,7 +364,8 @@ async function nudgeOne(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SE
 
 /** The stop link: opening it (GET) shows a button, which a mail scanner
  *  doesn't click; that button or a mail client's one-click unsubscribe
- *  (POST) stops the reminders, for every company of theirs. The link is the key (signed with BETTER_AUTH_SECRET); nothing
+ *  (POST) stops the reminders, for every company of theirs, and the
+ *  emails with the next step (step-mail.ts). The link is the key (signed with BETTER_AUTH_SECRET); nothing
  *  else changes. */
 export async function handleWeeklyReviewStop(request: Request, env: Pick<Env, "DB" | "BETTER_AUTH_SECRET">, url: URL): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
@@ -383,7 +385,9 @@ export async function handleWeeklyReviewStop(request: Request, env: Pick<Env, "D
   if (!userId || userId.length > 200 || !env.BETTER_AUTH_SECRET || !timingSafeEqual(token.slice(dot + 1), await stopSignature(env.BETTER_AUTH_SECRET, userId))) {
     return page(404, "Link not valid", "This stop link isn't valid. Copy the whole link from the email.");
   }
-  if (request.method === "GET") return page(200, "Stop these reminders?", "", "Stop the emails");
+  if (request.method === "GET") return page(200, "Stop these emails?", "", "Stop the emails");
   await env.DB.prepare(`INSERT INTO weekly_review_stop (user_id, at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING`).bind(userId, new Date().toISOString()).run();
-  return page(200, "Stopped", "You won't get these reminders again.");
+  // ... and the emails with the next step (step-mail.ts): their No thanks, as on /account
+  if (await mayEmailSteps(env.DB, userId)) await setMailSteps(env.DB, userId, false, "[Stop these emails] the stop link in an email");
+  return page(200, "Stopped", "You won't get these emails again.");
 }

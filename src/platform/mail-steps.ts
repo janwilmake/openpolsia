@@ -68,13 +68,15 @@ export async function mailStepsChoice(db: D1Database, userId: string): Promise<M
 /** Whether these emails may go to them: only a yes they gave */
 export const mayEmailSteps = async (db: D1Database, userId: string): Promise<boolean> => (await mailStepsChoice(db, userId).catch(() => null)) === "yes";
 
-/** A change on /account: the switch and the line next to it, as they saw it */
+/** A change on /account: the switch and the line next to it, as they saw
+ *  it. On again: emails that ended (step-mail.ts) go on */
 export async function setMailSteps(db: D1Database, userId: string, on: boolean, text: string, now = new Date()): Promise<void> {
   const at = now.toISOString();
   await db
     .prepare(
       `INSERT INTO mail_steps (user_id, choice, at, text, lang, via, asked_at) VALUES (?1, ?2, ?3, ?4, 'en', 'account', ?3)
-       ON CONFLICT(user_id) DO UPDATE SET choice = ?2, at = ?3, text = ?4, lang = 'en', via = 'account'`
+       ON CONFLICT(user_id) DO UPDATE SET choice = ?2, at = ?3, text = ?4, lang = 'en', via = 'account',
+         ended = CASE ?2 WHEN 'yes' THEN NULL ELSE ended END, idle = CASE ?2 WHEN 'yes' THEN 0 ELSE idle END`
     )
     .bind(userId, on ? "yes" : "no", at, text.slice(0, 500))
     .run();

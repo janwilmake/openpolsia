@@ -413,7 +413,7 @@ await test("stop link: opening it shows a button; that button and a one-click un
   assert.equal(q(`SELECT COUNT(*) AS n FROM weekly_review_stop`)[0].n, 0, "opening it stops nothing: mail scanners do");
   const r = await hit(stop, "POST");
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /You won't get these reminders again/);
+  assert.match(await r.text(), /You won't get these emails again/);
   assert.equal((await hit(stop, "POST")).status, 200, "twice is fine");
   assert.equal((await hit(other, "POST")).status, 200, "one-click POST");
   assert.deepEqual(q(`SELECT user_id FROM weekly_review_stop ORDER BY user_id`).map((x) => x.user_id), ["u1", "u3"]);
@@ -432,7 +432,7 @@ await test("stop link: opening it shows a button; that button and a one-click un
   assert.equal(fkRes.status, 200);
   const fkPage = await fkRes.text();
   assert.match(fkPage, /<title>Firmkit<\/title>/);
-  assert.match(fkPage, /You won't get these reminders again/);
+  assert.match(fkPage, /You won't get these emails again/);
   const onOp = fk.replace("https://firmkit.ai", "https://openpolsia.com");
   assert.equal((await hit(onOp)).status, 200);
   assert.equal((await hit(onOp.slice(0, -2) + "xx")).status, 404, "a wrong signature on either host");

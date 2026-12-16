@@ -39,7 +39,7 @@ import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
-import { handleStepMailStop, sendStepMails, STOP_PATH as STEP_MAIL_STOP_PATH } from "./platform/step-mail";
+import { sendStepMails } from "./platform/step-mail";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
@@ -703,8 +703,9 @@ const worker = {
     if (url.pathname.startsWith(FILE_TRANSFER_PATH)) return handleFileTransfer(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
-    // The connect reminders' stop link (signed; GET shows its button, the
-    // POST stops, also from a mail client's one-click unsubscribe: weekly-review.ts)
+    // The connect reminders' stop link, also the emails with the next step's
+    // (signed; GET shows its button, the POST stops, also from a mail
+    // client's one-click unsubscribe: weekly-review.ts, step-mail.ts)
     if (url.pathname.startsWith(WEEKLY_REVIEW_STOP_PATH)) return handleWeeklyReviewStop(request, env, url);
     // The daily ideas email's two links (no sign-in: ideas/links.ts): an
     // idea's button, and stop
@@ -718,8 +719,6 @@ const worker = {
     if (url.pathname.startsWith(SIGNUP_STOP_PATH)) return handleSignupStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
-    // ... and the emails with the next step's (step-mail.ts)
-    if (url.pathname.startsWith(STEP_MAIL_STOP_PATH)) return handleStepMailStop(request, env, url);
 
     // Sign-in on the brand's own host: firmkit.ai's session cookie is
     // firmkit.ai's (auth.ts)
