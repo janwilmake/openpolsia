@@ -297,7 +297,8 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
             `Wasn't you? Remove it (this link works ${PASSKEY_REMOVE_MS / 86400_000} days): ${origin}${REMOVE_PATH}${token}`,
             "",
             brand.name
-          ].join("\n")
+          ].join("\n"),
+          look: { button: { label: "Remove the passkey", url: `${origin}${REMOVE_PATH}${token}` } }
         },
         `passkey-added:${String(body.challengeId)}`
       ).catch(() => false));
@@ -424,7 +425,7 @@ async function tellRemoved(env: Env, userId: string, passkeyId: string): Promise
   const brand = brandOf(u.brand);
   await sendPlatformEmail(
     env.RESEND_API_KEY,
-    { to: u.email, brand, textIsData: true, subject: "A passkey was removed from your account", text: [`A passkey was removed from your ${brand.name} account on ${utc(Date.now())}.`, "", `Your passkeys: https://${brand.siteDomain}${PASSKEYS_PATH}`, "", brand.name].join("\n") },
+    { to: u.email, brand, textIsData: true, subject: "A passkey was removed from your account", text: [`A passkey was removed from your ${brand.name} account on ${utc(Date.now())}.`, "", `Your passkeys: https://${brand.siteDomain}${PASSKEYS_PATH}`, "", brand.name].join("\n"), look: { button: { label: "Your passkeys", url: `https://${brand.siteDomain}${PASSKEYS_PATH}` } } },
     `passkey-removed:${(await sha256Hex(passkeyId)).slice(0, 32)}`
   ).catch(() => false);
 }

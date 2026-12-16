@@ -9,6 +9,7 @@
 // company's own, never in a link, always marked as the inviter's words.
 import { activeOwnDomains, websiteAddress } from "../capabilities/hosting/app-address";
 import { brandText, companyBrand, type Brand } from "./brand";
+import { ACCENT, emailButton, emailLayout, MUTED_STYLE } from "./email-layout";
 import { escapeHtml } from "./types";
 
 export const WHY_MAX = 200;
@@ -176,14 +177,15 @@ export function inviteMail(v: { to: string; url: string; company: string; by: { 
       "",
       v.brand.name
     ].join("\n"),
-    html: `<div style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:#14130f;max-width:520px">
-<p>${e(whoFull)} invited you to <strong>${e(company)}</strong>${v.why ? ":" : "."}</p>
-${v.why ? `<p style="margin:20px 0;padding:2px 0 2px 16px;border-left:3px solid #2f5d46;font-size:19px;line-height:1.4">${e(v.why)}</p>` : ""}
-${about ? `<p style="color:#6b6a62">${e(about)}${v.card.site ? `<br><a href="https://${e(v.card.site)}" style="color:#2f5d46">${e(v.card.site)}</a>` : ""}</p>` : ""}
-<p style="margin:28px 0"><a href="${e(url)}" style="display:inline-block;padding:13px 26px;border-radius:999px;background:#14130f;color:#ffffff;font-weight:600;text-decoration:none">Join ${e(company)}</a></p>
-<p style="color:#6b6a62;font-size:13px">${e(small)}</p>
-<p style="color:#6b6a62;font-size:13px">${e(v.brand.name)}</p>
-</div>`,
+    html: emailLayout({
+      brand: v.brand,
+      bodyHtml:
+        `<p>${e(whoFull)} invited you to <strong>${e(company)}</strong>${v.why ? ":" : "."}</p>` +
+        (v.why ? `<p style="margin:0 0 16px;padding:2px 0 2px 16px;border-left:3px solid ${ACCENT[v.brand.id].light};font-size:18px;line-height:1.4">${e(v.why)}</p>` : "") +
+        (about ? `<p class="el-muted" style="color:#6b6a62">${e(about)}${v.card.site ? `<br><a href="https://${e(v.card.site)}">${e(v.card.site)}</a>` : ""}</p>` : "") +
+        emailButton(v.brand, `Join ${company}`, url) +
+        `<p class="el-muted" style="${MUTED_STYLE}">${e(small)}</p>`
+    }),
     brand: v.brand,
     textIsData: true
   };
