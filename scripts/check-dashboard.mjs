@@ -709,6 +709,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.ai/g) || []).length === 1);
+  check("landing page footer: Help (/help), as on the dashboard and the guides", (landing.split("<footer>")[1] || "").includes('<a href="/help">Help</a>'));
 }
 
 // ---------- The docs page: the stores ask for a documentation URL ----------

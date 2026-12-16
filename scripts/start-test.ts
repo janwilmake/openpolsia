@@ -652,7 +652,7 @@ await test("the website field: an email address is never a link, never kept, nev
 
 await test("the sign-in window: the sign-in page's own choices, on the home page (six languages) and every door with the form; its script asks nothing before GO", async () => {
   const b = new Browser();
-  const only = (html: string) => html.slice(html.indexOf('<form method="post" action="/sign-in" class="idp">'), html.indexOf("</p>", html.indexOf('<p class="agree">')))
+  const only = (html: string) => html.slice(html.indexOf('<form method="post" action="/sign-in" class="choices">'), html.indexOf("</form>", html.indexOf('<p class="agree">')))
     .replace(/<input type="hidden" name="(next|field)"[^>]*>/g, "");
   for (const lang of Object.keys(LANGS) as Lang[]) {
     const html = await (await b.get(lang === "en" ? "/?lang=en" : "/" + lang)).text().then((t) => t || b.go("/").then((p) => p.html));
@@ -661,7 +661,10 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     assert.ok(win.includes(`aria-label="${s.signIn.title}"`) && win.includes(`<span>${s.signIn.google}</span>`) && win.includes(`<summary>${s.signIn.other}</summary>`) && win.includes(`class="si-x" aria-label="${s.landing.close}"`), lang);
     assert.ok(win.indexOf('value="google"') < win.indexOf("<details") && win.indexOf("<details") < win.indexOf('value="email">') && win.indexOf('value="email">') < win.indexOf("</details>") && !/<details[^>]* open/.test(win), "Google; the rest folded");
     const page = (await b.go("/sign-in?next=/waitlist/thanks&lang=" + lang)).html;
+    assert.ok(only(win).length > 1000, lang);
     assert.equal(only(win), only(page), lang + ": one source");
+    // Next to the terms: the emails after sign-up, its box the no, unticked (mail-steps.ts)
+    assert.ok(win.includes(`<p class="agree mail-line"><input type="hidden" name="mail_line" value="${lang}">${s.signIn.mailLine.replace("{brand}", "OpenPolsia").replaceAll("'", "&#39;")} <label><input type="checkbox" name="mail_no" value="1">${s.signIn.mailNo}</label></p></form>`), lang + ": the line about emails");
     assert.ok(html.includes(`<label for="w-url">${s.landing.url}</label>`), lang);
     for (const ph of html.match(/data-ph="([^"]+)"/)![1].split("|")) assert.ok(!EMAIL_TYPED.test(ph) && waitlistUrl(ph), ph);
     assert.doesNotMatch(html, / on(?:click|submit|input)=|<script[^>]+src=|<link rel="(?:preload|preconnect)"/);
@@ -670,6 +673,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
     const html = await (await new Browser().get(path)).text();
     assert.ok(html.includes('<form class="join"') && html.includes('<dialog class="si"') && html.includes(JOIN_SCRIPT) && html.includes('<label for="w-url">Your website or Instagram</label>'), path);
     assert.ok(!html.includes("if:microsoft"), path);
+    assert.ok(html.includes('name="mail_no"') && html.includes("At most one a week."), path + ": the line about emails");
   }
   assert.ok(!(await (await new Browser().get("/pricing")).text()).includes('<dialog class="si"'), "only where the form is");
   // The script: what it fetches, only in the handlers

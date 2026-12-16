@@ -231,7 +231,7 @@ export function signInPageHTML(v: { action: string; next: string; microsoft: boo
 <div class="card">
 <h1>${t("title")}</h1>
 ${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.signedInAs }))}</p>` : ""}${v.error && !typed ? `<div class="box" role="alert">${escapeHtml(v.error)}</div>` : ""}
-${signInChoices({ ...v, emailError: typed ? v.error : undefined, open: !!v.error })}
+${signInChoices({ ...v, brand: brand.name, emailError: typed ? v.error : undefined, open: !!v.error })}
 </div>
 <p class="trust">${LOCK}<span>${t("trust")}</span></p>
 </main></body></html>`;

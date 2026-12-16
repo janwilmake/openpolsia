@@ -1,6 +1,10 @@
 // The ways to sign in, one arrangement for all of them: Google as the one
 // big button; under "Other" (<details>: no script) an emailed link and
-// Microsoft; then the line that signing in accepts the terms. The sign-in
+// Microsoft; then the line that signing in accepts the terms, and next to
+// it the emails after sign-up with its box (mailLine). One form, so the box
+// goes with whichever button is pressed, without a script: Google and
+// Microsoft skip the address's check (formnovalidate); Enter in the address
+// is the email's button (the first, hidden one). The sign-in
 // page (mcp-consent.ts signInPageHTML), its step in "Get started"
 // (start-pages.ts signInStepHTML) and the window on the home page and the
 // door pages (join.ts). Plain same-origin forms to /sign-in (sign-in.ts).
@@ -8,7 +12,7 @@
 // them (Google: white, #747775 line, #1F1F1F text, the four-colour G;
 // Microsoft: white, #8C8C8C line, #5E5E5E text, the four squares), light in
 // both modes. (No server imports: the static pages are built with it.)
-import { agreeHTML, stringsOf, type Lang } from "../strings";
+import { agreeHTML, fill, stringsOf, type Lang } from "../strings";
 import { escapeHtml } from "../types";
 
 /** Google's "G" (its sign-in branding guide), as drawn there */
@@ -24,6 +28,24 @@ export const MICROSOFT_LOGO =
  *  never counts as accepting (sign-in.ts, mcp-members.ts handoverPage). */
 export const AGREED = "agreed";
 export const AGREED_FIELD = `<input type="hidden" name="${AGREED}" value="1">`;
+
+/** The emails after sign-up (mail-steps.ts): MAIL_LINE says the form
+ *  showed the line, in which language; MAIL_NO is its box, ticked for no */
+export const MAIL_LINE = "mail_line";
+export const MAIL_NO = "mail_no";
+
+/** "We email you your next step ... No thanks" in a language and a brand
+ *  (its name: a page put through brandText says OpenPolsia) */
+export function mailLineHTML(lang: Lang, brand = "OpenPolsia"): string {
+  const s = stringsOf(lang).signIn;
+  return `<p class="agree mail-line"><input type="hidden" name="${MAIL_LINE}" value="${lang}">${escapeHtml(fill(s.mailLine, { brand }))} <label><input type="checkbox" name="${MAIL_NO}" value="1">${escapeHtml(s.mailNo)}</label></p>`;
+}
+
+/** The same as people saw it, as text (stored with their choice) */
+export function mailLineText(lang: Lang, brand: string): string {
+  const s = stringsOf(lang).signIn;
+  return `${fill(s.mailLine, { brand })} [ ] ${s.mailNo}`;
+}
 
 /** In the email form when that address was typed in the home page's website
  *  field (join.ts): counted, no address (sign-in.ts) */
@@ -46,21 +68,23 @@ export interface SignInChoices {
   open?: boolean;
   /** It was typed in the website field (FROM_FIELD) */
   fromField?: boolean;
+  /** The brand's name in the line about emails; none: OpenPolsia (pages put through brandText) */
+  brand?: string;
 }
 
 export function signInChoices(v: SignInChoices): string {
   const s = stringsOf(v.lang).signIn;
   const e = escapeHtml;
-  const post = `<form method="post" action="${e(v.action)}"`;
-  const next = `<input type="hidden" name="next" value="${e(v.next)}">`;
-  const choose = v.chooseAccount ? `<input type="hidden" name="switch" value="1">` : "";
-  const button = (via: "google" | "microsoft", mark: string, label: string) => `${post} class="idp">${next}${choose}${AGREED_FIELD}<button type="submit" class="${via}" name="via" value="${via}">${mark}<span>${e(label)}</span></button></form>`;
+  const hidden = `<input type="hidden" name="next" value="${e(v.next)}">${v.chooseAccount ? `<input type="hidden" name="switch" value="1">` : ""}${AGREED_FIELD}`;
+  const button = (via: "google" | "microsoft", mark: string, label: string) => `<div class="idp"><button type="submit" class="${via}" name="via" value="${via}" formnovalidate>${mark}<span>${e(label)}</span></button></div>`;
   const ms = button("microsoft", MICROSOFT_LOGO, s.microsoft);
-  return `${button("google", GOOGLE_G, s.google)}
+  return `<form method="post" action="${e(v.action)}" class="choices">${hidden}<button type="submit" name="via" value="email" class="enter" tabindex="-1" aria-hidden="true"></button>
+${button("google", GOOGLE_G, s.google)}
 <details class="other"${v.open || v.email !== undefined ? " open" : ""}><summary>${e(s.other)}</summary>
-${post} class="mail">${next}${v.fromField ? `<input type="hidden" name="${FROM_FIELD}" value="email">` : ""}<input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${e(s.emailLabel)}" value="${e(v.email ?? "")}"${v.emailError ? ' aria-invalid="true" aria-describedby="mail-err"' : ""}><button type="submit" name="via" value="email">${e(s.send)}</button>${v.emailError ? `<p class="mail-err" id="mail-err" role="alert">${e(v.emailError)}</p>` : ""}</form>
+<div class="mail">${v.fromField ? `<input type="hidden" name="${FROM_FIELD}" value="email">` : ""}<input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${e(s.emailLabel)}" value="${e(v.email ?? "")}"${v.emailError ? ' aria-invalid="true" aria-describedby="mail-err"' : ""}><button type="submit" name="via" value="email">${e(s.send)}</button>${v.emailError ? `<p class="mail-err" id="mail-err" role="alert">${e(v.emailError)}</p>` : ""}</div>
 ${v.microsoft === "block" ? `<!--if:microsoft-->${ms}<!--/if:microsoft-->` : v.microsoft ? ms : ""}</details>
-<p class="agree">${agreeHTML(v.lang, s.agree)}</p>`;
+<p class="agree">${agreeHTML(v.lang, s.agree)}</p>
+${mailLineHTML(v.lang, v.brand)}</form>`;
 }
 
 /** A page built once, served with Microsoft's button or without (microsoft: "block") */
@@ -68,6 +92,8 @@ export const withMicrosoft = (html: string, on: boolean): string => (on ? html.r
 
 /** Its look (needs --ink, --muted, --rule and --forest) */
 export const SIGN_IN_CHOICES_CSS = `
+.choices{position:relative;margin:0}
+.choices .enter{position:absolute;width:1px;height:1px;padding:0;margin:-1px;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .idp,.mail{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .idp button{position:relative;display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;padding:8px 48px;border-radius:999px;background:#fff;font-family:inherit;font-size:16px;font-weight:600;line-height:1.25;letter-spacing:.1px;cursor:pointer;transition:background-color .15s,box-shadow .15s}
 .idp button svg{position:absolute;left:18px;top:50%;width:21px;height:21px;transform:translateY(-50%)}
@@ -88,4 +114,7 @@ export const SIGN_IN_CHOICES_CSS = `
 @media (prefers-color-scheme:dark){.mail-err{color:#ff9d92}}
 .idp button:focus-visible,.mail button:focus-visible,.mail input:focus-visible,.other summary:focus-visible{outline:2px solid var(--forest);outline-offset:2px}
 .agree{color:var(--muted);font-size:12.5px;line-height:1.45;text-align:center;margin:14px 0 0}
-.agree a{color:inherit;text-underline-offset:3px}`;
+.agree a{color:inherit;text-underline-offset:3px}
+.mail-line{margin-top:6px}
+.mail-line label{white-space:nowrap;cursor:pointer}
+.mail-line input{width:13px;height:13px;margin:0 4px 0 2px;vertical-align:-2px;accent-color:var(--forest)}`;

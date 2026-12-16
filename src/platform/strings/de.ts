@@ -196,6 +196,8 @@ export const de: Strings = {
     send: "Link senden",
     trust: "Kein Passwort. Wir sehen nie eins.",
     agree: "Mit der Anmeldung stimmst du den {terms}, der {privacy} und dem {dpa} zu und bestätigst, dass du mindestens 18 Jahre alt bist.",
+    mailLine: "Wir mailen dir deinen nächsten Schritt, manchmal mit einer kurzen Geschichte über {brand}. Höchstens eine pro Woche.",
+    mailNo: "Nein, danke",
     back: "Zurück",
     signedInAs: "Du bist als {email} angemeldet.",
     sameBrowser: "Öffne den Link in diesem Browser, dann geht es hier weiter.",

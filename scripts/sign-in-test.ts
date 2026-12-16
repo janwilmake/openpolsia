@@ -85,7 +85,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT)`);
-for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0087_notices"]) {
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0087_notices", "0167_mail_steps"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -246,13 +246,15 @@ await test("founder pages signed out: on to the sign-in page, back after; the pa
   assert.equal(page.headers.get("cache-control"), "no-store");
   const html = await page.text();
   assert.match(html, /<h1>Sign in<\/h1>/);
-  assert.match(html, /<button type="submit" class="google" name="via" value="google"><svg[^]*?<\/svg><span>Continue with Google<\/span><\/button><\/form>\s*<details class="other"><summary>Other<\/summary>/);
+  // One form (no script: the box about emails goes with every button); Enter in the address is the email's button
+  assert.match(html, /<form method="post" action="\/sign-in" class="choices">(<input type="hidden"[^>]*>)+<button type="submit" name="via" value="email" class="enter" tabindex="-1" aria-hidden="true"><\/button>\s*<div class="idp"><button type="submit" class="google" name="via" value="google" formnovalidate><svg[^]*?<\/svg><span>Continue with Google<\/span><\/button><\/div>\s*<details class="other"><summary>Other<\/summary>/);
   // Under Other, folded away (no script): the emailed link, then Microsoft
-  assert.match(html, /<summary>Other<\/summary>\s*<form method="post" action="\/sign-in" class="mail">[^]*<button type="submit" class="microsoft" name="via" value="microsoft"><svg[^]*?<\/svg><span>Sign in with Microsoft<\/span><\/button><\/form><\/details>/);
+  assert.match(html, /<summary>Other<\/summary>\s*<div class="mail">[^]*<button type="submit" class="microsoft" name="via" value="microsoft" formnovalidate><svg[^]*?<\/svg><span>Sign in with Microsoft<\/span><\/button><\/div><\/details>/);
   assert.match(html, /<input type="email" name="email" required[^>]*><button type="submit" name="via" value="email">Email me a link<\/button>/);
+  assert.equal((html.match(/<form/g) || []).length, 1, "one form");
   assert.match(html, /<span>OpenPolsia<\/span>/, "the brand's name at the top");
   assert.match(await (await call(FIRMKIT + "/sign-in")).text(), /<span>Firmkit<\/span>/, "firmkit's own name");
-  assert.equal((html.match(/<input type="hidden" name="next" value="\/dashboard\/c1">/g) || []).length, 3, "every form comes back to the page");
+  assert.equal((html.match(/<input type="hidden" name="next" value="\/dashboard\/c1">/g) || []).length, 1, "the form comes back to the page");
   assert.ok(!/<script/i.test(html), "no script");
   // A next that isn't ours: the dashboard
   assert.match(await (await call(ORIGIN + "/sign-in?next=%2F%2Fevil.example")).text(), /name="next" value="\/dashboard"/);
@@ -273,7 +275,7 @@ await test("Microsoft off (its secrets unset): no button, and its POST starts no
   try {
     const html = await (await call(ORIGIN + "/sign-in")).text();
     assert.doesNotMatch(html, /Microsoft/);
-    assert.match(html, /value="google"><svg[^]*?<span>Continue with Google/);
+    assert.match(html, /value="google" formnovalidate><svg[^]*?<span>Continue with Google/);
     const res = await post("/sign-in", "via=microsoft&next=%2Fdashboard");
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("location"), null);
@@ -297,7 +299,7 @@ await test("the page's POSTs and the link's button: same-origin only", async () 
 
 await test("another account asked for (switch=1, e.g. after Use another account): the page keeps it, Google shows its account chooser", async () => {
   const html = await (await call(ORIGIN + "/sign-in?next=%2Fdashboard&switch=1")).text();
-  assert.equal((html.match(/name="switch" value="1"/g) || []).length, 2, "on the Google and the Microsoft form only");
+  assert.equal((html.match(/name="switch" value="1"/g) || []).length, 1, "in the one form (Google uses it)");
   assert.doesNotMatch(await (await call(ORIGIN + "/sign-in?next=%2Fdashboard")).text(), /name="switch"/);
   const g = new URL((await post("/sign-in", "via=google&next=%2Fdashboard&switch=1")).headers.get("location")!);
   assert.equal(g.host, "accounts.google.com");
@@ -930,6 +932,75 @@ await test("the terms: not stored (the database down): the sign-in goes on, the 
   main.exec(`ALTER TABLE user_terms_away RENAME TO user_terms`);
   assert.ok(sessionTokenOf(res), "signed in");
   assert.deepEqual(termsRows("later@example.com"), []);
+});
+
+// ---------- The emails after sign-up: the line next to the terms, its box the no (mail-steps.ts) ----------
+
+const mailSteps = (email: string) => q(`SELECT m.choice, m.lang, m.text, m.via FROM mail_steps m JOIN "user" u ON u.id = m.user_id WHERE lower(u.email) = ?`, email);
+
+await test("the emails after sign-up: the line next to the terms, small, in each language and brand; its box (No thanks) unticked; in the one form", async () => {
+  for (const lang of LANG_CODES) {
+    const t = LANGS[lang].signIn;
+    for (const [origin, brand] of [[ORIGIN, "OpenPolsia"], [FIRMKIT, "Firmkit"]]) {
+      const html = await (await call(`${origin}/sign-in?next=%2Fdashboard`, { headers: { cookie: "op_lang=" + lang } })).text();
+      const line = html.match(/<p class="agree mail-line">([^]*?)<\/p>/)?.[1] ?? "";
+      assert.equal(line.replace(/<[^>]*>/g, "").replaceAll("&#39;", "'"), `${t.mailLine.replace("{brand}", brand)} ${t.mailNo}`, `${lang} ${brand}`);
+      assert.ok(line.includes(`<input type="hidden" name="mail_line" value="${lang}">`) && line.includes(`<label><input type="checkbox" name="mail_no" value="1">`) && !/checked/.test(line), lang);
+      assert.ok(html.indexOf('class="agree mail-line"') > html.indexOf('<p class="agree">') && html.indexOf('class="agree mail-line"') < html.indexOf("</form>"), `${lang}: after the terms, in the form`);
+      assert.match(t.mailLine, /\{brand\}/);
+    }
+  }
+});
+
+await test("the emails after sign-up: stored for an account the sign-in made (Google, Microsoft, the emailed link) with the text and language seen; nothing for one signing in again, or from a page without the line (not asked)", async () => {
+  // Google, a new account: the box ticked (no), in German
+  await google("steps-no@example.com", "via=google&next=%2Fdashboard&agreed=1&mail_line=de&mail_no=1");
+  assert.deepEqual(mailSteps("steps-no@example.com"), [{ choice: "no", lang: "de", text: `${LANGS.de.signIn.mailLine.replace("{brand}", "OpenPolsia")} [ ] ${LANGS.de.signIn.mailNo}`, via: "sign-up" }]);
+  // ... not ticked: yes
+  await google("steps-yes@example.com", "via=google&next=%2Fdashboard&agreed=1&mail_line=en");
+  assert.equal(mailSteps("steps-yes@example.com")[0].choice, "yes");
+  // Signing in again (whatever the box says): nothing changes
+  await google("steps-yes@example.com", "via=google&next=%2Fdashboard&agreed=1&mail_line=en&mail_no=1");
+  assert.equal(mailSteps("steps-yes@example.com")[0].choice, "yes", "a sign-in again changes nothing");
+  // An account from before, signing in with the line: never asked, still nothing
+  await google("olive@example.com", "via=google&next=%2Fdashboard&agreed=1&mail_line=en");
+  assert.deepEqual(mailSteps("olive@example.com"), []);
+  // A page without the line (an invite's, one from before): not asked
+  await google("steps-none@example.com", "via=google&next=%2Fdashboard&agreed=1");
+  assert.equal(usersOf("steps-none@example.com").length, 1);
+  assert.deepEqual(mailSteps("steps-none@example.com"), []);
+  // Microsoft, a new account
+  const s = await post("/sign-in", "via=microsoft&next=%2Fdashboard&agreed=1&mail_line=fr&mail_no=1");
+  await msCallback({ res: s, url: new URL(s.headers.get("location")!), cookies: cookiesOf(s) }, (nonce) => ({ nonce, email: "steps-ms@outlook.example" }));
+  assert.deepEqual(mailSteps("steps-ms@outlook.example").map((r) => [r.choice, r.lang]), [["no", "fr"]]);
+  // The emailed link: the choice goes in the link, on to its button; stored when the click makes the account
+  freshLimits();
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=steps-mail%40example.com&next=%2Fdashboard&agreed=1&mail_line=nl&mail_no=1");
+  const link = linkIn(mails[0].text)!;
+  assert.equal(new URL(link).searchParams.get("mail"), "no");
+  assert.equal(new URL(link).searchParams.get("ml"), "nl");
+  const page = await (await call(link)).text();
+  assert.ok(page.includes('<input type="hidden" name="mail" value="no"><input type="hidden" name="ml" value="nl">'));
+  assert.deepEqual(mailSteps("steps-mail@example.com"), [], "opened: nothing yet");
+  const raw = new URL(link).searchParams.get("token")!;
+  assert.equal((await post("/sign-in/link", `token=${raw}&next=%2Fdashboard&agreed=1&mail=no&ml=nl`)).status, 303);
+  assert.deepEqual(mailSteps("steps-mail@example.com").map((r) => [r.choice, r.lang, r.via]), [["no", "nl", "sign-up"]]);
+  // ... an address with an account already: nothing
+  mails.length = 0;
+  main.exec(`DELETE FROM mail_steps`);
+  await post("/sign-in", "via=email&email=steps-mail%40example.com&next=%2Fdashboard&agreed=1&mail_line=en");
+  const again = new URL(linkIn(mails[0].text)!);
+  assert.equal((await post("/sign-in/link", `token=${again.searchParams.get("token")}&next=%2Fdashboard&agreed=1&mail=yes&ml=en`)).status, 303);
+  assert.deepEqual(mailSteps("steps-mail@example.com"), []);
+  // ... and a link asked for without the line: nothing carried, nothing stored
+  mails.length = 0;
+  await post("/sign-in", "via=email&email=steps-plain%40example.com&next=%2Fdashboard");
+  const plain = new URL(linkIn(mails[0].text)!);
+  assert.equal(plain.searchParams.get("mail"), null);
+  assert.equal((await post("/sign-in/link", `token=${plain.searchParams.get("token")}&next=%2Fdashboard`)).status, 303);
+  assert.equal(usersOf("steps-plain@example.com").length, 1);
+  assert.deepEqual(mailSteps("steps-plain@example.com"), []);
 });
 
 await test("admin: only a session that started with Google; one from before sessions said how (NULL), Microsoft's or an emailed link's goes to Google", async () => {

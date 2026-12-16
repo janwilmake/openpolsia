@@ -9,7 +9,7 @@
 // signed in as that account. The link works
 // EXPORT_TTL_MS, at most EXPORT_DOWNLOADS times; then the file goes (daily
 // prune), and with the account. EXPORTS_PER_DAY per account. In it: the
-// account, its sign-ins, connections and their tool-call log, the plan, the
+// account, its sign-ins, its choice about emails, connections and their tool-call log, the plan, the
 // wallet and its ledger, the invoices, and each company the founder owns
 // (its row, settings, domains, members and invites, files index, apps,
 // repos, documents, email metadata, cards, activity, ads, phone); for
@@ -416,6 +416,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       adsIdentity: cleanAll(await rows(db, `SELECT * FROM ad_kyc WHERE user_id = ?`, userId), ["session_id"]),
       // Which terms they accepted, and the notices we emailed them (notices.ts)
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
+      // The emails after sign-up: what they chose, when, the line as they saw it (mail-steps.ts)
+      mailSteps: cleanAll(await rows(db, `SELECT choice, at, text, lang, via, asked_at FROM mail_steps WHERE user_id = ?`, userId)),
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
       // Who they are, as they told us (founder-intro.ts)
       intro: cleanAll(await rows(db, `SELECT intro, links, updated_at, skipped_at, asked_at FROM founder_intro WHERE user_id = ?`, userId)),
@@ -763,6 +765,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM start_flow WHERE user_id = ?`,
     `DELETE FROM founder_intro WHERE user_id = ?`,
     `DELETE FROM waitlist_contact WHERE user_id = ?`,
+    `DELETE FROM mail_steps WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM weekly_review_stop WHERE user_id = ?`,
     ...["ideas_run", "ideas_email", "idea", "ideas_fact", "ideas_reply", "ideas_state", "ideas_taste"].map((t) => `DELETE FROM ${t} WHERE user_id = ?`),

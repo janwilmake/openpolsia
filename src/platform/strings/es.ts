@@ -196,6 +196,8 @@ export const es: Strings = {
     send: "Enviar enlace",
     trust: "Sin contraseña. Nunca vemos ninguna.",
     agree: "Al iniciar sesión aceptas las {terms}, la {privacy} y el {dpa}, y confirmas que tienes 18 años o más.",
+    mailLine: "Te enviamos tu siguiente paso por email, a veces con una breve historia sobre {brand}. Como mucho uno por semana.",
+    mailNo: "No, gracias",
     back: "Volver",
     signedInAs: "Has iniciado sesión como {email}.",
     sameBrowser: "Abre el enlace en este navegador para seguir donde estabas.",

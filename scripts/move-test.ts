@@ -653,7 +653,7 @@ await test("Use another account: the same Log out, then the sign-in page with Go
   assert.equal((await page("/account", cookie)).status, 200, "still signed in");
   // Signed out on the sign-in page: its Google button asks for the chooser
   const html = await (await call("/sign-in?next=%2Fdashboard&switch=1")).text();
-  assert.match(html, /<input type="hidden" name="next" value="\/dashboard"><input type="hidden" name="switch" value="1"><input type="hidden" name="agreed" value="1"><button type="submit" class="google"/);
+  assert.match(html, /<input type="hidden" name="next" value="\/dashboard"><input type="hidden" name="switch" value="1"><input type="hidden" name="agreed" value="1">[^]*?<button type="submit" class="google"/);
 });
 
 await test("the billing page and the domain pages carry the same menu (Billing / Companies marked)", async () => {

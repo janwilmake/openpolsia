@@ -196,6 +196,8 @@ export const nl: Strings = {
     send: "Mail me een link",
     trust: "Geen wachtwoord. Wij zien er nooit een.",
     agree: "Door in te loggen ga je akkoord met de {terms}, het {privacy} en de {dpa}, en bevestig je dat je 18 jaar of ouder bent.",
+    mailLine: "We mailen je je volgende stap, soms met een kort verhaal over {brand}. Hooguit één per week.",
+    mailNo: "Nee, dank je",
     back: "Terug",
     signedInAs: "Je bent ingelogd als {email}.",
     sameBrowser: "Open de link in deze browser om verder te gaan waar je was.",

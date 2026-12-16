@@ -196,6 +196,8 @@ export const ptBr: Strings = {
     send: "Enviar link",
     trust: "Sem senha. Nunca vemos nenhuma.",
     agree: "Ao entrar, você concorda com os {terms}, a {privacy} e o {dpa}, e confirma que tem 18 anos ou mais.",
+    mailLine: "Enviamos o seu próximo passo por e-mail, às vezes com uma breve história sobre a {brand}. No máximo um por semana.",
+    mailNo: "Não, obrigado",
     back: "Voltar",
     signedInAs: "Você entrou como {email}.",
     sameBrowser: "Abra o link neste navegador para continuar de onde parou.",

@@ -205,6 +205,9 @@ export const en = {
     trust: "No password. We never see one.",
     // Under every way in (sign-in.ts): signing in accepts them; the links' words are build's (agreeHTML)
     agree: "By signing in you agree to the {terms}, the {privacy} and the {dpa}, and confirm you are 18 or older.",
+    // Next to it (sign-in-choices.ts mailLine): the emails after sign-up; the box is the no (mail-steps.ts). {brand} follows the brand
+    mailLine: "We email you your next step, sometimes with a short story about {brand}. At most one a week.",
+    mailNo: "No thanks",
     back: "Back",
     signedInAs: "You're signed in as {email}.",
     sameBrowser: "Open it in this browser to go on where you are.",
