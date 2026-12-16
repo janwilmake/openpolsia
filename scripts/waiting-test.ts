@@ -391,6 +391,25 @@ await test("with a company (from Jan, say), a team or a connected AI: /dashboard
   assert.equal((await ai.get("/start")).status, 200);
 });
 
+await test("who came in by a company's Claude organisation (auto-connect) is in its team: their first sign-in here goes to the dashboard with that company; never the list, a note or a welcome", async () => {
+  for (const way of ["google", "microsoft", "email"] as Way[]) {
+    // As auto-connect.ts makes them, without a sign-in: the account, the team, the one connection
+    const email = `auto-${way}@example.com`, id = "u-auto-" + way, made = new Date().toISOString();
+    run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, brand) VALUES (?, ?, ?, 1, ?, ?, 'firmkit')`, id, "auto-" + way, email, made, made);
+    run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c-inv', ?, 'member', 'u-inviter', ?)`, id, made);
+    const m = mails.length;
+    const { to: where, b } = await signIn(email, way);
+    assert.equal(where, "/dashboard", way);
+    const dash = plain(await (await b.get("/dashboard")).text());
+    assert.ok(dash.includes("Lamps & Co") && !dash.includes(LIST), way);
+    assert.equal(at(await b.get("/waitlist/thanks")), "/dashboard");
+    await waitlistTick(env, later(SETTLE_MS + 1000));
+    assert.equal(contact(email), undefined);
+    assert.equal(to(email, m).length + to("admin@example.com", m).length, 0);
+    assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === email));
+  }
+});
+
 await test("the marketing pages offer to do it yourself only without a waiting list", async () => {
   const page = async () => (await new Browser().get("/for/seo")).text();
   const on = await page();
