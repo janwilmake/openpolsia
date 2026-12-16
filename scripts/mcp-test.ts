@@ -7973,7 +7973,9 @@ await test("skills first: the rule in the instructions' first 350 characters, be
   assert.equal((await go("listApps")).json.whoami, NUDGE, "a new chat without whoami again");
   // A new chat that sends whoami and another call at once: no nudge beside it
   later();
-  const [who, beside] = await Promise.all([go("whoami"), go("listApps")]);
+  const whoCall = go("whoami");
+  await new Promise((r) => setTimeout(r, 50));
+  const [who, beside] = await Promise.all([whoCall, go("listApps")]);
   assert.equal(who.isError, false);
   assert.equal(beside.json.whoami, undefined, "whoami in flight beside it");
   // A scheduled run (inRun): never

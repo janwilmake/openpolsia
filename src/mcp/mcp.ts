@@ -1050,7 +1050,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // No whoami yet: the first company call of a chat that isn't whoami
       // (none on this company from this connection in WHOAMI_GAP_MS; most
       // clients have no MCP session to tell a chat by)
-      if (ok && firstCall && !files && !run && !fromView && !whoamiBeside(grant.id, [ref, companyId], started) && (await firstCall)) {
+      if (ok && firstCall && !files && !run && !fromView && (await firstCall) && !whoamiBeside(grant.id, [ref, companyId], started)) {
         answer = withLine(answer, "whoami", "No whoami yet for this company: call it first (nextStep, nextSkill).");
       }
       const logged = logMcpCall(env.DB, {
