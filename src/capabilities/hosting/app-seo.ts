@@ -513,7 +513,7 @@ export function seoWarnings(raw: string): string[] {
   const has = (key: string, value: string) => metas.some((m) => (m[key] || "").toLowerCase() === value && !!m.content);
   if (!has("name", "description")) out.push('no <meta name="description">');
   if (!has("property", "og:title") && !has("name", "og:title")) out.push('no <meta property="og:title">');
-  if (!has("property", "og:image") && !has("name", "og:image")) out.push('no <meta property="og:image"> (link previews show no picture)');
+  if (!has("property", "og:image") && !has("name", "og:image")) out.push('no <meta property="og:image"> (link previews show no picture: screenshotPage saveAs "apps/<app>/og.png" makes one)');
   const h1 = (html.match(/<h1\b/gi) || []).length;
   if (h1 === 0) out.push("no <h1>");
   else if (h1 > 1) out.push(`${h1} <h1> elements (one is best)`);

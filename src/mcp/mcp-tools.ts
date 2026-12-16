@@ -179,6 +179,8 @@ const q = noteValue;
  *  the value arrives. A note is written when the tool worked, or when it
  *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
+  // (saveAs: saved as an upload, which notes it: mcp-upload.ts)
+  screenshotPage: () => null,
   // (fromUrl: saved as an upload, which notes it: mcp-upload.ts)
   writeFile: (a, out) => a.fromUrl !== undefined ? null : `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   editFile: (a, out) => `changed the document ${q(out?.title ?? a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,

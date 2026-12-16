@@ -25,6 +25,7 @@ import { CLAUDE_APP_IDS } from "../mcp/client-ids";
 import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
 import { GATE_SQL } from "./pricing";
+import { NOT_DOING } from "./retention";
 import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
 
@@ -266,7 +267,7 @@ const iso = (v: string | number | null | undefined): string | undefined => {
 /** Objects made in Stripe that a customer can buy or pay with */
 const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/checkout/sessions"].map((p) => `'${p}'`).join(", ");
 /** Tools that change something (mcp-tool-meta.ts), and Claude's client ids, for SQL */
-const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOnlyHint).map(([name]) => `'${name}'`).join(", ");
+const WRITES = Object.entries(TOOL_META).filter(([name, t]) => !t.annotations.readOnlyHint && !NOT_DOING.has(name)).map(([name]) => `'${name}'`).join(", ");
 const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
 

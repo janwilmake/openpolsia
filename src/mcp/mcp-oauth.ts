@@ -732,7 +732,7 @@ const isBuildDocument = (v: unknown) => typeof v === "string" && (BUILD_FOLDER.t
 export function buildRefuses(grant: { client_id: string }, name: string, args: Record<string, unknown> = {}): boolean {
   if (!isBuildGrant(grant)) return false;
   if (!BUILD_TOOLS.includes(name)) return true;
-  if ([args.folder, args.title, args.id, args.path].some(hasDots)) return true;
+  if ([args.folder, args.title, args.id, args.path, args.saveAs].some(hasDots)) return true;
   // Another site's page could carry what Claude read away in its address
   // (writeFile's fromUrl too)
   if (args.url !== undefined || args.fromUrl !== undefined) return true;
@@ -740,6 +740,7 @@ export function buildRefuses(grant: { client_id: string }, name: string, args: R
   if (name === "deployApp" && (args.goLive || !["apps/site", "apps/site/"].includes(String(args.folder ?? "apps/site")))) return true;
   if (name === "readFile") return args.id !== undefined && !isBuildDocument(args.id);
   if (name === "writeFile" || name === "editFile") return args.id !== undefined || (args.title !== undefined && !isBuildDocument(args.title));
+  if (name === "screenshotPage" && args.saveAs !== undefined && !isBuildDocument(args.saveAs)) return true;
   if (name === "listFiles") return !!args.folder && !BUILD_FOLDER.test(String(args.folder));
   return args.app !== undefined && args.app !== "site";
 }

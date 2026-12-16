@@ -112,7 +112,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   deployApp: destructive("Deploy App", false, true),
   testApp: read("Test App Preview"),
   // Loads the page in a browser (an app's address or any public page)
-  screenshotPage: read("Screenshot Page", true),
+  // (it only looks, unless saveAs: isAuditedCall)
+  screenshotPage: write("Screenshot Page", false, true),
   // Only the preview, but a form or API call may change its data
   testAppWrite: destructive("Test App Preview (Write)", false),
   // As the founder on the app, live by default: its writes are real
@@ -282,6 +283,7 @@ export function isAuditedCall(name: string, args: Record<string, unknown> = {}):
   // (company-tree.ts): nobody else's business, not in the company's activity
   if (name === "updateCompany" && args.parent !== undefined && Object.keys(args).every((k) => k === "parent" || k === "company")) return false;
   if (name === "companyLog") return args.action === "add" || args.action === "resolve";
+  if (name === "screenshotPage") return args.saveAs !== undefined;
   const meta = Object.prototype.hasOwnProperty.call(TOOL_META, name) ? TOOL_META[name] : null;
   return !meta?.annotations.readOnlyHint;
 }

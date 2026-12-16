@@ -45,7 +45,7 @@ Only for a company you just made with `createCompany` in this conversation, stra
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
 7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change." Don't stop at a preview: its address is secret, so nobody else sees the page until it is live.
 8. Money, once, in this same session, when `whoami` autoCharge isn't ready: ask in one short message what they want done (only the website, apps, a phone number, ads, emails) and what they can spend a month. Then propose a monthly top-up that fits, in one line with its link (`walletSettings monthlyTopUp` with step "propose" and amount): the website and an app about $10; with a phone number about $10 more; with more apps, AI or email more. Ads come from their own ad balance (the ad budget + 10%), apart from the top-up: say both amounts. No view on a budget: $50. The link goes straight to Stripe's checkout: they confirm there, the card is saved ($5 bonus on the first card) and the first charge comes as the tool's note says; they can change, pause or stop it any time. No is fine: go on with step 3 with what works without a card.
-9. Link preview: og:title always; og:image (brand-kit.md) once `whoami` autoCharge is ready.
+9. Link preview: `screenshotPage` app "site" env "production" saveAs "apps/site/og.png", its og:image line, `deployApp`, `promoteApp`; with a card, brand-kit.md does a nicer one.
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
 
@@ -104,7 +104,7 @@ When the founder wants a logo, an icon, brand colors, a favicon or a link previe
 
 ## When a person does it better
 
-Some work is better done by a person: a professional logo or illustration, a video, a voice-over, legal text checked by a lawyer, a translation by a native speaker, a hard technical job. Say so, and offer Fiverr: its own MCP server (https://mcp.fiverr.com/mcp, free, sign-in through Fiverr) lets the founder's AI find freelancers, message them, review offers and track the order from this chat. The founder adds it as a connector once (Claude: Settings, Connectors, Add custom connector). Payment always happens on Fiverr, after the founder's own yes; never pay or order for them.
+Some work is better done by a person: a professional logo or illustration, a video, a voice-over, legal text checked by a lawyer, a translation by a native speaker, a hard technical job. Say so, and offer Fiverr: its own MCP server (https://mcp.fiverr.com/mcp, free, sign-in through Fiverr) lets the founder's AI find and hire freelancers from this chat. Payment always happens on Fiverr, after the founder's own yes; never pay or order for them.
 
 ## Every app in the company's brand
 

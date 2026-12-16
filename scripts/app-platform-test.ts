@@ -66,7 +66,8 @@ import { USAGE_PRICES, usageCost } from "../src/platform/usage";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
-import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { TOOL_META, isAuditedCall } from "../src/mcp/mcp-tool-meta";
+import { BUILD_CLIENT_ID, buildRefuses } from "../src/mcp/mcp-oauth";
 import { fakeCompany } from "./app-fakes";
 
 let passed = 0;
@@ -1057,7 +1058,9 @@ await test("AppBrowser (env.BROWSER): pdf and screenshot answer bytes; errors as
 await test("screenshotPage: an app's preview or live address, or any public page; the image as MCP image content, metered for the company", async () => {
   const desc = String((screenshotPageTool({} as any, null) as any).description);
   assert.match(desc, /10 on the free plan, 200 on a paid plan, shared with the company's apps/);
-  assert.deepEqual(TOOL_META.screenshotPage.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  // It writes only with saveAs (the activity: isAuditedCall)
+  assert.deepEqual(TOOL_META.screenshotPage.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual([isAuditedCall("screenshotPage", { app: "site" }), isAuditedCall("screenshotPage", { app: "site", saveAs: "apps/site/og.png" })], [false, true]);
   const { d1 } = fakeD1();
   const added: any[] = [];
   const realFetch = globalThis.fetch;
@@ -1115,6 +1118,54 @@ await test("screenshotPage: an app's preview or live address, or any public page
       assert.equal(bad.content.length, 1);
       assert.match(bad.content[0].text, re);
     }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("screenshotPage saveAs: the live page at 1200 x 630 saved as a company file through the upload path (no card needed); only a .png, never the whole page, never without a connected agent", async () => {
+  const { d1 } = fakeD1();
+  const realFetch = globalThis.fetch;
+  const asked: any[] = [];
+  globalThis.fetch = (async (_url: string, init: any) => (asked.push(JSON.parse(init.body)), new Response(PNG, { headers: { "content-type": "image/png", "x-browser-ms-used": "500" } }))) as any;
+  const uploads: any[] = [];
+  let answer: any = { status: 200, body: { saved: ["apps/site/og.png"] } };
+  const ctx: any = {
+    sql: { exec: () => [] },
+    db: d1,
+    env: { CF_ACCOUNT_ID: "acc", CF_BROWSER_TOKEN: "t" },
+    companyId: "c1",
+    companySlug: "acme",
+    paidSubscriber: false,
+    apps: { list: () => [{ name: "site", previewUrl: "https://site--preview-abc123def--acme.openpolsia.app", liveUrl: "https://acme.openpolsia.app" }], usage: { add: () => {} } },
+    mcp: { grantId: "g", origin: "https://openpolsia.com", saveFiles: async (u: any, entries: any[]) => (uploads.push({ u, entries }), answer) }
+  };
+  try {
+    const r: any = await mcpRunTool(ctx, "screenshotPage", { app: "site", env: "production", saveAs: "apps/site/og.png", device: "phone" });
+    assert.equal(r.isError, false, r.content[0].text);
+    const meta = JSON.parse(r.content[0].text);
+    assert.deepEqual([meta.url, meta.saved, meta.size], ["https://acme.openpolsia.app/", "apps/site/og.png", "1200 x 630"]);
+    assert.deepEqual([asked[0].viewport.width, asked[0].viewport.height, asked[0].screenshotOptions], [1200, 630, { type: "png", fullPage: false }], "the link preview's size, on a desktop");
+    assert.deepEqual(uploads[0].u, { folder: "", replace: false });
+    assert.deepEqual([uploads[0].entries[0].path, Buffer.from(uploads[0].entries[0].bytes).equals(Buffer.from(PNG))], ["apps/site/og.png", true]);
+    assert.equal(r.content[1].type, "image", "the agent sees it too");
+    // What the upload refuses (its own checks and limits) says why
+    answer = { status: 200, body: { saved: [], notSaved: [{ path: "apps/site/og.png", reason: "the company's uploads for today are used up" }] } };
+    assert.match((await mcpRunTool(ctx, "screenshotPage", { app: "site", env: "production", saveAs: "apps/site/og.png" }) as any).content[0].text, /Not saved: the company's uploads for today are used up/);
+    const n = asked.length;
+    for (const [args, re] of [
+      [{ app: "site", saveAs: "apps/site/og.jpg" }, /saveAs is a \.png path/],
+      [{ app: "site", saveAs: "apps/site/og.png", fullPage: true }, /not fullPage/],
+      [{ app: "site", saveAs: "../og.png" }, /Not saved/]
+    ] as const) {
+      const bad: any = await mcpRunTool(ctx, "screenshotPage", args);
+      assert.equal(bad.isError, true, JSON.stringify(args));
+      assert.match(bad.content[0].text, re);
+    }
+    assert.match((await mcpRunTool({ ...ctx, mcp: { grantId: "g", origin: "https://openpolsia.com" } }, "screenshotPage", { app: "site", saveAs: "apps/site/og.png" }) as any).content[0].text, /connected agents/);
+    assert.equal(asked.length, n, "a refused saveAs renders nothing");
+    // A Build connection (Jan builds v1): only in the website's own folders
+    assert.deepEqual([buildRefuses({ client_id: BUILD_CLIENT_ID }, "screenshotPage", { app: "site", saveAs: "apps/site/og.png" }), buildRefuses({ client_id: BUILD_CLIENT_ID }, "screenshotPage", { app: "site", saveAs: "apps/shop/og.png" })], [false, true]);
   } finally {
     globalThis.fetch = realFetch;
   }
