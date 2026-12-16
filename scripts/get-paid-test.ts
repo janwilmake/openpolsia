@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { getPaid } from "../src/platform/get-paid";
+import { formIsForAll, getPaid } from "../src/platform/get-paid";
 import { STRIPE_COUNTRIES, stripeCountryRefusal, stripeTakes } from "../src/capabilities/payments/stripe-countries";
 import { dashboardHTML, signedInPage } from "../src/platform/pages/account-pages";
 import { BRANDS } from "../src/platform/brand";
@@ -88,12 +88,14 @@ await test("one company, nothing set up: a country of theirs we keep: straight o
   shots("get-paid-form.html", pick);
   // None kept: this visit's country, said, and the form waits for the click
   user("dee"), company("c-dee", "dee", "Dee");
-  const de = await getPaid(env, { userId: "dee", url: new URL("https://firmkit.ai/get-paid"), brand, routines: claude, requestCountry: "DE" });
+  const de = await getPaid({ ...env, SHARED_STRIPE: "on" }, { userId: "dee", url: new URL("https://firmkit.ai/get-paid"), brand, routines: claude, requestCountry: "DE" });
   assert.ok("body" in de);
   if ("body" in de) {
     assert.match(de.body, /data-to="\/api\/company\/c-dee\/stripe\/onboard"><input type="hidden" name="country" id="gpc" value="DE"><span class="gpc">Stripe account in Germany · <a href="\/get-paid\?company=c-dee&amp;pick=1">change<\/a><\/span>/);
     assert.match(de.body, /<button class="cta" type="submit" id="gpb">Open Stripe(&#39;|')s form<\/button>/);
     assert.doesNotMatch(de.body, /data-go/);
+    // Alone, no account for all yet: which form this is, above the country line
+    assert.match(de.body, /<p class="gpw"><b>This is your Stripe for all companies you run alone\.<\/b><\/p>\n<form[^>]*><input type="hidden" name="country" id="gpc" value="DE"><span class="gpc">Stripe account in Germany/);
     shots("get-paid-guess.html", de.body);
   }
   // Nothing at all: the Netherlands, also waiting
@@ -172,6 +174,18 @@ await test("Stripe once per founder, on for everyone: alone and no account for a
   assert.match(await body("gus", "?company=c-gus2"), /takes payments through your own Stripe account[\s\S]*Stripe paused it/);
 });
 
+await test("the dashboard knows when the form is for all companies they run alone: shared on, no account for all, nobody else in theirs", async () => {
+  const on = { ...env, SHARED_STRIPE: "on" };
+  user("hal"), company("c-hal", "hal", "Hal");
+  assert.equal(await formIsForAll(on, "hal", ["c-hal"]), true);
+  assert.equal(await formIsForAll(env, "hal", ["c-hal"]), false, "shared off");
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-hal', 'bo', 'member', '2026-12-10')`).run();
+  assert.equal(await formIsForAll(on, "hal", ["c-hal"]), false, "someone else in one");
+  main.exec(`DELETE FROM company_member WHERE company_id = 'c-hal'`);
+  main.prepare(`INSERT INTO stripe_owner_account (account_id, user_id, seller, first_company_id, charges_enabled, created_at, updated_at) VALUES ('acct_hal', 'hal', 'Hal', 'c-hal', 1, '2026-12-10', '2026-12-10')`).run();
+  assert.equal(await formIsForAll(on, "hal", ["c-hal"]), false, "an account for all already");
+});
+
 await test("in a client's name: theirs to finish, no form for the founder", async () => {
   user("eve", "BE"), company("c-eve", "eve", "Eve"), account("c-eve", { onboarding_for_email: "client@example.com" });
   const html = await body("eve");
@@ -196,6 +210,10 @@ await test("the dashboard: one Get paid; on the Next line when that is the step,
   const count = (h: string) => (h.match(/href="\/get-paid"/g) || []).length;
   const nl = { country: "NL", taken: true };
   const head = dash("form", { country: nl, head: true });
+  // The form would be their Stripe for every company they run alone: said above the country line
+  assert.match(dash("form", { country: nl, head: true, forAll: true }), /<span class="gpb"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><span class="gpc">Stripe account in Netherlands/);
+  assert.match(dash("pay", { country: nl, head: false, forAll: true }), /<p class="gpn"><span class="gpc">This is your Stripe for all companies you run alone\.<\/span><br><span class="gpc">Stripe account in Netherlands/);
+  if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-get-paid-for-all.html"), dash("form", { country: nl, head: true, forAll: true }));
   assert.equal(count(head), 1);
   assert.match(head, /<span class="gpb"><span class="gpc">Stripe account in Netherlands · <a href="\/get-paid\?pick=1">change<\/a><\/span><a class="cta sec" href="\/get-paid">Get paid<\/a><\/span>/);
   for (const s of ["pay", "payForm"]) {

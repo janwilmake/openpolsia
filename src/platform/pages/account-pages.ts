@@ -50,7 +50,7 @@ import { ALSO_CSS, WAITLIST_CSS, alsoWorksIn, waitlistBlock, type WaitlistView }
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { stepOfId, type StepId } from "../founder-step";
-import { GET_PAID_CSS, countryLine, getPaidButton, type PayCountry } from "./get-paid-button";
+import { FOR_ALL_LINE, GET_PAID_CSS, countryLine, getPaidButton, type PayCountry } from "./get-paid-button";
 import { GET_PAID_PATH } from "../founder-step";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
@@ -738,7 +738,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  waiting list's block (waiting: they are on it), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts) */ step?: StepId | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean } }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts) */ step?: StepId | null; /** Get paid (get-paid.ts): the country Stripe's form opens for; head: its button in the head (not when the Next line has it) */ getPaid?: { country: PayCountry; head: boolean; /** the form becomes their Stripe for all companies they run alone */ forAll?: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -752,12 +752,12 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   // Get paid's own step: its line says when Stripe isn't in their country
   const paid = !!step?.button && "href" in step.button && step.button.href === GET_PAID_PATH;
   // (its country line above it, as above the head's button)
-  const next = (paid && i.getPaid ? `<p class="gpn">${countryLine(i.getPaid.country)}</p>` : "") + nextLine(step, i.routines, brand, i.step);
+  const next = (paid && i.getPaid ? `<p class="gpn">${i.getPaid.forAll ? `${FOR_ALL_LINE}<br>` : ""}${countryLine(i.getPaid.country)}</p>` : "") + nextLine(step, i.routines, brand, i.step);
   // Without a company: their AI goes on with it (the first message, the company); without an AI: Get started
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country, i.getPaid.forAll) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<style>${WAITLIST_CSS}</style>${waitlistBlock(i.waiting.lang, { ...i.waiting, from: "dashboard" })}

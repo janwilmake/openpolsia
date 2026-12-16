@@ -3,7 +3,7 @@ import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
-import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
+import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, formIsForAll, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
 import { makeOwnerAccount } from "./capabilities/payments/stripe-owner";
 import { FOR_OWNER_ACCOUNT, STEPUP_CLEAR, useStepup, verifyHref } from "./platform/stepup";
 import { stripeCountryRefusal } from "./capabilities/payments/stripe-countries";
@@ -1201,7 +1201,8 @@ const worker = {
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
-      const getPaidHere = getPaidOn ? { country, head: !(founder?.step && PAID_STEPS.includes(founder.step)) } : undefined;
+      const forAll = getPaidOn ? await formIsForAll(env, session.user.id, companies.filter((c) => c.role === "owner").map((c) => c.id)) : false;
+      const getPaidHere = getPaidOn ? { country, head: !(founder?.step && PAID_STEPS.includes(founder.step)), forAll } : undefined;
       // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
       const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
       // On the waiting list (waitlist.ts): its block instead of Get started;

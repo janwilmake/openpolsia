@@ -64,6 +64,19 @@ export async function sellsThroughOwner(env: Pick<Env, "DB" | "SHARED_STRIPE" | 
   if (!sharedOn(env, companyId) || (await getAccount(env.DB, companyId, "live"))) return null;
   return (await aloneIn(env, companyId)) ? acct : null;
 }
+/** The dashboard: Get paid's form would be the founder's Stripe for all
+ *  companies they run alone (shared on, no account for all yet, and nobody
+ *  else in any company they own: D1 only, no company object asked) */
+export async function formIsForAll(env: Pick<Env, "DB" | "SHARED_STRIPE">, userId: string, companyIds: string[]): Promise<boolean> {
+  if (!companyIds.length || !companyIds.every((id) => sharedOn(env, id))) return false;
+  const r = await env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM stripe_owner_account WHERE user_id = ?1) AS owner, (SELECT COUNT(*) FROM company_member m JOIN "company" c ON c.id = m.company_id WHERE c.user_id = ?1) AS others`
+  )
+    .bind(userId)
+    .first<{ owner: number; others: number }>()
+    .catch(() => null);
+  return !!r && !r.owner && !r.others;
+}
 export const OWNER_ACCOUNT_REFUSAL = "This company takes payments through your own Stripe account. For an account of its own, ask your AI (setupPayments with own).";
 /** POST {company, seller}: this company's verified account becomes the founder's for all their solo companies (worker.ts) */
 export const GET_PAID_OWNER_API = "/api/get-paid/owner";
@@ -145,7 +158,7 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
     ? `<label>Where you live, or where your business is registered<select name="country" id="gpc">${select}</select><small>Payouts go to a bank account in that country.</small></label>`
     : `<input type="hidden" name="country" id="gpc" value="${pc.country}">${countryLine(pc, pickHref)}`;
   const go = !picking && pc.source === "stored";
-  const body = `${head}<p><b>${name}</b>: Stripe needs a few details once, about ${ONBOARDING_MINUTES} minutes: your name, date of birth, address, phone, bank account and what you sell. Our fee is ${escapeHtml(fee)}; the rest goes to your bank.${whose ? ` <b>${whose}</b>` : ""}</p>
+  const body = `${head}<p><b>${name}</b>: Stripe needs a few details once, about ${ONBOARDING_MINUTES} minutes: your name, date of birth, address, phone, bank account and what you sell. Our fee is ${escapeHtml(fee)}; the rest goes to your bank.</p>${whose ? `\n<p class="gpw"><b>${whose}</b></p>` : ""}
 <form class="gpf" id="gpf" data-to="${onboard}"${go ? ' data-go="1"' : ""}>${country}
 <p class="no" id="gpn" hidden></p><button class="cta" type="submit" id="gpb"${pc.taken ? "" : " disabled"}>${go ? "Opening Stripe's form…" : "Open Stripe's form"}</button></form>`;
   return { body, scripts: [GET_PAID_SCRIPT] };
