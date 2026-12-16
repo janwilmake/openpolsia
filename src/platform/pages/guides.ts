@@ -510,5 +510,5 @@ export function llmsTxt(origin: string): string {
 /** /robots.txt, the same on every brand host: everything but the signed-in
  *  and API paths, and where the sitemap is (on SEO_HOME) */
 export function robotsTxt(): string {
-  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect/\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
 }

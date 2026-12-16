@@ -51,6 +51,7 @@ import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { forCompany, stepOfId, type StepId } from "../founder-step";
 import { FOR_ALL_LINE, GET_PAID_CSS, countryLine, getPaidButton, type PayCountry } from "./get-paid-button";
+import { CONNECT_CSS } from "./connect-rows";
 import { GET_PAID_PATH } from "../founder-step";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
@@ -399,7 +400,7 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}`;
+${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}${CONNECT_CSS}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;

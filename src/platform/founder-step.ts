@@ -3,6 +3,8 @@
 // dashboard's "Next" line, the founder's own AI (nextStep in whoami,
 // companyOverview, a page put live and a form tested: mcp.ts), and what
 // comes after it (the emails: Firmkit company files, plans/never-stuck.md).
+// Beside the one step, the setup still open per company (setupOpen: the
+// instructions' line once a chat, whoami's setup and /connect).
 //
 // Read from what other tables hold already (SOURCES below), for everyone
 // (the hourly cron) or for one person (the dashboard). Kept in founder_step
@@ -529,12 +531,12 @@ export function forCompany(s: Step | null, name: string | null | undefined): Ste
   return s?.button && name && "say" in s.button ? { ...s, button: { ...s.button, say: s.button.say.replace(ASK_PREFIX, `${ASK_PREFIX}for ${name}, `) } } : s;
 }
 
-/** read's answer, or null when it fails or takes longer than DASHBOARD_WAIT_MS */
-export async function inTime<T>(read: () => Promise<T>): Promise<T | null> {
+/** read's answer, or null when it fails or takes longer than waitMs */
+export async function inTime<T>(read: () => Promise<T>, waitMs = DASHBOARD_WAIT_MS): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     read().catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)),
-    new Promise<null>((ok) => (timer = setTimeout(() => (console.error("founder step not read in time"), ok(null)), DASHBOARD_WAIT_MS)))
+    new Promise<null>((ok) => (timer = setTimeout(() => (console.error("founder step not read in time"), ok(null)), waitMs)))
   ]).finally(() => clearTimeout(timer));
 }
 
@@ -581,8 +583,17 @@ export async function stepLater(db: D1Database, userId: string, step: string, no
  *  dashboard), so the dashboard moves on without waiting for the hour */
 export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<void> {
   const f = (await founders(env, { user: userId, now }))?.get(userId);
-  const p = f?.place;
-  if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, company_id = ?, companies = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, f.company, companiesJson(f), new Date(now).toISOString(), userId).run();
+  if (f) await keepStep(env.DB, f, now);
+}
+
+/** One person's place and milestones, as worked out now, over their kept
+ *  row (none yet: the hourly run makes it) */
+export async function keepStep(db: D1Database, f: Founder, now = Date.now()): Promise<void> {
+  const p = f.place;
+  await db
+    .prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, milestones = ?, company_id = ?, companies = ?, updated_at = ? WHERE user_id = ?`)
+    .bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, JSON.stringify(keptJson(f.milestones)), f.company, companiesJson(f), new Date(now).toISOString(), f.id)
+    .run();
 }
 
 /** Milestones as kept: in MILESTONES' order, only what happened */
@@ -597,6 +608,101 @@ export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string
 
 /** Steps whose button is Get paid's: the dashboard shows no second one */
 export const PAID_STEPS: readonly StepId[] = ["pay", "payForm", "offer"];
+
+// ---------- Setup: what a company still needs, each until it is done ----------
+//
+// Jan, 16 Dec 2026: every chat about a company reminds the founder once of
+// the setup still open there, so payments and socials are one click away
+// right after their first message. From the milestones above, nothing new
+// tracked: the founder's own AI gets it in its instructions and whoami
+// (mcp.ts SETUP_LINE), the founder a page with a button for each (/connect:
+// connect-setup.ts). Per company where the milestone is (payments,
+// socials), the founder's own for daily ideas and voice.
+
+/** The page with a button for each (connect-setup.ts): ?company=<slug> */
+export const SETUP_PATH = "/connect";
+export const SETUP_ITEMS = ["pay", "social", "ideas", "voice"] as const;
+export type SetupItem = (typeof SETUP_ITEMS)[number];
+/** Each as the founder's AI says it */
+export const SETUP_WORDS: Record<SetupItem, string> = {
+  pay: "taking payments (Stripe)",
+  social: "a social account",
+  ideas: "daily ideas",
+  voice: "voice from the phone (Always allow, Confirm in the chat)"
+};
+
+export interface SetupFacts {
+  /** The founder's own milestones and this company's */
+  m: Milestones;
+  /** "Confirm in the chat" is on now */
+  confirmOn: boolean;
+  /** They turned the daily ideas off: not asked again */
+  ideasStopped: boolean;
+}
+
+/** What is open, in SETUP_ITEMS' order. Payments: until Stripe takes them
+ *  (payReady); socials: until one is connected; daily ideas: until they ran
+ *  by themselves (ideasOn), or never once turned off; voice: Always allow
+ *  seen (3 calls in 10 s; their word for it doesn't count) and Confirm in
+ *  the chat on now, only where it applies (voice: Claude), as payments
+ *  (pay: not on ChatGPT, as aiStepOf). Pure: the checks use it too. */
+export function setupOpen(f: SetupFacts, o: { voice: boolean; pay: boolean }): SetupItem[] {
+  const open: Record<SetupItem, boolean> = {
+    pay: o.pay && !f.m.payReady,
+    social: !f.m.social,
+    ideas: !f.m.ideasOn && !f.ideasStopped,
+    voice: o.voice && !(f.m.allowSeen && f.confirmOn)
+  };
+  return SETUP_ITEMS.filter((k) => open[k]);
+}
+
+/** The setup facts of one company of theirs, from what was just worked out */
+export const setupFactsOf = (f: Founder, companyId: string): SetupFacts | null => {
+  const c = f.companies.get(companyId);
+  return c ? { m: c.milestones, confirmOn: !!c.now.confirmOn, ideasStopped: c.now.ideasStopped } : null;
+};
+
+export interface Setup {
+  /** The company it is about (theirs) */
+  company: { id: string; slug: string; name: string };
+  open: SetupItem[];
+  /** The page, absolute */
+  link: string;
+}
+
+export const setupLink = (origin: string, slug: string): string => `${origin}${SETUP_PATH}?company=${encodeURIComponent(slug)}`;
+
+/** What is still open in a company the founder owns (company: its id;
+ *  without: the one used last), for their AI: the hourly row (one query),
+ *  worked out now when it has none of this company yet. null: not theirs,
+ *  none, or not read in time (waitMs). */
+export async function setupOf(env: Pick<Env, "DB" | "WAITLIST">, userId: string, o: { company?: string | null; origin: string; voice: boolean; pay: boolean; waitMs?: number }): Promise<Setup | null> {
+  const read = async (): Promise<Setup | null> => {
+    const row = await env.DB.prepare(`SELECT milestones, company_id, companies FROM founder_step WHERE user_id = ?`).bind(userId).first<{ milestones: string; company_id: string | null; companies: string | null }>();
+    const id = o.company || row?.company_id;
+    if (!id) return null;
+    const co = await env.DB.prepare(
+      `SELECT c.id, c.slug, c.name, EXISTS (SELECT 1 FROM confirm_in_chat s WHERE s.user_id = ?2 AND s.off_at IS NULL) AS confirm_on,
+         EXISTS (SELECT 1 FROM ideas_state s WHERE s.user_id = ?2 AND s.stopped_at IS NOT NULL) AS stopped
+       FROM "company" c WHERE c.id = ?1 AND c.user_id = ?2`
+    )
+      .bind(id, userId)
+      .first<{ id: string; slug: string; name: string; confirm_on: number; stopped: number }>();
+    if (!co?.slug) return null;
+    let facts: SetupFacts | null = null;
+    try {
+      const own = JSON.parse(row?.milestones || "{}") as Milestones;
+      const mine = row?.companies ? (JSON.parse(row.companies)[co.id]?.m as Milestones | undefined) : undefined;
+      if (mine) facts = { m: { ...Object.fromEntries(OWN.filter((k) => own[k]).map((k) => [k, own[k]])), ...mine }, confirmOn: !!co.confirm_on, ideasStopped: !!co.stopped };
+    } catch {}
+    if (!facts) {
+      const f = await founderNow(env, userId);
+      facts = f ? setupFactsOf(f, co.id) : null;
+    }
+    return facts ? { company: { id: co.id, slug: co.slug, name: co.name }, open: setupOpen(facts, o), link: setupLink(o.origin, co.slug) } : null;
+  };
+  return inTime(read, o.waitMs);
+}
 
 // ---------- Posts: in the company's own database ----------
 

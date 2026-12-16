@@ -643,5 +643,61 @@ await test("before the migration: nothing breaks, nobody is asked", async () => 
   main.exec("ALTER TABLE gone RENAME TO founder_intro");
 });
 
+await test("setup (founder-step.ts setupOf): the owner's own AI gets what is still open in the company, in its instructions and whoami, with the /connect link; none for a member, in a scheduled run, or once all is done; /connect renders and its Connect makes connectSocial's link", async () => {
+  reset();
+  for (const m of ["0126_daily_ideas", "0133_confirm_in_chat"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  run(`DELETE FROM founder_step`);
+  run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', 'social', '{}', 'c1', '{"c1":{"step":"social","m":{}}}', ?)`, nowIso);
+  const open = { open: ["taking payments (Stripe)", "a social account", "daily ideas"], link: ORIGIN + "/connect?company=acme" };
+  // (this connection isn't the Claude app: no voice)
+  assert.deepEqual((await tool(ada.token, "whoami", {})).data.setup, open);
+  assert.equal((await tool(ada.token, "listApps", {})).data.setup, undefined, "only whoami");
+  assert.equal((await tool(bo.token, "whoami", { company: "acme" })).data.setup, undefined, "a member: the owner's to set up");
+  run(`UPDATE mcp_grant SET run_at = ? WHERE id = ?`, new Date().toISOString(), ada.grant);
+  assert.equal((await tool(ada.token, "whoami", {})).data.setup, undefined, "a scheduled run");
+  run(`UPDATE mcp_grant SET run_at = NULL`);
+  // The instructions: the same list, early, with the link
+  const instructions = async (token: string) => {
+    run(`DELETE FROM daily_cap`);
+    const res = await call(ORIGIN + "/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } })
+    });
+    return String(((await res.json()) as any).result.instructions);
+  };
+  const said = await instructions(ada.token);
+  assert.match(said, /Setup still open in acme: taking payments \(Stripe\), a social account, daily ideas\. After you've answered the founder's first message in this chat, say once, in one line, what's still open, with this link: https:\/\/openpolsia\.com\/connect\?company=acme\./);
+  assert.ok(said.indexOf("Setup still open") < said.indexOf("Skills: "));
+  // /connect: signed in, her company's rows; another's company: her own list
+  const cookie = await sessionCookie("u1");
+  const page = await call(ORIGIN + "/connect?company=acme", { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes('<h1 class="su-h">Set up Acme</h1>') && html.includes('href="/get-paid?company=c1">Get paid</a>') && html.includes('value="bluesky">Bluesky</button>'), html.slice(0, 400));
+  assert.ok(!html.includes('value="instagram"'), "a network still in its review isn't offered");
+  assert.equal((await call(ORIGIN + "/connect?company=felt-works", { headers: { cookie } })).headers.get("location"), "/connect");
+  assert.match(String((await call(ORIGIN + "/connect")).headers.get("location")), /\/sign-in\?next=%2Fconnect$/);
+  // Connect: connectSocial's one-time link for her company, made with her own connection, and on to it
+  const go = await call(ORIGIN + "/connect", form(cookie, "company=c1&network=bluesky"));
+  assert.equal(go.status, 303);
+  assert.match(String(go.headers.get("location")), /^\/connect\/bluesky\/opsc_[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(q(`SELECT grant_id, company_id, network FROM social_connect_link ORDER BY created_at DESC LIMIT 1`)[0], { grant_id: ada.grant, company_id: "c1", network: "bluesky" });
+  assert.equal((await call(ORIGIN + "/connect", form(cookie, "company=c1&network=bluesky", "cross-site"))).status, 403, "only from its own page");
+  const theirs = await call(ORIGIN + "/connect", form(cookie, "company=c2&network=bluesky"));
+  assert.ok(theirs.status === 400 && (await theirs.text()).includes("Not your company."));
+  const review = await call(ORIGIN + "/connect", form(cookie, "company=c1&network=instagram"));
+  assert.ok(review.status === 400 && /That network can.{1,6}t be connected yet\./.test(await review.text()));
+  // All done: nothing in whoami, nothing in the instructions
+  run(`UPDATE founder_step SET milestones = ?, companies = ? WHERE user_id = 'u1'`, JSON.stringify({ ideasOn: nowIso }), JSON.stringify({ c1: { step: null, m: { payReady: nowIso, social: nowIso } } }));
+  assert.equal((await tool(ada.token, "whoami", {})).data.setup, undefined);
+  assert.doesNotMatch(await instructions(ada.token), /Setup still open/);
+  // A stop of the daily ideas counts as done for them
+  run(`UPDATE founder_step SET milestones = '{}' WHERE user_id = 'u1'`);
+  run(`INSERT OR REPLACE INTO ideas_state (user_id, stopped_at) VALUES ('u1', ?)`, nowIso);
+  assert.equal((await tool(ada.token, "whoami", {})).data.setup, undefined);
+  run(`DELETE FROM ideas_state`);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

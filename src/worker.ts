@@ -97,7 +97,8 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload"
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { FILE_TRANSFER_PATH, handleFileTransfer, sweepFileTransfers } from "./mcp/mcp-file-transfer";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
-import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
+import { connectOrigin, handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
+import { connectPage, connectPost, SETUP_PATH } from "./platform/connect-setup";
 import { disconnectTheirAccounts, pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { pruneSocialLinkRows, socialLinkDigests } from "./capabilities/social/social-link";
 import { pruneSignupCodes, untagSignup } from "./capabilities/social/signup-codes";
@@ -195,7 +196,8 @@ export type { Env } from "./platform/types";
  * its buttons and its passkey check (/approvals, approvals.ts, stepup.ts);
  * and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
- * button and form (/connect/, social-connect.ts); and the Subscribe
+ * button and form (/connect/, social-connect.ts), and the setup page's
+ * Connect buttons (/connect, connect-setup.ts); and the Subscribe
  * button of the billing page (/billing, mcp-account.ts); and the page where
  * someone in the team accepts to pay (/pay/, payer-routes.ts); and the Keep
  * button of an agent trial's claim link (/claim/, mcp-trial.ts); and the
@@ -214,7 +216,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -1137,6 +1139,31 @@ const worker = {
       if ("redirect" in out) return new Response(null, { status: 302, headers: { Location: out.redirect, "Cache-Control": "no-store" } });
       const body = signedInPage({ title: "Get paid", brand, email: session.user.email, me: session.user, body: out.body, scripts: out.scripts, approvals: await pendingCount(env.DB, session.user.id) });
       return new Response(body, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
+    }
+
+    // --- What a company still needs set up, a button each (connect-setup.ts):
+    // the link the founder's AI gives once a chat; POST: a network's Connect ---
+    if (url.pathname === SETUP_PATH && (request.method === "GET" || request.method === "POST")) {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) {
+        request.body?.cancel().catch(() => {});
+        return signInRedirect(request, url.pathname + url.search);
+      }
+      const brand = brandOfHost(hostname);
+      const headers = { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" };
+      let error: string | null = null;
+      if (request.method === "POST") {
+        const fields = new URLSearchParams(await request.text().catch(() => ""));
+        const out = await connectPost(env, { userId: session.user.id, fields, origin: connectOrigin(env, url) });
+        if ("to" in out) return new Response(null, { status: 303, headers: { Location: out.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+        error = out.error;
+        if (out.company) url.searchParams.set("company", out.company);
+      }
+      const clients = await connectedClients(env.DB, session.user.id).catch(() => []);
+      const out = await connectPage(env, { userId: session.user.id, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) }, waitUntil: (p) => ctx.waitUntil(p), error });
+      if ("redirect" in out) return new Response(null, { status: 302, headers: { Location: out.redirect, "Cache-Control": "no-store" } });
+      const body = signedInPage({ title: "Set up", brand, email: session.user.email, me: session.user, body: out.body, scripts: out.scripts, approvals: await pendingCount(env.DB, session.user.id) });
+      return new Response(body, { status: error ? 400 : 200, headers });
     }
 
     // --- Get paid: this company's verified account becomes the founder's
