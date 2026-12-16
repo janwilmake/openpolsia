@@ -15,7 +15,7 @@ import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capab
 import { appsBrandOf, brandOfHost, faviconResponse, formerSiteBrandOf, siteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
-import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
+import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerms, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
@@ -973,9 +973,9 @@ const worker = {
     // there, themselves (payer-routes.ts)
     if (url.pathname.startsWith(PAYER_PATH)) return handlePayerPage(request, env, url, auth);
 
-    // --- New terms: the dashboard's OK (terms-versions.ts). Signed in,
+    // --- The terms: the dashboard's OK (terms-versions.ts). Signed in,
     // same-origin (isCrossSiteWrite above), only a version the founder was
-    // notified of ---
+    // notified of, or the one in force when they never accepted any ---
     if (url.pathname === "/api/terms/accept" && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -1066,8 +1066,11 @@ const worker = {
         const copy = await dpaCopyHTML(env, { company, ownerEmail: company.owner_email, ownerCreatedAt: String(company.owner_created || ""), accepted: await lastDpa(env.DB, company.id), brand: brandOfHost(hostname) });
         return new Response(copy, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex" } });
       }
-      // New terms they were notified of and haven't OK'd (terms-versions.ts)
-      const terms = await pendingTerms(env.DB, session.user.id);
+      // The terms, when they never accepted any (an account from before
+      // sign-in asked), else new ones they were notified of and haven't OK'd
+      // (terms-versions.ts): one line with OK, nothing waits for it
+      const never = await unacceptedTerms(env.DB, session.user.id);
+      const terms = never ? { id: never, agree: true as const } : await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
       // What waits for their passkey, across their companies (confirmations.ts): the header's Approvals badge
       const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms, approvals: await pendingCount(env.DB, session.user.id) };

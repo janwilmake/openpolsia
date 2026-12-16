@@ -95,6 +95,19 @@ export const rich = (s: string, vars: Record<string, string> = {}, tag = "strong
     .replace(/\*([^*]+)\*/g, `<${tag}>$1</${tag}>`)
     .replace(/\{(\w+)\}/g, (all, k) => (vars[k] === undefined ? all : esc(vars[k])));
 
+/** "... you agree to the Terms, the Privacy policy and the DPA ...": a
+ *  sentence with {terms}, {privacy} and {dpa} as HTML, each a link (a new
+ *  tab: nothing typed on the page is lost). The one source of these links:
+ *  sign-in, the start flow, the consent page, a takeover, the dashboard. */
+export function agreeHTML(lang: Lang, sentence: string): string {
+  const words = stringsOf(lang).build;
+  const link = (path: string, word: string) => `<a href="/${path}" target="_blank" rel="noopener">${esc(word)}</a>`;
+  return rich(sentence).replace("{terms}", link("terms", words.terms)).replace("{privacy}", link("privacy", words.privacy)).replace("{dpa}", link("dpa", words.dpa));
+}
+
+/** The same in English for a page that isn't translated: "By allowing,", ... */
+export const agreeEnglish = (by: string): string => agreeHTML("en", `${by} you agree to the {terms}, the {privacy} and the {dpa}, and confirm you are 18 or older.`);
+
 /** The small language menu: no script, every link a page of its own.
  *  `href` says where a language's link goes. */
 export function langMenu(lang: Lang, href: (l: Lang) => string): string {

@@ -5,7 +5,7 @@
 // month's numbers have settled by then).
 //
 // - Who: company_builder (migration 0094), filled by a D1 trigger when a
-//   company's owner changes the first time (members.ts handOver; an agent
+//   company's owner changes the first time (handover.ts handOver; an agent
 //   trial's claim doesn't count). Paid only while the builder isn't the
 //   company's owner again.
 // - Revenue (never pass-through cost), per company and month, counted only

@@ -103,7 +103,7 @@ function d1(db: DatabaseSync): D1Database {
 
 const main = new DatabaseSync(":memory:");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, last_used_at TEXT)`);
-for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0038_mcp", "0050_mcp_grant_ref", "0051_onboarding"]) {
+for (const m of ["0001_auth", "0047_brand", "0013_daily_caps", "0046_signup_source", "0068_user_country", "0011_admin_access", "0010_alert_log", "0105_session_sign_in", "0038_mcp", "0050_mcp_grant_ref", "0051_onboarding", "0087_notices"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 main.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, role TEXT, created_at TEXT)`);
@@ -481,6 +481,16 @@ await test("waiting list: a phone number for Jan, checked loosely, kept, the adm
   assert.equal(row.phone, "0612345678");
   assert.ok(row.consented_at && row.consent_text!.startsWith("I'm OK with the call being recorded"));
   assert.deepEqual(row.links, ["https://wl-phil.example/"]);
+  // ... and when they accepted the terms, if they did (terms-versions.ts)
+  assert.deepEqual([row.terms_at, row.terms_version], [null, null]);
+  main.prepare(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', '')`).run();
+  main.prepare(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES (?, '2099-01-01', 'notified', 'notice', '2099-01-01')`).run(id);
+  const signed = new Browser();
+  const u = new URL(await emailLink(signed, "wl-phil@example.com", "/waitlist/thanks"));
+  await signed.post("/sign-in/link", { token: u.searchParams.get("token")!, next: "/waitlist/thanks", agreed: "1" });
+  const now = (await waitlistForAdmin(DB)).find((r) => r.email === "wl-phil@example.com")!;
+  assert.equal(now.terms_version, "2026-12-01");
+  assert.ok(Math.abs(Date.parse(now.terms_at!) - Date.now()) < 60_000);
   assert.ok(!(await waitlistForAdmin(DB)).some((r) => r.email === "wl-busy@example.com"), "someone already in isn't waiting");
   const peek = await b.req("/admin/api/waitlist", { headers: { accept: "application/json" } });
   assert.notEqual(peek.status, 200);
@@ -1257,7 +1267,8 @@ await test("in Dutch, start to end: every page, sign-in and its email; kept for 
   const empty = await b.post("/start/grow", { onboarding: "existing", onboarding_text: "" });
   shown(await empty.text(), nl.start.empty);
   const page = await b.followed(await b.post("/start/grow", { onboarding: "existing", onboarding_text: "Bakkerij in Gent" }));
-  shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.signIn.terms);
+  shown(page.html, nl.signIn.google, nl.signIn.send, nl.signIn.or, nl.build.terms);
+  assert.ok(page.html.includes('<p class="agree">Door in te loggen ga je akkoord met de <a href="/terms"'));
   shown(await (await b.post("/sign-in", { via: "email", email: "nope", next: "/start" })).text(), nl.signIn.badEmail);
   const link = await emailLink(b, "bakker@example.com");
   const mail = mails.at(-1)!;

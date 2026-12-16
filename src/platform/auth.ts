@@ -1,4 +1,5 @@
 import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { D1Dialect } from "kysely-d1";
 import type { Env } from "./types";
@@ -7,6 +8,7 @@ import { recordCountry } from "./founder-country";
 import { DEFAULT_BRAND, siteBrandOf, brandSiteHost, type Brand } from "./brand";
 import { pictureOf } from "./picture";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "./encode";
+import { recordAccepted } from "./terms-versions";
 
 /** Better Auth's base URL for a request: a brand's own site for that
  *  brand's host, as asked (firmkit.ai, and firmkit.cc for the sign-ins
@@ -30,6 +32,17 @@ export function authBaseURL(env: Pick<Env, "BETTER_AUTH_URL">, url?: URL | null)
 export function createAuth(env: Env, url?: URL | null) {
   return betterAuth(authOptions(env, url));
 }
+
+/** The same for a Google or Microsoft sign-in started by a button under
+ *  "By signing in you agree to ..." (sign-in.ts): its state, kept on the
+ *  server and bound to this browser, says so (Better Auth's serverContext:
+ *  never from a request's body), and the callback that completes it stores
+ *  the acceptance for the account that signed in. A sign-in started any
+ *  other way (an invite's page, the admin's, a POST to /api/auth) has none. */
+export function signInPageAuth(env: Env, url?: URL | null): Auth {
+  return betterAuth({ ...authOptions(env, url), hooks: { before: createAuthMiddleware(async () => addOAuthServerContext({ [TERMS_SHOWN]: true })) } }) as unknown as Auth;
+}
+const TERMS_SHOWN = "termsShown";
 
 /** How a sign-in session started (session.sign_in, migration 0105) */
 export type SignInMethod = "google" | "microsoft" | "email-link";
@@ -162,6 +175,11 @@ function authOptions(env: Env, url?: URL | null, via?: SignInMethod) {
               }
             }
             await recordCountry(env.DB, session.userId, ctx?.request);
+            // Started under the line about the terms (signInPageAuth); not
+            // stored: the dashboard asks (unacceptedTerms)
+            if ((await getOAuthState().catch(() => null))?.serverContext?.[TERMS_SHOWN] === true) {
+              await recordAccepted(env.DB, session.userId, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
+            }
             if (googlePicture !== undefined) {
               await env.DB.prepare(`UPDATE "user" SET image = ?1 WHERE id = ?2 AND image IS NOT ?1`)
                 .bind(googlePicture, session.userId)

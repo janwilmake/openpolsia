@@ -18,7 +18,7 @@ import type { Brand } from "../../platform/brand";
 import type { Onboarding } from "../../platform/onboarding";
 import { line, shell, type AnswerError } from "../../platform/pages/start-pages";
 import { esc, icon } from "../../platform/pages/site-kit";
-import { DEFAULT_LANG, stringsOf, type Lang } from "../../platform/strings";
+import { DEFAULT_LANG, agreeEnglish, stringsOf, type Lang } from "../../platform/strings";
 
 const CSS = `
 .foot button{border:0;background:none;padding:6px 0;font:inherit;color:var(--muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
@@ -100,8 +100,7 @@ export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wai
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  Firmkit company files: research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */
-export const CONSENT_AGREE_HTML =
-  'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a>, the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a> and the <a href="/dpa" target="_blank" rel="noopener">DPA</a>, and confirm you are 18 or older.';
+export const CONSENT_AGREE_HTML = agreeEnglish("By allowing,");
 
 export interface ConsentView {
   clientName: string;

@@ -18,12 +18,17 @@
 // stored with the invite (invite-why.ts); invite asks the founder for it.
 //
 // The handover, two ways, one at a time per company, one batch at the end
-// (members.ts handOver), the same page (handoverPage):
+// (handover.ts handOver), the same page (handoverPage):
 // - invite with role "owner" (the owner only; a client who isn't in the
-//   team yet): /invite/<token>; accepting makes them the owner and the
-//   inviter an admin at once. Someone in the team already: a transfer.
+//   team yet): /invite/<token>; accepting makes them the owner at once.
+//   Someone in the team already: a transfer.
 // - /transfer/<token>: the owner proposed a member as the new owner; only
 //   that person, signed in, can accept (7 days).
+// The page has the line about the terms (agreeHTML): Take over stores that
+// the new owner accepts them ("takeover", terms-versions.ts) before
+// anything moves. And a box, unticked: the old owner may stay as an admin.
+// Unticked, they are out of the team in the same batch, with what a removal
+// does (afterTransfer), and the page says what stops with them.
 // What moves (also in the PR and Firmkit company files: research/multiplayer-and-team.md):
 // - The company, its apps, documents, email, domains connected to it, repos,
 //   files, secrets and cards: they are the company's, nothing to move.
@@ -53,10 +58,11 @@
 //   the renewal-failure path turns auto-renew off, with notice). In anyone
 //   else's name a transfer waits (a registrant change goes through support).
 // - Social accounts: each stays with the person who connected it. The old
-//   owner stays in the team as an admin, so theirs stay connected until they
-//   leave or are removed (then they are disconnected, as anyone's).
+//   owner's stay connected while they stay as an admin, and are disconnected
+//   when they don't (as anyone's who leaves).
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
+// - The phone: its number and where calls go stay as set.
 // - The company's own emails (weekly review, alerts) go to the new owner.
 import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
 import { requireDpa } from "../platform/subprocessors";
@@ -66,6 +72,8 @@ import { shownAction, workingTools } from "./tool-surface";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signOutThen, signsInWithGoogle, switchGoogleAccount, type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
+import { agreeEnglish } from "../platform/strings";
+import { recordAccepted, unacceptedTerms } from "../platform/terms-versions";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
@@ -75,8 +83,8 @@ import { startForMember } from "../platform/start-flow";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { endBuilderAccess, isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
-import { disconnectTheirAccounts } from "../capabilities/social/social";
-import { CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
+import { disconnectTheirAccounts, theirAccounts } from "../capabilities/social/social";
+import { AGREED, CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
 import { billingUrl } from "./mcp-chatgpt";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, noCompanyAnswer, notFound, type McpState } from "./mcp-account";
@@ -92,8 +100,6 @@ import {
   atLeast,
   cancelHandover,
   companyPeople,
-  completeOwnerInvite,
-  completeTransfer,
   companyMembersMax,
   BUILDER_EMAIL,
   deleteMember,
@@ -105,14 +111,13 @@ import {
   openInvites,
   openTransfer,
   roleOf,
-  transferBlockers,
-  transferCarries,
   withMembers,
   insertInvite,
   type MemberRole,
   type MemberRow,
   type Role
 } from "../platform/members";
+import { completeOwnerInvite, completeTransfer, transferBlockers, transferCarries } from "../platform/handover";
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { isPaidCompany, payLifts } from "../platform/paid-limits";
@@ -164,7 +169,7 @@ export const MEMBERS_TOOL: McpToolDef = {
     `[revoke] Withdraws an open invite or handover.\n` +
     `[remove] Takes someone out (your own email: leave); their social accounts are disconnected. Removing someone or giving a lower role ends every sign-in to the company's own data in its apps (env.COMPANY; customers stay signed in). Someone who could deploy may have kept an app's AUTH_SECRET: redeploy its apps from reviewed code, or setAppEnabled signOutUsers.\n` +
     `[role] Member or admin (the owner only).\n` +
-    `[transfer] Hand the company to someone in the team; they accept on a link (${TRANSFER_TTL_MS / 86400_000} days), the old owner stays admin.\n` +
+    `[transfer] Hand the company to someone in the team; they accept on a link (${TRANSFER_TTL_MS / 86400_000} days), and choose whether the old owner stays as an admin.\n` +
     `[cancelTransfer] Withdraws the open handover.\n` +
     `[rules] Roles: member does the work; admin also settings, domains, social accounts, cards, the team; owner also live payments, the wallet, deleting, handing over. ` +
     MEMBERS_SEATS_TEXT +
@@ -230,9 +235,12 @@ function movesForOwner(c: HandoverCarries, origin: string) {
     ...(c.domains.length
       ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
       : {}),
-    you: "You stay in the team as an admin; the new owner can change that."
+    you: "The new owner chooses on that page whether you stay as an admin. If not, you leave the team when they accept, and the social accounts you connected here are disconnected."
   };
 }
+
+/** "jan@x.com", at the start of a sentence "The owner" */
+const named = (from: string) => (from === "the owner" ? "The owner" : from);
 
 /** What moves, for the new owner (the email and the page), one line each. */
 function movesForNew(c: HandoverCarries, from: string, origin: string): string[] {
@@ -241,8 +249,7 @@ function movesForNew(c: HandoverCarries, from: string, origin: string): string[]
     planLine("new", origin),
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
-    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : []),
-    `${from === "the owner" ? "The owner" : from} stays as an admin to keep helping; to remove them, ask your AI (manageTeam remove with their email).`
+    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : [])
   ];
 }
 
@@ -448,6 +455,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       "",
       "What moves to you:",
       ...movesForNew(carries, me.name || me.email, state.origin).map((l) => `- ${l}`),
+      `- You choose whether ${me.name || me.email} stays as an admin to help.`,
       "",
       `Review and accept: ${url}`,
       "",
@@ -566,7 +574,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
       emailed,
       moves: movesForOwner(carries, state.origin),
-      note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can accept it (signed in with Google or a sign-in link we email them); then they own "${c.name}" and you are an admin, at once. Nothing changes until then. revoke (their email) withdraws it.`
+      note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can accept it (signed in with Google or a sign-in link we email them); then they own "${c.name}" at once, and choose whether you stay as an admin. Nothing changes until then. revoke (their email) withdraws it.`
     });
   };
 
@@ -810,6 +818,23 @@ export async function confirmedTeamAction(env: Env, waitUntil: (p: Promise<unkno
 
 // ---------- The pages ----------
 
+/** What stops when this person leaves the team (the old owner, on a
+ *  handover's page), in words, or null: their social accounts, and their
+ *  own AI's routines that the company's events start (they need an admin) */
+async function stopsWith(db: D1Database, companyId: string, userId: string): Promise<string | null> {
+  const [accounts, routine] = await Promise.all([
+    theirAccounts(db, companyId, userId),
+    db
+      .prepare(`SELECT 1 AS x FROM routine_trigger r JOIN mcp_grant g ON g.id = r.grant_id WHERE r.company_id = ? AND g.user_id = ? LIMIT 1`)
+      .bind(companyId, userId)
+      .first()
+      .catch(() => null)
+  ]);
+  const networks = [...new Set(accounts.map((a) => a.label))];
+  const parts = [networks.length ? `the social accounts they connected (${networks.join(", ")})` : "", routine ? "their AI's routines for it" : ""].filter(Boolean);
+  return parts.length ? parts.join(" and ") : null;
+}
+
 const pageOf = (title: string, line: string, status = 200, extra: Partial<Parameters<typeof teamPageHTML>[0]> = {}) =>
   new Response(teamPageHTML({ title, line, ...extra }), { status, headers: CONSENT_HEADERS });
 
@@ -978,8 +1003,10 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
         name: r.name,
         from: r.inviter || "the owner",
         user,
-        complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now()),
+        fromUser: r.invited_by,
+        complete: (stays) => completeOwnerInvite(env.DB, hash, user.id, Date.now(), stays),
         detail: { invite: true },
+        form,
         via: chat ? "chat" : "link"
       });
     }
@@ -1097,24 +1124,31 @@ export async function transferPage(request: Request, env: Env, ctx: Pick<Executi
     name: t.name,
     from: t.from_email || "the owner",
     user,
-    complete: () => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now()),
+    fromUser: t.from_user,
+    complete: (stays) => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now(), stays),
     detail: {},
+    form: request.method === "POST" ? await request.formData().catch(() => null) : null,
     via
   });
 }
 
 /** The handover's page, both ways (a transfer, an owner invite), once the
  *  link is theirs and open: what blocks it, the new owner's card (when it
- *  uses paid things), what moves (GET), the move (POST: members.ts handOver, then
- *  afterTransfer). */
+ *  uses paid things), what moves, whether the old owner stays and the terms
+ *  (GET; also a POST from a page without those), the move (POST: the terms
+ *  stored as accepted, handover.ts handOver, then afterTransfer). In the chat
+ *  (confirm-in-chat.ts) there is no box to leave empty: there the old owner
+ *  always leaves, as it says, and only someone who accepted the terms before
+ *  can accept it there. */
 async function handoverPage(
   request: Request,
   env: Env,
   ctx: Pick<ExecutionContext, "waitUntil">,
   url: URL,
-  v: { companyId: string; name: string; from: string; user: { id: string; email: string; name: string | null }; complete: () => Promise<{ fromUser: string } | null>; detail: Record<string, unknown>; via: "link" | "chat" }
+  v: { companyId: string; name: string; from: string; fromUser: string; user: { id: string; email: string; name: string | null }; complete: (stays: boolean) => Promise<{ fromUser: string } | null>; detail: Record<string, unknown>; form: FormData | null; via: "link" | "chat" }
 ): Promise<Response> {
   const { companyId, name, from, user } = v;
+  const chat = v.via === "chat";
   const blockers = await transferBlockers(env.DB, companyId, user.id);
   if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
   const carries = await transferCarries(env.DB, companyId, user.id);
@@ -1126,11 +1160,28 @@ async function handoverPage(
       box: `Add a card with auto-recharge at ${billingUrl(url.origin)}, then open this link again.`
     });
   }
-  if (request.method === "GET") {
-    return pageOf(`Take over ${name}?`, `${from === "the owner" ? "The owner" : from} hands it over to you, ${user.email}.`, 200, {
-      points: movesForNew(carries, from, url.origin),
-      button: { label: `Take over ${name}`, action: url.pathname }
+  if (chat && (await unacceptedTerms(env.DB, user.id))) return pageOf(`Take over ${name}?`, `Open the link in the email from us: you agree to our terms there.`, 409);
+  if (request.method === "GET" || (!chat && v.form?.get(AGREED) !== "1")) {
+    const stops = await stopsWith(env.DB, companyId, v.fromUser);
+    const points = movesForNew(carries, from, url.origin);
+    return pageOf(`Take over ${name}?`, `${named(from)} hands it over to you, ${user.email}.`, 200, {
+      points: chat ? [...points, `${named(from)} leaves the team${stops ? `: ${stops} stop` : ""}. To let them stay as an admin to help, use the link in the email instead.`] : points,
+      button: {
+        label: `Take over ${name}`,
+        action: url.pathname,
+        ...(chat ? {} : { tick: { name: STAYS, label: `${named(from)} may stay as an admin to help. You can remove them any time.`, note: `If not, they leave the team${stops ? `: ${stops} stop` : ""}.` } })
+      },
+      ...(chat ? {} : { agree: agreeEnglish("By taking it over") })
     });
+  }
+  const stays = !chat && v.form?.get(STAYS) === "1";
+  // The new owner's acceptance first: nobody works in a company whose owner didn't accept
+  if (!chat) {
+    const stored = await recordAccepted(env.DB, user.id, "takeover").then(
+      () => true,
+      (e) => (console.error("terms acceptance not stored", String(e).slice(0, 120)), false)
+    );
+    if (!stored) return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   }
   // A live account nobody finished: dropped by the batch unless it was sent
   // to the new owner; then it is retired at Stripe too (below)
@@ -1139,14 +1190,14 @@ async function handoverPage(
     .first<{ account_id: string }>()
     .catch(() => null);
   // One batch: nothing moved when it fails
-  const done = await v.complete().catch((e) => {
+  const done = await v.complete(stays).catch((e) => {
     console.error("handover failed", String((e as Error)?.message || e).slice(0, 200));
     return "error" as const;
   });
   if (done === "error") return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   if (!done) return pageOf("Not done", "Something changed in the meantime: open the link again.", 409);
-  ctx.waitUntil(afterTransfer(env, companyId, name, done.fromUser, user));
-  ctx.waitUntil(recordAudit(env.DB, { companyId, kind: "user", actorId: user.id, label: user.email, via: v.via, action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser, ...v.detail }) }));
+  ctx.waitUntil(afterTransfer(env, companyId, name, done.fromUser, user, stays));
+  ctx.waitUntil(recordAudit(env.DB, { companyId, kind: "user", actorId: user.id, label: user.email, via: v.via, action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser, ...v.detail, stays }) }));
   if (unfinished) {
     ctx.waitUntil(
       env.DB.prepare(`SELECT 1 AS x FROM stripe_account WHERE account_id = ?`)
@@ -1156,17 +1207,21 @@ async function handoverPage(
         .catch(() => null)
     );
   }
-  return pageOf(`${name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team.");
+  return pageOf(`${name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team." + (stays ? "" : ` ${named(from)} left the team; repo links and preview addresses from before stopped (your AI makes new ones).`));
 }
+/** The box on a handover's page: the old owner stays as an admin */
+const STAYS = "stays";
 
 /** After a transfer (the batch did the owner, roles, the company's details
- *  and an unfinished Stripe onboarding: members.ts completeTransfer): the DO
+ *  and an unfinished Stripe onboarding: handover.ts completeTransfer): the DO
  *  learns its new owner's address and rejects the old owner's open live
  *  Stripe cards; the wallet's month is booked and closed (the old owner's
  *  hold back), and only then its cap reset; the log and the old owner are
- *  told. A step that fails is tried once more; still failing, the ops
- *  alert says which, for the company (never silently). */
-export async function afterTransfer(env: Env, companyId: string, name: string, fromUser: string, to: { id: string; email: string; name: string | null }): Promise<string[]> {
+ *  told. stays: the old owner is an admin now; else the batch took them out
+ *  of the team, and what they held stops here as at any removal. A step that
+ *  fails is tried once more; still failing, the ops alert says which, for
+ *  the company (never silently). */
+export async function afterTransfer(env: Env, companyId: string, name: string, fromUser: string, to: { id: string; email: string; name: string | null }, stays = true): Promise<string[]> {
   const db = env.DB;
   const stub = stubOf(env, companyId);
   const failed: string[] = [];
@@ -1194,26 +1249,33 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   // would come from the old owner's wallet at the default cap
   if (closed) await step("resetting the wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
   else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
-  // Jan, who built the first version (start-build.ts), was there for the old owner
+  const from = await userOf(db, fromUser).catch(() => null);
+  // Who is out of the team now: what they held stops, as at any removal (the
+  // members tool's remove). The old owner, unless the new one let them stay
+  // (the batch took them out); and Jan, who built the first version
+  // (start-build.ts) for the old owner (Jan himself the old owner: as ticked)
+  const out: { id: string; who: string }[] = stays ? [] : [{ id: fromUser, who: "the old owner" }];
   let jan: string | undefined;
   await step("finding Jan in the team", async () => (jan = (await withMembers(() => db.prepare(`SELECT u.id FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND u.email = ?`).bind(companyId, BUILDER_EMAIL).first<{ id: string }>(), () => null))?.id));
-  if (jan) {
+  if (jan && jan !== fromUser) {
     await step("removing Jan", () => deleteMember(db, companyId, jan!));
-    await endBuilderAccess(env, companyId);
-    await step("disconnecting Jan's social accounts", () => disconnectTheirAccounts(env, companyId, jan!));
-    await step("revoking repo links and preview addresses Jan had", async () => {
+    out.push({ id: jan, who: "Jan" });
+  }
+  if ((jan && jan !== fromUser) || (!stays && from?.email === BUILDER_EMAIL)) await endBuilderAccess(env, companyId);
+  for (const o of out) await step(`disconnecting ${o.who}'s social accounts`, () => disconnectTheirAccounts(env, companyId, o.id));
+  if (out.length) {
+    await step(`revoking repo links and preview addresses ${out.map((o) => o.who).join(" and ")} had`, async () => {
       if (!(await teamLinksOff(env, companyId, true))) throw new Error(LINKS_LATER);
     });
   }
-  // The old owner is an admin now (and Jan may be gone): every env.COMPANY
+  // The old owner is an admin now or gone (and Jan may be): every env.COMPANY
   // pass ends (team-shrank.ts); customers stay signed in
   await step("ending the company passes of its apps", async () => {
     if (!(await teamShrank(env, companyId))) throw new Error(PASSES_LATER);
   });
   // Someone in the team paid for the old owner: no longer (the month is closed first)
   await step("ending who paid for it", () => payerGone(env, companyId));
-  const from = await userOf(db, fromUser).catch(() => null);
-  await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
+  await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they ${stays ? "are an admin now" : "left the team"}.`));
   // Domains in the new owner's name came along (completeTransfer): their
   // renewals wait for the new owner's card, the old owner's is never charged
   let domains: string[] = [];
@@ -1233,7 +1295,7 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
             text: [
               "Hi,",
               "",
-              `The handover is done: ${to.email} owns ${name} now, with its plan and billing. You're an admin of it; they can change that.`,
+              `The handover is done: ${to.email} owns ${name} now, with its plan and billing. ${stays ? "You're an admin of it; they can change that." : "You're no longer in its team: your AI and the social accounts you connected no longer reach it."}`,
               ...(domains.length ? ["", `${domains.join(", ")} renew${domains.length === 1 ? "s" : ""} from their wallet from now on: yours is no longer charged for ${domains.length === 1 ? "it" : "them"}.`] : []),
               "",
               "OpenPolsia"

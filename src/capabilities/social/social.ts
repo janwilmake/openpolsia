@@ -150,6 +150,7 @@ import {
   uploadXImage
 } from "./social-images";
 import {
+  UNIPILE_LABEL,
   disconnectCompanyUnipile,
   disconnectUnipile,
   unipileAccounts,
@@ -2104,17 +2105,32 @@ export function socialTools(ctx: ToolContext) {
   };
 }
 
-/** The social accounts a person connected to the company (through their
- *  own connections) are disconnected when they leave (members remove, an
- *  account deleted: account.ts): a personal account stays with its person.
- *  Colleagues' accounts (inviteSocial) stay. */
-export async function disconnectTheirAccounts(env: Env, companyId: string, userId: string): Promise<number> {
-  const { results } = await env.DB.prepare(`SELECT id FROM mcp_grant WHERE user_id = ?`).bind(userId).all<{ id: string }>();
+/** The founder's accounts here connected through this person's connections */
+async function accountsThrough(db: D1Database, companyId: string, userId: string): Promise<AccountRow[]> {
+  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE user_id = ?`).bind(userId).all<{ id: string }>();
   const theirs = new Set((results ?? []).map((g) => g.id));
-  let n = 0;
-  for (const row of await companyAccounts(env.DB, companyId)) {
+  return (await companyAccounts(db, companyId)).filter((row) => {
     const grant = (row as unknown as { grant_id?: string | null }).grant_id;
-    if (row.owner_kind !== "founder" || !grant || !theirs.has(grant)) continue;
+    return row.owner_kind === "founder" && !!grant && theirs.has(grant);
+  });
+}
+
+/** What disconnectTheirAccounts would disconnect, by network (a handover's
+ *  page says it before the old owner leaves: mcp-members.ts) */
+export async function theirAccounts(db: D1Database, companyId: string, userId: string): Promise<{ label: string }[]> {
+  return [
+    ...(await accountsThrough(db, companyId, userId)).map((a) => ({ label: NETWORK_LABEL[a.network] ?? a.network })),
+    ...(await unipileAccounts(db, companyId)).filter((a) => a.connector_user_id === userId).map((a) => ({ label: UNIPILE_LABEL[a.network] }))
+  ];
+}
+
+/** The social accounts a person connected to the company (through their
+ *  own connections) are disconnected when they leave (members remove, a
+ *  handover, an account deleted: account.ts): a personal account stays with
+ *  its person. Colleagues' accounts (inviteSocial) stay. */
+export async function disconnectTheirAccounts(env: Env, companyId: string, userId: string): Promise<number> {
+  let n = 0;
+  for (const row of await accountsThrough(env.DB, companyId, userId)) {
     if (await disconnectAccount(env, env.DB, companyId, row).catch(() => false)) n++;
   }
   // ... and their accounts through Unipile (its fee stops)

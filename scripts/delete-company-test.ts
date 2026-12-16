@@ -52,7 +52,7 @@ import { switchPhone } from "../src/capabilities/phone/phone-move";
 import { lockCompany, type CompanyLock } from "../src/platform/company-lock";
 import { applyDomainMove, planDomainMove } from "../src/capabilities/domains/domain-manage";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
-import { completeTransfer } from "../src/platform/members";
+import { completeTransfer } from "../src/platform/handover";
 import { saveSecret, seal } from "../src/platform/secrets";
 import { domainSalesTick, runDomainRenewals } from "../src/capabilities/domains/domain-sales";
 import { pruneDailyCaps } from "../src/platform/caps";
