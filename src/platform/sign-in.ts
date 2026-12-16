@@ -301,7 +301,7 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
     to: email,
     subject: t("subject"),
     text: [t("hi"), "", ...text, "", t("ignore"), "", "OpenPolsia"].join("\n"),
-    look: { button: { label: stringsOf(lang).signIn.title, url: link }, fullLink: true, lang: langTag(lang) },
+    look: { links: [{ url: link, button: stringsOf(lang).signIn.title, full: true }], lang: langTag(lang) },
     brand
   }).catch(() => false);
   if (!sent) console.log("sign-in email not sent");

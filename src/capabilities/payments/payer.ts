@@ -25,6 +25,7 @@
 // auto-recharge's monthly most) is no failure: the apps wait, as with an
 // owner's limit.
 import { recordAudit } from "../../platform/audit";
+import type { EmailLink } from "../../platform/email-layout";
 import { companyBrand, type Brand } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
 import { AUTO_CHARGE_READY_SQL, FREE_ALLOWANCE_USD, ownerGate } from "../../platform/pricing";
@@ -80,10 +81,17 @@ async function told(env: PayerCtx, companyId: string, now: number): Promise<void
 const people = (db: D1Database, ids: string[]) =>
   Promise.all(ids.map((u) => db.prepare(`SELECT email, name FROM "user" WHERE id = ?`).bind(u).first<{ email: string | null; name: string | null }>()));
 
+/** The links of the emails about who pays (here and budget-alert.ts). two: the one that needs both pages, in a sentence */
+export const payerLinks = (page: string, billing = "", two = false): EmailLink[] => [
+  { url: billing, words: two ? "check your card" : "add one" },
+  ...(two ? [{ url: page, words: "accept again" }] : ["Open its billing page", "See what it costs, and accept", "Pay for it", "Change it, or stop", "Its usage, your limit and card", "Raise it", "Add credit", "Its usage"].map((button) => ({ url: page, button })))
+];
+
 async function mail(env: PayerCtx, companyId: string, to: string | null | undefined, subject: string, lines: string[], key: string): Promise<boolean> {
   if (!to) return true;
   if (!env.RESEND_API_KEY) return false;
-  return sendPlatformEmail(env.RESEND_API_KEY, { to, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: await companyBrand(env.DB, companyId) }, key).catch(() => false);
+  const brand = await companyBrand(env.DB, companyId);
+  return sendPlatformEmail(env.RESEND_API_KEY, { to, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), look: { links: payerLinks(payerPageUrl(brand, companyId), `https://${brand.siteDomain}/billing`, /then accept again at/.test(lines[0])) }, brand }, key).catch(() => false);
 }
 
 // ---------- The right ----------

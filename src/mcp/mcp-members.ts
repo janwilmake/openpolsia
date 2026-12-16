@@ -498,7 +498,13 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       "Don't know them? Ignore this email.",
       "",
       "OpenPolsia"
-    ].join("\n")
+    ].join("\n"),
+    look: {
+      links: [
+        { url, button: "Review and accept" },
+        { url: billingUrl(state.origin), words: "your card with auto-recharge" }
+      ]
+    }
   });
 
   /** A handover, an admin invite, a member made admin: only the founder's
@@ -916,7 +922,7 @@ async function handoverNotice(env: Env, send: typeof sendMail, o: { to: string; 
     "",
     brand.name
   ];
-  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n"), look: { button: { label: "Review it", url: o.url }, fullLink: true } }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
+  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n"), look: { links: [{ url: o.url, button: "Review it", full: true }] } }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
 }
 
 /** The founder confirmed a team confirmation on /approvals (approvals.ts,
@@ -1216,7 +1222,7 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
     to: row.email,
     subject: `Sign in to ${row.name}`,
     text: ["Hi,", "", ...text, "", "Didn't ask for it? Ignore this email.", "", "OpenPolsia"].join("\n"),
-    look: { button: { label, url: text[1] }, fullLink: true },
+    look: { links: [{ url: text[1], button: label, full: true }] },
     brand: await companyBrand(env.DB, row.company_id)
   }).catch(() => false);
   if (!sent) return pageOf("Not sent", "The email didn't go out. Try again in a minute, or sign in with Google.", 503, { button: google });

@@ -296,7 +296,7 @@ async function tellHolder(env: Env, companyId: string, domain: string, what: "su
       "",
       brand.name
     ].join("\n");
-    await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, brand, textIsData: true, subject: `Your Claude team can't come in by ${domain} now`, text, ...(what === "suspended" ? { look: { button: { label: "Turn it on again", url: page } } } : {}) }, `auto-connect-${key}`);
+    await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, brand, textIsData: true, subject: `Your Claude team can't come in by ${domain} now`, text, ...(what === "suspended" ? { look: { links: [{ url: page, button: "Turn it on again" }] } } : {}) }, `auto-connect-${key}`);
   } catch (e) {
     console.error("auto-connect: owner not told", String((e as Error)?.message || e).slice(0, 120));
   }

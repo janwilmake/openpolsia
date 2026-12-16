@@ -10,6 +10,7 @@
 // email goes to the owner at approval (a durable medium with the
 // withdrawal information and the model form).
 import type { Env } from "../../platform/types";
+import type { Look } from "../../platform/email-layout";
 import { escapeHtml } from "../../platform/types";
 import { brandOf } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
@@ -164,7 +165,14 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
     "",
     `Terms: https://${brand.siteDomain}/terms (as in force on ${a.created_at.slice(0, 10)}). Working with a third party on Google Ads: ${GOOGLE_THIRD_PARTY_GUIDE}`
   ].join("\n");
-  const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `Your ad campaign "${o.campaignName}": approved`, text, brand }, `ads-approval-${o.approvalId}`).catch(() => false);
+  // (the landing page stays written out: it is what they approved)
+  const look: Look = {
+    links: [
+      { url: `https://${brand.siteDomain}/terms`, words: "Terms" },
+      { url: GOOGLE_THIRD_PARTY_GUIDE, words: "Working with a third party on Google Ads" }
+    ]
+  };
+  const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `Your ad campaign "${o.campaignName}": approved`, text, look, brand }, `ads-approval-${o.approvalId}`).catch(() => false);
   if (sent) await env.DB.prepare(`UPDATE ad_approval SET emailed_at = ? WHERE id = ?`).bind(nowIso(), o.approvalId).run();
   return !!sent;
 }

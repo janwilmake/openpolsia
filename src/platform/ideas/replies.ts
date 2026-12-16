@@ -8,7 +8,7 @@
 // auto-replies are dropped.
 import { ALL_BRANDS, brandOf } from "../brand";
 import { reserveDailyCap, reserveDailyLimit } from "../caps";
-import { footerStart } from "../email-layout";
+import { footerStart, wordsFor } from "../email-layout";
 import { isAutomatedEmail } from "../cards";
 import { sendOwnerEmail } from "../owner-alert";
 import { fill, isLang, LANG_CODES, langTag, stringsOf } from "../strings";
@@ -161,7 +161,7 @@ async function confirmOff(env: Env, userId: string): Promise<void> {
   const brand = brandOf(u.brand);
   const lang = isLang(u.lang) ? u.lang : "en";
   const s = stringsOf(lang).ideas;
-  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: s.off, text: `${s.off}. ${fill(s.backOn, { url: `https://${brand.siteDomain}/dashboard` })}`, look: { lang: langTag(lang) }, brand, textIsData: true });
+  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: s.off, text: `${s.off}. ${fill(s.backOn, { url: `https://${brand.siteDomain}/dashboard` })}`, look: { links: [{ url: `https://${brand.siteDomain}/dashboard`, button: wordsFor(s.backOn, "{url}") }], lang: langTag(lang) }, brand, textIsData: true });
 }
 
 /** On to the first admin whose address takes forwarded mail, else its text by email */

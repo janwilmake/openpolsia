@@ -2048,7 +2048,8 @@ await test("company mail: a Firmkit company sends from <slug>@firmkit.cloud; an 
 await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmkit.ai>, in Firmkit with firmkit.ai links; OpenPolsia's byte for byte as before", async () => {
   reset();
   const text = "Hi,\n\nYour page: https://openpolsia.com/dashboard/c2/domain. The AI emails from beta@openpolsia.app, your site is beta.openpolsia.app.\n\nOpenPolsia";
-  assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "OpenPolsia: done", text, brand: BRANDS.firmkit }, "key-1"), true);
+  const look = { links: [{ url: "https://openpolsia.com/dashboard/c2/domain", words: "Your page" }] };
+  assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "OpenPolsia: done", text, look, brand: BRANDS.firmkit }, "key-1"), true);
   let mail = sent("/emails")[0];
   assert.equal(mail.body.from, "Firmkit <noreply@firmkit.ai>");
   assert.equal(mail.body.subject, "Firmkit: done");
@@ -2056,11 +2057,11 @@ await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmk
   assert.equal(mail.headers["Idempotency-Key"], "key-1");
   // OpenPolsia: unchanged
   calls = [];
-  assert.equal(await sendPlatformEmail("re_test", { to: "u1@founder.example", subject: "OpenPolsia: done", text }, "key-2"), true);
+  assert.equal(await sendPlatformEmail("re_test", { to: "u1@founder.example", subject: "OpenPolsia: done", text, look }, "key-2"), true);
   mail = sent("/emails")[0];
   const { html, ...plain } = mail.body;
   assert.equal(JSON.stringify(plain), JSON.stringify({ from: "OpenPolsia <noreply@openpolsia.com>", to: ["u1@founder.example"], subject: "OpenPolsia: done", text }));
-  assert.match(html, /data-email-layout[^]*OpenPolsia/);
+  assert.match(html, /data-email-layout[^]*<a href="https:\/\/openpolsia\.com\/dashboard\/c2\/domain">Your page<\/a>\. The AI/);
   assert.deepEqual(mail.headers, { Authorization: "Bearer re_test", "Content-Type": "application/json", "Idempotency-Key": "key-2" });
   // Through a real flow: the email domain that never verified, for the Firmkit company
   reset();

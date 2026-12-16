@@ -302,6 +302,7 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
           "",
           brand.name
         ].join("\n"),
+        look: { links: [{ url: `${new URL(request.url).origin}${NOTICE_PATH}/confirm?n=${id}&t=${token}`, button: "Confirm your email address", full: true }] },
         brand,
         replyTo: ADS_SELLER.support
       },

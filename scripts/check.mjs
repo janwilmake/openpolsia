@@ -7,7 +7,7 @@
 // scripts/check-dashboard.mjs.
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -150,6 +150,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
+const addresses = join(dir, "addresses.txt");
+const capture = process.env.OP_EMAIL_CAPTURE;
 try {
   for (const test of TESTS[name]) {
     // A package of its own (packages/<name>): its tests as they are (node --test)
@@ -179,22 +181,28 @@ try {
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
       // The Workers runtime is needed only for its classes: a stub is enough here
       plugins: [
-        // OP_EMAIL_CAPTURE=<folder>: each email of ours a test sends, as the code gave it to the sender, for scripts/email-previews.ts
-        ...(process.env.OP_EMAIL_CAPTURE
-          ? [
-              {
-                name: "email-capture",
-                setup(b) {
-                  b.onLoad({ filter: /\/src\/capabilities\/email\/platform-email\.ts$/ }, (a) => ({
-                    loader: "ts",
-                    contents:
-                      readFileSync(a.path, "utf8").replace("export async function postPlatformEmail(", "async function reallyPost(") +
-                      `\nimport { writeFileSync as __w } from "node:fs";\nexport const postPlatformEmail: typeof reallyPost = (k, m, i) => { __w(${JSON.stringify(process.env.OP_EMAIL_CAPTURE)} + "/" + crypto.randomUUID() + ".json", JSON.stringify({ test: ${JSON.stringify(test)}, key: i, mail: m })); return reallyPost(k, m, i); };\n`
-                  }));
-                }
-              }
-            ]
-          : []),
+        // Each email of ours a test sends: its links are words (email-addresses.ts), else the set fails below.
+        // OP_EMAIL_CAPTURE=<folder> also keeps it, as the code gave it to the sender, for scripts/email-previews.ts
+        {
+          name: "email-watch",
+          setup(b) {
+            b.onLoad({ filter: /\/src\/capabilities\/email\/platform-email\.ts$/ }, (a) => {
+              const code = readFileSync(a.path, "utf8"), seen = "    const post = (address: string";
+              if (code.split(seen).length !== 2) throw new Error("platform-email.ts changed: email-watch (check.mjs) no longer sees each email");
+              return {
+                loader: "ts",
+                contents:
+                  `import { appendFileSync as __add, writeFileSync as __keep } from "node:fs";\nimport { addressProblem as __problem } from ${JSON.stringify(join(root, "scripts/email-addresses.ts"))};\n` +
+                  code.replace(
+                    seen,
+                    `    { const __p = html && __problem(b(mail.subject), html); if (__p) __add(${JSON.stringify(addresses)}, __p + "\\n"); }\n` +
+                      (capture ? `    __keep(${JSON.stringify(capture)} + "/" + crypto.randomUUID() + ".json", JSON.stringify({ test: ${JSON.stringify(test)}, key: idempotencyKey, mail }));\n` : "") +
+                      seen
+                  )
+              };
+            });
+          }
+        },
         {
           name: "cloudflare-workers-stub",
           setup(b) {
@@ -214,6 +222,11 @@ try {
     // migrations/ and src/ from the repo root
     const r = spawnSync(process.execPath, [out], { stdio: "inherit", cwd: root, env: { ...process.env, OP_ROOT: root } });
     if (r.status !== 0) failed = true;
+    if (existsSync(addresses)) {
+      for (const l of new Set(readFileSync(addresses, "utf8").trim().split("\n"))) console.log("FAIL an email's links: " + l);
+      rmSync(addresses);
+      failed = true;
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

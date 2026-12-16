@@ -574,7 +574,14 @@ export async function runConfirmTool(env: Env, ctx: ExecutionContext, o: { grant
       who.id,
       `Confirmed in the chat${done.pending ? " (being confirmed)" : done.ok ? "" : unsure ? " (please check)" : ", not done"}: ${first}`,
       [`Confirmed through ${clientLabel(who.grant.client_name)}, with your yes in the chat, on ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC:`, "", seen.shown, "", `Result: ${done.text.replace(/\n+/g, " ")}`],
-      `confirm-done:${hash}`
+      `confirm-done:${hash}`,
+      [
+        { url: `${who.origin}/terms`, words: "Ads terms" },
+        { url: `${who.origin}/terms`, words: "How to withdraw" },
+        { url: `${who.origin}/billing`, words: "your card with auto-recharge" },
+        { url: DRA_URL, words: "Domain Registration Agreement" },
+        { url: REGISTRANT_RIGHTS_URL, words: "the registrants' benefits and responsibilities" }
+      ]
     )
   );
   if (!done.ok) return fail(unsure ? done.text : marked(done.text), done.url ? { url: done.url, note: "Give the founder this link. Nothing was charged here." } : {});

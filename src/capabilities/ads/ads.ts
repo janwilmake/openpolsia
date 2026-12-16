@@ -1662,6 +1662,7 @@ export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number
       to: u.email,
       subject: `Your ads in ${prev} (${u.name})`,
       text: ["Hi,", "", `Your ads in ${prev}, per network (the network's cost apart from our ${ADS_FEE_BPS / 100}% fee):`, ...lines, "", `Total: ${money(rep.totals.chargedExVatUsd)} before VAT (network cost ${money(rep.totals.networkCostUsd)}, fee ${money(rep.totals.feeUsd)}); VAT is on the invoice.`, ...(rep.notInThisMonth ? ["", `Not in this month's numbers: ${rep.notInThisMonth}.`] : []), "", `How we run Google ads for you as a third party: ${GOOGLE_THIRD_PARTY_GUIDE}. Ask your AI for any network's account id or details.`, "", brandOf(u.brand).name].join("\n"),
+      look: { links: [{ url: GOOGLE_THIRD_PARTY_GUIDE, words: "How we run Google ads for you as a third party" }] },
       brand: brandOf(u.brand),
       replyTo: ADS_SELLER.support
     };

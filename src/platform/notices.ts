@@ -62,7 +62,7 @@ import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
 import { BV_ALL_FROM, bvFrom, bvSignsUp, day, madeUnderW } from "./entity";
 import { notEvalUser } from "./evals";
-import { emailLayout, type LaidOutHtml } from "./email-layout";
+import { emailLayout, writtenOut, type LaidOutHtml } from "./email-layout";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
 import { getVersion, recordNotified, VERSION_ID } from "./terms-versions";
@@ -197,14 +197,17 @@ function chooseBlocks(tpl: string, flags: Record<Flag, boolean>): { text: string
 
 const SENTINEL = (i: number) => `\u0000${i}\u0000`;
 
-/** Inline markdown of one line, as HTML: **bold**, [text](https://...),
- *  bare https links. The line is escaped first. */
+/** Inline markdown of one line, as HTML: **bold**, [text](https://...), and
+ *  "The new terms: https://...", whose words become the link (the template's
+ *  own: never with a value in them). Any other address stays written out,
+ *  which saveNotice refuses. The line is escaped first. */
 function inlineHtml(line: string): string {
   let s = escapeHtml(line);
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   // Markdown links aside first, so a URL in a link's text isn't linked again
   const links: string[] = [];
   s = s.replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => `\u0001${links.push(`<a href="${u}">${t}</a>`) - 1}\u0001`);
+  s = s.replace(/(^|[.?!]\s+)([^.?!:\u0000\u0001]{1,60}): (https:\/\/[^\s<)\u0001]+[^\s<).,;:!?\u0001])/g, (m, pre: string, words: string, u: string, at: number, all: string) => `${pre}\u0001${links.push(`<a href="${u}">${words}</a>`) - 1}\u0001${pre && at + m.length === all.length ? "." : ""}`);
   s = s.replace(/(^|[\s(])(https:\/\/[^\s<)\u0001]+[^\s<).,;:!?\u0001])/g, (_m, pre: string, u: string) => `${pre}<a href="${u}">${u}</a>`);
   return s.replace(/\u0001(\d+)\u0001/g, (_m, i: string) => links[Number(i)]);
 }
@@ -404,6 +407,8 @@ export async function saveNotice(env: Pick<Env, "DB" | "BV_FROM">, b: Record<str
   if ("error" in d) return { error: d.error, status: 400 };
   const move = moveProblem(d, now);
   if (move) return { error: move, status: 400 };
+  const shown = writtenOut(markdownToMail(d.body).html);
+  if (shown.length) return { error: `The words are the link, not the address: write [words](${shown[0]})`, status: 400 };
   const started = await db.prepare(`SELECT 1 AS x FROM notice_send WHERE notice_id = ? LIMIT 1`).bind(id).first();
   if (started) return { error: "This notice has sends: its text can't change. Make a new notice.", status: 409 };
   const iso = new Date(now).toISOString();

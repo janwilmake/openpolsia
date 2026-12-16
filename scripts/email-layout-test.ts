@@ -3,6 +3,8 @@
 // - every platform email with an HTML part, rendered in both brands, is made
 //   by emailLayout: the logo and name on top, dark mode, the footer, its own
 //   links and words; a file that starts to use the layout needs a sample here;
+// - the words are the link, never a written-out address, but for the list in
+//   email-addresses.ts, which check.mjs also holds each email any set sends to;
 // - no way around it: only email-layout.ts makes a LaidOutHtml (so tsc
 //   refuses raw HTML to sendPlatformEmail), and only the files below send
 //   email by another door.
@@ -11,13 +13,17 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ALL_BRANDS, type Brand } from "../src/platform/brand";
-import { emailButton, emailLayout, finishEmail, isLaidOut, letterLayout, type Look } from "../src/platform/email-layout";
+import { emailButton, emailLayout, finishEmail, isLaidOut, letterLayout, wordsFor, writtenOut, type EmailLink } from "../src/platform/email-layout";
 import { BV_ALL_FROM } from "../src/platform/entity";
 import { escapeHtml } from "../src/platform/types";
 import { ideasEmail } from "../src/platform/ideas/email";
 import { inviteMail } from "../src/platform/invite-why";
 import { renderNotice } from "../src/platform/notices";
 import { connectEmail } from "../src/platform/weekly-review";
+import { readyEmail, receivedEmail } from "../src/platform/start-build";
+import { LANG_CODES } from "../src/platform/strings";
+import { janWelcome } from "../src/platform/waitlist";
+import { addressProblem } from "./email-addresses";
 import { sendPlatformEmail } from "../src/capabilities/email/mail";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
 
@@ -37,9 +43,9 @@ async function test(name: string, fn: () => unknown) {
 
 interface Sample { name: string; from: string; subject: string; text: string; html: string; link: string }
 
-/** The notice of the move (research/notice-mailer.md), as it is sent */
+/** The next notice (research/notice-mailer.md), as it is sent */
 const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
-const section = doc.slice(doc.indexOf("## The notice: move-subprocessors-2027-01"));
+const section = doc.slice(doc.indexOf("## The notice: terms-2027-02"));
 const NOTICE = { subject: section.match(/Subject: `([^`]+)`/)![1], body: section.match(/```\n([\s\S]*?)\n```/)![1] };
 
 async function samples(brand: Brand): Promise<Sample[]> {
@@ -81,6 +87,7 @@ for (const [brand, list] of all)
       assert.ok(foot.includes(`>${brand.name} · `) && foot.includes(`<a href="https://${brand.siteDomain}/"`), "the footer: the brand and its site");
       for (const other of ALL_BRANDS) if (other !== brand) assert.ok(!s.html.includes(other.name) && !s.html.includes(other.siteDomain), `names ${other.name}`);
       assert.ok(s.html.includes(`href="${s.link}`) && s.text.includes(s.link), `its own link (${s.link}) in both parts`);
+      assert.equal(addressProblem(s.subject, s.html), null);
       assert.doesNotMatch(s.html, /undefined|\[object|\{\{/);
       assert.doesNotMatch(s.text, /<[a-z]/i, "the text part is text");
     });
@@ -107,40 +114,73 @@ await test("the footer names Wilmake B.V. on mail to an account made since 16 De
   for (const to of ["old@example.com", "nobody@example.com"]) assert.ok((await sent(to)).includes(`${brand.name} · <a`), to);
   reads = 0;
   assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi", html: at(from) }), at(from));
-  assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi", personal: true }), undefined, "a letter from Jan: text only");
   assert.equal(reads, 0, "no read when it is known");
   // The notice knows it from its recipient
   const n = (moves: boolean) => renderNotice({ subject: "x", body: "y" }, { userId: "u", email: "old@example.com", name: "A", brand, companies: 0, plan: "free", planCompanies: 0, planUnitCents: null, moves }) as { html: string };
   if (Date.now() < from) assert.deepEqual([n(true), n(false)].map((x) => x.html.includes(BV_FOOT)), [false, true]);
 });
 
-await test("a letter from its text: every word and link of it, one button, words on it not said twice", () => {
-  const brand = ALL_BRANDS[1];
-  const url = "https://firmkit.ai/x?a=1&b=2";
-  const body = (text: string, look?: Look) => {
-    const h = letterLayout(brand, text, look);
-    return h.slice(h.indexOf('class="el-body"'), h.indexOf('class="el-foot"')).replace(/^[^>]*>|<\/td><\/tr><tr><td $/g, "").replace(/<table.*?<a class="el-btn-a" href="([^"]*)"[^>]*>(.*?)<\/a>.*?<\/table>|<table.*?<a href="([^"]*)" class="el-btn-a"[^>]*>(.*?)<\/a>.*?<\/table>/g, (_m, a, b, c, d) => `[${d ?? b}](${c ?? a})`);
-  };
-  assert.equal(body("Hi <b>,\n\nTwo things:\n- one, https://a.example/b.\n- two\n\nFirmkit"), '<p>Hi &lt;b&gt;,</p><p>Two things:</p><ul><li>one, <a href="https://a.example/b">https://a.example/b</a>.</li><li>two</li></ul><p>Firmkit</p>', "no page of ours: no button");
-  const btn = { button: { label: "Remove", url } };
-  assert.equal(body(`Wasn't you? Remove it (7 days): ${url}\n\nBye`, btn), `<p>Wasn't you? Remove it (7 days):</p>[Remove](${escapeHtml(url)})<p>Bye</p>`);
-  assert.equal(body(`See ${url} for more.\nBye`, btn), `<p>See <a href="${escapeHtml(url)}">${escapeHtml(url)}</a> for more.</p>[Remove](${escapeHtml(url)})<p>Bye</p>`, "a link inside a sentence stays there");
-  assert.equal(times(body(`Remove: ${url}`, { ...btn, fullLink: true }), `>${escapeHtml(url)}</a>`), 1, "the whole link, small");
-  // The button found in the text: the words before its link, in any language, else the page's
-  assert.equal(body("It is off. Turn it on: https://firmkit.ai/dashboard"), "<p>It is off.</p>[Turn it on](https://firmkit.ai/dashboard)");
-  assert.equal(body("Raise it: https://firmkit.ai/pay/c1 Or it starts again on 1 January."), "[Raise it](https://firmkit.ai/pay/c1)<p>Or it starts again on 1 January.</p>");
-  assert.equal(body("To keep it, click Retry next to it on your billing page: https://firmkit.ai/billing\nOr pay: https://firmkit.ai/dashboard/c1/domains"), '<p>To keep it, click Retry next to it on your billing page:</p>[Open billing](https://firmkit.ai/billing)<p>Or pay: <a href="https://firmkit.ai/dashboard/c1/domains">https://firmkit.ai/dashboard/c1/domains</a></p>', "one button");
-  for (const no of ["- Pay: https://firmkit.ai/billing", "Add a card (https://firmkit.ai/billing) first.", "Pay: https://evil.example/billing", "Terms: https://firmkit.ai/terms"]) assert.ok(!body(no).includes("]("), no);
-  assert.ok(!body("Pay: https://firmkit.ai/billing", { button: null }).includes("]("), "none when the caller says so");
+/** The body of a letter, its button as [words](address) */
+const bodyOf = (text: string, links: EmailLink[] = []) => {
+  const h = letterLayout(ALL_BRANDS[1], text, { links });
+  return h.slice(h.indexOf('class="el-body"'), h.indexOf('class="el-foot"')).replace(/^[^>]*>|<\/td><\/tr><tr><td $/g, "").replace(/<table.*?<a class="el-btn-a" href="([^"]*)"[^>]*>(.*?)<\/a>.*?<\/table>|<table.*?<a href="([^"]*)" class="el-btn-a"[^>]*>(.*?)<\/a>.*?<\/table>/g, (_m, a, b, c, d) => `[${d ?? b}](${c ?? a})`);
+};
+const a = (url: string, words: string) => `<a href="${escapeHtml(url)}">${words}</a>`;
+
+await test("the words are the link: the ones our code names, in a sentence, after a colon, in brackets, with two addresses in one line", () => {
+  const u = "https://firmkit.ai/call", v = "https://firmkit.ai/waitlist/call?a=1&b=2";
+  const links = [{ url: u, words: "grab a time here" }, { url: v, words: "leave your number here" }, { url: u, words: "Turn it off" }, { url: v, words: "disconnect that AI" }, { url: u, words: "Terms" }, { url: v, words: "your card" }];
+  const p = (text: string) => bodyOf(text, links);
+  assert.equal(p(`A quick call: grab a time here ${u}, or leave your number here ${v} and I'll ring you.`), `<p>A quick call: ${a(u, "grab a time here")}, or ${a(v, "leave your number here")} and I'll ring you.</p>`);
+  assert.equal(p(`Not you? Turn it off at ${u} and disconnect that AI at ${v}.`), `<p>Not you? ${a(u, "Turn it off")} and ${a(v, "disconnect that AI")}.</p>`);
+  assert.equal(p(`Terms: ${u} (as of today). Bye`), `<p>${a(u, "Terms")} (as of today). Bye</p>`);
+  assert.equal(p(`Add your card (${v}), then go on.`), `<p>Add ${a(v, "your card")}, then go on.</p>`);
+  assert.equal(p(`Add your card by Friday: ${v}`), `<p>Add ${a(v, "your card")} by Friday.</p>`, "words further back");
+  assert.equal(p(`To go on: leave your number here at ${v}`), `<p>To go on: ${a(v, "leave your number here")}.</p>`, "the sentence still ends");
+  assert.equal(p(`- Terms: ${u}`), `<ul><li>${a(u, "Terms")}</li></ul>`);
+  assert.equal(bodyOf("https://www.acme.example: the shop", [{ url: "https://www.acme.example", show: "www.acme.example" }]), `<p>${a("https://www.acme.example", "www.acme.example")}: the shop</p>`);
 });
 
-await test("the emails that sign in or confirm something: a button, and the whole link under it", () => {
-  const brand = ALL_BRANDS[1];
-  for (const path of ["/account/delete/x", "/mail-forward/confirm?t=x", "/report/confirm?n=1&t=x", "/connect/invite/x?v=y"]) {
-    const url = escapeHtml(`https://firmkit.ai${path}`);
-    const html = letterLayout(brand, `To go on, open this:\n\nhttps://firmkit.ai${path}`);
-    assert.deepEqual([times(html, `href="${url}"`), times(html, `>${url}</a>`)], [2, 1], path);
+await test("nobody else's words hide an address: only a link our code gave, to exactly that address", () => {
+  const links = [{ url: "https://firmkit.ai/billing", words: "your card" }, { url: "https://firmkit.ai/pay/c1", button: "Pay for it" }];
+  const evil = "https://evil.example/x";
+  for (const text of [`Pay for it: ${evil}`, `Add your card (${evil})`, `Claim your prize: ${evil}`, `[Pay](${evil})`, "Claim your prize: https://firmkit.ai/terms", `<a href="${evil}">Pay</a>`]) {
+    const html = bodyOf(text, links);
+    assert.ok(writtenOut(html).length === 1 && !html.includes("](https"), html);
+    for (const [, href, words] of html.matchAll(/<a href="([^"]*)"[^>]*>(.*?)<\/a>/g)) assert.equal(words, href, "the address is its own words");
   }
+});
+
+await test("one button, its words not said twice; the rest of the line and the lines after it follow", () => {
+  const url = "https://firmkit.ai/x?a=1&b=2", e = escapeHtml(url);
+  assert.equal(bodyOf("Hi <b>,\n\nTwo things:\n- one, https://a.example/b.\n- two\n\nFirmkit"), '<p>Hi &lt;b&gt;,</p><p>Two things:</p><ul><li>one, <a href="https://a.example/b">https://a.example/b</a>.</li><li>two</li></ul><p>Firmkit</p>', "no links given: none made");
+  assert.equal(bodyOf(`Wasn't you? Remove it (7 days): ${url}\n\nBye`, [{ url, button: "Remove" }]), `<p>Wasn't you? Remove it (7 days):</p>[Remove](${e})<p>Bye</p>`);
+  assert.equal(bodyOf(`It is off. Turn it on: ${url}`, [{ url, button: "Turn it on" }]), `<p>It is off.</p>[Turn it on](${e})`);
+  assert.equal(bodyOf(`Raise it: ${url} Or it starts again on 1 January.`, [{ url, button: "Open" }, { url, button: "Raise it" }]), `[Raise it](${e})<p>Or it starts again on 1 January.</p>`, "the button the text names");
+  assert.equal(bodyOf(`To keep it, turn it on by Friday: ${url}. It then renews.\nBye`, [{ url, button: "Open" }]), `<p>To keep it, turn it on by Friday. It then renews.</p>[Open](${e})<p>Bye</p>`, "inside a sentence: the address goes, the button follows");
+  assert.equal(bodyOf(`Retry on billing: https://firmkit.ai/billing\nOr pay on the domain page: ${url}`, [{ url: "https://firmkit.ai/billing", button: "Open billing" }, { url, button: "Open", words: "pay on the domain page" }]), `<p>Retry on billing:</p>[Open billing](https://firmkit.ai/billing)<p>Or ${a(url, "pay on the domain page")}.</p>`, "one button, then words");
+  const full = letterLayout(ALL_BRANDS[1], `Sign in: ${url}`, { links: [{ url, button: "Sign in", full: true }] });
+  assert.equal(times(full, `>${e}</a>`), 1, "and the whole address under it");
+  assert.deepEqual(writtenOut(full), [], "(which is no address in the text)");
+});
+
+await test("a letter from Jan: the words are links, no logo, button, footer or colours", async () => {
+  for (const brand of ALL_BRANDS) {
+    const m = janWelcome(brand, "Ann", "https://rose.example");
+    const html = await finishEmail({ brand, to: "new@example.com", text: m.text, look: m.look, personal: m.personal });
+    assert.ok(html.includes(`${a(`https://${brand.siteDomain}/call`, "grab a time here")}, or ${a(`https://${brand.siteDomain}/waitlist/call`, "leave your number here")} and I'll ring you.`), html);
+    assert.deepEqual(writtenOut(html), []);
+    assert.doesNotMatch(html, /<img|<table|el-|color|<style/);
+    assert.ok(m.text.includes(`here https://${brand.siteDomain}/call,`), "the text keeps the addresses");
+  }
+});
+
+await test("the words before an address in our own texts, in every language", () => {
+  assert.equal(wordsFor("Off.\n- Vous pouvez : {site}/start", "{site}/start"), "Vous pouvez");
+  assert.equal(wordsFor('Changed your mind? Click "Remove Jan": {site}/dashboard', "{site}/dashboard"), 'Click "Remove Jan"');
+  for (const lang of LANG_CODES)
+    for (const m of [receivedEmail(ALL_BRANDS[1], lang, { name: "Ann", company: "Kites" }), readyEmail(ALL_BRANDS[1], lang, { name: null, company: "Kites", id: "c1" })])
+      assert.deepEqual(writtenOut(letterLayout(ALL_BRANDS[1], m.text, m.look)), [], `${lang}: ${m.subject}`);
 });
 
 await test("sent: the text as it is, the HTML made from it in the mail's brand", async () => {
@@ -148,7 +188,7 @@ await test("sent: the text as it is, the HTML made from it in the mail's brand",
   let body: any;
   globalThis.fetch = (async (_u: string, init: RequestInit) => ((body = JSON.parse(String(init.body))), new Response('{"id":"1"}'))) as typeof fetch;
   const text = "Your domain is live on OpenPolsia.\n\nSee it: https://openpolsia.com/dashboard\n\nOpenPolsia";
-  assert.equal(await sendPlatformEmail("k", { to: "new@example.com", subject: "s", text, brand: ALL_BRANDS[1], look: { button: { label: "Dashboard", url: "https://openpolsia.com/dashboard" } } }), true);
+  assert.equal(await sendPlatformEmail("k", { to: "new@example.com", subject: "s", text, brand: ALL_BRANDS[1], look: { links: [{ url: "https://openpolsia.com/dashboard", button: "Dashboard" }] } }), true);
   globalThis.fetch = real;
   assert.equal(body.text, "Your domain is live on Firmkit.\n\nSee it: https://firmkit.ai/dashboard\n\nFirmkit");
   assert.ok(isLaidOut(body.html) && !body.html.includes("penPolsia") && !body.html.includes("openpolsia") && body.html.includes(BV_FOOT));
@@ -197,14 +237,14 @@ await test("no file sends email by another door, unless it is listed here with t
   assert.deepEqual(Object.keys(OTHER_DOORS).filter((p) => !doors.includes(p)), [], "listed, but sends nothing any more");
 });
 
-/** Letters from a person: text only, no look (PlatformEmail.personal) */
+/** Letters from a person: no look (PlatformEmail.personal) */
 const LETTERS: Record<string, string> = {
   "src/platform/waitlist.ts": "Jan's welcome to the waiting list, from jan@"
 };
 await test("only a letter from Jan goes without the look", () => {
-  const found = files.filter((f) => /\bpersonal: true\b/.test(f.code) && !f.path.endsWith("/mail.ts")).map((f) => f.path);
+  const found = files.filter((f) => /\bpersonal: true,/.test(f.code) && !f.path.endsWith("/mail.ts")).map((f) => f.path);
   assert.deepEqual(found, Object.keys(LETTERS), "every platform email has our look; only a person's own letter may go without: add it to LETTERS with the reason");
-  for (const p of found) assert.equal(times(files.find((f) => f.path === p)!.code, /\bpersonal: true\b/), 1, p);
+  for (const p of found) assert.equal(times(files.find((f) => f.path === p)!.code, /\bpersonal: true,/), 1, p);
   // (nothing else turns it off)
   assert.match(files.find((f) => f.path === "src/capabilities/email/platform-email.ts")!.code, /const html = await finishEmail\(\{ brand, to, text, html: given, look: mail\.look, personal: mail\.personal \}\)/);
 });

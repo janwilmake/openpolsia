@@ -130,7 +130,7 @@ const BODY = `Hi {{first_name}},
 - Ads are sold by the BV.
 - **From 1 February 2027** the BV runs {{brand}}.
 
-The details: [the terms](https://{{site}}/terms) and https://{{site}}/pricing.
+The details: [the terms](https://{{site}}/terms) and [the prices](https://{{site}}/pricing).
 
 Jan
 {{brand}}`;
@@ -145,9 +145,9 @@ await test("the template: placeholders and blocks per variant, markdown as text 
   assert.equal(a.variant, "firmkit/paid_one");
   assert.match(a.text, /^Hi Ann,\n\nYour plan now covers 2 companies for \$40 a month \(was 1 for \$50\)\.\n\n- Ads are sold/);
   assert.match(a.text, /- From 1 February 2027 the BV runs Firmkit\./, "bold markers gone from the text");
-  assert.match(a.text, /The details: the terms \(https:\/\/firmkit\.ai\/terms\) and https:\/\/firmkit\.ai\/pricing\./);
+  assert.match(a.text, /The details: the terms \(https:\/\/firmkit\.ai\/terms\) and the prices \(https:\/\/firmkit\.ai\/pricing\)\./);
   assert.match(a.html, /<ul><li>Ads are sold by the BV\.<\/li><li><strong>From 1 February 2027<\/strong> the BV runs Firmkit\.<\/li><\/ul>/);
-  assert.match(a.html, /<a href="https:\/\/firmkit\.ai\/terms">the terms<\/a> and <a href="https:\/\/firmkit\.ai\/pricing">https:\/\/firmkit\.ai\/pricing<\/a>/);
+  assert.match(a.html, /<a href="https:\/\/firmkit\.ai\/terms">the terms<\/a> and <a href="https:\/\/firmkit\.ai\/pricing">the prices<\/a>/);
   assert.match(a.html, /<p>Jan<br>Firmkit<\/p>/);
   assert.deepEqual(a.unfilled, []);
   const many = renderNotice({ subject: SUBJECT, body: BODY }, rec({ brand: BRANDS.openpolsia, plan: "paid_many", planCompanies: 3, planUnitCents: 5000 }));
@@ -185,6 +185,9 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   const b = renderNotice({ subject: "x", body: "From [move date] on, [a link](https://x.example) stays." }, rec());
   assert.ok(!("error" in b) && b.unfilled.join() === "[move date]");
   assert.equal(markdownToMail("a <script>\n\n- b & c").html.includes("<script>"), false);
+  // The words are the link, the template's own only; saveNotice refuses an address that stays
+  assert.equal(markdownToMail("Object? Reply. The full list: https://b.example/x").html, '<p>Object? Reply. <a href="https://b.example/x">The full list</a>.</p>');
+  assert.match(renderNotice({ subject: "x", body: "{{first_name}} says: https://b.example" }, rec()) as any && (renderNotice({ subject: "x", body: "{{first_name}} says: https://b.example" }, rec()) as any).html, />https:\/\/b\.example<\/a>/, "never with a value in the words");
   assert.match(markdownToMail("[see https://a.example](https://b.example)").html, /<a href="https:\/\/b\.example">see https:\/\/a\.example<\/a>/, "no link inside a link");
 });
 
@@ -228,7 +231,7 @@ This email is about your contract, so it also goes to you if you turned off our 
   );
   assert.deepEqual(paid.unfilled, []);
   assert.match(paid.html, /<p>From 1 February 2027:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
-  assert.match(paid.html, /<a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">https:\/\/firmkit\.ai\/terms\/2027-02-01<\/a>\. Don&#39;t agree|<a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">https:\/\/firmkit\.ai\/terms\/2027-02-01<\/a>\. Don't agree/);
+  assert.match(paid.html, /<p><a href="https:\/\/firmkit\.ai\/terms\/2027-02-01">The new terms<\/a>\. Don/, "the words are the link");
   const many = renderNotice(APPROVED, rec({ plan: "paid_many", planCompanies: 3, planUnitCents: 2000, brand: BRANDS.openpolsia }));
   assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
   if (!("error" in many)) {

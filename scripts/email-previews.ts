@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { ALL_BRANDS, BRANDS, siteHostsOf, type Brand } from "../src/platform/brand";
 import { finishEmail } from "../src/platform/email-layout";
 import { escapeHtml } from "../src/platform/types";
+import { addressProblem } from "./email-addresses";
 import type { PlatformEmail } from "../src/capabilities/email/mail";
 
 const from = process.env.OP_EMAIL_CAPTURE, to = process.env.OP_EMAIL_PREVIEWS;
@@ -65,13 +66,15 @@ for (const [i, [, k]] of list.entries()) {
   let subject = "";
   for (const brand of [BRANDS.firmkit, BRANDS.openpolsia]) {
     const text = inBrand(k.mail.text, brand);
-    const look = k.mail.look && { ...k.mail.look, button: k.mail.look.button && { ...k.mail.look.button, url: inBrand(k.mail.look.button.url, brand) } };
+    const look = k.mail.look && { ...k.mail.look, links: k.mail.look.links?.map((l) => ({ ...l, url: inBrand(l.url, brand) })), button: k.mail.look.button && { ...k.mail.look.button, url: inBrand(k.mail.look.button.url, brand) } };
     const html = await finishEmail({ brand, to: "x@example.com", text, html: k.mail.html && inBrand(k.mail.html, brand), look, personal: k.mail.personal });
+    const problem = addressProblem(inBrand(k.mail.subject, brand), html);
+    if (problem) (process.exitCode = 1), console.log(`FAIL ${problem}`);
     if (brand === BRANDS.firmkit) subject = inBrand(k.mail.subject, brand);
     for (const [name, on] of [["light", LIGHT], ["dark", DARK]]) {
       const file = `${id}-${brand.id}-${name}.html`;
-      const letter = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:20px;${on === DARK ? "background:#161614;color:#ecebe5" : "background:#fff;color:#14130f"}"><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 -apple-system,sans-serif">${escapeHtml(text)}</pre>`;
-      writeFileSync(join(to, file), html ? scheme(html, on) : letter);
+      const letter = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:20px;${on === DARK ? "color-scheme:dark;background:#161614;color:#ecebe5" : "color-scheme:light;background:#fff;color:#000"}">${html}`;
+      writeFileSync(join(to, file), k.mail.personal ? letter : scheme(html, on));
       views.push(`<iframe data-v="${brand.id}-${name}" loading="lazy" src="${file}" title="${escapeHtml(subject)}, ${brand.name}, ${name}"></iframe>`);
     }
   }

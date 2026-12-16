@@ -266,6 +266,12 @@ export async function startClientSetup(
         "",
         "OpenPolsia"
       ].join("\n"),
+      look: {
+        links: [
+          { url, button: "Start here" },
+          { url: `${base}/privacy`, words: "How we handle your details" }
+        ]
+      },
       brand: await companyBrand(env.DB, companyId)
     },
     `payments-setup:${companyId}:${now}`

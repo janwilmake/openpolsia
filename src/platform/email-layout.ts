@@ -7,10 +7,12 @@
 //
 // Every platform email has it. Most are written as text only: their HTML is
 // made from that text as they are sent (finishEmail, letterLayout), so both
-// parts say the same. A few write their own body and call emailLayout: its
+// parts say the same. In the HTML the words are the link and an address is
+// never written out (EmailLink; the check set email-layout has the few that
+// are, with why). A few write their own body and call emailLayout: its
 // answer is the only LaidOutHtml, and PlatformEmail.html (mail.ts) takes only
 // that, so raw HTML to sendPlatformEmail fails the typecheck. A letter from
-// Jan himself (personal) has none: it reads as one person's mail. The check
+// Jan himself (personal) has no look: it reads as one person's mail. The check
 // set email-layout (scripts/email-layout-test.ts) fails on email sent around
 // this, and lists the letters and the other doors with their reasons (apps'
 // and founders' own mail, alerts to the admins).
@@ -20,7 +22,7 @@
 // the light ones: dark text on white, never white on white), color-scheme
 // meta for Apple Mail and Outlook's dark mode.
 import { env as workerEnv } from "cloudflare:workers";
-import { ALL_BRANDS, brandText, siteHostsOf, type Brand, type BrandId } from "./brand";
+import { brandText, type Brand, type BrandId } from "./brand";
 import { BV, BV_ALL_FROM, partyOf } from "./entity";
 import { escapeHtml, type Env } from "./types";
 
@@ -132,77 +134,91 @@ export function emailLayout(o: EmailLayout): LaidOutHtml {
 /** True for HTML made by emailLayout (for the checks). */
 export const isLaidOut = (html: unknown): boolean => typeof html === "string" && html.startsWith("<!doctype html>") && html.includes(`${LAYOUT_MARK}="1"`);
 
-/** How an email made from its text looks. button: its link is one in the
- *  text; left out: the text's first link to a page of ours (mainLink);
- *  null: none. */
+/** An address in an email's text and what the HTML shows instead: the words
+ *  are the link. Only our code writes these: an address that isn't in the
+ *  list (in a company's name, an AI's update, a customer's words) stays
+ *  written out, so nobody else's words ever hide where a link goes. */
+export interface EmailLink {
+  /** As in the text */
+  url: string;
+  /** Words before it on its line, as in the text: they become the link */
+  words?: string;
+  /** The main link, on a button with these words: the first such address in
+   *  the text. Two for one address: the one the text says before it */
+  button?: string;
+  /** With button, for what signs in or confirms: also written out, small, so they see where it goes or can copy it */
+  full?: true;
+  /** Shown in its place, for an address that is the news itself (a domain's name) */
+  show?: string;
+}
+
+/** How an email made from its text looks */
 export interface Look {
-  button?: { label: string; url: string } | null;
-  /** The link also written out, small, under the button */
-  fullLink?: boolean;
+  links?: EmailLink[];
+  /** Short for a first link that is the button (connect-welcome.ts) */
+  button?: { label: string; url: string };
   why?: string;
   lang?: string;
 }
 
-/** Pages of ours an email can have its button to, with the button's words
- *  when the text has none right before the link. full: a link that signs in
- *  or confirms something is also written out. */
-const PAGES: { at: RegExp; label: string; full?: true }[] = [
-  { at: /^\/billing$/, label: "Open billing" },
-  { at: /^\/pay\/[^/]+$/, label: "Open its billing page" },
-  { at: /^\/dashboard$/, label: "Open your dashboard" },
-  { at: /^\/dashboard\/[^/]+\/domains?$/, label: "Open the domain page" },
-  { at: /^\/account\/export\//, label: "Download your data" },
-  { at: /^\/account\/delete\//, label: "Open the delete page", full: true },
-  { at: /^\/mail-forward\/confirm$/, label: "Review and confirm", full: true },
-  { at: /^\/report\/confirm$/, label: "Confirm your email address", full: true },
-  { at: /^\/connect\/invite\//, label: "Open the invite", full: true },
-  { at: /^\/connect\/approve\//, label: "Read and decide" },
-  { at: /^\/payments-setup\//, label: "Start with Stripe" },
-  { at: /^\/(?:invite|transfer)\//, label: "Review and accept" }
-];
-const HOSTS = ALL_BRANDS.flatMap(siteHostsOf);
-/** Words right before a link as long as a button's: they go on it */
-const LABEL_MAX = 30;
-
 const URLS = /https:\/\/[^\s<>"]*[^\s<>".,;:!?)\]]/g;
 const isItem = (line: string): boolean => /^\s*- /.test(line);
-const linked = (line: string): string => {
-  let out = "", at = 0;
-  for (const m of line.matchAll(URLS)) {
-    out += `${escapeHtml(line.slice(at, m.index))}<a href="${escapeHtml(m[0])}">${escapeHtml(m[0])}</a>`;
-    at = m.index + m[0].length;
-  }
-  return out + escapeHtml(line.slice(at));
+const anchor = (url: string, words: string): string => `<a href="${escapeHtml(url)}">${escapeHtml(words)}</a>`;
+
+/** The words right before an address: "Off now. Turn it on: " is "Turn it
+ *  on", with "Off now." before it. Also for one of our own texts with the
+ *  address still to be filled in (wordsFor) */
+function clause(before: string): { rest: string; words: string } {
+  const m = before.match(/^(?:(.*[.?!])\s+)?(.*?)\s*:?\s*$/s);
+  return { rest: m?.[1] ?? "", words: m?.[2] ?? "" };
+}
+/** In a text of ours (strings/), the words before this address: they are
+ *  the link in every language */
+export const wordsFor = (template: string, address: string): string => {
+  const line = template.split("\n").find((l) => l.includes(address)) ?? "";
+  return clause(line.slice(0, line.indexOf(address)).replace(/^- /, "")).words;
 };
 
-/** The words right before a link, "Pay for it: https://..." or "Off now.
- *  Turn it on: https://...": the label and what comes before it */
-function wordsBefore(before: string): { rest: string; label: string } | null {
-  const m = before.match(/^(?:(.*[.?!)])\s+)?([^.?!:()]+?)\s*:\s*$/);
-  return m && m[2].length <= LABEL_MAX ? { rest: m[1] ?? "", label: m[2].trim() } : null;
+/** A line without an address: what was before it and after it, without
+ *  what led to it (":", "at", a bracket) */
+function without(before: string, after: string): string {
+  const bracket = /\($/.test(before);
+  const b = (bracket ? before.slice(0, -1) : before).replace(/(\s+at)?\s*:?\s*$/, "");
+  if (bracket) return after.startsWith(")") ? b + after.slice(1) : `${b} (${after.replace(/^[,;]?\s*/, "")}`;
+  return after.trim() || !/(:|\sat)\s*$/.test(before) ? b + after : `${b}.`;
 }
 
-/** The text's first link to a page of ours (not one in a list or in brackets) */
-function mainLink(text: string): Look {
-  for (const line of text.split("\n").filter((l) => !isItem(l)))
-    for (const [url] of line.matchAll(URLS)) {
-      const u = URL.canParse(url) ? new URL(url) : null;
-      const page = u && HOSTS.includes(u.hostname) && PAGES.find((p) => p.at.test(u.pathname));
-      if (page && line[line.indexOf(url) - 1] !== "(") return { button: { label: wordsBefore(line.slice(0, line.indexOf(url)))?.label ?? page.label, url }, fullLink: page.full };
-    }
-  return {};
+/** A line as HTML: the words of ours as links, any other address as it is */
+function linked(line: string, links: EmailLink[]): string {
+  const m = line.match(new RegExp(URLS.source));
+  if (!m) return escapeHtml(line);
+  const [url] = m, at = m.index!, before = line.slice(0, at), after = line.slice(at + url.length);
+  const ours = links.filter((l) => l.url === url);
+  const l = ours.find((l) => l.words && before.includes(l.words));
+  if (l) {
+    const w = before.lastIndexOf(l.words!), head = before.slice(0, w), between = before.slice(w + l.words!.length);
+    const rest = without(between, after);
+    // (words that are the whole line need no full stop)
+    return escapeHtml(head) + anchor(url, l.words!) + (rest === "." && !head ? "" : linked(rest, links));
+  }
+  return escapeHtml(before) + anchor(url, ours.find((l) => l.show)?.show ?? url) + linked(after, links);
+}
+
+/** A letter from a person (PlatformEmail.personal): paragraphs, the words
+ *  as links, nothing else, as from anyone's mail app */
+function personLetter(text: string, links: EmailLink[]): string {
+  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px">${text.trim().split(/\n\s*\n/).map((b) => `<p>${b.split("\n").map((l) => linked(l, links)).join("<br>")}</p>`).join("")}</div>`;
 }
 
 /** An email's HTML from its text part, so both say the same: paragraphs,
- *  "- " lists, links. The words on the button aren't said twice; words
- *  after its link in the line follow it. */
+ *  "- " lists, the words as links, one button. The words on the button
+ *  aren't said twice. */
 export function letterLayout(brand: Brand, text: string, look: Look = {}): LaidOutHtml {
-  const { button: btn, fullLink } = look.button === undefined ? mainLink(text) : look;
-  let placed = !btn;
-  const button = (): string => {
+  const links = look.links ?? [];
+  let placed = false;
+  const button = (l: EmailLink): string => {
     placed = true;
-    const url = escapeHtml(btn!.url);
-    return emailButton(brand, btn!.label, btn!.url) + (fullLink ? `<p class="el-muted" style="${MUTED_STYLE};word-break:break-all"><a href="${url}" class="el-muted" style="${MUTED_STYLE}">${url}</a></p>` : "");
+    return emailButton(brand, l.button!, l.url) + (l.full ? `<p class="el-full" style="${MUTED_STYLE};word-break:break-all"><a href="${escapeHtml(l.url)}" class="el-muted" style="${MUTED_STYLE}">${escapeHtml(l.url)}</a></p>` : "");
   };
   let html = "";
   for (const block of text.trim().split(/\n\s*\n/)) {
@@ -215,29 +231,33 @@ export function letterLayout(brand: Brand, text: string, look: Look = {}): LaidO
     for (const line of block.split("\n").map((l) => l.trim())) {
       if (isItem(line)) {
         if (p.length) flush();
-        li.push(linked(line.replace(/^- /, "")));
+        li.push(linked(line.replace(/^- /, ""), links));
         continue;
       }
       if (li.length) flush();
-      if (placed || ![...line.matchAll(URLS)].some((m) => m[0] === btn!.url)) {
-        if (line) p.push(linked(line));
+      const urls: string[] = line.match(URLS) ?? [];
+      const onIt = (l: EmailLink) => clause(line.slice(0, line.indexOf(l.url))).words.toLowerCase() === l.button!.toLowerCase();
+      const mains = placed ? [] : links.filter((l) => l.button && urls.includes(l.url));
+      const main = mains.find(onIt) ?? mains[0];
+      if (!main) {
+        if (line) p.push(linked(line, links));
         continue;
       }
-      const at = line.indexOf(btn!.url);
-      const before = line.slice(0, at).trim(), after = line.slice(at + btn!.url.length).replace(/^[.,;]?\s*/, "");
-      const words = wordsBefore(before);
-      if (words?.label.toLowerCase() === btn!.label.toLowerCase()) {
-        if (words.rest) p.push(linked(words.rest));
-      } else if (after) {
-        // Inside a sentence: the link stays in it
-        p.push(linked(line));
+      const at = line.indexOf(main.url);
+      const before = line.slice(0, at), after = line.slice(at + main.url.length);
+      const rest = after.replace(/^[.,;]?\s*/, "");
+      if (onIt(main)) {
+        const said = clause(before).rest;
+        if (said) p.push(linked(said, links));
         flush();
-        html += button();
+        html += button(main);
+        if (rest) p.push(linked(rest, links));
         continue;
-      } else if (before) p.push(linked(before));
+      }
+      const said = rest ? without(before, after) : before.trim();
+      if (said) p.push(linked(said, links));
       flush();
-      html += button();
-      if (after) p.push(linked(after));
+      html += button(main);
     }
     flush();
   }
@@ -254,13 +274,20 @@ async function bvAccount(to: string): Promise<boolean> {
 }
 
 /** The HTML part as it is sent (mail.ts platformEmailOutcome): made from
- *  the text when the caller gave none, the footer's party filled in.
- *  personal: none, it stays a plain letter. */
-export async function finishEmail(o: { brand: Brand; to: string; text: string; html?: string; look?: Look; personal?: boolean }): Promise<string | undefined> {
-  if (o.personal) return undefined;
-  // (a text in the brand's words has its link in them too)
+ *  the text when the caller gave none, the footer's party filled in. */
+export async function finishEmail(o: { brand: Brand; to: string; text: string; html?: string; look?: Look; personal?: boolean }): Promise<string> {
+  // (a text in the brand's words has its links in them too)
   const b = o.look?.button;
-  const look = b && !o.text.includes(b.url) ? { ...o.look, button: { ...b, url: brandText(b.url, o.brand) } } : o.look;
-  const html = o.html ?? letterLayout(o.brand, o.text, look);
+  const links = [...(b ? [{ url: b.url, button: b.label }] : []), ...(o.look?.links ?? [])].map((l) => (o.text.includes(l.url) ? l : { ...l, url: brandText(l.url, o.brand) }));
+  if (o.personal) return personLetter(o.text, links);
+  const html = o.html ?? letterLayout(o.brand, o.text, { ...o.look, links });
   return html.includes(PARTY) ? html.replace(PARTY, (await bvAccount(o.to)) ? escapeHtml(BV_LINE) : "") : html;
 }
+
+/** The addresses a reader sees in an email's HTML, but for a line to copy
+ *  (emailCode) and the one under a button (EmailLink.full) */
+export const writtenOut = (html: string): string[] =>
+  html
+    .replace(/<(head|style)\b[^]*?<\/\1>|<!--[^]*?-->|<p class="el-(?:full|code)"[^]*?<\/p>/g, "")
+    .replace(/<[^>]*>/g, " ")
+    .match(/https?:\/\/[^\s<]+/g) ?? [];
