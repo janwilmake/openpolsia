@@ -4,14 +4,21 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MICROS, money } from "../payments/wallet";
-import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, releaseNumber, rotateAppKey, searchNumbers, setDailyCap, PHONE, PHONE_MARKUP_BPS, type PhoneEnv } from "./phone";
+import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, rotateAppKey, searchNumbers, liveNumbers, setDailyCap, PHONE, PHONE_MARKUP_BPS, type PhoneEnv } from "./phone";
 import { phoneCompliance, COMPLIANCE_ACTIONS } from "./phone-compliance";
+import { formatPhone } from "./phone-format";
+import { waitForAct, type LastingAct } from "../../mcp/confirmed-act";
 import { createTemplate, listTemplates, registerSender, whatsappOff, whatsappView, TEMPLATE_CATEGORIES } from "./whatsapp";
 
 const noEnv = { error: "Phone isn't available here." };
 
 export function phoneTools(ctx: ToolContext) {
   const env = () => ctx.env as PhoneEnv | undefined;
+  // A number gone is gone for good: the founder confirms it with their passkey (confirmed-act.ts)
+  const ask = (db: D1Database, title: string, does: LastingAct) =>
+    ctx.mcp?.userId && ctx.mcp.grantId
+      ? waitForAct(db, { userId: ctx.mcp.userId, grantId: ctx.mcp.grantId, origin: ctx.mcp.origin, companyId: ctx.companyId, title, does })
+      : Promise.resolve({ error: "Only the founder's own AI can ask for this." });
   const routesOf = (app: string | undefined | null) => (app ? ctx.apps?.phoneRoutes(app, "production") ?? null : null);
   return {
     phone: tool({
@@ -21,7 +28,7 @@ export function phoneTools(ctx: ToolContext) {
         `[on] Turns the phone on: needs the founder's saved card with a monthly top-up or auto-recharge, and wallet credit. The add-phone skill builds the app.\n` +
         `[cap] The daily spend cap (at most the company's monthly wallet cap).\n` +
         `[rotate] Gives the apps a new key.\n` +
-        `[close] Ends the phone and releases every number for good, only after the founder said yes.\n` +
+        `[close] Ends the phone and releases every number for good, only after the founder said yes; with numbers it gives a confirm link: only the founder confirms it, with their passkey.\n` +
         `[whatsapp] WhatsApp Business on one of the company's numbers: status, quality rating and daily limit, or the founder's sign-up link (Meta's popup, their own business). Messages arrive in the social inbox; replies go through replySocial.\n` +
         `[whatsappRegister] Registers the company's WhatsApp number at Twilio again after a failed registration.\n` +
         `[templates] The company's WhatsApp templates with Meta's approval status; outside a contact's 24-hour window only an approved one goes (replySocial meta contentSid, variables).\n` +
@@ -77,7 +84,12 @@ export function phoneTools(ctx: ToolContext) {
           if (!r.ok) return { error: r.error };
         } else if (action === "close") {
           if (confirm !== true) return { error: "Closing releases every number for good. Ask the founder; with their yes, confirm: true." };
-          if (!(await phoneAccount(e.DB, ctx.companyId))) return { error: "Phone isn't on for this company." };
+          const account = await phoneAccount(e.DB, ctx.companyId);
+          if (!account) return { error: "Phone isn't on for this company." };
+          const numbers = account.status === "closed" ? [] : await liveNumbers(e.DB, ctx.companyId);
+          if (numbers.length) {
+            return ask(e.DB, `Close the phone of ${ctx.companyName || ctx.companySlug}: ${numbers.map((n) => formatPhone(n.number, n.country)).join(", ")} released for good`, { act: "phone_close", sid: account.account_sid, numbers: numbers.map((n) => n.number) });
+          }
           if (!(await closePhone(e, ctx.companyId, "closed by the founder"))) return { error: "Twilio didn't close it; try again." };
           ctx.onDataChange?.("phone");
         }
@@ -91,7 +103,7 @@ export function phoneTools(ctx: ToolContext) {
         `[search] Numbers for sale with the monthly price (Twilio's + ${PHONE_MARKUP_BPS / 100}%).\n` +
         `[buy] A number phoneStatus search found; the first month comes from the wallet. Outside US local numbers, paperwork may come first (phoneStatus requirements).\n` +
         `[assign] Points a number at an app (after the app's phone paths change too).\n` +
-        `[release] Gives a number back for good (no refund). Only on the founder's yes.`,
+        `[release] Gives a number back for good (no refund). Only on the founder's yes: it gives a confirm link, and only the founder confirms it, with their passkey.`,
       inputSchema: z.object({
         action: z.enum(["search", "buy", "assign", "release"]),
         country: z.string().optional().describe("Two letters, default US"),
@@ -108,9 +120,10 @@ export function phoneTools(ctx: ToolContext) {
         if (!e?.DB) return noEnv;
         if (a.action === "search") return searchNumbers(e, ctx.companyId, a);
         if (a.action === "release") {
-          const r = await releaseNumber(e, ctx.companyId, a.number);
-          if (r.ok) ctx.onDataChange?.("phone");
-          return r.ok ? { released: r.released } : { error: r.error };
+          const digits = (v: unknown) => String(v ?? "").replace(/[^\d]/g, "");
+          const n = (await liveNumbers(e.DB, ctx.companyId)).find((x) => digits(x.number) === digits(a.number));
+          if (!n) return { error: "Not one of the company's numbers (phoneStatus lists them)." };
+          return ask(e.DB, `Release ${formatPhone(n.number, n.country)} of ${ctx.companyName || ctx.companySlug} for good`, { act: "phone_release", number: n.number });
         }
         const app = a.app ? String(a.app).trim() : null;
         if (a.action === "assign") {

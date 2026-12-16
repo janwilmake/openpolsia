@@ -35,6 +35,7 @@
 // nothing from the URL is shown. New terms the founder was notified of get
 // a line with OK. The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
+import type { PasskeyLine } from "../stepup";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
@@ -137,7 +138,7 @@ const CONFIRM_SCRIPT = `function confirmInChat(box) {
   var back = function() { box.checked = !on; box.disabled = false; alert('Try again.'); };
   fetch('/api/account/confirm-in-chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ on: on }) })
     .then(function(r) { return r.json(); })
-    .then(function(d) { if (d && d.ok) box.disabled = false; else back(); })
+    .then(function(d) { if (d && d.ok) box.disabled = false; else if (d && d.verify) { box.checked = false; location.href = d.verify; } else back(); })
     .catch(back);
 }`;
 
@@ -379,7 +380,7 @@ const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
 export type Me = { id?: string; name?: string | null; image?: string | null } | null;
 
-function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[] }): string {
+function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[]; approvals?: number }): string {
   const t = brandTemplate(o.brand);
   const scripts = (o.scripts || []).filter(Boolean);
   return t`<!DOCTYPE html>
@@ -391,7 +392,7 @@ function shell(o: { title: string; brand: Brand; current: AccountPage | null; em
 <style>${DASHBOARD_CSS}</style>
 </head>
 <body>
-${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand })}
+${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand, approvals: o.approvals })}
 <main class="wrap">${o.body}</main>
 <footer class="wrap">${o.footer || ""}</footer>${scripts.length ? `
 <script>${scripts.join("\n")}</script>` : ""}
@@ -704,9 +705,16 @@ const addTo = (brand: Brand) =>
  *  never says whether another account exists. */
 const otherAccount = `<form class="other" method="post" action="${SIGN_OUT_PATH}"><input type="hidden" name="then" value="${SIGN_OUT_THEN_SIGN_IN}"><span class="muted">Signed up with another email?</span><button type="submit">Use another account</button></form>`;
 
+/** No passkey yet: add one early. One that still waits: the founder may not have added it (stepup.ts) */
+function passkeyNotice(p: PasskeyLine | undefined): string {
+  if (!p) return "";
+  if ("none" in p) return `<p class="notice"><a href="/approvals/verify?next=%2Fapprovals%2Fpasskeys">Add a passkey</a>, so you can approve things later. It works ${p.none} after you add it, so nobody else in your browser can add one and approve at once.</p>`;
+  return p.waiting.map((k) => `<form class="notice" method="post" action="/approvals/passkeys">Passkey added on ${escapeHtml(k.added)}. Not you? <button type="submit" name="remove" value="${escapeHtml(k.id)}">Remove it</button></form>`).join("");
+}
+
 /** /dashboard: every company of the founder's, one row each; none: the
  *  signed-in address, Get started and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[] }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals?: number; passkey?: PasskeyLine }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -715,12 +723,13 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .map((d) => `<li><span class="name">${escapeHtml(d.domain)}</span><span class="end">${d.ends ? `ends ${escapeHtml(d.ends)}` : ""}</span></li>`)
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
+  const passkey = passkeyNotice(i.passkey);
   const body = n
-    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
-    : `${lines(i.notice, i.terms)}<h1>Companies</h1>
+    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""] });
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and
@@ -779,7 +788,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; pay?: "may" | "pays" | null; mail?: string; customerData?: CustomerDataCardView | null; dpa?: { last: DpaAcceptance | null; changed: boolean } | null; ownerEmail?: string | null; approvals?: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -816,7 +825,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   }${c.role === "owner" && i.team ? teamCard(c.id, i.team) : ""}${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${admin && i.customerData ? customerDataCard(c.id, i.customerData) : ""}${i.dpa ? dpaCard(c.id, i.dpa.last, i.dpa.changed, admin, i.ownerEmail ?? null) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""] });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : "", admin && i.customerData ? CUSTOMER_DATA_SCRIPT : "", admin && i.dpa ? DPA_SCRIPT : ""], approvals: i.approvals });
 }
 
 /** The Team card (the owner's, only where someone else may pay:
@@ -884,6 +893,7 @@ export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intr
   const body = `<div class="head"><h1>Account</h1></div>
 ${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)}</span></div></div>
+<div class="card"><div class="act"><a href="/approvals/passkeys">Passkeys</a><span class="hint">They approve what your AI can't approve itself.</span></div></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
   return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT, INTRO_SCRIPT, CONFIRM_SCRIPT] });

@@ -20,8 +20,9 @@
 // Setting the rule: decideApproval postingRule (postRule allow) makes a card
 // (POST_RULE_ACTION) that only the owner's confirm link approves
 // (LINK_ONLY_ACTIONS): a tool call can't tell the founder from the model,
-// which could otherwise set the rule and use it. With "Confirm in the chat"
-// on, the owner's yes in the chat does it too (by design: their switch).
+// which could otherwise set the rule and use it. It always
+// takes the owner's passkey, made for this rule alone: "Confirm in the chat"
+// can't turn it on (stripe-approval-link.ts approvalPage).
 // Stopping it is direct (decideApproval stopPostingRule). The rule is the
 // owner's: it is deleted when the company changes hands (mcp-members.ts
 // afterTransfer), and counts only while user_id is still the owner.

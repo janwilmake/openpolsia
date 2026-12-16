@@ -393,7 +393,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   },
   {
     name: "deleteCompany",
-    description: `Delete one of the founder's companies, in two calls. The first, without code, deletes nothing: it lists what would go and what can't come back, and gives a code. Show the founder that list and ask; only after their own yes in this chat, call again with the code (one use, 15 minutes). A domain or phone number bought here: the founder chooses boughtHere "move" (with moveTo) or "delete". It stops at once and is kept ${TRASH_DAYS} days: restoreFromTrash brings it back.`,
+    description: `Delete one of the founder's companies, in two calls. The first, without code, deletes nothing: it lists what would go and what can't come back, and gives a code. Show the founder that list and ask; only after their own yes in this chat, call again with the code (one use, 15 minutes). A domain or phone number bought here: the founder chooses boughtHere "move" (with moveTo) or "delete". It stops at once and is kept ${TRASH_DAYS} days: restoreFromTrash brings it back. When the delete does what a restore doesn't undo (a phone number released, a domain's renewal off, live payments, ads), the second call deletes nothing and gives a confirm link: only the founder confirms it, in their browser with their passkey.`,
     inputSchema: {
       type: "object",
       properties: {

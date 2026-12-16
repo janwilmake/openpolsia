@@ -44,6 +44,7 @@ import {
 } from "./domain-sales";
 import { registrarConfigured, sandboxOn } from "./registrar";
 import { setDomainAutoRenew } from "./domain-manage";
+import { askRenewOff, renewOffWaits } from "../../mcp/confirmed-act";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
 import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
@@ -133,6 +134,11 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   // The auto-renew switch (off: the domain ends on its date; on: a card for renewals first)
   if (action === "auto-renew") {
     if (form.on !== "1" && form.on !== "0") return render(env, url, company, user, { notice: { ok: false, text: "Choose on or off." } }, 400);
+    // Off lets the domain go: confirmed with the founder's passkey, as over MCP (confirmed-act.ts)
+    if (form.on === "0" && renewOffWaits(row)) {
+      const w = await askRenewOff(env.DB, { userId: user.id, grantId: null, origin: url.origin, row });
+      return w.error ? render(env, url, company, user, { notice: { ok: false, text: w.error } }, 400) : Response.redirect(String(w.confirmUrl), 303);
+    }
     const r = await setDomainAutoRenew(env, row, form.on === "1", url.origin);
     return r.ok ? back(form.on === "1" ? "renew_on" : "renew_off") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
   }

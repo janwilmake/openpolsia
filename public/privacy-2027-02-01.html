@@ -119,7 +119,7 @@
 
     <h3>2. What we store</h3>
     <ul>
-      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from; we delete them a week after they expire. The country you signed up from, from your connection.</li>
+      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from; we delete them a week after they expire. The country you signed up from, from your connection. If you add a passkey: its public key and when and on which of our sites you added it, until you remove it; never your fingerprint or face.</li>
       <li><strong>About you.</strong> If you want, a few lines and links about who you are, so ideas fit you. We keep only what you give us for this, after you saw the text and said yes. We also note when your AI asked you, and a no, so it doesn't keep asking. Your connected AI can read it. You see, edit and delete it on your <a href="/account">account page</a>. The others in your companies don't see it, and it is masked in the log of your AI's tool calls. It is in your account export, and deleted with your account.</li>
       <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
@@ -266,7 +266,8 @@
     <h3>9. Cookies</h3>
     <p>
       We use a session cookie to keep you signed in, and the op_src cookie described above. If you click Get started,
-      one cookie (op_start, at most 7 days) keeps your answer until you sign in. If you choose a language, op_lang remembers it for a year. No third-party or
+      one cookie (op_start, at most 7 days) keeps your answer until you sign in. If you choose a language, op_lang remembers it for a year. If you use a passkey,
+      one cookie (op_stepup, at most 10 minutes) remembers that you did. No third-party or
       advertising cookies. A customer signing in to an app with Google gets a cookie on our site for that sign-in
       only (at most 10 minutes). Apps you host may set their own cookies; that is up to the company that runs them.
     </p>

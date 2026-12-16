@@ -106,6 +106,9 @@ import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendH
 import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { handleApprovals } from "./platform/approvals";
+import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
+import { passkeyLine } from "./platform/stepup";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
@@ -172,7 +175,9 @@ export type { Env } from "./platform/types";
  * Auth's cross-site step, the Google OAuth callback, is a GET.
  * Also the MCP consent form (/oauth/consent, mcp-oauth.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
- * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
+ * (/mcp/approve/, stripe-approval-link.ts), the founder's approvals inbox,
+ * its buttons and its passkey check (/approvals, approvals.ts, stepup.ts);
+ * and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
  * button of the billing page (/billing, mcp-account.ts); and the page where
@@ -193,7 +198,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -371,6 +376,7 @@ const worker = {
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmCodes(env.DB).catch((e) => console.log("confirm code prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneConfirmations(env.DB).catch((e) => console.log("confirmations prune failed", String(e).slice(0, 120))));
       // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
@@ -736,6 +742,9 @@ const worker = {
     if (url.pathname.startsWith(PAYMENTS_SETUP_PATH)) return handlePaymentsSetupLink(request, env, url);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth, ctx);
+    // ... and the founder's approvals inbox, with its passkey check (approvals.ts, stepup.ts)
+    const approvalsRes = await handleApprovals(request, env, url, auth, ctx);
+    if (approvalsRes) return approvalsRes;
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
     if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 
@@ -1060,7 +1069,8 @@ const worker = {
       // New terms they were notified of and haven't OK'd (terms-versions.ts)
       const terms = await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
-      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms };
+      // What waits for their passkey, across their companies (confirmations.ts): the header's Approvals badge
+      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms, approvals: await pendingCount(env.DB, session.user.id) };
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {
@@ -1105,7 +1115,9 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null)
       ]);
-      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
+      const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

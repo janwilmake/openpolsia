@@ -184,6 +184,7 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { applyEdits } from "../src/mcp/tools/text-edit";
 import { hunksOf } from "../src/mcp/tools/text-view";
 import { wrapDocument } from "../src/platform/cards";
+import { stepupFor } from "./stepup-fake";
 import { ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
@@ -313,6 +314,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "
 main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0161_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
@@ -5933,7 +5935,11 @@ const tool = async (name: string, args: Record<string, unknown> = {}) => {
 const c1Card = (id: string) => ([...companies.c1.sql.exec("SELECT * FROM card WHERE id = ?", id)] as any[])[0];
 const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: any) => c.id);
 /** Close every open card of c1 (so each check starts from a known queue) */
-const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+const clearCards = () => {
+  companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+  // Their entries in the founder's approvals inbox (confirmations.ts) close with them
+  main.prepare(`UPDATE confirmation SET status = 'done' WHERE status = 'pending'`).run();
+};
 
 const tick = () => new Promise((r) => setTimeout(r, 30));
 /** A view's script against a fake host: what it posts to the parent, and
@@ -6272,9 +6278,29 @@ companies.c1.db.exec(STRIPE_LOCAL_SQL);
 const liveKey = "opsk_live_" + "A".repeat(42) + "L";
 
 /** A live Stripe request's confirm link, opened or clicked in a browser */
-const openLink = (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie } } : {});
-const clickLink = (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
-  call(url, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+/** A rule outlasts a batch's 10 minutes: refused with a batch's check and one
+ *  made for something else, the link still unused (entry: its inbox entry) */
+async function ownCheck(url: string, entry: string) {
+  for (const purpose of [undefined, "passkeys", "cf_AAAAAAAAAAAAAAAA"]) {
+    const r = await call(url, { method: "POST", headers: sameSite(await stepped(founder, purpose), { "content-type": "application/x-www-form-urlencoded" }), body: "decision=approve" });
+    assert.equal(r.status, 303, String(purpose));
+    assert.equal(new URL(r.headers.get("location")!, ORIGIN).searchParams.get("for"), entry);
+  }
+}
+/** The founder's session with a passkey check a moment ago (stepup.ts: approving needs one; its own checks: confirmations-test.ts) */
+const stepped = async (cookie: string, purpose?: string) => {
+  const user = /sess_([A-Za-z0-9]+)_/.exec(decodeURIComponent(cookie))?.[1];
+  return user ? `${cookie}; ${await stepupFor(main, SECRET, user, { purpose })}` : cookie;
+};
+const openLink = async (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie: await stepped(cookie) } } : {});
+const clickLink = async (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) => {
+  const click = async (purpose?: string) =>
+    call(url, { method: "POST", headers: sameSite(await stepped(cookie, purpose), { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+  const r = await click();
+  // A rule: sent to a check for it alone, then clicked again
+  const only = r.status === 303 && new URL(r.headers.get("location")!, ORIGIN).searchParams.get("for");
+  return only ? click(only) : r;
+};
 
 await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
@@ -6530,6 +6556,7 @@ await test("decideCard and stripeRule: allowing an app's kind of live request is
     assert.equal((await clickLink(byModel.data.approvalUrl, three)).status, 404);
     assert.equal(rules().length, 0);
     // The founder's click allows it
+    await ownCheck(byModel.data.approvalUrl, q(`SELECT id FROM confirmation WHERE card_id = ?`, byModel.data.card.id)[0].id);
     const allowed = await clickLink(byModel.data.approvalUrl, founder);
     assert.equal(allowed.status, 200);
     assert.match(await allowed.text(), /Allowed.*shop can send this kind of live request now/s);
@@ -6687,6 +6714,10 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // Read again, Post: posted once, decided by the founder on the link
     const again = await (await openLink(link, founder)).text();
     assert.match(again, /We launched today!!/);
+    // One post needs no passkey and isn't in the passkey inbox
+    const bare = (path: string, body?: string) => call(path, body === undefined ? { headers: { cookie: founder } } : { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body });
+    assert.doesNotMatch(await (await bare(link)).text(), /passkey/);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ?`, id)[0].n, 0);
     const done = await clickPost(link, seenOf(again));
     const doneText = await done.text();
     assert.equal(done.status, 200, doneText.match(/<main>([^]*)<\/main>/)?.[1]);
@@ -6715,6 +6746,14 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     const rulePage = await (await openLink(ask.data.approvalUrl, founder)).text();
     assert.match(rulePage, /Let your AI approve its own posts\?/);
     assert.match(rulePage, /Allow means the owner(?:'|&#0?39;|&#x27;|&apos;)s own AI may approve its own post cards on LinkedIn/);
+    // ... which lets the AI post from then on: the owner's passkey, and it waits in their inbox
+    const noKey = await bare(ask.data.approvalUrl, "decision=approve");
+    assert.equal(noKey.status, 303);
+    const entry = q(`SELECT id FROM confirmation WHERE card_id = ?`, ask.data.cardId)[0].id;
+    assert.equal(new URL(noKey.headers.get("location")!, ORIGIN).searchParams.get("for"), entry);
+    await ownCheck(ask.data.approvalUrl, entry);
+    assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ? AND status = 'pending'`, ask.data.cardId)[0].n, 1);
     const allowed = await clickLink(ask.data.approvalUrl, founder);
     const allowedText = await allowed.text();
     assert.equal(allowed.status, 200, allowedText);
@@ -7385,7 +7424,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_500 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
