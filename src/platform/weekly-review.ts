@@ -23,7 +23,9 @@
 // most UPDATES_PER_DAY per company and UTC day,
 // within the platform cap (caps.ts weekly_update_email).
 //
-// The reminder (sendWeeklyNudges, the daily cron at 07:00 UTC; connectEmail):
+// The reminder (sendWeeklyNudges; connectEmail), off since 16 December 2026:
+// 1,842 of them brought no connection, so no cron calls it any more; one
+// email per stuck step takes its place. It was:
 // a founder without any MCP connection (no mcp_grant, revoked ones included:
 // an account from before the move to MCP), about their newest company, at
 // most one a week and NUDGE_MAX (4) in all, stopped by their first

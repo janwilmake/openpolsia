@@ -308,12 +308,14 @@ export async function googleSignInRedirect(
   auth: Auth,
   request: Request,
   callbackURL: string,
-  opts: { loginHint?: string; selectAccount?: boolean } = {}
+  opts: { loginHint?: string; selectAccount?: boolean; newUserURL?: string } = {}
 ): Promise<Response | null> {
   const { headers, response } = await auth.api.signInSocial({
     body: {
       provider: "google",
       callbackURL,
+      // Where an account made by this sign-in goes instead
+      ...(opts.newUserURL ? { newUserCallbackURL: opts.newUserURL } : {}),
       ...(opts.loginHint ? { loginHint: opts.loginHint } : {}),
       // Google's account chooser, also when one account is signed in there
       ...(opts.selectAccount ? { additionalParams: { prompt: "select_account" } } : {})
@@ -343,13 +345,14 @@ export async function microsoftSignInRedirect(
   env: Pick<Env, "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "BETTER_AUTH_SECRET">,
   request: Request,
   callbackURL: string,
-  opts: { loginHint?: string; errorCallbackURL?: string } = {}
+  opts: { loginHint?: string; errorCallbackURL?: string; newUserURL?: string } = {}
 ): Promise<Response | null> {
   if (!microsoftOn(env)) return null;
   const { headers, response } = await auth.api.signInSocial({
     body: {
       provider: "microsoft",
       callbackURL,
+      ...(opts.newUserURL ? { newUserCallbackURL: opts.newUserURL } : {}),
       ...(opts.errorCallbackURL ? { errorCallbackURL: opts.errorCallbackURL } : {}),
       ...(opts.loginHint ? { loginHint: opts.loginHint } : {})
     },

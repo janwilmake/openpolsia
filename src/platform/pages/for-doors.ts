@@ -49,7 +49,7 @@ interface Plans {
   /** Start, Growth and the top one: [name, what it gets you, the calls] */
   tiers: [[string, string, string], [string, string, string], [string, string, string]];
   small: string;
-  /** The do-it-yourself line (/start) */
+  /** The do-it-yourself line (/start), gone while there is a waiting list (price-pages.ts) */
   diy: boolean;
 }
 
@@ -78,7 +78,7 @@ function pricingBlock(p: Plans, starter: string): string {
     <p class="pr-sub">${p.sub}</p>
     <div class="pr-starter"><div><h3>Start with a one-off: <b>${eur(STARTER)}</b></h3><p>${starter}</p><p class="pr-call">If you continue monthly within ${STARTER_CREDIT_DAYS} days, the ${eur(STARTER)} counts toward your first month.</p></div>${join}</div>
     <div class="pr-tiers">${tiers.join("")}</div>
-    <p class="pr-small">${p.small}</p>${p.diy ? `\n    <p class="pr-diy">Prefer to do it yourself with your own AI? <a href="/start">Free to start, pay only for usage.</a></p>` : ""}
+    <p class="pr-small">${p.small}</p>${p.diy ? `<!--if:diy-->\n    <p class="pr-diy">Prefer to do it yourself with your own AI? <a href="/start">Free to start, pay only for usage.</a></p><!--/if:diy-->` : ""}
   </section>`;
 }
 

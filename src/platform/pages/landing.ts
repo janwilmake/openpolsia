@@ -8,8 +8,9 @@
 // written naming OpenPolsia, the worker serves it through brandText. Also here: the "Also works in" row of client logos on
 // the signed-in /mcp page (account-pages.ts).
 
-import { brandOfHost } from "../brand";
+import { brandOfHost, type Brand } from "../brand";
 import { sitePage } from "../site-seo";
+import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
@@ -150,58 +151,117 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
 }
 
-/** After the waiting list's form (waitlist.ts): one line, and home. In the
- *  landing page's look; written naming OpenPolsia (brandText). */
-export function waitlistThanksHTML(lang: Lang, call: { phone?: string | null; error?: "phone" | "consent" | "failed"; value?: string } = {}): string {
+/** What the waiting list's block shows (waitlist.ts). error: about the
+ *  number or the links, with what they typed (value); from: the page it is
+ *  on, when that isn't the thank-you page */
+export interface WaitlistView {
+  phone?: string | null;
+  links?: string[];
+  error?: "phone" | "consent" | "failed" | "link" | "linkMany" | "linkFailed";
+  value?: string;
+  from?: "dashboard";
+}
+
+/** The waiting list's block: that they're on it, their links (add, remove)
+ *  and Jan's call. One component for the thank-you page and the dashboard
+ *  (account-pages.ts). Plain forms; the page's own colours. */
+export function waitlistBlock(lang: Lang, v: WaitlistView = {}): string {
   const s = stringsOf(lang).landing;
-  // Jan's call block (waitlist.ts): a number to call, or a time on /call
+  const hidden = `<input type="hidden" name="lang" value="${lang}">${v.from ? `<input type="hidden" name="from" value="${v.from}">` : ""}`;
+  const links = v.links ?? [];
+  const err = (text: string) => `<p class="err" role="alert">${esc(text)}</p>`;
+  const linkErr = v.error === "link" ? err(s.badUrl) : v.error === "linkMany" ? err(fill(s.linksMany, { max: String(LINKS_MAX) })) : v.error === "linkFailed" ? err(s.linksFailed) : "";
+  const label = (l: string) => l.replace(/^https:\/\/(www\.)?|\/$/g, "");
+  const mine = links.length
+    ? `<form method="post" action="/waitlist/links">${hidden}<ul>${links
+        .map((l) => `<li><a href="${esc(l)}" target="_blank" rel="noopener nofollow ugc">${esc(label(l))}</a><button type="submit" name="remove" value="${esc(l)}" aria-label="${esc(fill(s.linksRemove, { link: label(l) }))}">×</button></li>`)
+        .join("")}</ul></form>`
+    : "";
+  // A text area: pasted lines stay lines. Enter sends it (without script: the button)
+  const add =
+    links.length >= LINKS_MAX
+      ? linkErr
+      : `<form method="post" action="/waitlist/links">${hidden}
+<label for="w-links">${esc(links.length ? s.linksAsk : s.linksFirst)}</label>
+<div class="row"><textarea id="w-links" name="links" rows="1" required spellcheck="false" autocapitalize="off" autocomplete="url" inputmode="url" placeholder="${esc(`${s.phName}.com`)}" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();this.form.requestSubmit()}">${esc(linkErr ? v.value ?? "" : "")}</textarea><button type="submit">${esc(s.linksAdd)}</button></div>
+${linkErr}</form>`;
+  const linksPart = `<div class="links">${mine}${add}</div>`;
+  // Jan's call block: a number to call, or a time on /call
   const pick = `<a href="/call">${esc(s.callPick)}</a>`;
-  const callBlock = call.phone
-    ? `<p class="got">${esc(fill(s.callGot, { phone: call.phone }))}</p>
+  const phoneErr = v.error === "phone" ? s.badPhone : v.error === "consent" ? s.callNeedOk : v.error === "failed" ? s.callFailed : "";
+  const call = v.phone
+    ? `<p class="got">${esc(fill(s.callGot, { phone: v.phone }))}</p>
 <p>${pick}</p>`
     : `<form class="call" method="post" action="/waitlist/phone">
-<input type="hidden" name="lang" value="${lang}">
+${hidden}
 <label for="w-phone">${esc(s.callAsk)}</label>
-<div class="row"><input id="w-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" required placeholder="${esc(s.callPh)}" value="${esc(call.value ?? "")}"><button type="submit">${esc(s.callButton)}</button></div>
+<div class="row"><input id="w-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" required placeholder="${esc(s.callPh)}" value="${esc(phoneErr ? v.value ?? "" : "")}"><button type="submit">${esc(s.callButton)}</button></div>
 <label class="ok"><input type="checkbox" name="record" value="1" required> ${esc(s.callRecord)}</label>
-${call.error ? `<p class="err" role="alert">${esc(call.error === "consent" ? s.callNeedOk : call.error === "failed" ? s.callFailed : s.badPhone)}</p>` : ""}<small>${esc(s.callOnly)}</small>
+${phoneErr ? err(phoneErr) : ""}<small>${esc(s.callOnly)}</small>
 </form>
 <p>${pick}</p>`;
+  const said = `<p>${esc(s.thanks)}</p>
+<p>${esc(s.thanksIdea)}</p>`;
+  // Nothing from them yet: the field first
+  return `<div class="wl" lang="${langTag(lang)}">
+<h1>${esc(s.thanksTitle)}</h1>
+${links.length ? `${said}\n${linksPart}` : `${linksPart}\n${said}`}
+${call}
+</div>`;
+}
+
+/** Its look (needs the page's --paper, --ink, --muted and --forest) */
+export const WAITLIST_CSS = `
+.wl{max-width:34em;overflow-wrap:anywhere}
+.wl form{display:block;width:100%}
+.wl p,.wl form,.wl ul{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.wl p{font-size:18px;line-height:1.55;color:var(--muted);margin-top:16px}
+.wl a{color:var(--forest);text-underline-offset:3px}
+.wl .links,.wl .call{margin-top:28px}
+.wl label{display:block;font-size:18px;color:var(--ink);margin-bottom:10px}
+.wl .row{display:flex;gap:8px;align-items:flex-start}
+.wl .row input,.wl .row textarea{flex:1;min-width:0;width:auto;font:inherit;font-size:17px;line-height:22px;color:var(--ink);background:transparent;border:1px solid var(--muted);border-radius:24px;padding:12px 18px}
+.wl .row textarea{height:48px;max-height:160px;resize:none;field-sizing:content;min-height:48px}
+.wl .row button{font:inherit;font-weight:700;color:var(--paper);background:var(--ink);border:0;border-radius:999px;height:48px;padding:0 20px;cursor:pointer;white-space:nowrap}
+.wl ul{list-style:none;margin:0 0 16px;padding:0}
+.wl li{display:flex;align-items:center;gap:8px;font-size:17px;line-height:1.35;margin:0}
+.wl li a{min-width:0;padding:6px 0}
+.wl li button{flex:none;font:inherit;font-size:20px;line-height:1;width:36px;height:36px;color:var(--muted);background:none;border:0;border-radius:999px;cursor:pointer}
+.wl li button:hover{color:var(--ink)}
+.wl small{display:block;font-size:13px;color:var(--muted);margin-top:8px}
+.wl .ok{display:flex;gap:8px;align-items:flex-start;font-size:15px;color:var(--muted);margin:12px 0 0}
+.wl .ok input{flex:none;margin-top:4px;width:16px;height:16px;padding:0;accent-color:var(--forest)}
+.wl .err{color:#b3261e;font-size:15px;margin-top:8px}
+@media (prefers-color-scheme:dark){.wl .err{color:#ff9d92}}
+.wl .got{color:var(--ink)}`;
+
+/** After the waiting list's form (waitlist.ts): the block, and home. In the
+ *  landing page's look. The brand only in the title: never brandText over
+ *  it, which would change an address of theirs that names the other brand. */
+export function waitlistThanksHTML(lang: Lang, v: WaitlistView, brand: Brand): string {
+  const s = stringsOf(lang).landing;
   return `<!DOCTYPE html>
 <html lang="${langTag(lang)}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="robots" content="noindex" />
-<title>${esc(s.thanksTitle)} · OpenPolsia</title>
+<title>${esc(s.thanksTitle)} · ${esc(brand.name)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root{--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46}
 @media (prefers-color-scheme:dark){:root{--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5}}
 *{margin:0;padding:0;box-sizing:border-box}
-body{background:var(--paper);color:var(--ink);font-family:Georgia,'Times New Roman',serif;min-height:100vh;display:grid;place-items:center;padding:28px}
-main{max-width:34em}
+body{background:var(--paper);color:var(--ink);font-family:Georgia,'Times New Roman',serif;min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:28px}
+main{width:100%;max-width:34em}
 h1{font-size:clamp(30px,5vw,46px);line-height:1.15;letter-spacing:-1px}
-p{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:18px;line-height:1.55;color:var(--muted);margin-top:16px}
-a{color:var(--forest);text-underline-offset:3px}
-.call{margin-top:28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
-.call label{display:block;font-size:18px;color:var(--ink);margin-bottom:10px}
-.call .row{display:flex;gap:8px}
-.call input{flex:1;min-width:0;font:inherit;font-size:17px;color:var(--ink);background:transparent;border:1px solid var(--muted);border-radius:999px;padding:12px 18px}
-.call button{font:inherit;font-weight:700;color:var(--paper);background:var(--ink);border:0;border-radius:999px;padding:0 20px;cursor:pointer;white-space:nowrap}
-.call small{display:block;font-size:13px;color:var(--muted);margin-top:8px}
-.call .ok{display:flex;gap:8px;align-items:flex-start;font-size:15px;color:var(--muted);margin:12px 0 0}
-.call .ok input{flex:none;margin-top:4px;width:16px;height:16px;padding:0;accent-color:var(--forest)}
-.err{color:#b3261e;font-size:15px;margin-top:8px}
-.got{color:var(--ink)}
+main>p{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:18px;margin-top:16px}
+main>p a{color:var(--forest);text-underline-offset:3px}${WAITLIST_CSS}
 </style>
 </head>
 <body>
 <main>
-<h1>${esc(s.thanksTitle)}</h1>
-<p>${esc(s.thanks)}</p>
-<p>${esc(s.thanksIdea)}</p>
-${callBlock}
+${waitlistBlock(lang, v)}
 <p><a href="${landingPath(lang)}">${esc(s.home)}</a></p>
 </main>
 </body>

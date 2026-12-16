@@ -29,6 +29,11 @@
 // reached /start signed in. They are done when an AI is connected (a live
 // mcp_grant).
 //
+// While there is a waiting list (waitlist.ts standing) someone without a
+// company, a team or an AI has no steps here: signed in, /start is the
+// dashboard with the waiting list's block, or with their open invite. What they typed is kept for
+// their first company (user.onboarding).
+//
 // Someone who has a company already: their answer makes the next one at once
 // (startCompany, kept in start_flow.company_id), since user.onboarding is for
 // a first company only; "Grow my company" with the name, slug or domain of
@@ -53,7 +58,7 @@ import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { reserveDailyLimit } from "./caps";
 import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
-import { WAITLIST_THANKS_PATH, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
+import { WAITLIST_THANKS_PATH, standing, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
 import { whyOfMember } from "./invite-why";
 import { ideasStatus, somethingBuilt } from "./ideas/state";
@@ -407,10 +412,11 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   const user: StartUser = { id: session.user.id, email: String(session.user.email || ""), name: String(session.user.name || "") };
   const drop = cookie ? [startCookie(url, null, 0)] : [];
   const noCompany = await hasNoCompany(env.DB, user.id);
+  const waits = noCompany && (await standing(env, user.id)) !== "in";
   // (one carried from an app's browser waits for its button: carryToBrowser)
   const carried = given && "answer" in given ? given.answer : cookie?.carried ? null : (cookie?.answer ?? null);
-  if (given && "error" in given) return askAgain(given.error, given.text);
-  if (askWho && noCompany) return step === "new" || step === "grow" ? ask(old) : see(askWho);
+  if (given && "error" in given && !waits) return askAgain(given.error, given.text);
+  if (askWho && noCompany && !waits) return step === "new" || step === "grow" ? ask(old) : see(askWho);
   if (carried && noCompany) {
     if (given && !(await pendingOnboarding(env.DB, user.id))) ctx.waitUntil(countStart(env.DB, "choice", { detail: carried.method, brand, lang, request }));
     await saveOnboarding(env.DB, user.id, carried);
@@ -420,8 +426,10 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
     const made = await START_DRAFT?.start(env, ctx, user, carried, { lang, brand, build: (given ? build : cookie?.build) ?? false }).catch((e) => void console.error("start draft failed", String(e).slice(0, 120)));
     // Theirs now: /start goes on with it
     if (made) await noteFlow(env.DB, user.id, { method: carried.method, companyId: made, lang, brand });
+    else if (waits) return see("/dashboard", drop);
     return see(step === "new" || step === "grow" ? START_PATH : p, drop);
   }
+  if (waits) return see("/dashboard", drop);
   // They have one already: this answer's is made now. A line left in this
   // browser a while ago isn't (they came to start again): it is asked, filled in
   if (carried && !noCompany && (given || (!step && Date.now() - Date.parse(carried.at) < CARRIED_MS))) {
@@ -595,7 +603,7 @@ async function openCarried(request: Request, env: Env, ctx: Pick<ExecutionContex
   if (carry.a) set.push(startCookie(url, carry.a, undefined, undefined, true));
   // The waiting list's address, checked again; saved after sign-in only
   // where it fills an empty list (waitlist.ts)
-  if (carry.w) set.push(waitlistCookie(url, carry.w));
+  if (carry.w) set.push(waitlistCookie(url, carry.w, true));
   const own = readFirstTouch(request.headers.get("cookie"));
   // (a code someone else made never replaces a first visit this browser had)
   if (carry.s && !own?.t) set.push(firstTouchCookie(carry.s, url));

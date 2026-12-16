@@ -459,7 +459,7 @@ await test("Microsoft on firmkit.cc: firmkit.cc's own callback", async () => {
   const s = await msStart("/dashboard", FIRMKIT);
   assert.equal(s.url.searchParams.get("redirect_uri"), FIRMKIT + "/api/auth/callback/microsoft");
   const back = await msCallback(s, (nonce) => ({ nonce, email: "kit@outlook.example" }), s.cookies, FIRMKIT);
-  assert.equal(locOf(back, FIRMKIT), FIRMKIT + "/dashboard");
+  assert.equal(locOf(back, FIRMKIT), FIRMKIT + "/waitlist/thanks", "a new account's first sign-in (waiting-test.ts)");
   assert.equal(q(`SELECT brand FROM "user" WHERE email = 'kit@outlook.example'`)[0].brand, "firmkit");
 });
 
@@ -559,7 +559,7 @@ await test("the link for a new address: a new user with the address verified (as
   const raw = new URL(link).searchParams.get("token")!;
   const res = await post("/sign-in/link", `token=${raw}&next=${encodeURIComponent("https://evil.example/x")}`);
   assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard", "a next that isn't ours: the dashboard");
+  assert.equal(res.headers.get("location"), ORIGIN + "/waitlist/thanks", "a next that isn't ours: as the dashboard's, so a new account's first page");
   const [fresh] = usersOf("fresh@example.com");
   assert.equal(fresh.emailVerified, 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "account" WHERE "userId" = ?`, fresh.id)[0].n, 0, "no provider account");
@@ -769,7 +769,7 @@ await test("an emailed link carries only an allowed next: an OAuth consent asked
   const consent = "/oauth/authorize?client_id=evil&redirect_uri=https%3A%2F%2Fevil.example&state=x";
   await post("/sign-in", `via=email&email=fresh%40example.com&next=${encodeURIComponent(consent)}`);
   const link = linkIn(mails[0].text)!;
-  assert.ok(link.endsWith("&next=%2Fdashboard"), link);
+  assert.ok(link.endsWith("&next=%2Fdashboard&own=1"), link);
   const raw = new URL(link).searchParams.get("token")!;
   // A link edited to carry the consent: the dashboard all the same
   const page = await (await call(`${ORIGIN}/sign-in/link?token=${raw}&next=${encodeURIComponent(consent)}`)).text();
@@ -796,15 +796,18 @@ await test("the former site firmkit.cc: an emailed link asked for there (on the 
   await post("/sign-in", `via=email&email=cora%40example.com&next=${encodeURIComponent(consent)}`, undefined, FIRMKIT);
   const link = linkIn(mails[0].text)!;
   assert.ok(link.startsWith(FIRMKIT + "/sign-in/link?token="), link);
-  assert.ok(link.endsWith("&next=%2Fdashboard"), link);
+  assert.ok(link.endsWith("&next=%2Fdashboard&own=1"), link);
   // A browser opening it: firmkit.cc's page, not a 301 to firmkit.ai
   const open = await call(link, { headers: html });
   assert.equal(open.status, 200);
   assert.match(await open.text(), /As cora@example\.com\./);
   const raw = new URL(link).searchParams.get("token")!;
-  const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard`, undefined, FIRMKIT);
+  const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard&own=1`, undefined, FIRMKIT);
   assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), FIRMKIT + "/dashboard");
+  assert.equal(res.headers.get("location"), FIRMKIT + "/dashboard?own=1", "which says to go back to the AI app (waiting-test.ts)");
+  // ... on this host, where the session is: no 301 to firmkit.ai
+  assert.ok((await call(`${FIRMKIT}/dashboard?own=1`, { headers: html })).headers.get("location")!.startsWith(FIRMKIT + "/sign-in"));
+  assert.equal((await call(`${FIRMKIT}/dashboard`, { headers: html })).status, 301);
   const cookie = cookiesOf(res);
   assert.ok(sessionTokenOf(res));
   // Back from the AI app: the sign-in page on firmkit.cc finds the session and goes on to the consent

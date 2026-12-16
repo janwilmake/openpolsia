@@ -420,7 +420,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // Who they are, as they told us (founder-intro.ts)
       intro: cleanAll(await rows(db, `SELECT intro, links, updated_at, skipped_at, asked_at FROM founder_intro WHERE user_id = ?`, userId)),
       // The waiting list: the number they left for a call, Jan's welcome (waitlist.ts)
-      waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at FROM waitlist_contact WHERE user_id = ?`, userId)),
+      waitlist: cleanAll(await rows(db, `SELECT phone, phone_at, consented_at, consent_text, welcome_at, notified_at, links_at, links_noted_at FROM waitlist_contact WHERE user_id = ?`, userId)),
       // The daily ideas (ideas/): the days it ran, the emails, the ideas, their answers to them
       dailyIdeas: {
         runs: cleanAll(await rows(db, `SELECT day, asked, at FROM ideas_run WHERE user_id = ? ORDER BY day`, userId)),

@@ -139,6 +139,7 @@ import { isAutoGrant } from "./auto-connect";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
+const INVITE_ID = /^inv_[A-Za-z0-9_-]{1,60}$/;
 const INVITE_TOKEN = /^opiv_[A-Za-z0-9_-]{43}$/;
 const TRANSFER_TOKEN = /^opxf_[A-Za-z0-9_-]{43}$/;
 const EMAIL = /^[^\s@<>(),;:"\[\]]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
@@ -297,15 +298,47 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
     .catch((e) => console.log("team note failed", String(e).slice(0, 120)));
 }
 
+/** The handover email: what moves, the link, who may use it. */
+function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
+  const from = v.by.name || v.by.email;
+  return {
+    to: v.to,
+    subject: `Take over ${v.company}?`,
+    text: [
+      "Hi,",
+      "",
+      `${v.by.name ? `${v.by.name} (${v.by.email})` : v.by.email} wants to hand ${v.company} over to you on OpenPolsia: you would own it.`,
+      "",
+      "What moves to you:",
+      ...movesForNew(v.carries, from, v.origin).map((l) => `- ${l}`),
+      `- You choose whether ${from} stays as an admin to help.`,
+      "",
+      `Review and accept: ${v.url}`,
+      "",
+      `${v.invite ? `Sign in as ${v.to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${v.to}.`} The link works ${v.days} day${v.days === 1 ? "" : "s"}. Nothing changes until you accept.`,
+      "",
+      "Don't know them? Ignore this email.",
+      "",
+      "OpenPolsia"
+    ].join("\n"),
+    look: {
+      links: [
+        { url: v.url, button: "Review and accept", full: true },
+        { url: billingUrl(v.origin), words: "your card with auto-recharge" }
+      ]
+    }
+  };
+}
+
 /** The invite's email (a member or an admin), with `send`. false: it didn't go out. */
-async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null } }): Promise<boolean> {
+async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null }; /** Sent again: the days left, and a key of its own */ again?: { days: number; key: string } }): Promise<boolean> {
   // A company that holds customer data: the invite goes out, without the
   // inviter's own words, while Resend has no DPA (subprocessors.ts)
   const why = v.why && (await requireDpa(env.DB, v.companyId, "resend").catch(() => "unread")) ? null : v.why;
   const mail = async () =>
-    inviteMail({ to: v.email, url: v.url, company: v.company, by: v.by, why, card: await companyCard(env.DB, v.companyId), brand: await companyBrand(env.DB, v.companyId), days: INVITE_TTL_MS / 86400_000 });
+    inviteMail({ to: v.email, url: v.url, company: v.company, by: v.by, why, card: await companyCard(env.DB, v.companyId), brand: await companyBrand(env.DB, v.companyId), days: v.again?.days ?? INVITE_TTL_MS / 86400_000 });
   return mail()
-    .then((m) => send(env.RESEND_API_KEY, m, `team-invite:${v.id}`))
+    .then((m) => send(env.RESEND_API_KEY, m, `team-invite:${v.id}${v.again ? `:${v.again.key}` : ""}`))
     .catch(() => false);
 }
 
@@ -475,37 +508,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (action !== "cancelTransfer" && (!email || email.length > 254 || !EMAIL.test(email))) return fail("email: the person's email address.");
   const person: MemberRow | undefined = people.find((p) => p.email.toLowerCase() === email);
   const by = `${me.email}`;
-  const meLabel = me.name ? `${me.name} (${me.email})` : me.email;
   const days = INVITE_TTL_MS / 86400_000;
 
-  /** The handover email: what moves, the link, who may use it. */
-  const handoverMail = (to: string, url: string, carries: HandoverCarries, invite = false) => ({
-    to,
-    subject: `Take over ${c.name}?`,
-    text: [
-      "Hi,",
-      "",
-      `${meLabel} wants to hand ${c.name} over to you on OpenPolsia: you would own it.`,
-      "",
-      "What moves to you:",
-      ...movesForNew(carries, me.name || me.email, state.origin).map((l) => `- ${l}`),
-      `- You choose whether ${me.name || me.email} stays as an admin to help.`,
-      "",
-      `Review and accept: ${url}`,
-      "",
-      `${invite ? `Sign in as ${to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${to}.`} The link works ${TRANSFER_TTL_MS / 86400_000} days. Nothing changes until you accept.`,
-      "",
-      "Don't know them? Ignore this email.",
-      "",
-      "OpenPolsia"
-    ].join("\n"),
-    look: {
-      links: [
-        { url, button: "Review and accept", full: true },
-        { url: billingUrl(state.origin), words: "your card with auto-recharge" }
-      ]
-    }
-  });
+  const handoverMail = (to: string, url: string, carries: HandoverCarries, invite = false) => handoverMailOf({ to, url, company: c.name, by: me, carries, origin: state.origin, invite, days: TRANSFER_TTL_MS / 86400_000 });
 
   /** A handover, an admin invite, a member made admin: only the founder's
    *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
@@ -1007,8 +1012,70 @@ export const EMAIL_LINKS_PER_ADDRESS_DAY = 10;
 export async function handleInviteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(INVITE_PATH.length);
+  if (INVITE_ID.test(token)) return ownInvite(request, env, ctx, url, auth, token);
   if (!INVITE_TOKEN.test(token)) return pageOf("Unknown link", "This invite doesn't exist.", 404);
   return invitePage(request, env, ctx, url, auth, await hashOf("invite", token), token);
+}
+
+/** /invite/<its id>, from the dashboard (waitlist.ts invitesOf), only for the
+ *  invited person, signed in as that verified address; the id is no key:
+ *  anyone else gets nothing. A member's invite: its page. An admin's or the
+ *  owner's can't be accepted here, whatever is sent: a session may be months
+ *  old, so those need the link in the mailbox (its token). Here it can only
+ *  be sent there again. */
+async function ownInvite(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, id: string): Promise<Response> {
+  const user = await signedIn(request, url, auth);
+  if (user instanceof Response) return user;
+  const row = await env.DB.prepare(
+    `SELECT i.id, i.token_hash AS hash, i.role, i.email, i.company_id, i.invited_by, i.expires_at, i.accepted_at, i.revoked_at, c.name
+       FROM company_invite i JOIN "company" c ON c.id = i.company_id JOIN "user" u ON u.id = ? AND u.emailVerified = 1 AND i.email = lower(u.email) WHERE i.id = ?`
+  )
+    .bind(user.id, id)
+    .first<OwnInvite>();
+  if (!row) return pageOf("Unknown link", "This invite doesn't exist, or it is for another account.", 404);
+  if (row.role === "member") return invitePage(request, env, ctx, url, auth, row.hash, "");
+  const title = row.role === "owner" ? `Take over ${row.name}?` : `Join ${row.name}?`;
+  if (row.accepted_at || row.revoked_at || row.expires_at <= Date.now()) return pageOf("Invite closed", "It was used, withdrawn or ran out. Ask for a new one.", 410);
+  const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
+  if (form?.get("intent") !== SEND_AGAIN) return pageOf(title, `Open the link in our email to ${row.email}.`, request.method === "POST" ? 403 : 200, { button: { label: "Send it again", action: url.pathname, intent: SEND_AGAIN } });
+  return sendInviteAgain(env, ctx, url, row, title);
+}
+const SEND_AGAIN = "send-again";
+type OwnInvite = { id: string; hash: string; role: string; email: string; company_id: string; invited_by: string; expires_at: number; accepted_at: number | null; revoked_at: number | null; name: string };
+
+/** The invite's email once more, to the invited address only: a new link in
+ *  place of the old one, good until the same time. The inviter must still be
+ *  the owner; limits as for sign-in links on an invite's page. Not out: the
+ *  old link works again. */
+async function sendInviteAgain(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, row: OwnInvite, title: string): Promise<Response> {
+  const db = env.DB;
+  const by = await userOf(db, row.invited_by);
+  if (!by || (await roleOf(db, row.company_id, by.id)) !== "owner") return pageOf("Invite withdrawn", "Whoever invited you no longer owns this company. Ask for a new invite.", 410);
+  // One that waits for the company's own payments goes out by itself (sendHeldInvites)
+  if (await isSharing(db, row.company_id)) return pageOf("Not yet", `${row.name} sorts something out first. Then we email you the link.`, 409);
+  if (!(await reserveDailyLimit(db, `invite_again:${row.id}`, EMAIL_LINKS_PER_INVITE_DAY)) || !(await reserveDailyLimit(db, `invite_again_to:${row.email}`, EMAIL_LINKS_PER_ADDRESS_DAY)))
+    return pageOf("Check your email", `We emailed ${row.email} today already: use the newest email, or try again tomorrow.`, 429);
+  const token = randomToken("opiv_");
+  const hash = await hashOf("invite", token);
+  const swap = (to: string, from: string) =>
+    db.prepare(`UPDATE company_invite SET token_hash = ? WHERE id = ? AND token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`).bind(to, row.id, from, Date.now()).run();
+  if (!(await swap(hash, row.hash)).meta?.changes) return pageOf(title, "The invite just changed. Open your dashboard again.", 409);
+  // (on the brand's own site: a fixed host, never the request's)
+  const base = authBaseURL(env, url).baseURL;
+  const link = base + INVITE_PATH + token;
+  const again = { days: Math.max(1, Math.floor((row.expires_at - Date.now()) / 86400_000)), key: hash.slice(0, 16) };
+  const sent =
+    row.role === "owner"
+      ? await Promise.all([transferCarries(db, row.company_id, null, row.email), companyBrand(db, row.company_id)])
+          .then(([carries, brand]) => sendMail(env.RESEND_API_KEY, { ...handoverMailOf({ to: row.email, url: link, company: row.name, by, carries, origin: base, invite: true, days: again.days }), brand }, `team-invite:${row.id}:${again.key}`))
+          .catch(() => false)
+      : await emailInvite(env, sendMail, { id: row.id, email: row.email, url: link, companyId: row.company_id, company: row.name, why: (await whyOfInvite(db, row.id)).why, by, again });
+  if (!sent) {
+    await swap(row.hash, hash).catch(() => null);
+    return pageOf("Not sent", "The email didn't go out. Try again in a minute, or use the one you have.", 503);
+  }
+  ctx.waitUntil(teamNote(env, row.company_id, `${row.email} had their invite sent again.`));
+  return pageOf("Check your email", `We emailed ${row.email} a new link. The one before it works no more.`);
 }
 
 /** The people a page or a yes in the chat is for (confirm-in-chat.ts). */
@@ -1057,7 +1124,8 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
 
   // --- The emailed sign-in link: send it, show it, use it ---
   const link = request.method === "GET" ? url.searchParams.get("link") : intent === "email-signin" ? String(form?.get("link") || "") : null;
-  if (intent === "email-link" || link !== null) {
+  // (by its id they are signed in already: no link to email)
+  if (token && (intent === "email-link" || link !== null)) {
     const closed = shut();
     if (closed) return closed;
     if (intent === "email-link") return emailSignInLink(env, url, token, row);

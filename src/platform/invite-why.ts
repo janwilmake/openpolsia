@@ -161,7 +161,7 @@ export function inviteMail(v: { to: string; url: string; company: string; by: { 
   const whoFull = name ? `${name} (${v.by.email})` : v.by.email;
   const url = brandText(v.url, v.brand);
   const about = v.card.line || v.card.site ? `${company}${v.card.line ? `: ${v.card.line}` : ""}` : "";
-  const small = `Sign in as ${v.to}. The link works ${v.days} days. Don't know ${who}? Ignore this email.`;
+  const small = `Sign in as ${v.to}. The link works ${v.days} day${v.days === 1 ? "" : "s"}. Don't know ${who}? Ignore this email.`;
   const e = escapeHtml;
   return {
     to: v.to,

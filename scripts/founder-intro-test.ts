@@ -284,7 +284,7 @@ await test("save and read: the text, the links, marked as data; a part left out 
 await test("the caps and what isn't a link: refused, without repeating it", async () => {
   reset();
   for (const a of [
-    { intro: "x".repeat(601) }, { intro: 5 }, { intro: "  " }, { links: "https://example.org" }, { links: Array(6).fill("https://example.org/a") },
+    { intro: "x".repeat(601) }, { intro: 5 }, { intro: "  " }, { links: "https://example.org" }, { links: Array(31).fill("https://example.org/a") },
     { links: ["http://example.org/secretword"] }, { links: ["javascript:alert('secretword')"] }, { links: ["https://me:secretword@example.org"] }, { links: ["data:text/html,secretword"] },
     { links: ['https://example.org/"><script>secretword'] }, { links: ["https://localhost/secretword"] }, { links: ["https://10.0.0.1/secretword"] }, { skip: true, intro: "a" }, { skip: "yes" }, { wrong: "secretword" }
   ]) {
