@@ -26,7 +26,7 @@ export const WELCOME_REPLY_TO = "jan@firmkit.ai";
 
 /** Known clients by name; any other (a name a client chose itself at
  *  registration, which could carry a link) is "your AI". */
-const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok", "Le Chat", "Manus", "Lindy"];
+const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok Bot", "Grok", "Le Chat", "Manus", "Lindy"];
 export function clientLabel(name: string | null | undefined): string {
   const s = String(name || "").trim().toLowerCase();
   return KNOWN_CLIENTS.find((k) => s === k.toLowerCase() || s.startsWith(k.toLowerCase() + " ")) || "your AI";
@@ -36,15 +36,26 @@ export function clientLabel(name: string | null | undefined): string {
  *  knows it from /start (onboarding.ts, whoami), and else asks. */
 export const firstMessage = (brandName: string): string => `Use ${brandName} to start my company. Put a landing page live, then turn on my daily ideas.`;
 
-/** app: what the connection proved to be (appOf), null: not known. Claude and
- *  ChatGPT get a link that opens them with the message filled in, so the
- *  founder only taps send; any other AI (or one that lives on a computer,
- *  where the link does nothing on a phone) gets the message to paste. */
+/** Not in LINKS yet: no connection of theirs has shown us what proves it
+ *  (mcp-clients.ts), so these go by the name. The worst a false name gets is
+ *  a link to the real Grok. Checked 16 Dec 2026: Grok asks "Send this
+ *  message?" first; Grok Bot's web link opens its app with the box filled in,
+ *  nothing sent (docs.grok.com/grok-bot/deep-links). */
+const BY_NAME: Record<string, (message: string) => string> = {
+  Grok: (m) => `https://grok.com/?q=${encodeURIComponent(m)}`,
+  "Grok Bot": (m) => `https://cursor.com/grok-bot/link/v1/prompt?text=${encodeURIComponent(m)}`
+};
+
+/** app: what the connection proved to be (appOf), null: not known. Claude,
+ *  ChatGPT, Grok and Grok Bot get a link that opens them with the message
+ *  filled in, so the founder only taps send; any other AI (or one that lives
+ *  on a computer, where the link does nothing on a phone) gets the message
+ *  to paste. */
 export function welcomeEmail(brandName: string, client: string, app: AppRef | null = null): { subject: string; text: string; look: Look } {
   const message = firstMessage(brandName);
   const link = app ? LINKS[app] : undefined;
   // (a full stop at the end would be taken for the sentence's, not the link's)
-  const url = link && !link.computer ? link.href(message).replace(/\.$/, "%2E") : "";
+  const url = (link ? (link.computer ? "" : link.href(message)) : BY_NAME[client]?.(message) ?? "").replace(/\.$/, "%2E");
   return {
     subject: "You're connected: here's your first message",
     text: `You added ${brandName} to ${client}. ${url ? `Your first message is ready: open ${client} and tap send.

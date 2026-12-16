@@ -88,13 +88,19 @@ await test("the text: brand and client named, the first prompt, a reply goes to 
   assert.equal(clientLabel(""), "your AI");
 });
 
-await test("a proven Claude or ChatGPT: the link opens it with the message filled in, also as the button; others paste it", () => {
+await test("Claude and ChatGPT (proven), Grok and Grok Bot (by name): the link opens it with the message filled in, also as the button; others paste it", () => {
   for (const [app, name, base] of [["claude", "Claude", "https://claude.ai/new?q="], ["chatgpt", "ChatGPT", "https://chatgpt.com/?prompt="]] as const) {
     const m = welcomeEmail("Firmkit", name, app);
     const url = base + encodeURIComponent(firstMessage("Firmkit")).replace(/\.$/, "%2E");
     assert.deepEqual(m.look, { button: { label: `Start in ${name}`, url } });
     assert.ok(m.text.includes(`Start in ${name}: ${url}\n`), "also in the text part");
     assert.ok(m.text.includes(`"${firstMessage("Firmkit")}"`), "readable too");
+  }
+  for (const [name, start] of [["Grok", "https://grok.com/?q=Use%20Firmkit"], ["Grok Bot", "https://cursor.com/grok-bot/link/v1/prompt?text=Use%20Firmkit"]] as const) {
+    const m = welcomeEmail("Firmkit", clientLabel(name), null);
+    assert.equal(m.look.button?.label, `Start in ${name}`);
+    assert.ok(m.look.button!.url.startsWith(start) && m.text.includes(m.look.button!.url));
+    assert.match(m.text, new RegExp(`^You added Firmkit to ${name}\\. .*open ${name} and tap send`));
   }
   for (const app of ["claude-code", "cursor", "pally"] as const) {
     const m = welcomeEmail("Firmkit", "It", app);
