@@ -50,6 +50,7 @@ import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
 import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
 import { b64url, sha256Hex } from "../platform/encode";
+import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { MAX_IMAGE_BYTES, MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, type FolderLimit, type NotSaved } from "../platform/doc-store";
 import { FilesError, ScopedFiles, trashedFileName } from "../capabilities/files/files";
 import { docFilePathError, docFiles, folderDocFileSizes, listDocFiles, moveDocsIntoEntry, noteEntryFiles, trashDocFilesInto, trashFolder } from "../capabilities/files/doc-files";
@@ -160,6 +161,74 @@ export function uploadLinkTool(ctx: ToolContext) {
       };
     }
   });
+}
+
+// ---------- writeFile's fromUrl: a public file, fetched here ----------
+
+/** The most fetched, in bytes (counted while it streams); the time it may
+ *  take, redirects included; the redirects followed */
+export const FROM_URL_MAX_BYTES = 10 * MB;
+export const FROM_URL_MS = 20_000;
+export const FROM_URL_REDIRECTS = 3;
+
+/** Why this address isn't fetched, or null: https on the default port, no
+ *  user name, a public host name (no IP address, no private or metadata
+ *  name, none of ours: net-guard.ts) */
+export function fromUrlBlockReason(u: URL): string | null {
+  if (u.protocol !== "https:") return "only https:// addresses";
+  if (u.username || u.password) return "no user name or password in the address";
+  if (u.port && u.port !== "443") return "only the default port";
+  return hostBlockReason(u.hostname)?.replace("isn't reachable from bash", "isn't fetched") ?? null;
+}
+
+/** A public file's bytes (writeFile fromUrl): each redirect's address
+ *  checked again (redirect: "manual"), the size counted while it streams,
+ *  one timeout for all of it. The type is decided later, from the bytes. */
+export async function fetchPublicFile(raw: string, fetcher: typeof fetch = (...a) => fetch(...a)): Promise<{ bytes: Uint8Array; contentType: string } | { error: string }> {
+  const signal = AbortSignal.timeout(FROM_URL_MS);
+  let url = String(raw || "").trim();
+  for (let hop = 0; ; hop++) {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      return { error: "Not fetched: fromUrl isn't an address (https://...)." };
+    }
+    const bad = fromUrlBlockReason(u);
+    if (bad) return { error: `Not fetched: ${bad}${hop ? ` (the address redirected to ${u.host})` : ""}.` };
+    let res: Response;
+    try {
+      res = await fetcher(u.toString(), { redirect: "manual", signal, headers: { accept: "*/*", "user-agent": "Mozilla/5.0 (compatible; file-fetch/1.0)" } });
+    } catch {
+      return { error: signal.aborted ? `Not fetched: no answer within ${FROM_URL_MS / 1000} seconds.` : `Not fetched: ${u.host} couldn't be reached.` };
+    }
+    if (res.status >= 300 && res.status < 400) {
+      res.body?.cancel().catch(() => {});
+      const to = res.headers.get("location");
+      if (!to || hop >= FROM_URL_REDIRECTS) return { error: `Not fetched: ${to ? `more than ${FROM_URL_REDIRECTS} redirects` : `${u.host} answered ${res.status} without an address`}.` };
+      url = new URL(to, u).toString();
+      continue;
+    }
+    if (!res.ok) {
+      res.body?.cancel().catch(() => {});
+      return { error: `Not fetched: ${u.host} answered ${res.status}. Is it a public address?` };
+    }
+    const tooLarge = new Error("too large");
+    try {
+      return { bytes: await readCapped(res, FROM_URL_MAX_BYTES, () => tooLarge), contentType: res.headers.get("content-type") || "" };
+    } catch (e) {
+      return { error: e === tooLarge ? `Not fetched: larger than ${FROM_URL_MAX_BYTES / MB} MB.` : signal.aborted ? `Not fetched: not all of it within ${FROM_URL_MS / 1000} seconds.` : "Not fetched: the download broke off." };
+    }
+  }
+}
+
+/** A web page where the path asks for another kind of file (an image's
+ *  page, a login or an error page instead of the image) */
+export function pageInsteadOfFile(path: string, contentType: string, bytes: Uint8Array): boolean {
+  if (/\.html?$/i.test(path)) return false;
+  if (/^\s*text\/html/i.test(contentType)) return true;
+  const head = new TextDecoder().decode(bytes.subarray(0, 512)).trimStart().toLowerCase();
+  return head.startsWith("<!doctype html") || head.startsWith("<html");
 }
 
 // ---------- writeFile over MCP ----------

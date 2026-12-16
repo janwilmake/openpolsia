@@ -13,6 +13,7 @@ import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
 import { companyAddress } from "../../platform/hosts";
 import { companyBrand } from "../../platform/brand";
+import type { UploadAnswer, UploadEntry, UploadRequest } from "../mcp-upload";
 
 export interface ToolContext {
   sql: any;
@@ -74,6 +75,9 @@ export interface ToolContext {
     /** env.COMPANY: the app that calls for its signed-in team member (actor;
      *  app-company-run.ts), not an agent */
     app?: string;
+    /** Files saved as an upload's (mcp-upload.ts receiveUpload: its paths,
+     *  limits, trash and note); an agent's only (writeFile fromUrl) */
+    saveFiles?: (u: UploadRequest, entries: UploadEntry[]) => Promise<UploadAnswer>;
   };
 }
 

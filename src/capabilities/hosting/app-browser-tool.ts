@@ -3,6 +3,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { BROWSER_DAILY, BrowserError, renderPage, restRenderer, type BrowserRenderer } from "./app-browser";
+import { sniffImage } from "../files/image-types";
 
 /** An image for the chat: mcpRunTool (mcp-tools.ts) sends it as MCP image
  *  content next to the rest of the answer as text. */
@@ -12,6 +13,19 @@ function base64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+/** The most of an image shown in the chat as it is (writeFile fromUrl,
+ *  readFile): a larger one is said, not shown */
+export const SHOW_IMAGE_BYTES = 1024 * 1024;
+/** The kinds an MCP image block may be */
+const SHOWN: Partial<Record<string, string>> = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
+/** These bytes as the chat's image ({[MCP_IMAGE]: ...}), by what they are;
+ *  "large" when too big to show, null when no image a chat shows */
+export function shownImage(bytes: Uint8Array): Record<string, unknown> | "large" | null {
+  const mimeType = SHOWN[sniffImage(bytes) || ""];
+  if (!mimeType) return null;
+  return bytes.byteLength > SHOW_IMAGE_BYTES ? "large" : { [MCP_IMAGE]: { data: base64(bytes), mimeType } };
 }
 
 /** screenshotPage, the agent's MCP tool (run in the company DO). */

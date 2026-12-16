@@ -11,7 +11,8 @@ import { MAX_SAVED_DOC_BYTES, documentSource, markMcpDocuments, newTitleError, M
 import { wrapDocument } from "../../platform/cards";
 import { imageBytes, imageSummary, isBase64Title, isImageTitle, publicUrl } from "../../capabilities/files/images";
 import { docFilePathError, filesPrefix } from "../../capabilities/files/doc-files";
-import { editVersion, type KeptVersion } from "../mcp-upload";
+import { editVersion, fetchPublicFile, pageInsteadOfFile, type KeptVersion } from "../mcp-upload";
+import { SHOW_IMAGE_BYTES, shownImage } from "../../capabilities/hosting/app-browser-tool";
 import { readBinaryDocument, readCompanyFile } from "../file-read";
 import { trashDocuments } from "../../platform/trash";
 import { SHOWN, applyEdits } from "./text-edit";
@@ -70,7 +71,7 @@ function documentText(sql: ToolContext["sql"], doc: { id: string; title: string 
 /** Said when an older name of FIRM.md was used (firm-md.ts firmMdAlias) */
 const FIRM_MD_NOTE = { renamed: `The document "Business Profile" is ${FIRM_MD} now: use that name.` };
 
-const BINARY = "This document is binary (an image, font, PDF or audio). Upload a new one with uploadFiles or uploadLink.";
+const BINARY = "This document is binary (an image, font, PDF or audio). Replace it with writeFile fromUrl (a public address), uploadFiles or uploadLink.";
 
 export function documentTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -86,7 +87,7 @@ export function documentTools(ctx: ToolContext) {
    *  made on, and whether the document was named by its path */
   const save = async ({ id, title, content }: { id?: string; title: string; content: string }, edit?: { read: string; byPath: boolean }) => {
     if (isBase64Title(title)) {
-      return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} are files, not text. Upload one with uploadFiles or uploadLink.` };
+      return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} are files, not text. A public one: writeFile with fromUrl (its address) instead of content; else uploadFiles or uploadLink.` };
     }
     // A title is one line (it is listed in every run's prompt); an
     // outside agent's is also a valid path, as for uploads
@@ -194,10 +195,38 @@ export function documentTools(ctx: ToolContext) {
     ctx.onDataChange?.("document");
     return { id: newId, title, created: true };
   };
+  /** writeFile fromUrl: the public file at url, saved at title as an
+   *  upload's one file (mcp-upload.ts receiveUpload: where it lands, its
+   *  checks, the daily bytes, the trash, the note) */
+  const saveFromUrl = async (title: string, url: string) => {
+    if (!ctx.mcp?.saveFiles) return { error: "fromUrl is for connected agents (MCP) only." };
+    const bad = newTitleError(title);
+    if (bad) return { error: `Not saved: ${bad}.` };
+    const got = await fetchPublicFile(url);
+    if ("error" in got) return got;
+    if (pageInsteadOfFile(title, got.contentType, got.bytes)) return { error: "Not saved: the address gave a web page, not the file. Use the file's own address (an image's ends in .png, .jpg, .svg or similar)." };
+    const out = await ctx.mcp.saveFiles({ folder: "", replace: false }, [{ path: title, bytes: got.bytes }]);
+    const body = out.body as Record<string, any>;
+    if (out.status >= 400 || !(body.saved?.length || body.unchanged)) {
+      const why = body.notSaved?.[0]?.reason;
+      return { ...body, error: why ? `Not saved: ${why}.` : String(body.error || "Not saved. Try again.") };
+    }
+    // An image: in the answer, so the agent sees what it got
+    const image = shownImage(got.bytes);
+    const check = "is it what the founder asked for (the right product, the right version, not a placeholder or an error page)? If not, say so and find another before using it.";
+    return {
+      ...body,
+      ...(image === "large"
+        ? { check: `Saved as ${title}; too large to show here (over ${SHOW_IMAGE_BYTES / 1024 / 1024} MB). Make sure ${check}` }
+        : image
+          ? { ...image, check: `Saved as ${title}. Look at the image in this answer: ${check}` }
+          : {})
+    };
+  };
   return {
     readFile: tool({
       description:
-        "Read a document by its id or path (e.g. apps/site/index.html), or a company file by its path as text: PDF, Word, Excel, HTML, CSV, text; an image is described. A long file comes in parts (offset).",
+        "Read a document by its id or path (e.g. apps/site/index.html), or a company file by its path as text: PDF, Word, Excel, HTML, CSV, text; an image is shown (a large one described). A long file comes in parts (offset).",
       inputSchema: z.object({
         id: z.string().describe("The document's id or path, or a file's path (e.g. reports/q3.pdf)"),
         offset: z.number().int().min(0).optional().describe("Where to go on in a long file: the offset the last answer's more gives")
@@ -234,22 +263,29 @@ export function documentTools(ctx: ToolContext) {
 
     writeFile: tool({
       description:
-        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash.",
+        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. " +
+        "fromUrl instead of content: we fetch a public file (an image, a PDF) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another.",
       inputSchema: z.object({
         id: z
           .string()
           .optional()
           .describe("The document to update (default: the one at this path)"),
         title: z.string().describe("Its path, e.g. apps/site/index.html"),
-        content: z.string().describe("Document content")
+        content: z.string().optional().describe("Document content"),
+        fromUrl: z.string().optional().describe("Instead of content: a public https address of a file, e.g. an image; saved at title")
       }),
-      execute: async (input) => {
+      execute: async ({ content, fromUrl, ...input }) => {
+        if (fromUrl !== undefined) {
+          if (content !== undefined || input.id !== undefined) return { error: "fromUrl saves the file at title: give no content or id with it." };
+          return saveFromUrl(input.title, fromUrl);
+        }
+        if (content === undefined) return { error: "Give content (the whole text), or fromUrl for a public file." };
         const title = firmMdAlias(input.title);
-        if (title === input.title) return save(input);
+        if (title === input.title) return save({ ...input, content });
         // A "Business Profile" without a FIRM.md (one restored from the
         // trash): it becomes FIRM.md first, so this writes it, no second one
         firmMdRename(sql);
-        const out = await save({ ...input, title });
+        const out = await save({ ...input, title, content });
         return "error" in out ? out : { ...out, ...FIRM_MD_NOTE };
       }
     }),

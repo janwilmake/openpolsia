@@ -20,6 +20,7 @@ import { stripeRequestAlias } from "../capabilities/payments/stripe-tools";
 import type { Env } from "../platform/types";
 import { linkSite } from "../platform/brand";
 import { mcpNote } from "./mcp-note";
+import { receiveUpload } from "./mcp-upload";
 import { MCP_IMAGE } from "../capabilities/hosting/app-browser-tool";
 import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
@@ -155,7 +156,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       role: caller.role,
       ownerId: caller.ownerId,
       actor: caller.actor,
-      ...(caller.app ? { app: caller.app } : {})
+      ...(caller.app ? { app: caller.app } : { saveFiles: (u, entries) => receiveUpload(d, caller, u, entries) })
     },
     onDataChange: d.onDataChange,
     transact: d.transact,
@@ -178,7 +179,8 @@ const q = noteValue;
  *  the value arrives. A note is written when the tool worked, or when it
  *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
-  writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
+  // (fromUrl: saved as an upload, which notes it: mcp-upload.ts)
+  writeFile: (a, out) => a.fromUrl !== undefined ? null : `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   editFile: (a, out) => `changed the document ${q(out?.title ?? a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   // Never the command (it can hold a customer's details)
   bashWrite: (_a, out) => {

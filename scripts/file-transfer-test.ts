@@ -1023,5 +1023,116 @@ await test("in the company's activity once per save; no URL, state, digest or by
   assert.ok(!logged.some((l) => /opft_[A-Za-z0-9_-]{20}|opfs_[A-Za-z0-9_-]{20}/.test(l)), "a URL or state was logged");
 });
 
+// ---------- writeFile fromUrl: a public file fetched by the server ----------
+
+/** The web for fromUrl: answers by address; every address asked is kept */
+const web = new Map<string, () => Response>();
+const fetched: string[] = [];
+const noNetwork = globalThis.fetch;
+async function withWeb<T>(fn: () => Promise<T>): Promise<T> {
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.url;
+    fetched.push(url);
+    assert.equal(init?.redirect, "manual", "redirects are followed by us, each checked");
+    const answer = web.get(url);
+    if (!answer) throw new Error("no such host: " + url);
+    return answer();
+  }) as typeof fetch;
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = noNetwork;
+  }
+}
+const fromUrl = (title: string, url: string, more: object = {}) => withWeb(() => rpc(ada.token, "tools/call", { name: "writeFile", arguments: { company: "acme", title, fromUrl: url, ...more } }, "2025-06-18"));
+const redirect = (to: string) => () => new Response(null, { status: 302, headers: { location: to } });
+const refusedFetch = (r: Rpc, why: RegExp) => {
+  assert.equal(r.result?.isError, true, JSON.stringify(r));
+  assert.match(data(r).error, why);
+};
+
+await test("writeFile fromUrl: a public image, through a redirect, saved where an upload puts it, counted in the day's bytes, shown with the check; readFile shows it again", async () => {
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_upload:%'`).run();
+  const logo = new Uint8Array(await sharp({ create: { width: 64, height: 64, channels: 3, background: "#123" } }).png().toBuffer());
+  web.set("https://cdn.example.com/grokbot.png", redirect("/img/grokbot.png"));
+  web.set("https://cdn.example.com/img/grokbot.png", () => new Response(logo as any, { headers: { "content-type": "image/png" } }));
+  fetched.length = 0;
+  const r = await fromUrl("brand/grokbot.png", "https://cdn.example.com/grokbot.png");
+  assert.notEqual(r.result?.isError, true, JSON.stringify(r));
+  assert.deepEqual(fetched, ["https://cdn.example.com/grokbot.png", "https://cdn.example.com/img/grokbot.png"]);
+  assert.equal(docOf("c1", "brand/grokbot.png"), Buffer.from(logo).toString("base64"));
+  const out = data(r);
+  assert.equal(out.saved[0].title, "brand/grokbot.png");
+  assert.match(out.check, /^Saved as brand\/grokbot\.png\. Look at the image in this answer: is it what the founder asked for .* find another before using it\.$/);
+  assert.equal(out.__mcpImage, undefined, "the image is no text");
+  assert.deepEqual(r.result.content[1], { type: "image", data: Buffer.from(logo).toString("base64"), mimeType: "image/png" });
+  assert.equal(q(`SELECT n FROM daily_cap WHERE kind = 'mcp_upload:c1'`)[0]?.n, logo.byteLength);
+  // Seen later: readFile gives the image itself, not a description
+  const read = await rpc(ada.token, "tools/call", { name: "readFile", arguments: { company: "acme", id: "brand/grokbot.png" } }, "2025-06-18");
+  assert.notEqual(read.result?.isError, true, JSON.stringify(read));
+  assert.deepEqual(read.result.content[1], { type: "image", data: Buffer.from(logo).toString("base64"), mimeType: "image/png" });
+  // A text file is a document, as an upload's
+  web.set("https://example.org/notes.md", () => new Response("# Notes\n", { headers: { "content-type": "text/markdown" } }));
+  const md = await fromUrl("research/notes.md", "https://example.org/notes.md");
+  assert.equal(docOf("c1", "research/notes.md"), "# Notes\n");
+  assert.equal(md.result.content.length, 1);
+});
+
+await test("writeFile fromUrl refuses http, private, metadata and our own addresses, also after a redirect; at most 3 redirects", async () => {
+  for (const [url, why] of [
+    ["http://cdn.example.com/a.png", /only https/],
+    ["https://127.0.0.1/a.png", /IP addresses/],
+    ["https://[::1]/a.png", /IP addresses/],
+    ["https://10.0.0.7/a.png", /IP addresses/],
+    ["https://localhost/a.png", /use a public host name|private host/],
+    ["https://metadata.google.internal/computeMetadata/v1/", /private host names|metadata/],
+    ["https://169.254.169.254/latest/meta-data/", /IP addresses/],
+    ["https://openpolsia.com/logo.png", /OpenPolsia address isn't fetched/],
+    ["https://acme.openpolsia.app/logo.png", /isn't fetched/],
+    ["https://user:pw@cdn.example.com/a.png", /user name/],
+    ["https://cdn.example.com:8443/a.png", /default port/],
+    ["file:///etc/passwd", /only https/]
+  ] as const) {
+    fetched.length = 0;
+    refusedFetch(await fromUrl("brand/a.png", url), why);
+    assert.deepEqual(fetched, [], url);
+  }
+  for (const to of ["http://169.254.169.254/latest/meta-data/", "https://10.1.2.3/a.png", "https://metadata.google.internal/", "https://[fd00::1]/a.png", "https://firmkit.ai/x.png"]) {
+    web.set("https://cdn.example.com/moved.png", redirect(to));
+    fetched.length = 0;
+    const r = await fromUrl("brand/moved.png", "https://cdn.example.com/moved.png");
+    refusedFetch(r, /redirected to/);
+    assert.deepEqual(fetched, ["https://cdn.example.com/moved.png"], to);
+  }
+  for (let i = 0; i < 5; i++) web.set(`https://loop.example.com/${i}`, redirect(`https://loop.example.com/${i + 1}`));
+  refusedFetch(await fromUrl("brand/loop.png", "https://loop.example.com/0"), /more than 3 redirects/);
+  assert.equal(docOf("c1", "brand/moved.png"), undefined);
+});
+
+await test("writeFile fromUrl: too large (no Content-Length, cut while it streams), a page instead of an image, a 404, content and fromUrl at once: nothing saved", async () => {
+  let pulled = 0;
+  web.set("https://big.example.com/huge.png", () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    chunk.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    return new Response(new ReadableStream({ pull: (c) => (pulled++ < 100 ? c.enqueue(chunk) : c.close()) }), { headers: { "content-type": "image/png" } });
+  });
+  refusedFetch(await fromUrl("brand/huge.png", "https://big.example.com/huge.png"), /larger than 10 MB/);
+  assert.ok(pulled < 15, `read on to ${pulled} MB`);
+  web.set("https://big.example.com/says.png", () => new Response("x", { headers: { "content-length": String(50 * 1024 * 1024) } }));
+  refusedFetch(await fromUrl("brand/says.png", "https://big.example.com/says.png"), /larger than 10 MB/);
+  web.set("https://example.com/logo-page", () => new Response("<!doctype html><html><body><img src=logo.png></body></html>", { headers: { "content-type": "text/html; charset=utf-8" } }));
+  refusedFetch(await fromUrl("brand/logo.png", "https://example.com/logo-page"), /web page, not the file/);
+  refusedFetch(await fromUrl("brand/logo.svg", "https://example.com/logo-page"), /web page, not the file/);
+  web.set("https://example.com/text.png", () => new Response("not an image", { headers: { "content-type": "image/png" } }));
+  refusedFetch(await fromUrl("brand/text.png", "https://example.com/text.png"), /Not saved/);
+  web.set("https://example.com/gone.png", () => new Response("no", { status: 404 }));
+  refusedFetch(await fromUrl("brand/gone.png", "https://example.com/gone.png"), /answered 404/);
+  refusedFetch(await fromUrl("brand/x.png", "https://example.com/gone.png", { content: "x" }), /no content or id/);
+  for (const p of ["brand/huge.png", "brand/says.png", "brand/logo.png", "brand/logo.svg", "brand/text.png", "brand/gone.png", "brand/x.png"]) assert.equal(docOf("c1", p), undefined, p);
+  // Without fromUrl, writeFile is as before
+  const w = await rpc(ada.token, "tools/call", { name: "writeFile", arguments: { company: "acme", title: "plain.md" } }, "2025-06-18");
+  refusedFetch(w, /Give content/);
+});
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
