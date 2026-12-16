@@ -31,6 +31,7 @@ export type SubprocessorId =
   | "google-signin"
   | "twilio"
   | "anthropic"
+  | "anthropic-claude"
   | "openai"
   | "google-ai"
   | "google-ads"
@@ -55,6 +56,7 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "google-signin": { name: "Google", dpa: false },
   "twilio": { name: "Twilio", dpa: false },
   "anthropic": { name: "Anthropic", dpa: false },
+  "anthropic-claude": { name: "Anthropic (Claude)", dpa: false },
   "openai": { name: "OpenAI", dpa: false },
   "google-ai": { name: "Google", dpa: false },
   "google-ads": { name: "Google Ads", dpa: false },

@@ -22,7 +22,7 @@
 // - who an account is with (entity.ts): <!--if:bv-->...<!--/if:bv--> from
 //   BV_FROM, <!--if:w-->...<!--/if:w--> before (terms, privacy, DPA,
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days;
-// - the sub-processors on /security: {{SUBPROCESSORS}}, the table's rows from
+// - the sub-processors on /security and /dpa (Annex 3): {{SUBPROCESSORS}}, the W and BV rows (ENTITY_SUBPROCESSOR_ROWS) and the rows from
 //   subprocessor-list.ts (a new one only from its listedFrom day).
 import type { Env } from "../types";
 import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
@@ -91,13 +91,23 @@ export const v3Blocks = (html: string, v3: boolean): string => pickBlocks(html, 
 /** Keep the BV's blocks or W's (who an account is with). */
 export const entityBlocks = (html: string, bv: boolean): string => pickBlocks(html, bv, "bv", "w");
 
+/** The table of sub-processors, one source for /security and /dpa's Annex 3
+ *  ({{SUBPROCESSORS}}): who runs the systems while the contract moves to the
+ *  BV (entity.ts; its blocks and days filled in below), then the list
+ *  (subprocessor-list.ts, each from its listedFrom day). */
+const ENTITY_SUBPROCESSOR_ROWS = `<!--if:bv--><tr><td>W (KvK 64843769)</td><td>Only for accounts made on or after {{BV_FROM}}, up to and including {{W_UNTIL}}: runs the systems for Wilmake B.V. (<a href="/dpa">DPA</a>). Everything stored on the service</td><td>Netherlands</td></tr>
+      <tr><td>Wilmake B.V. (KvK 42216559)</td><td>Only for accounts made before {{BV_FROM}}, up to and including {{W_UNTIL}}: holds our accounts at Stripe, Twilio and the ad networks for W. What those three rows say</td><td>Netherlands</td></tr>
+      <!--/if:bv-->
+      `;
+
 /** The page with its markers filled in and the blocks chosen. now: for who
  *  an account is with and the fee on sales (a version published ahead of its date). */
 export async function renderPricePage(path: string, html: string, env: Env, now = Date.now()): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
+  if (html.includes("{{SUBPROCESSORS}}")) html = html.replace("{{SUBPROCESSORS}}", ENTITY_SUBPROCESSOR_ROWS + subprocessorRows(now));
   const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)
   const picked = entityBlocks(v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), pricingV3BillingOn(env)), bvSignsUp(env, now));
-  const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env), ...(picked.includes("{{SUBPROCESSORS}}") ? { "{{SUBPROCESSORS}}": subprocessorRows(now) } : {}) });
+  const out = fillMarkers(picked, { ...priceTexts({ tax: stripeTaxOn(env), flat }), ...entityTexts(env) });
   return path === "/terms" ? withFeeDates(out, env) : out;
 }
