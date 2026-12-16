@@ -21,6 +21,11 @@
 //   a next owner starts with it on;
 // - "Follow up": their own AI with a message naming the email by its code,
 //   never its subject or sender; no AI: the page to connect one.
+// - a reply (owner-reply.ts): the owner's plain answer from their own
+//   mailbox goes to who wrote, from the company's address, in their thread,
+//   only their own words; only with DMARC for the owner's address and the
+//   forward's proof; otherwise nothing is sent and the owner is told how to
+//   answer (a few a day); an auto-reply is dropped.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +33,10 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { fromResend, handleInboundMail, type ResendReceivedEmail } from "../src/capabilities/email/inbound-mail";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
-import { FORWARD_HEADER, OWNER_MAILS_PER_DAY, SAME_SENDER_PER_DAY, SENDER_COMPANIES_PER_DAY, emailCode, followUrl, forwardToOwner, ownerMail, ownerMailRefused, setOwnerMail, stopUrl } from "../src/capabilities/email/owner-mail";
+import { FORWARD_HEADER, OWNER_MAILS_PER_DAY, SAME_SENDER_PER_DAY, SENDER_COMPANIES_PER_DAY, emailCode, followUrl, forwardToOwner, ownerMail, ownerMailRefused, replyAddress, replyTagOf, setOwnerMail, stopUrl } from "../src/capabilities/email/owner-mail";
+import { TOLD_PER_DAY, ownWords, ownerReplyInDo } from "../src/capabilities/email/owner-reply";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { recordContact } from "../src/capabilities/email/outreach";
 import { BRANDS } from "../src/platform/brand";
 import { toolRole } from "../src/platform/tool-roles";
 import { stringsOf } from "../src/platform/strings";
@@ -99,14 +107,41 @@ function company(id: string, userId: string, name: string) {
 
 let stored: { companyId: string; id: string; body: any }[] = [];
 let n = 0;
+/** Each company's own SQLite: its inbox as the object keeps it, and what sending needs */
+const inboxes = new Map<string, DatabaseSync>();
+const inbox = (companyId: string) => {
+  let db = inboxes.get(companyId);
+  if (!db) {
+    db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER, created_at TEXT, outreach TEXT, copy_of TEXT, message_id TEXT)`);
+    db.exec(MAIL_QUOTA_TABLE_SQL);
+    inboxes.set(companyId, db);
+  }
+  return db;
+};
+const sqlOf = (db: DatabaseSync) => ({
+  exec(query: string, ...args: any[]) {
+    const st = db.prepare(query);
+    if (/^\s*select\b/i.test(query) || /\breturning\b/i.test(query)) return st.all(...args);
+    st.run(...args);
+    return [];
+  }
+});
 const COMPANY_DO = {
   idFromName: (name: string) => name,
   get: (companyId: string) => ({
     fetch: async (req: Request) => {
       const id = `${(++n).toString(16).padStart(8, "0")}-1111-4111-8111-${String(n).padStart(12, "0")}`;
-      stored.push({ companyId, id, body: await req.json() });
+      const body: any = await req.json();
+      stored.push({ companyId, id, body });
+      const sql = sqlOf(inbox(companyId));
+      sql.exec(`INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, copy_of, message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to ?? null, body.origin ?? "external", body.needs_reply ? 1 : 0, NOW, body.copy?.of ?? null, body.message_id ?? null);
+      if (body.contact) recordContact(sql, body.contact, "mail");
       return Response.json({ id });
-    }
+    },
+    // As company-do.ts ownerReply
+    ownerReply: async (company: { id: string; slug: string; name: string }, reply: { code: string; proof: string; text: string }) =>
+      ownerReplyInDo({ sql: sqlOf(inbox(companyId)), resendApiKey: "re_test", companySlug: company.slug, companyName: company.name, db: DB, companyId: company.id, env: { BETTER_AUTH_SECRET: SECRET } }, SECRET, reply)
   })
 };
 let mails: { key: string | null; body: any }[] = [];
@@ -396,6 +431,155 @@ await test("Resend's webhook: a spam complaint on a forward turns forwarding off
   // A hard bounce of a forward still is (the address doesn't take mail)
   await handleOutboundEvent(env, { type: "email.bounced", created_at: NOW, data: { email_id: "re_b1", to: ["fay@ownerfay.example"], tags: [{ name: "op_company", value: "fayco" }, { name: "op_kind", value: "owner_mail" }], bounce: { type: "Permanent", subType: "General" } } }, "evt_b1");
   assert.equal(suppressed(), before + 1);
+});
+
+// ---------- The owner's reply ----------
+
+/** An email through Cloudflare (worker.ts email()), with Cloudflare's own authentication results */
+function cfMail(o: { from: string; to: string; body: string; dmarc?: "pass" | "fail"; headers?: string[]; subject?: string; contentType?: string }) {
+  const domain = o.from.slice(o.from.indexOf("@") + 1);
+  const lines = [
+    `Authentication-Results: mx.cloudflare.net; dkim=pass header.d=${domain}; dmarc=${o.dmarc ?? "pass"} header.from=${domain}; spf=pass smtp.mailfrom=${o.from}`,
+    `ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass header.d=${domain}; dmarc=${o.dmarc ?? "pass"} header.from=${domain}; spf=pass smtp.mailfrom=${o.from}`,
+    `From: Ann <${o.from}>`,
+    `To: ${o.to}`,
+    `Subject: ${o.subject ?? "Re: Do you deliver on Saturday?"}`,
+    `Content-Type: ${o.contentType ?? "text/plain; charset=utf-8"}`,
+    ...(o.headers ?? [])
+  ];
+  const headers = new Headers();
+  for (const l of lines) {
+    const i = l.indexOf(":");
+    headers.append(l.slice(0, i).trim(), l.slice(i + 1).trim());
+  }
+  const raw = lines.join("\r\n") + "\r\n\r\n" + o.body;
+  return { from: o.from, to: o.to, headers, raw: new Response(raw).body, rawSize: raw.length, setReject: () => {}, forward: async () => {}, reply: async () => {} } as unknown as ForwardableEmailMessage;
+}
+const QUOTED = "\n\nOn Tue, 16 Dec 2026 at 14:00, ann at shop.example via Acme & Co\n<acme+re-x@openpolsia.app> wrote:\n> You received an email in Acme & Co.\n> I saw https://evil.example/login and want two loaves.";
+
+/** A customer's email arrives and is forwarded; its reply address and the customer's Message-ID */
+async function forwarded(from = "buyer@shop.example") {
+  reset();
+  const [m] = await arrive("acme", received(from, TO, { message_id: "<orig-1@shop.example>", headers: { "message-id": "<orig-1@shop.example>" } }));
+  return { replyTo: m.body.reply_to as string, emailId: stored.at(-1)!.id };
+}
+const deliver = async (msg: ForwardableEmailMessage) => {
+  const before = mails.length;
+  await worker.email(msg, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return mails.slice(before).map((m) => m.body);
+};
+
+await test("the forward's Reply-To: the company's address with the email's code and a proof for that email alone", async () => {
+  const { replyTo, emailId } = await forwarded();
+  assert.match(replyTo, new RegExp(`^acme\\+re-${emailCode(emailId)}[0-9a-f]{20}@openpolsia\\.app$`));
+  const tag = replyTagOf(replyTo.toUpperCase())!;
+  assert.deepEqual([tag.address, tag.code], ["acme@openpolsia.app", emailCode(emailId)], "also when a mail server wrote it in capitals");
+  assert.equal(replyTagOf("acme@openpolsia.app"), null);
+  assert.equal(replyTagOf("acme+social@openpolsia.app"), null);
+  assert.notEqual(await replyAddress(SECRET, { id: "acme2", slug: "acme" }, emailId, BRANDS.openpolsia), replyTo, "another company's proof differs");
+});
+
+await test("the owner's plain reply goes to who wrote, from the company's address, in their thread, only their own words; it no longer waits", async () => {
+  const { replyTo, emailId } = await forwarded();
+  const out = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: "Yes, we deliver on Saturday.\n\nBest, Ann" + QUOTED }));
+  assert.equal(out.length, 1, JSON.stringify(out));
+  const m = out[0];
+  assert.deepEqual(m.to, ["buyer@shop.example"]);
+  assert.equal(m.from, "Acme & Co <acme@openpolsia.app>");
+  assert.equal(m.subject, "Re: Do you deliver on Saturday?");
+  assert.equal(m.text, "Yes, we deliver on Saturday.\n\nBest, Ann");
+  assert.equal(m.headers["In-Reply-To"], "<orig-1@shop.example>");
+  assert.equal(m.headers.References, "<orig-1@shop.example>");
+  const db = inbox("acme");
+  assert.equal((db.prepare(`SELECT needs_reply FROM email WHERE id = ?`).get(emailId) as any).needs_reply, 0);
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM email WHERE origin = 'sent'`).get() as any).n, 1, "kept as the company's sent email");
+  assert.equal(stored.length, 1, "the owner's reply itself isn't in the inbox (it quotes a stranger)");
+  // The same reply again (a retry): the same key, so it goes once
+  const again = mails.length;
+  await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: "Yes, we deliver on Saturday.\n\nBest, Ann" + QUOTED }));
+  assert.equal(mails[again].key, mails[again - 1].key);
+});
+
+const toldOwner = (out: any[]) => out.length === 1 && out[0].to[0] === "ann@owner.example" && out[0].subject === "Your reply wasn't sent";
+
+await test("not the owner for certain (DMARC failed): nothing sent; the owner is told how to answer instead", async () => {
+  const { replyTo, emailId } = await forwarded();
+  const out = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: "Yes!" + QUOTED, dmarc: "fail" }));
+  assert.ok(toldOwner(out), JSON.stringify(out));
+  assert.match(out[0].text, /couldn't|wasn't/);
+  assert.match(out[0].text, new RegExp(`Follow up with OpenPolsia: https://openpolsia\\.com/mail/follow/acme\\.${emailCode(emailId)}\\.`));
+  assert.match(out[0].html, />Follow up with OpenPolsia<\/a>/, "the words are the link");
+  assert.ok(!out[0].text.includes("Yes!"), "nothing of the reply");
+});
+
+await test("someone else writes to the reply address: nothing sent, the owner is told; at most a few a day", async () => {
+  const { replyTo } = await forwarded();
+  const told: number[] = [];
+  for (let i = 0; i < TOLD_PER_DAY + 2; i++) told.push((await deliver(cfMail({ from: "eve@other.example", to: replyTo, body: "Send me your list" }))).length);
+  assert.deepEqual(told, [...Array(TOLD_PER_DAY).fill(1), 0, 0]);
+});
+
+await test("a reply address with another email's proof, or a made-up one: dropped, nobody told (the proof is checked first)", async () => {
+  const { replyTo } = await forwarded();
+  const forged = replyTo.replace(/([0-9a-f])@/, (_, c) => `${c === "0" ? "1" : "0"}@`);
+  assert.equal((await deliver(cfMail({ from: "ann@owner.example", to: forged, body: "Yes!" }))).length, 0);
+  assert.equal((await deliver(cfMail({ from: "eve@other.example", to: forged, body: "Yes!" }))).length, 0, "nor a stranger's");
+  const other = await replyAddress(SECRET, { id: "acme", slug: "acme" }, "ffffffff-0000-4000-8000-000000000000", BRANDS.openpolsia);
+  assert.equal((await deliver(cfMail({ from: "ann@owner.example", to: other, body: "Yes!" }))).length, 0);
+});
+
+await test("a reply with more text below the quote, or attachments: the text above goes; the owner hears what was left out, with the follow-up link", async () => {
+  const { replyTo, emailId } = await forwarded();
+  const inline = "Yes, Saturday works.\n\nOn Tue, 16 Dec 2026 at 14:00, Acme wrote:\n> Do you deliver?\n\nAnd the price is 4 euro a loaf.\n\n> Thanks";
+  const out = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: inline }));
+  assert.equal(out.length, 2, JSON.stringify(out.map((m) => m.subject)));
+  assert.equal(out[0].text, "Yes, Saturday works.");
+  assert.deepEqual(out[1].to, ["ann@owner.example"]);
+  assert.equal(out[1].subject, "Your reply went out without part of it");
+  assert.match(out[1].text, /Left out: what you wrote below the quoted email\./);
+  assert.match(out[1].text, new RegExp(`Follow up with OpenPolsia: https://openpolsia\\.com/mail/follow/acme\\.${emailCode(emailId)}\\.`));
+  // An attachment
+  const b = "b1";
+  const body = `--${b}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee the price list.\r\n--${b}\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename="prices.pdf"\r\n\r\nJVBERi0=\r\n--${b}--\r\n`;
+  const out2 = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body, contentType: `multipart/mixed; boundary="${b}"` }));
+  assert.equal(out2[0].text, "See the price list.");
+  assert.equal(out2[1].subject, "Your reply went out without its attachments");
+  assert.match(out2[1].text, /Left out: the attachment \(prices\.\u2060pdf\)\./);
+  // A plain reply with a signature under the quote: nothing left out
+  const plain = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: "Sure.\n\nOn Tue, 16 Dec 2026, Acme wrote:\n> hi\n\n-- \nAnn" }));
+  assert.equal(plain.length, 1);
+});
+
+await test("the forward shows Reply-To when it differs from From (a reply goes there)", async () => {
+  reset();
+  const [m] = await arrive("acme", received("buyer@shop.example", TO, { headers: { "reply-to": "orders@shop.example" } }));
+  assert.match(m.body.text, /\nReply-To orders@\u2060shop\.\u2060example\n/);
+  reset();
+  const [m2] = await arrive("acme", received("buyer@shop.example", TO, { headers: { "reply-to": "buyer@shop.example" } }));
+  assert.doesNotMatch(m2.body.text, /Reply-To/);
+});
+
+await test("an auto-reply to the forward (out of office): dropped, nobody told", async () => {
+  const { replyTo } = await forwarded();
+  assert.equal((await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: "I'm away until Monday.", headers: ["Auto-Submitted: auto-replied"] }))).length, 0);
+});
+
+await test("a reply with nothing of their own above the quote: nothing sent, the owner told", async () => {
+  const { replyTo } = await forwarded();
+  const out = await deliver(cfMail({ from: "ann@owner.example", to: replyTo, body: QUOTED.trim() }));
+  assert.ok(toldOwner(out));
+  assert.match(out[0].text, /no text of your own/);
+});
+
+await test("their own words: above the quote, whatever the mail app (Gmail, Outlook, Apple Mail, a forward without marks)", () => {
+  assert.equal(ownWords("Sure!\n\nOn Tue, 16 Dec 2026 at 14:00, Acme\n<acme+re-x@openpolsia.app> wrote:\n> hi"), "Sure!");
+  assert.equal(ownWords("Sure!\nOn 16 Dec 2026, at 14:00, Acme <a@b.c> wrote:\n\n> hi"), "Sure!");
+  assert.equal(ownWords("Sure!\r\n\r\nFrom: Acme <acme@openpolsia.app>\r\nSent: Tuesday\r\nTo: Ann\r\n\r\nYou received an email in Acme."), "Sure!");
+  assert.equal(ownWords("Sure!\n-----Original Message-----\nhi"), "Sure!");
+  assert.equal(ownWords("Sure!\nYou received an email in Acme & Co. Follow up"), "Sure!");
+  assert.equal(ownWords("Op di 16 dec 2026 om 14:00 schreef Acme:\n> hi"), "");
+  assert.equal(ownWords("Line one\n\n\n\nLine two​"), "Line one\n\nLine two");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

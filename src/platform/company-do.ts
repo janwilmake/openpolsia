@@ -1187,6 +1187,15 @@ export class CompanyDO extends DurableObject<Env> {
     return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what === "overview" ? "overview" : "cards");
   }
 
+  /** The owner's own reply to a forwarded email, sent on to who wrote it
+   *  (owner-reply.ts); the worker proved it is the owner's */
+  async ownerReply(company: { id: string; slug: string; name: string }, reply: { code: string; proof: string; text: string; check?: boolean }) {
+    const { ownerReplyInDo } = await late();
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    return ownerReplyInDo({ sql, resendApiKey: this.env.RESEND_API_KEY, companySlug: company.slug, companyName: company.name, mailDryRun: await this.isEvalCompany(), db: this.env.DB, companyId: company.id, env: this.env }, this.env.BETTER_AUTH_SECRET, reply);
+  }
+
   /** What deciding a card needs (founder-cards.ts), from the request's
    *  x-company-* headers (the worker's, after it checked the owner). Only
    *  the founder's decision passes the founder-only card actions. */
@@ -1653,6 +1662,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "person", "INTEGER"],
       // A copy of someone's own mailbox: the mailbox (copied-mail.ts)
       ["email", "copy_of", "TEXT"],
+      // Its Message-ID: the owner's reply to its forward answers in its thread (owner-reply.ts)
+      ["email", "message_id", "TEXT"],
       ["chat_message", "source", "TEXT"],
       // The run a row belongs to (a chat turn, a task run of the old AI)
       ["chat_message", "run_id", "TEXT"],
@@ -2130,13 +2141,14 @@ export class CompanyDO extends DurableObject<Env> {
         contact?: string;
         /** A copy of someone's own mailbox (inbound-mail.ts copiedFrom) */
         copy?: { of?: unknown; sent?: unknown };
+        message_id?: string;
       }>();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       const copyAddr = typeof body.copy?.of === "string" ? addressIn(body.copy.of) : "";
       const copy = copyAddr ? { of: copyAddr, sent: body.copy?.sent === true } : null;
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of, message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
         // sent | founder | member (a colleague: internal, still untrusted
         // text for the AI) | external (from outside: untrusted for the AI)
@@ -2146,7 +2158,8 @@ export class CompanyDO extends DurableObject<Env> {
         typeof body.auth === "string" ? body.auth.slice(0, 200) : null,
         // A person wrote it (not automated, not the founder): kept when needs_reply changes
         body.needs_reply ? 1 : 0,
-        copy?.of || null
+        copy?.of || null,
+        typeof body.message_id === "string" && /^<[^<>\s]{1,250}>$/.test(body.message_id) ? body.message_id : null
       );
       // A copy sent from the mailbox is the team's own mail to someone: no
       // contact, no answer to earlier outreach email

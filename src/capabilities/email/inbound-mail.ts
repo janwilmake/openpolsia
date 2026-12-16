@@ -605,7 +605,9 @@ export async function handleInboundMail(
         auth: authSummary(mail),
         ...(!automated && !fromFounder && !fromMember && !copy && fromAuthenticated(mail) ? { contact: fromAuthenticated(mail) } : {}),
         // Whose mailbox it is a copy of (email.copy_of)
-        ...(copy ? { copy } : {})
+        ...(copy ? { copy } : {}),
+        // An answer to it stays in its thread (owner-reply.ts)
+        ...(mail.messageId ? { message_id: mail.messageId.trim() } : {})
       })
     })
   );

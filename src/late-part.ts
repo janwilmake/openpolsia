@@ -36,6 +36,8 @@ export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
 // A forward to an owner that bounced or was marked as spam (app-mail.ts)
 export { ownerMailRefused } from "./capabilities/email/owner-mail";
+// The owner's answer to a forward, sent from the company's object (company-do.ts ownerReply)
+export { ownerReplyInDo } from "./capabilities/email/owner-reply";
 // Our own emails and their look (mail.ts platformEmailOutcome)
 export { postPlatformEmail } from "./capabilities/email/platform-email";
 export { companyFunnelFacts } from "./platform/source-funnel";
