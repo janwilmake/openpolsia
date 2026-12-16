@@ -46,6 +46,10 @@
 // one-click POST works), on the company's page, or by their AI (updateCompany
 // forwardMail). Before the migration nothing is sent.
 //
+// A reply to it goes back to the company (Reply-To: replyAddress) and on to
+// who wrote, from the company's address, only when it is certainly the
+// owner's (owner-reply.ts).
+//
 // "Follow up with Firmkit" (FOLLOW_PATH) opens the AI they connected with a
 // short message that names the email by the first characters of its id, never
 // by a word of it or its sender: those are a stranger's. The AI reads it
@@ -58,7 +62,7 @@ import { emailLayout, MUTED_STYLE, type LaidOutHtml } from "../../platform/email
 import { timingSafeEqual } from "../../platform/encode";
 import { oneLine, unlinked } from "../../platform/ideas/email";
 import { gone, HEADERS, openInAi, page, signed } from "../../platform/ideas/links";
-import { slugOfCompanyAddress } from "../../platform/hosts";
+import { companyAddress, slugOfCompanyAddress } from "../../platform/hosts";
 import { isPaidCompany, paidCeiling } from "../../platform/paid-limits";
 import { fill, langOf, langTag, stringsOf } from "../../platform/strings";
 import { escapeHtml, type Env } from "../../platform/types";
@@ -85,6 +89,25 @@ const TEXT_MAX = 20_000;
 /** How the email is named in a link and a message: the start of its id
  *  (readMail takes it) */
 export const emailCode = (id: string): string => id.slice(0, 8);
+/** The owner's reply to a forward comes back to <slug>+re-<code><proof>@
+ *  the brand's company mail domain (owner-reply.ts): which email it answers,
+ *  and proof that this forward said so (hex: a mail server may lower the case) */
+const REPLY_TAG = "+re-";
+const replyProof = async (secret: string, companyId: string, emailId: string): Promise<string> => {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`owner-reply:${companyId}:${emailId}`)));
+  return [...mac.slice(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+export const replyAddress = async (secret: string, c: Pick<Owned, "id" | "slug">, emailId: string, brand: Brand): Promise<string> =>
+  companyAddress(c.slug, brand).replace("@", `${REPLY_TAG}${emailCode(emailId)}${await replyProof(secret, c.id, emailId)}@`);
+/** The reply address's parts, or null: not one */
+export function replyTagOf(address: string): { address: string; code: string; proof: string } | null {
+  const m = String(address || "").trim().toLowerCase().match(/^([^@+]+)\+re-([0-9a-f]{8})([0-9a-f]{20})@([^@]+)$/);
+  return m ? { address: `${m[1]}@${m[4]}`, code: m[2], proof: m[3] } : null;
+}
+/** This proof is the one a forward of this email carried */
+export const isReplyProof = async (secret: string, companyId: string, emailId: string, proof: string): Promise<boolean> => timingSafeEqual(proof, await replyProof(secret, companyId, emailId));
 /** In a link: the emails that wait, not one of them */
 const ALL = "all";
 
@@ -219,7 +242,7 @@ export function ownerEmail(o: Told & { mail: Pick<InboundMail, "from" | "to" | "
   ];
   const cut = mail.text.length > TEXT_MAX;
   const body = theirs(mail.text.slice(0, TEXT_MAX)) || "(empty)";
-  const answer = `To answer them, follow up with ${o.brand.name}. A reply to this email goes to ${company}'s inbox, not to them.`;
+  const answer = `Reply to this email and they get your answer from ${company}'s address.`;
   const more = "The rest is in the inbox.";
   return {
     subject,
@@ -328,7 +351,8 @@ export async function forwardToOwner(env: MailEnv, companyId: string, mail: Inbo
       textIsData: true,
       from: sendFrom.address,
       fromName: `"${viaName(within ? may.sender : company, within ? company : brand.name)}"`,
-      ...(sendFrom.replyTo ? { replyTo: sendFrom.replyTo } : {}),
+      // A reply goes back to the company, which sends it on to them (owner-reply.ts); the summary has none
+      ...(within ? { replyTo: await replyAddress(env.BETTER_AUTH_SECRET, c, emailId, brand) } : {}),
       headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click", "Auto-Submitted": "auto-forwarded", [FORWARD_HEADER]: c.id },
       tags: [
         { name: "op_company", value: c.id },

@@ -26,7 +26,8 @@ import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inb
 import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { handleOldFormsStop, OLD_FORMS_STOP_PATH } from "./platform/old-forms-gate";
-import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, setOwnerMail } from "./capabilities/email/owner-mail";
+import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
+import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -1325,8 +1326,10 @@ const worker = {
       console.log("ideas mail", await handleIdeasMail(message, env));
       return;
     }
-    // <slug>+social@: the sign-up address of a social link (social/signup-codes.ts), the company's too
-    const slug = slugOfCompanyAddress(untagSignup(message.to));
+    // <slug>+social@: the sign-up address of a social link (social/signup-codes.ts), the company's too;
+    // <slug>+re-<code><proof>@: the owner's answer to a forwarded email (owner-reply.ts)
+    const replyTag = replyTagOf(message.to);
+    const slug = slugOfCompanyAddress(untagSignup(replyTag?.address ?? message.to));
     console.log("incoming email", slug);
     if (!slug) {
       message.setReject((await movedAddressNote(env, message.to)) || "Unknown recipient");
@@ -1339,6 +1342,10 @@ const worker = {
       return;
     }
     const mail = await fromCloudflare(message);
+    if (replyTag) {
+      console.log("owner reply:", await handleOwnerReply(env, company, mail, replyTag));
+      return;
+    }
     let founder: boolean | "error" = "error";
     try {
       founder = (await handleInboundMail(env, company, mail, { waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined })).fromFounder;
