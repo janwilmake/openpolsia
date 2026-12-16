@@ -25,6 +25,7 @@
 // once the assertion proved genuine, says why in a few words: Claude shows
 // that to the organisation's admin who tests the connection.
 import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
+import { CLAUDE_CLIENT_ID } from "./client-ids";
 import { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, blockKeys, cleanIssuer, isAutoGrant, isBlocked, issuerShort, trustsOf, type TrustOf } from "../platform/claude-org";
 import { isSharing, refusedBySharing } from "../capabilities/payments/stripe-sharing";
 import { ipLimitKey } from "../capabilities/git/repos-host";
@@ -45,9 +46,7 @@ export const JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
  *  the MCP extension's signal (ID-JAG draft 7.2) */
 export const ID_JAG_PROFILE = "urn:ietf:params:oauth:grant-profile:id-jag";
 
-/** Claude's own client metadata document, its client_id here: a public client
- *  (its document says token_endpoint_auth_method none) */
-export const CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+export { CLAUDE_CLIENT_ID };
 
 const ALGS = ["ES256", "RS256"];
 const TYP = "oauth-id-jag+jwt";

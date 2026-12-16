@@ -13,6 +13,8 @@
 // block, whether a visitor is the founder (a day with two or more counts),
 // whether a form that was sent was a test. Stripe gives no time for "form
 // finished" and "can take payments": the first hour we saw it.
+import { CLAUDE_APP_IDS } from "../mcp/client-ids";
+import { TOOL_META } from "../mcp/mcp-tool-meta";
 import { notEvalUser } from "./evals";
 import { GATE_SQL } from "./pricing";
 import type { CompanyFacts } from "./source-funnel";
@@ -61,6 +63,19 @@ export const TRACKS = {
       postProposed: "First post proposed",
       posted: "First post out"
     }
+  },
+  // Talking to it from a phone (Jan, 16 Dec 2026: "it works greatly but only
+  // if you set it up right"): Always allow in their AI, which we can't see
+  // (they tell us, or 3 calls of one connection within 10 seconds, too fast
+  // for a question before each), and Confirm in the chat (confirm-switch.ts)
+  voice: {
+    name: "Voice",
+    steps: {
+      allowSaid: "Always allow: they said so",
+      allowSeen: "Always allow: seen (3 calls in 10 s, one a change)",
+      confirmOn: "Confirm in the chat on",
+      voice: "Ready for voice"
+    }
   }
 } as const;
 export type Track = keyof typeof TRACKS;
@@ -78,6 +93,8 @@ export interface Step {
   next?: string;
   /** The button: a message to their AI, or a page */
   button?: { label: string; say: string } | { label: string; href: string };
+  /** A quiet answer beside it, kept as theirs (STEP_SAID_PATH): what, and its words */
+  said?: { what: string; label: string };
   /** On it longer than this: stuck */
   after: number;
 }
@@ -97,6 +114,11 @@ export const STEPS = {
   offer: { name: "Make something to buy", track: "paid", next: "You can take payments. Make something to buy.", button: ask("Make it", "make something people can buy on my website."), after: 3 * DAY },
   social: { name: "Connect a social", track: "seen", next: "Tell people: connect one of your socials.", button: ask("Connect", "help me connect one of my socials, so I can tell people about my business."), after: 3 * DAY },
   post: { name: "First post", track: "seen", next: "Your social is connected. Write the first post.", button: ask("Write it", "write a first post about my business for me to approve."), after: 3 * DAY },
+  // Offered once the page is live and the form tested (and nothing begun is half done), for a week, so
+  // never "stuck" there; at once when they said "it asks every time"
+  voice: { name: "Ready for voice", track: "voice", next: "Want to do this by voice, from your phone? Two settings, one minute.", button: { label: "Show me", href: "/help#voice" }, said: { what: "allow", label: "Always allow is on" }, after: 7 * DAY },
+  // Always allow said or seen, the switch still off: the other half
+  voiceConfirm: { name: "Voice: turn on Confirm in the chat", track: "voice", next: "Always allow is on. Now turn on Confirm in the chat.", button: { label: "Turn it on", href: "/account" }, after: 7 * DAY },
   // (the dashboard has its own button for it: routines-button.ts)
   ideas: { name: "Daily ideas on", track: "online", after: 7 * DAY },
   pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: ask("Take payments", "help me take payments on my website."), after: 7 * DAY }
@@ -119,6 +141,8 @@ export interface Now {
   invited?: string;
   /** Their AI's last tool call, any (not only changes), in the last week, ISO */
   called?: string;
+  /** "Confirm in the chat" is on now (confirm-switch.ts) */
+  confirmOn?: boolean;
   /** Payments were asked for with setupPayments (stripeStatus alone only looks) */
   paying: boolean;
   /** Their AI's last change in a company, in the last week, ISO */
@@ -145,7 +169,13 @@ export interface Place {
   reason: string | null;
 }
 
-const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy" };
+/** The AIs voice is offered in, by the name their connection gave (a
+ *  false name only gets the offer; "seen" goes by proof: CLAUDE_APP_IDS) */
+const VOICE_AIS = /^(Claude|Grok Bot)$/;
+/** How long after the form the voice step is offered; then the next one comes */
+const VOICE_OFFER_DAYS = 7;
+
+const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing: "nothing happens", asks: "it asks every time", admin: "the admin has to allow it", live: "the page isn't live", form: "the form saves nothing", pay: "can't pay or buy", voice: "wants to use it by voice" };
 
 /** The one step: online first, then get paid or get seen, whichever they
  *  began; then daily ideas, then the other one. Pure: the checks and the
@@ -154,16 +184,24 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
   const now = o.now ?? Date.now();
   const paying = !!(n.paying || m.payForm || m.payReady || m.offer);
   const showing = !!(m.socialAsked || m.social || m.postProposed);
+  // Voice: only in an AI with a phone app and our confirm (not ChatGPT: mcp-chatgpt.ts; not Claude Code)
+  const talks = !!n.ai && VOICE_AIS.test(n.ai) && !m.voice;
+  const allowed = m.allowSaid || m.allowSeen;
+  const asks = !!n.help && n.help.what.startsWith("asks") && now - Date.parse(n.help.at) < 14 * DAY;
   const pick = (): [StepId | null, ...(string | undefined)[]] => {
     if (n.invited && !n.company && !n.member) return ["invite", n.invited, m.signedUp];
     if (!n.connected) return n.company || n.member || !o.waitlist ? ["connect", m.company, m.signedUp] : ["wait", m.signedUp];
     if (!m.used) return ["ask", n.since, m.connected];
+    // "It asks me every time": Always allow is the fix, and with it voice
+    if (talks && asks && !allowed) return ["voice", n.help!.at];
     if (!n.company) return n.member ? [null] : ["company", m.used];
     if (!n.live) return ["live", m.company];
     if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
     if (!m.form) return ["form", m.live];
     if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
     if (m.payReady && !m.offer) return ["offer", m.payReady];
+    // (after what they began: never in the middle of Stripe's form)
+    if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
     if (!paying && !showing) return ["choose", m.form, m.live];
     if (showing && !m.social) return ["social", m.socialAsked, m.postProposed];
     if (m.social && !m.posted) return ["post", m.social];
@@ -204,6 +242,9 @@ const iso = (v: string | number | null | undefined): string | undefined => {
 };
 /** Objects made in Stripe that a customer can buy or pay with */
 const OFFER_PATHS = ["/v1/products", "/v1/prices", "/v1/payment_links", "/v1/checkout/sessions"].map((p) => `'${p}'`).join(", ");
+/** Tools that change something (mcp-tool-meta.ts), and Claude's client ids, for SQL */
+const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOnlyHint).map(([name]) => `'${name}'`).join(", ");
+const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
 
 /** Each gives rows (u: the founder, k: what, v: when or how many). mine(x):
@@ -265,6 +306,15 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT c.user_id AS u, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1`,
     `SELECT c.user_id AS u, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1`,
     `SELECT c.user_id AS u, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1`,
+    // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds
+    `SELECT e.user_id AS u, 'allowSaid' AS k, e.first_at AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'voice' AND e.feature = 'allow'")}`,
+    // (Claude only, by proof: mcp-clients.ts; at least one of the three a change, as reads may run unasked; only this person's calls when one)
+    `SELECT g.user_id AS u, 'allowSeen' AS k, MIN(m.at) AS v FROM (SELECT c.grant_id, c.at, LAG(c.at, 2) OVER win AS p,
+       (c.tool IN (${WRITES})) + COALESCE(LAG(c.tool, 1) OVER win IN (${WRITES}), 0) + COALESCE(LAG(c.tool, 2) OVER win IN (${WRITES}), 0) AS changes
+       FROM mcp_call c WHERE c.grant_id IN (SELECT x.id FROM mcp_grant x WHERE x.client_id IN (${CLAUDE_IDS})${mine("x.user_id")}) WINDOW win AS (PARTITION BY c.grant_id ORDER BY c.at)) m
+       JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id", "m.p IS NOT NULL AND m.changes > 0 AND (julianday(m.at) - julianday(m.p)) * 86400 <= 10")} GROUP BY 1`,
+    `SELECT s.user_id AS u, 'confirmOn' AS k, MIN(s.on_at) AS v FROM confirm_in_chat s ${w("s.user_id")} GROUP BY 1`,
+    `SELECT s.user_id AS u, '=confirmOn' AS k, 1 AS v FROM confirm_in_chat s ${w("s.user_id", "s.off_at IS NULL")} GROUP BY 1`,
     // What can change back
     `SELECT a.actor_id AS u, '=did' AS k, MAX(a.at) AS v FROM company_audit a ${w("a.actor_id", "a.at > {week} AND a.actor_kind = 'mcp' AND a.ok = 1")} GROUP BY 1`,
     `SELECT e.user_id AS u, '=paywall' AS k, MAX(e.last_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'paywall'")} GROUP BY 1`,
@@ -342,6 +392,7 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
       else if (r.k === "=member") n.member = true;
       else if (r.k === "=invited") n.invited = iso(r.v);
       else if (r.k === "=called") n.called = iso(r.v);
+      else if (r.k === "=confirmOn") n.confirmOn = true;
       else if (r.k === "=visitors") n.visitors = Number(r.v) || 0;
       else if (r.k === "=ideasStopped") n.ideasStopped = true;
       else if (r.k === "=did") n.did = iso(r.v);
@@ -358,6 +409,9 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
     // A later one means the ones it can't be without, also where we didn't see them
     if (m.social) first(m, "socialOpened", m.social), first(m, "socialAsked", m.social);
     if (m.payForm) first(m, "payAsked", m.payForm);
+    // Ready for voice: both halves (the later of the two), while the switch is on
+    const allow = [m.allowSaid, m.allowSeen].filter((d): d is string => !!d).sort()[0];
+    if (allow && m.confirmOn && n.confirmOn) first(m, "voice", [allow, m.confirmOn].sort()[1]);
     out.set(id, { id, milestones: m, now: n, place: placeOf(m, n, { now, waitlist: waitlistOn(env) }) });
   }
   return out;
@@ -397,6 +451,13 @@ export async function stepLater(db: D1Database, userId: string, step: string, no
     .bind(userId, step, new Date(now + LATER_DAYS * DAY).toISOString(), at)
     .run();
   return true;
+}
+
+/** One person's kept step made again now (after an answer of theirs on the
+ *  dashboard), so the dashboard moves on without waiting for the hour */
+export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<void> {
+  const p = (await founders(env, { user: userId, now }))?.get(userId)?.place;
+  if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, new Date(now).toISOString(), userId).run();
 }
 
 /** The one step of one person, now; null: it can't be read */

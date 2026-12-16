@@ -929,14 +929,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const help = m.GUIDE_PAGES["/help"] ?? "";
   const stops = help.split('<details name="stop"').slice(1);
   check(
-    "/help: seven stops; each has 2 or 3 steps for Claude, Grok Bot, ChatGPT and the others, then Still stuck with an email and a call",
-    ["connect", "nothing", "asks", "admin", "live", "form", "pay"].every((id, i) => stops[i]?.startsWith(` id="${id}">`)) &&
-      stops.length === 7 &&
+    "/help: eight stops (voice too); each has 2 or 3 steps for Claude, Grok Bot, ChatGPT and the others, then Still stuck with an email and a call",
+    ["connect", "nothing", "asks", "voice", "admin", "live", "form", "pay"].every((id, i) => stops[i]?.startsWith(` id="${id}">`)) &&
+      stops.length === 8 &&
       stops.every((s) => ["claude", "grok-bot", "chatgpt", "other"].every((ai) => [2, 3].includes((s.match(new RegExp(`<ol class="for for-${ai}">[\\s\\S]*?</ol>`))?.[0].match(/<li>/g) || []).length)) && s.includes("Still stuck?") && s.includes('href="mailto:jan@firmkit.ai?') && s.includes('href="/call"'))
   );
   check(
     "/help: the admin's text says where (the Tools tab for chats, Cowork's own switch apart), to copy and to email; Firmkit's address on firmkit.ai",
-    ["claude.ai/admin-settings/connectors", "go to Tools, and set every group to", "Only if we use Cowork: Organization settings → Cowork → Permissions", "/security"].every((t) => stops[3].includes(t)) && stops[3].includes('href="mailto:?subject=') && m.brandText(help, m.brandOfHost("firmkit.ai")).includes("Address: https://firmkit.ai/mcp") && !/openpolsia\.com/.test(m.brandText(stops.join(""), m.brandOfHost("firmkit.ai")))
+    ["claude.ai/admin-settings/connectors", "go to Tools, and set every group to", "Only if we use Cowork: Organization settings → Cowork → Permissions", "/security"].every((t) => stops[4].includes(t)) && stops[4].includes('href="mailto:?subject=') && m.brandText(help, m.brandOfHost("firmkit.ai")).includes("Address: https://firmkit.ai/mcp") && !/openpolsia\.com/.test(m.brandText(stops.join(""), m.brandOfHost("firmkit.ai")))
   );
   check(
     "/help: no wrong Cowork line left in the Claude guide; every guide's footer, the docs and llms.txt link it",

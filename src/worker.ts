@@ -1,6 +1,7 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
-import { dashboardStep, founderStepTick, stepLater } from "./platform/founder-step";
-import { STEP_LATER_PATH } from "./platform/pages/routines-button";
+import { dashboardStep, founderStepTick, refreshStep, stepLater } from "./platform/founder-step";
+import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
+import { recordFunnel } from "./platform/paywall";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -1165,6 +1166,19 @@ const worker = {
       if (!session) return signInRedirect(request, "/dashboard");
       const step = String((await request.formData().catch(() => null))?.get("step") || "");
       await stepLater(env.DB, session.user.id, step).catch((e) => console.error("step later not kept", String(e).slice(0, 120)));
+      return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
+    }
+
+    // --- The Next line's quiet answer: "Always allow is on", which we can't
+    // see ourselves (founder-step.ts, the voice track) ---
+    if (url.pathname === STEP_SAID_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return signInRedirect(request, "/dashboard");
+      const what = String((await request.formData().catch(() => null))?.get("what") || "");
+      if (what === "allow") {
+        await recordFunnel(env.DB, session.user.id, "voice", { feature: "allow" });
+        await refreshStep(env, session.user.id).catch((e) => console.error("step not refreshed", String(e).slice(0, 120)));
+      }
       return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
     }
 

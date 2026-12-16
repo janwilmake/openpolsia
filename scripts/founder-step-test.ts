@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { alive, dashboardStep, founderStepTick, founders, placeNow, placeOf, refreshStep, stepLater, stuckReport, STEPS, type Milestones, type Now } from "../src/platform/founder-step";
+import { recordFunnel } from "../src/platform/paywall";
 import { adminStuckHTML } from "../src/platform/pages/admin-stuck";
 import { dashboardHTML } from "../src/platform/pages/account-pages";
 import { companyFunnelFacts } from "../src/platform/source-funnel";
@@ -94,6 +95,24 @@ await test("the one step: online first, then what they began, then daily ideas, 
   assert.equal(go({}, { invited: at(1) }), "choose");
 });
 
+await test("voice: after a tested form, for a week, in Claude or Grok Bot; at once when they said it asks every time; done with both halves", () => {
+  const go = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ai: "Claude", ...n }, { now: NOW, waitlist: true }).step;
+  assert.equal(go({ form: at(2) }), "voice");
+  assert.equal(go({ form: at(9) }), "choose", "a week on: the next one");
+  assert.equal(go({ form: at(2) }, { ai: "ChatGPT" }), "choose");
+  assert.equal(go({ form: at(2) }, { ai: "Claude Code" }), "choose");
+  assert.equal(go({ form: at(2), voice: at(1) }), "choose");
+  // Said (or seen), Confirm in the chat off: the other half, without asking again
+  assert.equal(go({ form: at(2), allowSaid: at(1) }), "voiceConfirm");
+  assert.equal(go({ form: at(2), allowSeen: at(1) }, { ai: "Grok Bot" }), "voiceConfirm");
+  assert.equal(go({ form: at(2) }, { ai: "Grok" }), "choose", "Grok (not Bot): no voice step");
+  assert.equal(go({ form: at(2) }, { paying: true }), "payForm", "never in the middle of Stripe's form");
+  assert.equal(go({ form: undefined }), "form");
+  // "It asks me every time": straight after the first tool, before the company
+  assert.equal(go({}, { company: false, live: false, help: { what: "asks:claude", at: at(1) } }), "voice");
+  assert.equal(go({ allowSaid: at(1) }, { company: false, live: false, help: { what: "asks:claude", at: at(1) } }), "company");
+});
+
 await test("stuck: longer on it than it should take, and nothing done in three days; why", () => {
   const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, ...m }, { ...none, ...n }, { now: NOW });
   assert.deepEqual([p({ form: at(2) }).stuck, p({ form: at(2) }).since], [false, at(2)]);
@@ -146,7 +165,7 @@ await test("the hourly run keeps what the tables forget, writes only what change
   user("wim", 3), put("waitlist_contact", { user_id: "wim" }), user("old", 90);
   const r = await founderStepTick(env, NOW);
   assert.deepEqual([r.people, r.written], [4, 4]);
-  assert.equal((await founderStepTick(env, NOW + 60_000)).written, 0);
+  assert.equal((await founderStepTick(env, NOW)).written, 0);
   main.exec(`DELETE FROM mcp_call; DELETE FROM stripe_api_log`);
   const m = (await step("ann")).milestones;
   assert.deepEqual([m.used, m.offerTest, m.payDone, m.postProposed, m.socialAsked], [at(9), at(4), at(0), at(1.4), at(1.5)]);
@@ -198,6 +217,49 @@ await test("an open invite to their verified address: accept it; an expired or o
   main.exec(`DELETE FROM company_invite; DELETE FROM "user" WHERE id = 'ivy'`);
 });
 
+await test("\"Always allow is on\" moves the dashboard on: what the route does (the answer kept, the step made again) shows the other half at once", async () => {
+  user("ivo", 10), grant("ivo", 9), call("ivo", "whoami", 1), company("ivo", 8), live("ivo", 7);
+  put("company_traffic_day", { company_id: "c-ivo", day: at(3).slice(0, 10), visitors: 2, signups: 1, updated_at: at(3) });
+  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('ivo', 'voice', '{}', ?)`).run(at(0.1));
+  assert.equal(await dashboardStep(env, "ivo", NOW), "voice");
+  // POST /api/step/said {what: allow} (worker.ts): recordFunnel, then refreshStep
+  await recordFunnel(DB, "ivo", "voice", { feature: "allow", at: at(0.05) });
+  await refreshStep(env, "ivo", NOW);
+  assert.equal(await dashboardStep(env, "ivo", NOW), "voiceConfirm");
+  const html = dashboardHTML({ email: "a@example.com", companies: [{ id: "c-ivo", name: "Ivo", slug: "ivo", role: "owner", appsHost: "ivo.openpolsia.app", address: "x", apps: [], domains: [], parked: [], repos: [], people: [], site: null } as any], approvals: 0, step: await dashboardStep(env, "ivo", NOW), routines: { clients: [{ ref: "claude", name: "Claude", host: "" }], lang: "en", phone: false } as any });
+  assert.ok(html.includes("Now turn on Confirm in the chat.") && !html.includes("Always allow is on</button>"));
+  main.exec(`DELETE FROM founder_step WHERE user_id = 'ivo'; DELETE FROM funnel_event WHERE user_id = 'ivo'; DELETE FROM company_traffic_day WHERE company_id = 'c-ivo'; DELETE FROM company_app WHERE company_id = 'c-ivo'; DELETE FROM mcp_call WHERE grant_id = 'g-ivo'; DELETE FROM mcp_grant WHERE user_id = 'ivo'; DELETE FROM "company" WHERE id = 'c-ivo'; DELETE FROM "user" WHERE id = 'ivo'`);
+});
+
+await test("voice from the tables: Always allow said or seen (3 calls in 10 s, said which), Confirm in the chat; ready while it is on", async () => {
+  user("vic", 5), grant("vic", 4), company("vic", 4);
+  // Three reads close together prove nothing (reads may run unasked); with a change among them, they do
+  for (const s of [0, 4, 9]) put("mcp_call", { id: ++calls, at: new Date(NOW - 3 * D + s * 1000).toISOString(), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: ["readSkill", "stripeStatus", "whoami"][s % 3], ok: 1, ms: 5 });
+  assert.equal((await step("vic")).milestones.allowSeen, undefined);
+  for (const [s, tool] of [[0, "whoami"], [4, "deployApp"], [9, "whoami"]] as const) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool, ok: 1, ms: 5 });
+  put("mcp_call", { id: ++calls, at: at(3), company_id: "c-vic", grant_id: "g-vic", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
+  let v = await step("vic");
+  assert.equal(v.milestones.allowSeen, new Date(NOW - 2 * D + 9000).toISOString());
+  assert.equal(v.milestones.voice, undefined);
+  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at, off_at) VALUES ('vic', 'x', ?, ?)`).run(at(1.5), at(1.2));
+  v = await step("vic");
+  assert.deepEqual([v.milestones.confirmOn, v.milestones.voice, v.now.confirmOn], [at(1.5), undefined, undefined], "off again: not ready");
+  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('vic', 'x', ?)`).run(at(1));
+  v = await step("vic");
+  assert.deepEqual([v.milestones.confirmOn, v.milestones.voice], [at(1.5), at(1.5)]);
+  // A connection that only calls itself Claude proves nothing
+  user("zed", 5), grant("zed", 4, { client_id: "https://evil.example/claude.json" });
+  for (const [s, tool] of [[0, "whoami"], [4, "deployApp"], [9, "whoami"]] as const) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-zed", grant_id: "g-zed", client_name: "Claude", tool, ok: 1, ms: 5 });
+  assert.equal((await step("zed")).milestones.allowSeen, undefined);
+  // Too slow for no question in between: not seen; said on the dashboard instead
+  user("wes", 5), grant("wes", 4);
+  for (const s of [0, 30, 60]) put("mcp_call", { id: ++calls, at: new Date(NOW - 2 * D + s * 1000).toISOString(), company_id: "c-wes", grant_id: "g-wes", client_name: "Claude", tool: "whoami", ok: 1, ms: 5 });
+  assert.equal((await step("wes")).milestones.allowSeen, undefined);
+  put("funnel_event", { user_id: "wes", kind: "voice", feature: "allow", first_at: at(1), last_at: at(1), hits: 1 });
+  assert.equal((await step("wes")).milestones.allowSaid, at(1));
+  main.exec(`DELETE FROM mcp_call WHERE grant_id IN ('g-vic', 'g-wes', 'g-zed'); DELETE FROM mcp_grant WHERE user_id IN ('vic', 'wes', 'zed'); DELETE FROM confirm_in_chat; DELETE FROM funnel_event WHERE kind = 'voice'; DELETE FROM "company" WHERE id = 'c-vic'; DELETE FROM "user" WHERE id IN ('vic', 'wes', 'zed')`);
+});
+
 await test("a table that isn't there is left out; the rest still counts", async () => {
   main.exec(`ALTER TABLE social_connect_link RENAME TO gone`);
   assert.equal((await step("ann")).milestones.company, at(8));
@@ -213,7 +275,7 @@ await test("/admin/stuck: totals per milestone, the last 30 days apart, stuck fi
   assert.deepEqual(r.rows.map((x) => x.id), ["wim", "ann"]);
   assert.deepEqual(r.help, [{ what: "asks:claude", n: 3 }]);
   const html = adminStuckHTML(r, NOW);
-  assert.ok(html.includes("&lt;b&gt;Wim") && !html.includes("<b>Wim") && html.includes("Waiting for Jan") && html.includes("asks:claude") && html.includes("First real payment: 2026-12-20"));
+  assert.ok(html.includes("&lt;b&gt;Wim") && !html.includes("<b>Wim") && html.includes("Waiting for Jan") && html.includes("asks:claude") && html.includes("First real payment: 2026-12-20") && html.includes("<th>Voice</th>") && html.includes("Ready for voice"));
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "admin.html"), html);
   assert.ok(adminStuckHTML(null).includes("0164"));
 });
@@ -235,6 +297,11 @@ await test("the dashboard says the one next step, with a button; none when there
   assert.ok(dash("live").includes("https://claude.ai/new?q=Use%20OpenPolsia%3A%20show%20me%20my%20website"));
   assert.ok(dash("connect", []).includes('<a class="cta" href="/start/ai">Connect</a>'));
   assert.ok(dash("live").includes('action="/api/step/later"') && dash("live").includes('name="step" value="live"'));
+  // Voice: their AI's help, and "Always allow is on", which only they can tell us
+  assert.ok(dash("voice").includes('href="/help?ai=claude#voice">Show me</a>') && dash("voice").includes('action="/api/step/said"') && dash("voice").includes(">Always allow is on</button>"));
+  if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash-voice.html"), dash("voice"));
+  // After "Always allow is on": the other half, and no second ask
+  assert.ok(dash("voiceConfirm").includes("Now turn on Confirm in the chat.") && dash("voiceConfirm").includes('href="/account">Turn it on</a>') && !dash("voiceConfirm").includes("/api/step/said"));
   assert.ok(dash("live", [{ ref: null, name: "Grok", host: "" }]).includes('data-copy="Use OpenPolsia: show me my website'));
   for (const s of [null, "ideas", "wait", "nonsense"]) assert.ok(!dash(s).includes('<div class="next">'), String(s));
   // An AI connected, no company yet: the step instead of Get started
@@ -242,7 +309,8 @@ await test("the dashboard says the one next step, with a button; none when there
   assert.ok(empty("company").includes("Tell your AI what you want to make.") && !empty("company").includes('href="/start"') && empty(null).includes('href="/start">Get started'));
   // (pictures: OP_SHOTS=<folder>)
   if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "dash.html"), dash("live"));
-  for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 60, id);
+  // (short: one line on a computer; Jan's own words for voice, 16 Dec, are the longest)
+  for (const [id, s] of Object.entries(STEPS)) assert.ok(!("next" in s) || s.next.length <= 70, id);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -28,7 +28,7 @@ const DAY = 86400_000;
 export const WAYS = ["home", "direct", "invite"] as const;
 export type Way = (typeof WAYS)[number];
 /** After "came in", in order; each but signedIn a founder-step milestone */
-export const ONBOARDING_STEPS = ["signedIn", "connected", "firstCall", "live", "ideasOn", "payDone", "paid", "social"] as const;
+export const ONBOARDING_STEPS = ["signedIn", "connected", "firstCall", "live", "ideasOn", "payDone", "paid", "social", "voice"] as const;
 export type OnboardingStep = "cameIn" | (typeof ONBOARDING_STEPS)[number];
 const MILESTONE_OF: Record<Exclude<(typeof ONBOARDING_STEPS)[number], "signedIn">, Milestone> = {
   connected: "connected",
@@ -37,7 +37,8 @@ const MILESTONE_OF: Record<Exclude<(typeof ONBOARDING_STEPS)[number], "signedIn"
   ideasOn: "ideasOn",
   payDone: "payDone",
   paid: "paid",
-  social: "social"
+  social: "social",
+  voice: "voice"
 };
 
 export interface OnboardingRow {
