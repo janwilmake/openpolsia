@@ -122,8 +122,17 @@ export function forgetSocialData(sql: any, t: ForgetTarget): SocialDataGone {
   const where = key ? "account_key = ?" : "network = ?";
   const arg = key || network;
   const messages = hasTable(sql, "social_message");
-  if (messages && hasTable(sql, "card")) {
-    out.cards = count(sql.exec(`UPDATE card SET ${UNQUOTE} WHERE ${QUOTED} AND json_extract(payload, '$.messageId') IN (SELECT id FROM social_message WHERE ${where}) RETURNING id`, arg));
+  if (hasTable(sql, "card")) {
+    // By its message, or by the account it answers from (its message may be gone already)
+    const own = key ? "EXISTS (SELECT 1 FROM json_each(payload, '$.channels') WHERE substr(value, -?) = ?)" : "json_extract(payload, '$.network') = ?";
+    const ownArgs = key ? [key.length + 1, ":" + key] : [network];
+    out.cards = count(
+      sql.exec(
+        `UPDATE card SET ${UNQUOTE} WHERE ${QUOTED} AND (${own}${messages ? ` OR json_extract(payload, '$.messageId') IN (SELECT id FROM social_message WHERE ${where})` : ""}) RETURNING id`,
+        ...ownArgs,
+        ...(messages ? [arg] : [])
+      )
+    );
   }
   if (messages) out.messages = count(sql.exec(`DELETE FROM social_message WHERE ${where} RETURNING id`, arg));
   if (hasTable(sql, "social_post_stats")) {
@@ -273,23 +282,36 @@ export interface LiveSocial {
 }
 
 /** In the company's object: what belongs to no connected account any more
- *  goes (messages of other keys, and the quotes of them in answer cards;
- *  numbers of other channels; with nothing connected: all of it), then the
- *  29-day prune. For data left from before this rule (a disconnect whose
- *  messages stayed, numbers and quotes that were never pruned). */
-export function keepOnlySocialData(sql: any, live: LiveSocial, now = Date.now()): SocialDataGone {
-  const keys = (Array.isArray(live?.keys) ? live.keys : []).map(String);
-  const channels = (Array.isArray(live?.channels) ? live.channels : []).map(String);
+ *  (messages of other keys, numbers of other channels; with nothing
+ *  connected: all of them), what is PRUNE_AFTER_DAYS old, and the quotes in
+ *  answer cards whose message goes or is gone already (a disconnect from
+ *  before this rule took the messages and left the quotes). apply false:
+ *  only counted, by the same conditions, nothing changed. A card itself
+ *  never goes: only its original, originalUrl and to. */
+export function keepOnlySocialData(sql: any, live: LiveSocial, apply: boolean, now = Date.now()): SocialDataGone {
   const out: SocialDataGone = { messages: 0, stats: 0, cards: 0 };
-  const notIn = (col: string, list: string[]) => (list.length ? `${col} NOT IN (${list.map(() => "?").join(", ")})` : "1 = 1");
+  const cutMs = now - PRUNE_AFTER_DAYS * DAY_MS;
+  const cut = new Date(cutMs).toISOString();
+  // (one JSON list each: an object takes at most 100 bound values)
+  const keys = JSON.stringify((Array.isArray(live?.keys) ? live.keys : []).map(String));
+  const channels = JSON.stringify((Array.isArray(live?.channels) ? live.channels : []).map(String));
+  const n = (change: string, look: string, ...args: unknown[]) => count(sql.exec(apply ? change : look, ...args));
   const messages = hasTable(sql, "social_message");
-  if (messages && hasTable(sql, "card")) {
-    out.cards = count(sql.exec(`UPDATE card SET ${UNQUOTE} WHERE ${QUOTED} AND json_extract(payload, '$.messageId') IN (SELECT id FROM social_message WHERE ${notIn("account_key", keys)}) RETURNING id`, ...keys));
+  // Cards first: they are found by the messages that stay
+  if (hasTable(sql, "card")) {
+    const kept = "SELECT id FROM social_message WHERE received_at >= ? AND account_key IN (SELECT value FROM json_each(?))";
+    const where = messages ? `${QUOTED} AND (created_at < ? OR COALESCE(json_extract(payload, '$.messageId'), '') NOT IN (${kept}))` : QUOTED;
+    out.cards = n(`UPDATE card SET ${UNQUOTE} WHERE ${where} RETURNING id`, `SELECT id FROM card WHERE ${where}`, ...(messages ? [cut, cut, keys] : []));
   }
-  if (messages) out.messages = count(sql.exec(`DELETE FROM social_message WHERE ${notIn("account_key", keys)} RETURNING id`, ...keys));
-  if (hasTable(sql, "social_post_stats")) out.stats = count(sql.exec(`DELETE FROM social_post_stats WHERE ${notIn("network", channels)} RETURNING card_id`, ...channels));
-  const pruned = pruneSocialData(sql, now);
-  return { messages: out.messages + pruned.messages, stats: out.stats + pruned.stats, cards: out.cards + pruned.cards };
+  if (messages) {
+    const where = "received_at < ? OR account_key NOT IN (SELECT value FROM json_each(?))";
+    out.messages = n(`DELETE FROM social_message WHERE ${where} RETURNING id`, `SELECT id FROM social_message WHERE ${where}`, cut, keys);
+  }
+  if (hasTable(sql, "social_post_stats")) {
+    const where = "fetched_at < ? OR network NOT IN (SELECT value FROM json_each(?))";
+    out.stats = n(`DELETE FROM social_post_stats WHERE ${where} RETURNING card_id`, `SELECT card_id FROM social_post_stats WHERE ${where}`, cutMs, channels);
+  }
+  return out;
 }
 
 const noTable = (e: unknown, t: string) => new RegExp(`no such table: (main\\.)?${t}`, "i").test(String((e as Error)?.message ?? e));
@@ -329,23 +351,25 @@ export async function liveSocial(db: D1Database, companyId: string): Promise<Liv
 }
 
 interface BackfillStub {
-  socialDataBackfill(live: LiveSocial): Promise<SocialDataGone | null>;
+  socialDataBackfill(live: LiveSocial, apply: boolean): Promise<SocialDataGone | null>;
 }
 
 /** The backfill over these companies (admin.ts /admin/api/social-retention/backfill,
  *  a page of live companies by id): each object keeps only what its
- *  connected accounts own, within 29 days. Idempotent. */
-export async function backfillSocialData(env: ForgetEnv, ids: string[]): Promise<SocialDataGone & { failed: string[] }> {
-  const out = { messages: 0, stats: 0, cards: 0, failed: [] as string[] };
-  for (const id of ids) {
+ *  connected accounts own, within 29 days. apply false: the counts of what
+ *  would go, nothing changed. byCompany: those where something goes.
+ *  Nothing is revoked at a network, no account is touched. Idempotent. */
+export async function backfillSocialData(env: ForgetEnv, companies: { id: string; slug?: string | null }[], apply: boolean): Promise<SocialDataGone & { byCompany: ({ id: string; slug: string | null } & SocialDataGone)[]; failed: string[] }> {
+  const out = { messages: 0, stats: 0, cards: 0, byCompany: [] as ({ id: string; slug: string | null } & SocialDataGone)[], failed: [] as string[] };
+  for (const { id, slug } of companies) {
     try {
       const live = await liveSocial(env.DB, id);
-      const gone = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as BackfillStub).socialDataBackfill(live);
-      if (gone) {
-        out.messages += gone.messages;
-        out.stats += gone.stats;
-        out.cards += gone.cards;
-      }
+      const gone = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as BackfillStub).socialDataBackfill(live, apply);
+      if (!gone || !(gone.messages || gone.stats || gone.cards)) continue;
+      out.messages += gone.messages;
+      out.stats += gone.stats;
+      out.cards += gone.cards;
+      out.byCompany.push({ id, slug: slug ?? null, messages: gone.messages, stats: gone.stats, cards: gone.cards });
     } catch (e) {
       out.failed.push(id);
       console.error("social data backfill failed", id, String((e as Error)?.message ?? e).slice(0, 160));

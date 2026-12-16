@@ -17,18 +17,21 @@
 //   Unipile's disconnect, WhatsApp turned off, another account replacing
 //   one, and the trash (everything at once).
 // - The backfill after the deploy: in every live company only what a
-//   connected account owns stays (Unipile disconnected or not, WhatsApp),
-//   nothing deleted when D1 doesn't answer.
+//   connected account owns stays (Unipile disconnected or not, WhatsApp).
+//   Through the admin's route: a dry run unless {"apply": true}, the same
+//   counts as what then goes, per company; no card or post goes, no account
+//   is touched, no network asked; nothing deleted when D1 doesn't answer.
 // - Meta's data deletion callback: a forged signed_request (another
 //   secret, another algorithm) deletes nothing; Meta's deletes the user's
 //   accounts, writes the forget down before answering, answers {url,
 //   confirmation_code}, and the status page knows the code.
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
+import { handleAdmin } from "../src/platform/admin";
 import { fakeCompany } from "./app-fakes";
 import { accountByKey, disconnectAccount, saveAccount } from "../src/capabilities/social/social";
 import { ensureInboxTable, forgetInboxAccount, pruneInboxMessages, pruneSocialInboxes, storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
@@ -88,7 +91,9 @@ main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
 for (const m of [
   "0010_alert_log",
+  "0011_admin_access",
   "0013_daily_caps",
+  "0025_admin_runs",
   "0038_mcp",
   "0054_social_accounts",
   "0057_social_meta",
@@ -145,7 +150,7 @@ const env: any = {
         return forgetInboxAccount(cos[id].sql, key, network);
       },
       socialInboxPrune: async () => pruneInboxMessages(cos[id].sql),
-      socialDataBackfill: async (live: { keys: string[]; channels: string[] }) => keepOnlySocialData(cos[id].sql, live),
+      socialDataBackfill: async (live: { keys: string[]; channels: string[] }, apply = false) => keepOnlySocialData(cos[id].sql, live, apply === true),
       mcpAccountNote: async () => {}
     })
   }
@@ -423,6 +428,17 @@ await test("WhatsApp turned off: its messages leave the inbox (the whole network
 
 // ---------- The backfill after the deploy ----------
 
+const ADMIN_TOKEN = "opa_testtoken_123";
+main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('admin1', 'Admin', 'admin@example.com', 1, ?, ?)`).run(nowIso, nowIso);
+main.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk1', ?, 'admin1', ?, '2999-01-01')`).run(createHash("sha256").update(ADMIN_TOKEN).digest("hex"), nowIso);
+/** The admin's call, through the real route */
+async function backfill(body: unknown): Promise<{ status: number; data: any }> {
+  const url = new URL(`${ORIGIN}/admin/api/social-retention/backfill`);
+  const req = new Request(url, { method: "POST", headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const res = (await handleAdmin(req, { ...env, ADMIN_EMAILS: "admin@example.com" }, { api: { getSession: async () => null } } as any, url))!;
+  return { status: res.status, data: await res.json() };
+}
+
 await test("the backfill: in every live company only what a connected account owns stays (messages, quotes, numbers), within 29 days; a company with nothing connected keeps nothing", async () => {
   // c2: its X account (connected above) and its WhatsApp sender are live; an old disconnect left messages, numbers and a quote
   const live = q("SELECT account_key FROM social_account WHERE company_id = 'c2' AND network = 'x'")[0].account_key;
@@ -448,24 +464,79 @@ await test("the backfill: in every live company only what a connected account ow
   storeInboxMessages(cos.c3.sql, [msg({ network: "bluesky", accountKey: "gone000000", externalId: "c3-1" })]);
   answerCard("c3", "card-c3", msgs("c3")[0].id);
   stat("c3", "p-c3", "bluesky", Date.now());
-  const r = await backfillSocialData(env, ["c1", "c2", "c3"]);
-  assert.deepEqual(r.failed, []);
+  // ... and a quote whose message went with a disconnect from before the rule (2 days old: no prune would take it)
+  answerCard("c3", "card-orphan", "sm_gone_long_ago", ago(2));
+  cos.c3.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('post-c3', 'post', 'Post', 'b', ?, 'done', 'mcp', ?)", JSON.stringify({ text: "Our launch", _posted: { bluesky: "https://bsky.app/profile/acme/post/1" } }), ago(200));
+  const dump = () => JSON.stringify(["c1", "c2", "c3"].map((c) => ["card", "social_message", "social_post_stats"].map((t) => [...cos[c].sql.exec(`SELECT * FROM ${t} ORDER BY 1, 2`)])));
+  const accounts = () => JSON.stringify(["social_account", "unipile_account", "whatsapp_sender"].map((t) => q(`SELECT * FROM ${t}`)));
+  const before = dump();
+  const connected = accounts();
+  seen.length = 0;
+
+  // The dry run, the default of the admin's call: the counts, nothing changed
+  const dry = await backfill({});
+  assert.equal(dry.status, 200);
+  assert.equal(dry.data.dryRun, true);
+  assert.equal(dry.data.companies, 3);
+  assert.deepEqual(dry.data.failed, []);
+  assert.equal(dry.data.next, null);
+  const of = (d: any, id: string) => d.byCompany.find((x: any) => x.id === id);
+  assert.deepEqual(of(dry.data, "c2"), { id: "c2", slug: "beta", messages: 3, stats: 2, cards: 1 });
+  assert.deepEqual(of(dry.data, "c3"), { id: "c3", slug: "gamma", messages: 1, stats: 1, cards: 2 });
+  for (const k of ["messages", "stats", "cards"]) assert.equal(dry.data[k], dry.data.byCompany.reduce((n: number, c: any) => n + c[k], 0), k);
+  assert.equal(dump(), before, "a dry run changes nothing");
+  for (const body of [{ dryRun: true }, { dryRun: false }, { apply: false }]) {
+    assert.equal((await backfill(body)).data.dryRun, true, JSON.stringify(body));
+    assert.equal(dump(), before, JSON.stringify(body));
+  }
+  for (const body of [{ apply: true, dryRun: true }, { apply: "true" }, { apply: 1 }]) {
+    assert.equal((await backfill(body)).status, 400, JSON.stringify(body));
+    assert.equal(dump(), before, JSON.stringify(body));
+  }
+
+  // apply: exactly what the dry run counted goes
+  const r = await backfill({ apply: true });
+  assert.deepEqual(r.data, { ...dry.data, dryRun: false });
   assert.deepEqual(msgs("c2").map((m) => m.external_id).sort(), ["live-1", "wa-1"]);
   assert.equal(payload("c2", "card-dead").original, undefined);
   assert.equal(payload("c2", "card-live").original, "What they wrote");
   assert.deepEqual(stats("c2"), ["p-bare@x", `p-live@x:${live}`]);
   assert.equal(msgs("c3").length, 0);
-  assert.equal(payload("c3", "card-c3").original, undefined);
   assert.deepEqual(stats("c3"), []);
+  for (const id of ["card-c3", "card-orphan"]) {
+    const row = [...cos.c3.sql.exec("SELECT * FROM card WHERE id = ?", id)][0] as any;
+    assert.deepEqual(JSON.parse(row.payload), { _action: "social_reply", messageId: JSON.parse(row.payload).messageId, mode: "reply", text: "Thanks, Kim!", channels: ["x"] }, "only original, originalUrl and to go");
+    assert.deepEqual([row.title, row.status], ["Reply on X", "done"], "the card stays");
+  }
+  assert.deepEqual(payload("c3", "post-c3"), { text: "Our launch", _posted: { bluesky: "https://bsky.app/profile/acme/post/1" } }, "a post card is never touched");
+  assert.equal(accounts(), connected, "no account is disconnected");
+  assert.equal(seen.length, 0, "nothing is asked of a network: no token revoked");
   // Again: nothing more
-  const again = await backfillSocialData(env, ["c2", "c3"]);
-  assert.deepEqual({ messages: again.messages, stats: again.stats, cards: again.cards }, { messages: 0, stats: 0, cards: 0 });
+  const again = await backfill({ apply: true });
+  assert.deepEqual([again.data.messages, again.data.stats, again.data.cards, again.data.byCompany], [0, 0, 0, []]);
+  assert.deepEqual(q("SELECT detail FROM admin_audit ORDER BY id DESC LIMIT 1").map((x) => JSON.parse(x.detail)), [{ apply: true, after: "", limit: 50 }], "in the admin log, with whether it deleted");
+  // A page at a time
+  const page = await backfill({ limit: 2 });
+  assert.deepEqual([page.data.companies, page.data.next], [2, "c2"]);
+  assert.deepEqual([(await backfill({ limit: 2, after: "c2" })).data.companies], [1]);
+});
+
+await test("an answer card's quote goes on disconnect also when its message is gone already (the cap on stored messages)", async () => {
+  const k = await connectX("1006", "acme_cap");
+  cos.c1.sql.exec(
+    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('card-cap', 'social_reply', 'Reply on X', '', ?, 'done', 'mcp', ?)",
+    JSON.stringify({ messageId: "sm_capped", text: "Thanks!", original: "Quoted", to: "@kim", channels: [`x:${k}`] }),
+    nowIso
+  );
+  await disconnectAccount(env, DB, "c1", (await accountByKey(DB, "c1", k))!);
+  assert.equal(payload("c1", "card-cap").original, undefined);
+  assert.equal(payload("c1", "card-cap").text, "Thanks!");
 });
 
 await test("the backfill: when D1 doesn't say what is connected, nothing of that company is deleted", async () => {
   storeInboxMessages(cos.c3.sql, [msg({ network: "x", accountKey: "maybe00000", externalId: "c3-keep" })]);
   const broken = { ...env, DB: { prepare: () => ({ bind: () => ({ all: async () => { throw new Error("D1_ERROR: overloaded"); }, first: async () => { throw new Error("D1_ERROR: overloaded"); } }) }) } };
-  const r = await backfillSocialData(broken, ["c3"]);
+  const r = await backfillSocialData(broken, [{ id: "c3" }], true);
   assert.deepEqual(r.failed, ["c3"]);
   assert.equal(msgs("c3").length, 1);
   cos.c3.sql.exec("DELETE FROM social_message");

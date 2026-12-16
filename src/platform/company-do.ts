@@ -1063,12 +1063,12 @@ export class CompanyDO extends DurableObject<Env> {
     return (await late()).forgetInboxAccount(this.ctx.storage.sql, key, network);
   }
   /** The backfill (social-retention.ts backfillSocialData): only what the
-   *  connected accounts own stays, within 29 days. null: a wiped or trashed
-   *  object (nothing made again, nothing to keep). */
-  async socialDataBackfill(live: { keys: string[]; channels: string[] }) {
+   *  connected accounts own stays, within 29 days; apply false: counted
+   *  only. null: a wiped or trashed object (nothing made again). */
+  async socialDataBackfill(live: { keys: string[]; channels: string[] }, apply = false) {
     if (!this.hasApps()) return null;
     await this.ensureInit();
-    return (await late()).keepOnlySocialData(this.ctx.storage.sql, live);
+    return (await late()).keepOnlySocialData(this.ctx.storage.sql, live, apply === true);
   }
   async socialInboxPrune() {
     if (!this.hasApps()) return 0;
