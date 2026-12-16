@@ -660,7 +660,7 @@ await test("Claude for one company: an admin's click only; works in that company
   for (const [n, a] of [["deployApp", { app: "site", goLive: false }], ["testAppWrite", { app: "site", path: "/signup" }], ["readFile", { id: "FIRM.md" }], ["readFile", { id: "brand/logo.svg" }], ["writeFile", { title: "apps/site/css/a.css", content: "x" }], ["editFile", { title: "apps/site/index.html", edits: [{ oldText: "x", newText: "y" }] }], ["listFiles", {}], ["listFiles", { folder: "apps/site/" }], ["screenshotPage", { app: "site" }]] as const) assert.match(await tool(n, a), /ok/, `${n} ${JSON.stringify(a)}`);
   // The company DO's side: the deploy hears it takes files only (apps.ts)
   const deploys: any[] = [];
-  const deps = { sql: { exec: () => [] }, db: DB, env, companyId: two.id, companySlug: "s", companyName: "n", apps: { shownOn: () => ({ deploy: async (i: any) => (deploys.push(i), {}) }) } } as any;
+  const deps = { sql: { exec: () => [] }, db: DB, env, companyId: two.id, companySlug: "s", companyName: "n", apps: { shownOn: () => ({ settleTrust: async () => {}, deploy: async (i: any) => (deploys.push(i), {}) }) } } as any;
   for (const build of [true, undefined]) await mcpRunTool(mcpContext(deps, { userId: "jan", grantId: "g", client: "x", build }), "deployApp", { app: "site" });
   assert.deepEqual(deploys.map((d) => d.filesOnly), [true, undefined]);
   // As a member also when the founder made Jan an admin, named or not; deployApp hears it takes no code
