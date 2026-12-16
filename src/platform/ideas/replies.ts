@@ -5,7 +5,8 @@
 // which ideas they want and is never an instruction. "stop" stops the
 // emails (stop-words.ts), with one short email to confirm it. Any other mail goes on to the admins, at most 50 a day
 // (mail-limit.ts), and is refused only when it could reach nobody; bounces and
-// auto-replies are dropped.
+// auto-replies are dropped. An answer to an email with the next step
+// (step-mail.ts, sent from ideas@ too) ends those and goes on to them too.
 import { ALL_BRANDS, brandOf } from "../brand";
 import { reserveDailyCap, reserveDailyLimit } from "../caps";
 import { footerStart, wordsFor } from "../email-layout";
@@ -21,6 +22,7 @@ import { IDEA_PATH, IDEAS_STOP_PATH } from "./links";
 import { mayForward } from "./mail-limit";
 import { mailText, short } from "./mime";
 import { isStop, plain } from "./stop-words";
+import { stepMailAnswered } from "../step-mail";
 
 const REPLY_MAX = 600;
 const PER_DAY = 5;
@@ -120,7 +122,9 @@ export async function handleIdeasMail(message: ForwardableEmailMessage, env: Env
   const own = read === null || answers ? "" : mail.subject;
   const text = newText(mail.text) || (isStop(own) ? own : "");
   const { above, below } = newParts(mail.text);
-  const stop = !!userId && [above || below ? "" : own, above, below].some((t) => t && isStop(t));
+  // An answer to an email with their next step (step-mail.ts): those end, and it goes on to the admins as it came
+  const answered = !!userId && (await stepMailAnswered(env.DB, userId, mail.subject).catch(() => false));
+  const stop = !answered && !!userId && [above || below ? "" : own, above, below].some((t) => t && isStop(t));
   let turnedOff = false;
   // Not stored: a person reads it (below)
   let stored = true;
@@ -132,7 +136,7 @@ export async function handleIdeasMail(message: ForwardableEmailMessage, env: Env
       stored = false;
     }
   }
-  if (userId && text && stored) {
+  if (userId && text && stored && !answered) {
     const at = new Date(now).toISOString();
     // At most PER_DAY a day: more is a loop, or a conversation for a person
     const kept = await env.DB.prepare(`INSERT INTO ideas_reply (user_id, at, text) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM ideas_reply WHERE user_id = ?1 AND at >= ?4) < ${PER_DAY} RETURNING id`)

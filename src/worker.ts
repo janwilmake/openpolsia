@@ -39,6 +39,7 @@ import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
 import { handleWeeklyReviewStop, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
+import { handleStepMailStop, sendStepMails, STOP_PATH as STEP_MAIL_STOP_PATH } from "./platform/step-mail";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
@@ -453,6 +454,8 @@ const worker = {
       );
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
+      // An email with their next step, at most one a week, to who said yes to them (step-mail.ts; off until STEP_MAILS is "on")
+      ctx.waitUntil(sendStepMails(env).then((n) => n && console.log("step mails sent", n)).catch((e) => console.log("step mails failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Deleted companies past their 7 days, and deletes and restores that were cut off (company-trash.ts)
       ctx.waitUntil(sweepCompanyTrash(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("company trash", n)).catch((e) => console.log("company trash failed", String(e).slice(0, 120))));
@@ -715,6 +718,8 @@ const worker = {
     if (url.pathname.startsWith(SIGNUP_STOP_PATH)) return handleSignupStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
+    // ... and the emails with the next step's (step-mail.ts)
+    if (url.pathname.startsWith(STEP_MAIL_STOP_PATH)) return handleStepMailStop(request, env, url);
 
     // Sign-in on the brand's own host: firmkit.ai's session cookie is
     // firmkit.ai's (auth.ts)

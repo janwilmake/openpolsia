@@ -120,6 +120,7 @@ const TESTS = {
   "get-paid": ["get-paid-test"], // the dashboard's Get paid: the company, the country said before Stripe's form, back into it, then something to buy (get-paid.ts, stripe-countries.ts)
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "weekly-review": ["weekly-review-test"], // the older weekly review: detection, sendWeeklyUpdate; the reminder to connect an AI, its stop link
+  "step-mail": ["step-mail-test"], // the emails with the next step (step-mail.ts): which one by the founder's step, the eleven texts and their links, only to a yes, one a week, the switch, stop, an answer, two without a step
   "signup-mail": ["signup-mail-test"], // "You got your first sign-up" (signup-mail.ts): the first email, the daily summary, a company with sign-ups before, stop, the next link, where sign-ups come from (also the old builders' forms)
   "owner-mail": ["owner-mail-test"], // a company's email sent on to its owner's own mailbox (owner-mail.ts): what is sent and how it looks, every case not sent on, the limits, off by link, page, AI and bounce, the follow link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export

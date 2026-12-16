@@ -95,6 +95,7 @@
         "SHARED_STRIPE": "on",
         "LOCAL_METHODS_LIVE": "on",
         "JAN_BUILDS_PER_DAY": "0",
+        "STEP_MAILS": "",
         "USAGE_MARKUP_FROM": "",
         "STORAGE_BILLING_FROM": "",
         "PRICING_V3_BILLING_FROM": "",

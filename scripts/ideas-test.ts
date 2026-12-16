@@ -724,6 +724,16 @@ await test("an answer that isn't proven the founder's is never kept and never st
   assert.equal(q(`SELECT COUNT(*) AS n FROM ideas_state WHERE stopped_at IS NOT NULL`)[0].n, 0);
 });
 
+await test("an answer to an email with the next step (step-mail.ts, by its subject): those end, it goes to the admins as it came; never kept, never a stop of the ideas", async () => {
+  reset();
+  run(`INSERT INTO mail_steps (user_id, choice, at, text, lang, via, asked_at, emails) VALUES ('ann', 'yes', ?1, 'x', 'en', 'sign-up', ?1, '3')`, iso(T0));
+  assert.deepEqual(await mailTo({ from: "Ann <ann@example.com>", subject: "Re: Live eight times in one morning", body: "Stop. I put it live, thanks!" }), { forwarded: ["boss@example.com"], rejected: [] });
+  assert.equal(q(`SELECT ended FROM mail_steps WHERE user_id = 'ann'`)[0].ended, "replied");
+  assert.deepEqual(replies(), []);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM ideas_state WHERE stopped_at IS NOT NULL`)[0].n, 0);
+  run(`DELETE FROM mail_steps`);
+});
+
 await test("\"stop\" as the answer, or the link in the email, stops them; opening the link shows a button and stops nothing, the button and a mail client's one-click do; only setDailyIdeas starts them again", async () => {
   for (const word of ["Stop", "stop these emails.", "Afmelden"]) {
     reset();

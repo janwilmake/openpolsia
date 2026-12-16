@@ -36,6 +36,14 @@ export function clientLabel(name: string | null | undefined): string {
  *  in the chat (onboarding.ts firstCompanyStep, whoami). */
 export const firstMessage = (brandName: string): string => `Use ${brandName} to start my company. Put a landing page live, then turn on my daily ideas.`;
 
+/** In an email, the link that opens their AI with the message filled in;
+ *  "": none, the message is pasted (also step-mail.ts) */
+export function promptUrl(app: AppRef | null, client: string, message: string): string {
+  const link = app ? LINKS[app] : undefined;
+  // (a full stop at the end would be taken for the sentence's, not the link's)
+  return (link ? (link.computer ? "" : link.href(message)) : BY_NAME[client]?.(message) ?? "").replace(/\.$/, "%2E");
+}
+
 /** app: what the connection proved to be (appOf), null: not known. Claude,
  *  ChatGPT, Grok and Grok Bot get a link that opens them with the message
  *  filled in, so the founder only taps send; any other AI (or one that lives
@@ -43,9 +51,7 @@ export const firstMessage = (brandName: string): string => `Use ${brandName} to 
  *  to paste. */
 export function welcomeEmail(brandName: string, client: string, app: AppRef | null = null): { subject: string; text: string; look: Look } {
   const message = firstMessage(brandName);
-  const link = app ? LINKS[app] : undefined;
-  // (a full stop at the end would be taken for the sentence's, not the link's)
-  const url = (link ? (link.computer ? "" : link.href(message)) : BY_NAME[client]?.(message) ?? "").replace(/\.$/, "%2E");
+  const url = promptUrl(app, client, message);
   return {
     subject: "You're connected: here's your first message",
     text: `You added ${brandName} to ${client}. ${url ? `Your first message is ready: open ${client} and tap send.

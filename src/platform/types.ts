@@ -115,6 +115,9 @@ export interface Env {
    *  connected AI is on it, and the marketing pages don't offer to start
    *  alone. "off": over, they go through /start again */
   WAITLIST?: string;
+  /** "on": the emails with the founder's next step go out (step-mail.ts),
+   *  to who said yes to them; else none */
+  STEP_MAILS?: string;
   /** From when (ISO time, UTC) apps' usage above the included amount is
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
    *  that starts then or later); unset or empty: at cost, as before */

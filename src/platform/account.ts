@@ -420,8 +420,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       adsIdentity: cleanAll(await rows(db, `SELECT * FROM ad_kyc WHERE user_id = ?`, userId), ["session_id"]),
       // Which terms they accepted, and the notices we emailed them (notices.ts)
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
-      // The emails after sign-up: what they chose, when, the line as they saw it (mail-steps.ts)
-      mailSteps: cleanAll(await rows(db, `SELECT choice, at, text, lang, via, asked_at FROM mail_steps WHERE user_id = ?`, userId)),
+      // The emails after sign-up: what they chose, when, the line as they saw it (mail-steps.ts), and which went (step-mail.ts)
+      mailSteps: cleanAll(await rows(db, `SELECT * FROM mail_steps WHERE user_id = ?`, userId)),
       notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
       // Who they are, as they told us (founder-intro.ts)
       intro: cleanAll(await rows(db, `SELECT intro, links, updated_at, skipped_at, asked_at FROM founder_intro WHERE user_id = ?`, userId)),
