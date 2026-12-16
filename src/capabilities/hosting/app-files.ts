@@ -8,6 +8,8 @@
 //   const f = await env.FILES.get("videos/intro.mp4");      // or null
 //   if (!f) return new Response("Not found", { status: 404 });
 //   return new Response(f.body, { headers: { "Content-Type": f.contentType } });
+//   // or, as R2's object: await f.text(), f.json(), f.arrayBuffer(), f.blob()
+//   // (the sandbox adds them: app-runtime.ts __fileBody, from r38)
 //
 //   await env.FILES.put("uploads/a.pdf", bytesOrText, { contentType: "application/pdf" });
 //   await env.FILES.put("uploads/b.pdf", request.body, { size: Number(request.headers.get("content-length")) });

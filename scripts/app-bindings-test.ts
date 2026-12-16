@@ -430,6 +430,25 @@ await test("R2: a bucket bound as FILES (common in wrangler configs) deploys and
   }
 });
 
+await test("env.FILES.get reads as R2's object: text(), json(), arrayBuffer(), blob() and bodyUsed beside body; a body is read once; a missing file is null", async () => {
+  const worker = `export default { async fetch(r, env) {
+  await env.FILES.put("a.json", '{"x":1}', { contentType: "application/json" });
+  const t = await env.FILES.get("a.json"), j = await env.FILES.get("a.json"), b = await env.FILES.get("a.json"), l = await env.FILES.get("a.json");
+  const before = t.bodyUsed, text = await t.text(), after = t.bodyUsed;
+  let again = null;
+  try { await t.text(); } catch (e) { again = e.constructor.name + ": " + e.message; }
+  const blob = await l.blob();
+  return Response.json({ before, after, text, again, json: await j.json(), bytes: (await b.arrayBuffer()).byteLength, blob: [blob.size, await blob.text()], type: t.contentType, missing: await env.FILES.get("nope") });
+} };`;
+  const t = await deployed({ "index.js": worker }, "demo", { files: true });
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    assert.deepEqual((await t.req("/")).json, { before: false, after: true, text: '{"x":1}', again: "TypeError: Body has already been used.", json: { x: 1 }, bytes: 7, blob: [7, '{"x":1}'], type: "application/json", missing: null });
+  } finally {
+    t.cleanup();
+  }
+});
+
 // ---------- Crons ----------
 
 await test("wrangler crons: scheduled on promote as the app's crons (Cloudflare's 1 = Sunday), the handler gets event.cron as written; openpolsia.json's crons replace them; no handler is refused", async () => {
