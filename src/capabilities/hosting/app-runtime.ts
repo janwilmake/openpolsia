@@ -17,11 +17,11 @@
 //   would). A sign-up form's /signup is the app's own code (the signup-form
 //   recipe, skills/start-my-business/signup-form.md); what it can't do
 //   itself goes to AppGateway (LIST_API_HOST, newsletter.ts), since r39:
-//   verifyHuman(request, token) checks OpenPolsia's Turnstile widget where
+//   verifyHuman(request, token, email) checks OpenPolsia's Turnstile widget where
 //   it is (our apps domains), subscribe(request, {email, consent, form,
 //   ref}) asks for the company's newsletter: the double opt-in is
 //   OpenPolsia's, never the app's. handleSignup(request, sql), the helper
-//   before it, stays for apps that call it (SIGNUP_WORKER_TEMPLATE). handleAuth(request, env) and
+//   before it, stays for apps that call it (the recipe: signup-template.ts). handleAuth(request, env) and
 //   getUser(request, env) sign the app's users in (AUTH_HELPER_JS:
 //   Google through the broker, email links; app-auth.ts).
 //
@@ -3705,12 +3705,13 @@ const HUMAN_PASSES = new WeakMap();
 /** Whether the visitor passed OpenPolsia's Turnstile check (the widget's
  *  token, the form's cf-turnstile-response field): true where the widget
  *  isn't asked for (the company's own domain, a preview), and for a token
- *  that passes (once: Cloudflare takes a token once; subscribe with the same
- *  request needs no second one). */
-export async function verifyHuman(request, token) {
+ *  that passes (once: Cloudflare takes a token once). With the form's
+ *  email, subscribe of that address with the same request needs no second
+ *  token. */
+export async function verifyHuman(request, token, email) {
   let r = null;
   try {
-    const res = await fetch(LIST_VERIFY, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ host: new URL(request.url).host, token: String(token || "").trim().slice(0, 4096) }) });
+    const res = await fetch(LIST_VERIFY, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ host: new URL(request.url).host, token: String(token || "").trim().slice(0, 4096), email: String(email || "").trim().slice(0, 254) }) });
     r = await res.json().catch(() => null);
   } catch (e) {}
   if (r && typeof r.pass === "string") HUMAN_PASSES.set(request, r.pass);
@@ -4238,57 +4239,5 @@ export async function phoneRequest(request, env) {
   if (body && (request.headers.get("content-type") || "").includes("application/x-www-form-urlencoded")) Object.assign(params, Object.fromEntries(new URLSearchParams(body)));
   else if (body) { try { Object.assign(params, JSON.parse(body)); } catch (e) {} }
   return params;
-}
-`;
-
-/** The standard index.js for an app that collects sign-ups: the
- *  signup-form recipe (skills/start-my-business/signup-form.md has it
- *  exactly). Its /signup is the app's own code; OpenPolsia only checks its
- *  Turnstile widget (verifyHuman) and keeps the newsletter (subscribe).
- *  The signups table is the one whoami and the founder's routine read. */
-export const SIGNUP_WORKER_TEMPLATE = `import { DurableObject } from "cloudflare:workers";
-import { serveFiles, subscribe } from "./__openpolsia.js";
-
-// The answers after the form: the page's own words, in its language
-const LANG = "en";
-const TEXT = {
-  thanks: "Thanks! You're on the list.",
-  confirm: "Thanks! Check your inbox and confirm your subscription (the email may take a few minutes).",
-  robot: "Thanks, you're signed up. For the newsletter, tick \\"I'm not a robot\\" and send the form again.",
-  invalid: "Please enter a valid email address.",
-  later: "Too many sign-ups today. Please try again tomorrow."
-};
-
-// Serves this folder's files; keeps a form posted to /signup in the signups table
-export class App extends DurableObject {
-  async fetch(request) {
-    const url = new URL(request.url);
-    if (request.method !== "POST" || url.pathname !== "/signup") return serveFiles(request);
-    const form = await request.formData().catch(() => new FormData());
-    const field = (k) => String(form.get(k) || "").trim();
-    if (field("_gotcha")) return answer(TEXT.thanks); // the hidden field: only bots fill it
-    const email = field("email").toLowerCase();
-    if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) return answer(TEXT.invalid, 400);
-    const sql = this.ctx.storage.sql;
-    const day = new Date().toISOString().slice(0, 10);
-    sql.exec("CREATE TABLE IF NOT EXISTS signup_limit (day TEXT, visitor TEXT, n INTEGER, PRIMARY KEY (day, visitor))");
-    sql.exec("DELETE FROM signup_limit WHERE day < ?", day);
-    const visitor = request.headers.get("cf-connecting-ip") || "";
-    const [{ n }] = sql.exec("INSERT INTO signup_limit VALUES (?, ?, 1) ON CONFLICT (day, visitor) DO UPDATE SET n = n + 1 RETURNING n", day, visitor).toArray();
-    if (n > 5) return answer(TEXT.later, 429);
-    sql.exec("CREATE TABLE IF NOT EXISTS signups (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT, ref TEXT, created_at TEXT NOT NULL)");
-    const ref = (new URL(request.headers.get("referer") || url).searchParams.get("ref") || "").toLowerCase().slice(0, 40) || null;
-    const added = sql.exec("INSERT INTO signups (email, name, ref, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO NOTHING RETURNING id", email, field("name").slice(0, 100) || null, ref, new Date().toISOString()).toArray().length > 0;
-    // The newsletter box: OpenPolsia emails the confirmation link (and checks Turnstile)
-    const listed = field("newsletter") ? await subscribe(request, { email, consent: field("consent"), form: field("form") || "signup", ref, token: field("cf-turnstile-response") }) : null;
-    const res = answer(listed === "pending" ? TEXT.confirm : listed === "robot" ? TEXT.robot : TEXT.thanks);
-    if (added) res.headers.set("x-openpolsia-signup", "1"); // the founder hears of it
-    return res;
-  }
-}
-
-function answer(text, status = 200) {
-  const page = \`<!doctype html><html lang="\${LANG}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>\${text}</title><body style="font:18px system-ui;max-width:32rem;margin:20vh auto;padding:1rem;text-align:center"><p>\${text}</p><p><a href="/">&larr;</a></p></body></html>\`;
-  return new Response(page, { status, headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store" } });
 }
 `;

@@ -125,7 +125,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows, appMayHaveOwnSender, senderRow } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
-import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
+import { DailyCounter, addDailyAmount, capDay, freeKey, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
@@ -512,21 +512,8 @@ function aiAliasNote(files: { path: string; content: string }[]): { aiModels?: s
   return found.length ? { aiModels: `Cloudflare no longer lists ${found.length > 1 ? "these models" : "this model"}, so another runs in its place, at its own price: ${found.join("; ")}. Name the new one in the code.` } : {};
 }
 
-/** deployApp without the card gate: what runs free and what a saved card
- *  adds, before the agent works around a limit it read about */
-export const FREE_PLAN_NOTE =
-  `Without a saved card (a monthly top-up or auto-recharge) a small worker app runs free: index.js with one database (class App, ${APP_OBJECT_LIMITS.free.soft / 1024 / 1024} MB), ${APP_FREE_CPU_MS} ms of CPU per request, ${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} requests a day for the company's apps together (past it the website's pages are served from its files), AI in the app within the free allowance (env.AI: every model in Cloudflare's catalog, Claude, GPT and Gemini too, text and images, no API key). A saved card adds outgoing requests (fetch), email, payments, sign-in, scheduled jobs, more Durable Objects, more CPU and the rest. If the app needs one of these, ask the founder once to add one (whoami autoCharge; walletSettings monthlyTopUp) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.`;
 
-/** deployApp of a static site with a form that posts to /signup: static
- *  sign-ups are phased out (static-signups.ts is frozen), so the founder's
- *  AI moves the site to the signup-form recipe, a worker app that runs free. */
-export const STATIC_SIGNUP_NUDGE =
-  "This static site's form posts to /signup, where OpenPolsia saves sign-ups for static sites: that is being phased out. Make the site a small worker app with its own /signup (skill start-my-business, signup-form.md; it runs without a card) and copy the sign-ups across as that recipe says.";
-const SIGNUP_FORM = /<form\b[^>]*\baction\s*=\s*["']?(?:https?:\/\/[^"'\s>\/]+)?\/signup\/?(?:[?#][^"'\s>]*)?["'\s>]/i;
-/** A static version's HTML has a form that posts to /signup. */
-export function postsToSignup(files: { path: string; content: string }[]): boolean {
-  return files.some((f) => /\.html?$/i.test(f.path) && SIGNUP_FORM.test(f.content));
-}
+
 
 /** What a worker app asks for (its settings file and wrangler config). */
 export interface FreeWorkerUses {
@@ -778,6 +765,9 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
  *  the list (verifyHuman, subscribe), env.AI's libraries (its own limits)
  *  and the images API. */
 const FREE_OUTBOUND_BLOCKED = "Blocked by OpenPolsia: outgoing requests (fetch) from an app need a saved card with a monthly top-up or auto-recharge.";
+/** The list's calls (verifyHuman, subscribe) per company and UTC day:
+ *  each may touch D1 and the company DO */
+export const LIST_API_DAILY: Record<Tier, number> = { free: 200, paid: 5_000 };
 
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
   /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
@@ -882,6 +872,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     // normal fetch below. Its own limits; not an outgoing request
     if (isAppPlacesRequest(request)) {
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      // Before anything reads D1 (review of #704)
+      if (props.tier !== "paid") return Response.json({ error: { code: 403, message: FREE_OUTBOUND_BLOCKED, status: "PERMISSION_DENIED" } }, { status: 403 });
       const caller = { companyId: props.companyId, app: String(props.app), env: (props.env === "production" ? "production" : "preview") as AppEnv };
       const { handleAppPlacesApi, placesDeps } = await late();
       const res = await handleAppPlacesApi(request, caller, placesDeps(this.env, caller));
@@ -910,7 +902,13 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isListApiRequest(request)) {
       log("list");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
-      return handleListApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
+      const tier: Tier = props.tier === "paid" ? "paid" : "free";
+      // Counted in memory (one D1 write per batch): a loop in an app can't
+      // hammer D1 or the company DO through it
+      if (!fetchCounter.take(this.env.DB, `list_api:${props.companyId}`, LIST_API_DAILY[tier], (p) => this.ctx?.waitUntil?.(p))) {
+        return Response.json({ error: `The daily limit of ${LIST_API_DAILY[tier].toLocaleString("en-US")} calls to verifyHuman and subscribe is reached.`, human: "failed", newsletter: "unavailable" }, { status: 429 });
+      }
+      return handleListApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier });
     }
     // Sign-in (app-auth.ts): the broker's token checked here, only for this
     // app environment, and taken once; an email's role in this company
@@ -918,6 +916,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isAppAuthApiRequest(request)) {
       log("auth");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      // Sign-in needs a saved card (freeWorkerNeeds): refused before /link writes D1
+      if (props.tier !== "paid") return Response.json({ error: "Blocked by OpenPolsia: sign-in in an app needs a saved card with a monthly top-up or auto-recharge." }, { status: 403 });
       const companyId = props.companyId;
       return handleAppAuthApi(request, this.env, {
         companyId,
@@ -942,6 +942,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     }
     if (props.tier !== "paid") {
       log("free");
+      const wait = (p: Promise<unknown>) => this.ctx?.waitUntil?.(p);
+      wait(late().then((l) => l.sayFreeRefused(this.env, props, host, wait)).catch(() => {}));
       return new Response(FREE_OUTBOUND_BLOCKED, { status: 403 });
     }
     const full = await this.takeFetch(props);
@@ -1696,7 +1698,7 @@ function configNote(c: AppConfig, notes: string[], run: SandboxCpu): Record<stri
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
     : null;
   const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
-  const free = run.cpuMs === APP_FREE_CPU_MS;
+  const free = !!run.free;
   const cpu = c.cpuMs
     ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${run.cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : free ? `, but ${APP_FREE_CPU_MS} for now: more needs a saved card with a monthly top-up or auto-recharge.` : "."}`
     : null;
@@ -4270,7 +4272,7 @@ export class CompanyApps {
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         ...this.withheldNote(this.version(current.id)!, by, vouched),
-        ...(kind === "static" && !input.filesOnly && postsToSignup(files) ? { signupForm: STATIC_SIGNUP_NUDGE } : {}),
+        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
       if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
@@ -4358,7 +4360,8 @@ export class CompanyApps {
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
       ...configNote(config, configNotes, deployedVersion ? this.cpuOf(deployedVersion) : {}),
-      ...(kind === "static" && !input.filesOnly && postsToSignup(files) ? { signupForm: STATIC_SIGNUP_NUDGE } : {}),
+      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
+      ...(kind === "worker" && tier !== "paid" ? (await late()).fetchNote(files) : {}),
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote(name) } : {}),
@@ -4368,7 +4371,7 @@ export class CompanyApps {
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): every model in Cloudflare's catalog, Workers AI's and other makers' (Claude, GPT, Gemini, ...): text (stream: true, tools), images ({ image, contentType }), speech, embeddings (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): every model in Cloudflare's catalog, Workers AI's and other makers' (Claude, GPT, Gemini, ...): text (stream: true, tools), images ({ image, contentType }), speech, embeddings (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).${tier !== "paid" ? ` Without a saved card: Workers AI's own models only (ids starting with @cf/), at most ${AI_DAILY_NEURONS.free.toLocaleString("en-US")} neurons a day for all the owner's free companies.` : ""}` }
         : {}),
       ...(appUses.ai ? aiAliasNote(files) : {}),
       ...(appPlaces
@@ -4387,7 +4390,7 @@ export class CompanyApps {
     };
     // Free: say what the trial adds before the agent builds around it (an
     // AI model in the visitor's browser, a key in the page)
-    const plan = (await this.tier()) === "free" ? { plan: FREE_PLAN_NOTE } : {};
+    const plan = (await this.tier()) === "free" ? { plan: (await late()).FREE_PLAN_NOTE } : {};
     const withheld = this.withheldNote(this.version(id)!, by);
     if (input.goLive) return { ...out, ...plan, ...withheld, ...this.promote(name, slug, undefined, by) };
     const live = this.app(name)?.production_version;
@@ -5385,7 +5388,7 @@ export class CompanyApps {
    *  other limits paying lifts. Without a saved card (the plan as last
    *  read: tier() runs first) APP_FREE_CPU_MS, whatever it asks for. */
   private cpuOf(v: VersionRow): SandboxCpu {
-    if (this.paidCache && !this.paidCache.value) return { cpuMs: APP_FREE_CPU_MS };
+    if (this.paidCache && !this.paidCache.value) return { cpuMs: APP_FREE_CPU_MS, free: true };
     const asked = this.configOf(v)?.cpuMs;
     if (!asked || asked <= APP_LIMITS.cpuMs) return {};
     return this.pays() ? { cpuMs: asked } : { cpuWaits: true };
@@ -5572,7 +5575,7 @@ export class CompanyApps {
     } catch {
       // No counts table (it comes with the company DO): nothing counted
     }
-    const overLimit = used >= APP_DAILY_REQUESTS[tier];
+    const overLimit = used >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());
     let budget: string | undefined;
     try {
       const st = await this.usageStatus();
@@ -6163,7 +6166,7 @@ export class CompanyApps {
     // A report sent again (its sender didn't hear back) is counted once
     if (this.usage.isSeen(r?.id) || this.usage.wasSent(r?.retryId)) {
       const st = await this.usageStatus();
-      return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+      return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver()), ...this.budgetAnswer(st) };
     }
     const wait = this.pace.wait();
     const now = Date.now();
@@ -6201,6 +6204,7 @@ export class CompanyApps {
     // Here, not after the rest of the report: that may throw
     if (!wait || grew) this.writeHeld();
     else this.armHeld();
+    if (tier !== "paid" && k > 0) await this.countAccountRequests(k).catch((e) => console.error("apps: account requests not counted", String(e).slice(0, 200)));
     const n = this.requestsToday();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     const said = new Set<string>();
@@ -6242,13 +6246,44 @@ export class CompanyApps {
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
-    const overLimit = n >= APP_DAILY_REQUESTS[tier];
+    const overLimit = n >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());
     if (overLimit !== this.wasOverLimit) this.near.changed();
     this.wasOverLimit = overLimit;
     return { overLimit, ...this.budgetAnswer(st) };
   }
 
   private wasOverLimit = false;
+  /** Without a saved card the daily requests hold per owner account too
+   *  (an account can make many free companies; review of #704): the UTC
+   *  day its companies together reached APP_DAILY_REQUESTS.free */
+  private acctOverDay = "";
+  private acctOver(): boolean {
+    return this.acctOverDay === capDay();
+  }
+  /** The account's key, or null when D1 doesn't say whose company this is
+   *  (then the company's own count holds) */
+  private async acctKey(): Promise<string | null> {
+    const db = this.o.env?.DB;
+    if (!db) return null;
+    const key = await freeKey(db, "app_request", await this.o.companyId());
+    return key.includes("_acct:") ? key : null;
+  }
+  /** What the edge counted, added to the account's day (one D1 write per report) */
+  private async countAccountRequests(k: number): Promise<void> {
+    const key = k > 0 ? await this.acctKey() : null;
+    if (!key) return;
+    const total = await addDailyAmount(this.o.env!.DB, key, k, capDay());
+    if (total !== null && total >= APP_DAILY_REQUESTS.free) this.acctOverDay = capDay();
+  }
+  /** One request served here: counted in memory, batched to D1 */
+  private async takeAccountRequest(): Promise<boolean> {
+    if (this.acctOver()) return false;
+    const key = await this.acctKey();
+    if (!key) return true;
+    if (fetchCounter.take(this.o.env!.DB, key, APP_DAILY_REQUESTS.free)) return true;
+    this.acctOverDay = capDay();
+    return false;
+  }
 
   /** The budget part of a report's answer: reached (until when) and which
    *  stop it is (an AppHost closes its facet once per stop). */
@@ -6272,6 +6307,7 @@ export class CompanyApps {
     const daily = APP_DAILY_REQUESTS[rec.tier];
     this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
+    if (gate.counted && rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return tooManyVisits();
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
     const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});

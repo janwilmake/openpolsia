@@ -201,9 +201,9 @@ import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
 import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
-import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
+import { SKILL_CODE_FILES, SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
 import { FIRST_LIVE_SKILLS, NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
-import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
+import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/signup-template";
 import { linkSite, BRANDS } from "../src/platform/brand";
 import { viewInNode } from "./mcp-app-view";
 import { DAILY_PROMPT } from "../src/platform/ideas/ideas";
@@ -7386,9 +7386,8 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     }
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
-    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md);
-    // start-my-business also the sign-up form's own index.js (signup-form.md, 16 Dec 2026)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 118_500 : 50_000), `${name}: ${total} bytes`);
+    // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_500 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -7461,8 +7460,13 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       /research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /claude\.ai\/customize\/connectors/, /Scheduled tasks need a paid Claude plan/, /It doesn't say whether an app you added yourself counts/, /hasn't tested this in Cursor yet/, /Never `\/loop`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
-  // The sign-up recipe is the one the company AI gets, word for word
-  assert.ok(SKILL_SOURCES["start-my-business"]["signup-form.md"].includes(SIGNUP_WORKER_TEMPLATE), "signup-form.md has SIGNUP_WORKER_TEMPLATE");
+  // The sign-up recipe is the one the company AI gets, word for word: one
+  // source (signup-template.ts), served as the skill's signup-index.js
+  // (readSkill and the skill:// resource), not copied into signup-form.md
+  assert.equal(SKILL_CODE_FILES["start-my-business"]?.["signup-index.js"], SIGNUP_WORKER_TEMPLATE);
+  assert.match(SKILL_SOURCES["start-my-business"]["signup-form.md"], /readSkill` start-my-business file signup-index\.js/);
+  assert.match(SKILL_SOURCES["start-my-business"]["signup-form.md"], /\{"assets": \{"directory": "\."\}\}/, "the pages served before the code");
+  assert.ok(!SKILL_SOURCES["start-my-business"]["signup-form.md"].includes("class App"), "no copy of the code");
   // The one prompt, word for word the one in the code; nothing proposes another routine
   const block = SKILL_SOURCES["setup-routines"]["SKILL.md"].match(/```text\n([\s\S]*?)```/)![1].trim();
   assert.equal(block, DAILY_PROMPT);
@@ -7535,13 +7539,13 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   for (const entry of listed.result.skills) {
     const name = entry.uri.split("/")[2];
     assert.equal(entry.frontmatter.name, name, "the last path segment is the name");
-    assert.deepEqual(entry.resources.map((r: any) => r.uri), Object.keys(SKILL_SOURCES[name as SkillName]).map((p) => `skill://${name}/${p}`), `${name}: every file, SKILL.md first`);
+    assert.deepEqual(entry.resources.map((r: any) => r.uri), [...Object.keys(SKILL_SOURCES[name as SkillName]), ...Object.keys(SKILL_CODE_FILES[name as SkillName] ?? {})].map((p) => `skill://${name}/${p}`), `${name}: every file, SKILL.md first, the files made from code last`);
     for (const r of entry.resources) {
       assert.match(r.digest, /^sha256:[0-9a-f]{64}$/);
       const read = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: r.uri } })).json()) as any;
       const c = read.result.contents[0];
       assert.equal(c.uri, r.uri);
-      assert.equal(c.mimeType, "text/markdown");
+      assert.equal(c.mimeType, r.uri.endsWith(".js") ? "text/javascript" : "text/markdown");
       assert.equal(Buffer.byteLength(c.text, "utf8"), r.size, `${r.uri}: size`);
       assert.equal(sha256(c.text), r.digest, `${r.uri}: digest of the raw bytes`);
       if (r.uri === entry.uri) assert.deepEqual(parseYaml(c.text.match(/^---\n([\s\S]*?)\n---\n/)[1]), entry.frontmatter, `${name}: the host's frontmatter check passes`);
@@ -7595,6 +7599,10 @@ await test("readSkill: the skills as a tool for clients without skills over MCP 
   const mine = report.find((r) => r.connections > 0 && r.viaTool > 0);
   assert.ok(mine && mine.declared >= 1 && mine.viaProtocol >= 1, JSON.stringify(report));
   assert.match(skillUseSection(report), /Skills by client.*Never read/s);
+  // The sign-up recipe's code: made from signup-template.ts, served as it is
+  const code = (await sessionTool(sk.access_token, s.sid, "readSkill", { skill: "start-my-business", file: "signup-index.js" })).json;
+  assert.equal(code.text, SIGNUP_WORKER_TEMPLATE);
+  assert.ok(start.files.includes("signup-index.js"), JSON.stringify(start.files));
 });
 
 await test("skills over MCP: the instructions and whoami name the skill for the company's stage (no company: start; live website without sign-ups: grow)", async () => {

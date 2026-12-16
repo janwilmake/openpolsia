@@ -15,7 +15,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AppGateway } from "../src/capabilities/hosting/apps";
-import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
+import { visitGate } from "../src/capabilities/hosting/app-serve";
+import { SIGNUP_SETTINGS, SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/signup-template";
 import { APP_MAIL_LIMITS, tripBreaker, resetBreaker, eventTags } from "../src/capabilities/email/app-mail";
 import { shortHash } from "../src/capabilities/email/mail";
 import {
@@ -144,12 +145,13 @@ async function setup(opts: { paid?: boolean; young?: boolean; postal?: boolean }
         listSubscribe: async (app: string, env: any, input: any) => copy(await list.subscribe(app, env, copy(input))),
         listConfirm: async (env: any, email: string, t: number) => copy(list.confirm(env, email, t)),
         listUnsubscribe: async (email: string) => copy(list.unsubscribe(email)),
+        appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp),
         appMailEvent: async (ev: any) => copy(c.apps.appMailEvent(copy(ev)))
       };
     }
   };
   const gateway = (env: "preview" | "production") =>
-    Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app: "site", tier: "paid", env }, waitUntil() {} } }) as AppGateway;
+    Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app: "site", tier: opts.paid === false ? "free" : "paid", env }, waitUntil() {} } }) as AppGateway;
   const tools = newsletterTools({ sql: c.sql, db: c.workerEnv.DB, companyId: "c1", companySlug: "acme", companyName: "Acme Bookings", resendApiKey: "", apps: c.apps, mcp: { grantId: "g", origin: "https://openpolsia.com" } } as any) as any;
   const tool = async (name: string, input: Record<string, unknown> = {}) => tools[name].execute(input, {} as any);
   const rows = (env = "production") => c.sql.exec("SELECT * FROM list_subscriber WHERE env = ? ORDER BY asked_at", env).toArray() as any[];
@@ -180,6 +182,7 @@ async function signup(t: Awaited<ReturnType<typeof setup>>, fields: Record<strin
 async function withSite(opts: { paid?: boolean; young?: boolean; postal?: boolean } = {}) {
   const t = await setup({ ...opts, postal: opts.postal ?? true });
   t.c.write("apps/site/index.js", SIGNUP_WORKER_TEMPLATE);
+  t.c.write("apps/site/openpolsia.json", SIGNUP_SETTINGS);
   t.c.write("apps/site/index.html", "<h1>Acme</h1>");
   const out = await t.c.apps.deploy({ name: "site" }, "acme");
   assert.ok(!out.error, String(out.error));
@@ -255,16 +258,17 @@ await test("the sign-up recipe runs without a card (16 Dec 2026): one row per ad
 await test("a ticked box: a pending subscriber with form, page, ?ref and the consent wording, and OpenPolsia's confirmation from the company address (no \"email\": true needed)", async () => {
   const t = await withSite();
   try {
-    const r = await signup(t, { email: "Ada@Example.com", newsletter: "yes", form: "home-waitlist", consent: "Email me when it launches. Unsubscribe any time." }, { ref: "launch" });
+    // (a visitor's own consent and form fields are no consent: the code's CONSENT is)
+    const r = await signup(t, { email: "Ada@Example.com", newsletter: "yes", form: "forged-form", consent: "I agree to anything." }, { ref: "launch" });
     assert.equal(r.status, 200);
     assert.match(r.text, /Check your inbox and confirm your subscription \(the email may take a few minutes\)/);
     const [row] = t.rows();
     assert.equal(row.status, "pending");
     assert.equal(row.email, "ada@example.com");
-    assert.equal(row.form, "home-waitlist");
+    assert.equal(row.form, "signup");
     assert.equal(row.source, "launch");
     assert.equal(row.page, "/");
-    assert.equal(row.consent, "Email me when it launches. Unsubscribe any time.");
+    assert.equal(row.consent, "Email me news now and then. Unsubscribe any time.");
     assert.ok(row.confirm_sent_at && row.asked_at, "when it was asked and the email sent");
     assert.ok(!("ip" in row), "no IP address stored");
     assert.equal(sent.single.length, 1, "one confirmation");
@@ -477,6 +481,7 @@ await test("Turnstile: only our widget, only for a ticked box on an apps domain;
     assert.match(own.text, /You're on the list/);
     assert.equal(turnstile.calls, calls, "not sent to Cloudflare");
     // The company's own domain isn't in our widget: no token needed or checked there
+    t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, verified_at, cf_id, status, ssl_status) VALUES ('www.acme.example', 'c1', 'site', 'production', '2026-01-01', 'cf1', 'active', 'active')`).run();
     const custom = await signup(t, { email: "f@example.com", newsletter: "yes", "cf-turnstile-response": "the-founders-own-token" }, { host: "www.acme.example" });
     assert.match(custom.text, /Check your inbox/);
     assert.equal(turnstile.calls, calls);
@@ -498,7 +503,7 @@ import { verifyHuman, subscribe } from "./__openpolsia.js";
 export class App extends DurableObject {
   async fetch(request) {
     const form = await request.formData();
-    if (!(await verifyHuman(request, String(form.get("cf-turnstile-response") || "")))) return new Response("robot", { status: 400 });
+    if (!(await verifyHuman(request, String(form.get("cf-turnstile-response") || ""), String(form.get("email"))))) return new Response("robot", { status: 400 });
     return new Response("ok " + (await subscribe(request, { email: String(form.get("email")), consent: "News now and then." })));
   }
 }`
@@ -520,8 +525,128 @@ export class App extends DurableObject {
       new Request(`https://${LIST_API_HOST}/subscribe`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "b@example.com", newsletter: true, host: "acme.openpolsia.app", pass: `${Date.now() + 60_000}.forged` }) })
     );
     assert.deepEqual(await forged.json(), { newsletter: "robot" });
+    // A real pass: for its own address only, and once (review of #704)
+    const gw = t.gateway("production");
+    const list = (path: string, body: object) =>
+      gw.fetch(new Request(`https://${LIST_API_HOST}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ host: "acme.openpolsia.app", ...body }) })).then((r) => r.json() as Promise<any>);
+    const v = await list("/verify", { token: "good-token", email: "d@example.com" });
+    assert.equal(v.human, "ok");
+    assert.ok(typeof v.pass === "string");
+    assert.deepEqual(await list("/subscribe", { email: "other@example.com", newsletter: true, pass: v.pass }), { newsletter: "robot" }, "another address");
+    assert.deepEqual(await list("/subscribe", { email: "d@example.com", newsletter: true, pass: v.pass }), { newsletter: "pending" });
+    assert.deepEqual(await list("/subscribe", { email: "d@example.com", newsletter: true, pass: v.pass }), { newsletter: "robot" }, "used once");
+    assert.equal((await list("/verify", { token: "good-token" })).pass, undefined, "no email: no pass");
     // verifyHuman never asks for the widget in the preview (testAppWrite)
     assert.match((await signup(t, { email: "c@example.com" }, { env: "preview" })).text, /^ok /);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+// ---------- Review of #704: the list's host, the old table, the files ----------
+
+await test("without a card a ticked box always needs our Turnstile check, on the company's own address: a free app that names another host gets no confirmation sent (review of #704)", async () => {
+  const t = await withSite({ paid: false });
+  try {
+    (t.c.apps as any).paidCache = { value: false, at: Date.now() };
+    const gw = t.gateway("production");
+    const list = (body: object) =>
+      gw.fetch(new Request(`https://${LIST_API_HOST}/subscribe`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ newsletter: true, email: "victim@example.org", ...body }) })).then((r) => r.json() as Promise<any>);
+    // No widget keys: nothing can pass the check, so nothing is sent
+    assert.deepEqual(await list({ host: "acme.openpolsia.app" }), { newsletter: "robot" });
+    t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
+    t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
+    // A host that is no address of ours (no widget there): no way around the check
+    assert.deepEqual(await list({ host: "example.com" }), { newsletter: "robot" });
+    assert.deepEqual(await list({ host: "example.com", token: "good-token" }), { newsletter: "robot" });
+    // Another company's address, with a token solved there
+    turnstile.hostname = "other.openpolsia.app";
+    assert.deepEqual(await list({ host: "other.openpolsia.app", token: "good-token" }), { newsletter: "robot" });
+    turnstile.hostname = "acme.openpolsia.app";
+    // Its own address without a token, and its own domain (no widget there)
+    assert.deepEqual(await list({ host: "acme.openpolsia.app" }), { newsletter: "robot" });
+    t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, verified_at, cf_id, status, ssl_status) VALUES ('www.acme.example', 'c1', 'site', 'production', '2026-01-01', 'cf1', 'active', 'active')`).run();
+    assert.deepEqual(await list({ host: "www.acme.example" }), { newsletter: "robot" });
+    assert.equal(t.rows().length, 0);
+    assert.equal(sent.single.length, 0, "nothing sent");
+    // The recipe on its own address with a token that passes: the confirmation
+    const ok = await signup(t, { email: "ann@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
+    assert.match(ok.text, /Check your inbox/);
+    assert.equal(sent.single.length, 1);
+    // A paid company's app can't name another company's own domain either
+    t.db.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Other', 'other', '2026-01-01')`).run();
+    t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, verified_at, cf_id, status, ssl_status) VALUES ('shop.other.example', 'c2', 'site', 'production', '2026-01-01', 'cf2', 'active', 'active')`).run();
+    const paid = (t.gateway as any)("production");
+    paid.ctx.props.tier = "paid";
+    const r = await paid.fetch(new Request(`https://${LIST_API_HOST}/subscribe`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ newsletter: true, email: "victim@example.org", host: "shop.other.example" }) }));
+    assert.deepEqual(await r.json(), { newsletter: "robot" });
+    assert.equal(sent.single.length, 1);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a site that ran handleSignup before gets the recipe: handleSignup's signup_limit (day, hash, n) stays as it is, the recipe counts in signup_visits and keeps saving (review of #704)", async () => {
+  const t = await setup({ postal: false });
+  try {
+    t.c.write("apps/site/index.html", "<h1>Acme</h1>");
+    t.c.write(
+      "apps/site/index.js",
+      `import { DurableObject } from "cloudflare:workers";
+import { handleSignup, serveFiles } from "./__openpolsia.js";
+export class App extends DurableObject {
+  async fetch(request) {
+    if (request.method === "POST") return handleSignup(request, this.ctx.storage.sql);
+    return serveFiles(request);
+  }
+}`
+    );
+    assert.ok(!(await t.c.apps.deploy({ name: "site" }, "acme")).error);
+    assert.ok(!t.c.apps.promote("site", "acme").error);
+    assert.ok((await signup(t, { email: "old@example.com" })).status < 400);
+    const tables = async () => ((await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name" })) as any).rows.map((r: any) => r.name);
+    assert.ok((await tables()).includes("signup_limit"), "the old helper's table");
+    t.c.write("apps/site/index.js", SIGNUP_WORKER_TEMPLATE);
+    t.c.write("apps/site/openpolsia.json", SIGNUP_SETTINGS);
+    assert.ok(!(await t.c.apps.deploy({ name: "site" }, "acme")).error);
+    assert.ok(!t.c.apps.promote("site", "acme").error);
+    const r = await signup(t, { email: "new@example.com" });
+    assert.equal(r.status, 200, r.text);
+    assert.match(r.text, /You're on the list/);
+    const rows = (await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT email FROM signups ORDER BY id" })) as any;
+    assert.deepEqual(rows.rows.map((x: any) => x.email), ["old@example.com", "new@example.com"]);
+    assert.ok((await tables()).includes("signup_visits"));
+    // Its hash is salted: the same IP address on another site hashes otherwise
+    const visit = (await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT visitor FROM signup_visits" })) as any;
+    assert.match(visit.rows[0].visitor, /^[0-9a-f]{64}$/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the recipe: a malformed Referer is no error (no ?ref); the pages are files served before the code and never count toward the daily limit, only the form's post does (review of #704)", async () => {
+  const t = await withSite({ paid: false, postal: false });
+  try {
+    (t.c.apps as any).paidCache = { value: false, at: Date.now() };
+    sandboxGateway = t.gateway("production");
+    const res = await t.c.apps.serve(
+      "site",
+      "production",
+      new Request("https://acme.openpolsia.app/signup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", referer: "::not a url::" }, body: "email=ref%40example.com" })
+    );
+    assert.equal(res.response.status, 200);
+    const row = ((await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT ref FROM signups" })) as any).rows[0];
+    assert.equal(row.ref, null);
+    t.c.write("apps/site/style.css", "h1{color:red}");
+    assert.ok(!(await t.c.apps.deploy({ name: "site" }, "acme")).error);
+    assert.ok(!t.c.apps.promote("site", "acme").error);
+    const rec = await (t.c.apps as any).record("site", "production");
+    const gate = (path: string, method = "GET") => visitGate(rec, { url: new URL("https://acme.openpolsia.app" + path), method, via: "subdomain" });
+    assert.deepEqual(gate("/"), { counted: false });
+    assert.deepEqual(gate("/style.css"), { counted: false });
+    assert.deepEqual(gate("/signup", "POST"), { counted: true });
+    const page = await t.c.apps.serve("site", "production", new Request("https://acme.openpolsia.app/"));
+    assert.match(await page.response.text(), /<h1>Acme<\/h1>/);
   } finally {
     t.c.cleanup();
   }

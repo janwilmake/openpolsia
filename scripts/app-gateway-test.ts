@@ -10,13 +10,16 @@
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FETCHES_ALERT, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, fetchCounter, servedHere } from "../src/capabilities/hosting/apps";
+import { AppGateway, LIST_API_DAILY, OUTBOUND_LIMITS, APP_DAILY_FETCHES, APP_FETCHES_ALERT, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS, SERVED_HERE, WORKER_SUBREQUEST_IP, fetchCounter, servedHere } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
 import { setSelfHandler } from "../src/platform/self-fetch";
 import { usageBuffer, companySink } from "../src/platform/usage";
 import { DailyCounter, capDay } from "../src/platform/caps";
 import { LIST_API_HOST } from "../src/capabilities/email/newsletter";
+import { APP_PLACES_KEY } from "../src/capabilities/hosting/app-places";
+import { APP_AUTH_API_HOST } from "../src/capabilities/hosting/app-auth";
+import { APP_DOMAINS_TOKEN } from "../src/capabilities/hosting/app-domains-key";
 
 let passed = 0;
 let failed = 0;
@@ -216,6 +219,38 @@ await test("free (no card, 16 Dec 2026): no outgoing requests at all (a 403 that
   // The list door (subscribe, verifyHuman) is the platform's own: not an outgoing request
   const list = await free.send(LIST_API_HOST);
   assert.notEqual(list.status, 403);
+});
+
+await test("free: Places, sign-in and the domains API are refused before anything reads D1; a refused fetch is said in the app's log once; the list's calls are capped per company and day (review of #704)", async () => {
+  let touched = 0;
+  const noDb = new Proxy({}, { get: () => () => { touched++; throw new Error("D1 touched"); } });
+  const send = (url: string, init: RequestInit = {}) =>
+    (Object.assign(Object.create(AppGateway.prototype), { env: { ...env, DB: noDb }, ctx: { props: { companyId: "free2", app: "shop", tier: "free", env: "production" }, waitUntil() {} } }) as AppGateway).fetch(new Request(url, init));
+  const places = await send(`https://places.googleapis.com/v1/places:searchText?key=${APP_PLACES_KEY}`, { method: "POST", body: "{}" });
+  const auth = await send(`https://${APP_AUTH_API_HOST}/link`, { method: "POST", body: "{}" });
+  const domains = await send("https://api.cloudflare.com/client/v4/zones/x/custom_hostnames", { headers: { authorization: `Bearer ${APP_DOMAINS_TOKEN}` } });
+  assert.deepEqual([places.status, auth.status, domains.status], [403, 403, 403]);
+  assert.match(await places.text(), /need a saved card/);
+  assert.match(await auth.text(), /sign-in in an app needs a saved card/);
+  assert.equal(touched, 0, "D1 untouched");
+  // The app's log: once, however many fetches
+  const before = reports.filter((r) => r.company === "free3").length;
+  const f3 = gatewayOf("free3", "free");
+  for (let i = 0; i < 3; i++) assert.equal((await f3.send()).status, 403);
+  await f3.settle();
+  const said = reports.filter((r) => r.company === "free3").slice(before).flatMap((r) => r.logs).flatMap((g: any) => g.lines.map((l: any) => l.text));
+  assert.equal(said.length, 1, said.join("\n"));
+  assert.match(said[0], /Outgoing requests are refused \(fetch to api\.upstream-test\.com: 403\): the company has no saved card/);
+  // The list: LIST_API_DAILY.free a day, then a 429
+  fetchCounter.reset();
+  const post = () =>
+    (Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "free4", app: "shop", tier: "free", env: "production" }, waitUntil() {} } }) as AppGateway).fetch(
+      new Request(`https://${LIST_API_HOST}/verify`, { method: "POST", body: JSON.stringify({ host: "x.example", token: "" }) })
+    );
+  for (let i = 0; i < LIST_API_DAILY.free; i++) assert.equal((await post()).status, 200);
+  const over = await post();
+  assert.equal(over.status, 429);
+  assert.match((await over.json()).error, /daily limit of 200 calls to verifyHuman and subscribe/);
 });
 
 await test("the daily limit, paid: not stopped at 100,000; at the limit a 429, and the app's log says it once at 80% and once at 100%", async () => {

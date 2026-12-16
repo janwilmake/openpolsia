@@ -201,6 +201,7 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
     const deploys: [string, Record<string, string>, string | null][] = [
       ["code", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": "{}" }, null],
       ["data", { "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {}', "openpolsia.json": "{}" }, null],
+      ["fetches", { "index.js": "export default { async fetch() { return fetch('https://api.example.com/x') } }", "openpolsia.json": "{}" }, null],
       ["shop", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": JSON.stringify({ stripe: { webhook: "/stripe/webhook", events: ["checkout.session.completed"] } }) }, "payments"],
       ["jobs", { "index.js": "export default { scheduled() {} }", "openpolsia.json": JSON.stringify({ crons: [{ name: "a", schedule: "0 9 * * *" }] }) }, "crons"],
       ["mail", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": JSON.stringify({ email: true }) }, "server_code"],
@@ -214,6 +215,9 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
         assert.equal(out.error, undefined, `${name}: ${JSON.stringify(out)}`);
         assert.equal(out.kind, "worker");
         assert.match(out.plan, /a small worker app runs free/, "the free limits, said once");
+        // Code that fetches a web address: told at once that it gets a 403 (review of #704)
+        if (name === "fetches") assert.match(String(out.fetchRefused), /fetches web addresses: without a saved card .* gets a 403/);
+        else assert.equal(out.fetchRefused, undefined, name);
         continue;
       }
       if (out.paywall !== feature) {

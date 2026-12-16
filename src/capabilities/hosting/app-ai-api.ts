@@ -314,7 +314,7 @@ export async function handleAppAiApi(request: Request, env: Env, p: AppAIProps, 
     const asked = isObj(raw) ? raw.model : undefined;
     const model = resolveModel(asked, models);
     if (!model) throw new AiError(`The model "${String(asked).slice(0, 80)}" isn't one of the text models in Cloudflare's catalog: GET /v1/models lists them.`, 404, "model_not_found");
-    const m = await usableModel(deps, p.companyId, model);
+    const m = await usableModel(deps, p.companyId, model, p.tier === "paid" ? "paid" : "free");
     const limits = limitsOf(m);
     let call: WireCall | { error: string };
     if (format === "messages") call = checkMessages(raw, limits);

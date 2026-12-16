@@ -12,7 +12,7 @@
 import { TROUBLE_KEEP_MS, forgetTrouble, isDbTrouble, retryRead } from "../src/platform/db-retry";
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
-import { APP_LIMITS, APP_FREE_CPU_MS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
+import { APP_LIMITS, APP_FREE_CPU_MS, APP_FREE_SUB_REQUESTS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { WRAPPER_MODULE } from "../src/capabilities/hosting/app-runtime";
 import { saveSecret } from "../src/platform/secrets";
@@ -971,6 +971,23 @@ await test("a worker app that needs the card (here: email), without one: paused,
   }
 });
 
+await test("paused, its pages in an assets folder (\"assets\": {\"directory\": \"public\"}): the website stays up from that folder (review of #704)", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "public/index.html": "<h1>public files</h1>", "openpolsia.json": '{"email": true, "assets": {"directory": "public"}}' });
+    (t.c.apps as any).o.isPaid = async () => false;
+    (t.c.apps as any).paidCache = null;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    const site = await t.visit(MAIN_APP, "/");
+    assert.equal(site.status, 200);
+    assert.equal(await site.text(), "<h1>public files</h1>");
+    assert.equal(t.edgeLoader.calls.length, 0, "nothing runs");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
 await test("a small worker app without a card runs (16 Dec 2026): the free CPU limit; nothing goes out but the platform's doors; past the free daily limit the website's pages come from its files", async () => {
   const t = setup({ paid: false });
   try {
@@ -980,7 +997,7 @@ await test("a small worker app without a card runs (16 Dec 2026): the free CPU l
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "<h1>api /x</h1>");
     const load = t.edgeLoader.calls.at(-1)!;
-    assert.deepEqual(load.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS }, "a tenth of the default CPU");
+    assert.deepEqual(load.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS, subRequests: APP_FREE_SUB_REQUESTS }, "a tenth of the default CPU, 20 calls out of a run");
     assert.equal(load.code.globalOutbound.gateway.tier, "free", "the gateway knows: no outgoing requests");
     // Past the day's limit: the website's pages from its files, its code waits
     const day = new Date().toISOString().slice(0, 10);
@@ -990,6 +1007,41 @@ await test("a small worker app without a card runs (16 Dec 2026): the free CPU l
     assert.equal(await page.text(), "<h1>files</h1>");
     const post = await t.visit(MAIN_APP, "/x", { init: { method: "POST", body: "a=1" } });
     assert.equal(post.status, 429, "a form or an API waits for midnight UTC");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("without a card the free daily requests hold per owner account: another free company of the same owner used them up, so this one's code waits too (review of #704)", async () => {
+  const t = setup({ paid: false });
+  try {
+    await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>" });
+    const old = t.c.workerEnv.DB;
+    const asked: string[] = [];
+    t.c.workerEnv.DB = {
+      prepare: (q: string) => ({
+        bind: (...a: unknown[]) => ({
+          run: async () => ({}),
+          all: async () => old.prepare(q).bind(...a).all(),
+          first: async () => {
+            if (/SELECT user_id FROM "company"/.test(q)) return { user_id: "owner-1" };
+            if (/INSERT INTO daily_cap/.test(q) && String(a[1]).startsWith("app_request_acct:")) {
+              asked.push(String(a[1]));
+              return { n: APP_DAILY_REQUESTS.free };
+            }
+            return old.prepare(q).bind(...a).first();
+          }
+        })
+      })
+    };
+    assert.equal((await t.visit(MAIN_APP, "/x")).status, 200, "this company's own count is far from it");
+    await t.settle();
+    assert.ok(asked.includes("app_request_acct:owner-1"), asked.join());
+    const page = await t.afterChange(MAIN_APP, "/");
+    assert.equal(await page.text(), "<h1>files</h1>", "the website's pages from its files");
+    const post = await t.visit(MAIN_APP, "/x", { init: { method: "POST", body: "a=1" } });
+    assert.equal(post.status, 429);
     await t.settle();
   } finally {
     t.cleanup();

@@ -292,3 +292,30 @@ export async function pruneDailyCaps(db: D1Database, keepDays = 7): Promise<void
   const before = new Date(Date.now() - keepDays * 86400000).toISOString().slice(0, 10);
   await db.prepare("DELETE FROM daily_cap WHERE day < ?").bind(before).run();
 }
+
+/** A company's owner (company.user_id), kept per isolate for a few minutes:
+ *  the free limits that hold per account (an account can make many free
+ *  companies) are keyed by it. Null when D1 doesn't say. */
+const OWNER_MS = 5 * 60_000;
+const owners = new Map<string, { id: string | null; at: number }>();
+export async function companyOwner(db: D1Database | undefined, companyId: string): Promise<string | null> {
+  const got = owners.get(companyId);
+  if (got && Date.now() - got.at < OWNER_MS) return got.id;
+  if (!db) return null;
+  try {
+    const row = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string | null }>();
+    const id = row?.user_id ? String(row.user_id) : null;
+    if (owners.size > 5000) owners.clear();
+    if (id) owners.set(companyId, { id, at: Date.now() });
+    return id;
+  } catch (e) {
+    console.error("companyOwner failed", String(e).slice(0, 200));
+    return got?.id ?? null;
+  }
+}
+/** The day's key of a free limit: per owner account when D1 says who that
+ *  is, else per company. */
+export async function freeKey(db: D1Database | undefined, kind: string, companyId: string): Promise<string> {
+  const owner = await companyOwner(db, companyId);
+  return owner ? `${kind}_acct:${owner}` : `${kind}:${companyId}`;
+}

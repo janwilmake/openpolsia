@@ -1,5 +1,5 @@
 // Frozen app runtime r39: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of c297842b), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 9cde51d1), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r39 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -3353,12 +3353,13 @@ const HUMAN_PASSES = new WeakMap();
 /** Whether the visitor passed OpenPolsia's Turnstile check (the widget's
  *  token, the form's cf-turnstile-response field): true where the widget
  *  isn't asked for (the company's own domain, a preview), and for a token
- *  that passes (once: Cloudflare takes a token once; subscribe with the same
- *  request needs no second one). */
-export async function verifyHuman(request, token) {
+ *  that passes (once: Cloudflare takes a token once). With the form's
+ *  email, subscribe of that address with the same request needs no second
+ *  token. */
+export async function verifyHuman(request, token, email) {
   let r = null;
   try {
-    const res = await fetch(LIST_VERIFY, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ host: new URL(request.url).host, token: String(token || "").trim().slice(0, 4096) }) });
+    const res = await fetch(LIST_VERIFY, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ host: new URL(request.url).host, token: String(token || "").trim().slice(0, 4096), email: String(email || "").trim().slice(0, 254) }) });
     r = await res.json().catch(() => null);
   } catch (e) {}
   if (r && typeof r.pass === "string") HUMAN_PASSES.set(request, r.pass);

@@ -25,7 +25,7 @@ import { seoFile, robotsResponse, sitemapResponse, llmsResponse, redirectRespons
 import { FAVICON_SVG } from "../../platform/brand";
 import type { AppFrontProps } from "./app-front";
 import { payLifts } from "../../platform/paid-limits";
-import { findAsset, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
+import { findAsset, inDir, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
 import type { BlockRule } from "./app-traffic";
 
 export type AppEnv = "preview" | "production";
@@ -52,6 +52,19 @@ export const APP_LIMITS = { cpuMs: 1_000, subRequests: 1_000 } as const;
  *  and APP_DAILY_REQUESTS.free. What else waits for the card:
  *  freeWorkerNeeds (apps.ts). */
 export const APP_FREE_CPU_MS = 100;
+/** ... and this many calls out of one run (the platform's doors: the list,
+ *  env.AI, images; anything else is refused without a card): a loop in
+ *  one request can't hammer them */
+export const APP_FREE_SUB_REQUESTS = 20;
+/** What an app without a saved card can't start by itself: work that runs
+ *  with no visitor (alarms) or keeps running between requests (WebSockets),
+ *  outside the free daily limit */
+export const FREE_REFUSED = {
+  alarms: "Alarms (setAlarm) need a saved card with a monthly top-up or auto-recharge: without one an app runs only when a visitor asks.",
+  websockets: "WebSockets need a saved card with a monthly top-up or auto-recharge: without one an app answers requests one at a time."
+} as const;
+/** A WebSocket upgrade request */
+export const isWebSocketRequest = (request: Request) => (request.headers.get("upgrade") || "").toLowerCase() === "websocket";
 
 /** The most CPU per request an app's own "limits": {"cpu_ms"} (wrangler.json,
  *  app-config.ts) can ask for, for companies that have paid (paid-limits.ts),
@@ -76,12 +89,18 @@ export interface SandboxCpu {
   cpuWaits?: true;
   /** This run has the default all the same: too many raised ones (runCpu) */
   cut?: true;
+  /** The company has no saved card: APP_FREE_CPU_MS, whatever it asks */
+  free?: true;
 }
-export const cpuPart = (c: SandboxCpu): SandboxCpu => ({ ...(c.cpuMs ? { cpuMs: c.cpuMs } : {}), ...(c.cpuWaits ? { cpuWaits: true as const } : {}) });
+export const cpuPart = (c: SandboxCpu): SandboxCpu => ({ ...(c.cpuMs ? { cpuMs: c.cpuMs } : {}), ...(c.cpuWaits ? { cpuWaits: true as const } : {}), ...(c.free ? { free: true as const } : {}) });
 
 /** The limits one run gets. Both the sandbox's code and getEntrypoint take
  *  them, and Cloudflare uses the lower of the two: always pass both. */
-export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({ ...APP_LIMITS, ...(c?.cpuMs && !c.cut ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}) });
+export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({
+  ...APP_LIMITS,
+  ...(c?.cpuMs && !c.cut ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}),
+  ...(c?.free ? { subRequests: APP_FREE_SUB_REQUESTS } : {})
+});
 
 /** The CPU limit of one run of a sandbox outside a Durable Object: its own,
  *  or the default past APP_CPU_RATE_LIMIT (also when the limiter doesn't
@@ -104,7 +123,7 @@ export function stoppedText(why: "cpu" | "memory", c: SandboxCpu = {}): string {
   const what = `Stopped by the CPU limit: this run used more than ${cpuMs.toLocaleString("en-US")} ms of CPU time. `;
   if (c.cut) return what + `Its own limit is ${c.cpuMs!.toLocaleString("en-US")} ms, for at most ${APP_CPU_RATE_LIMIT.requests} runs in ${APP_CPU_RATE_LIMIT.periodSeconds} seconds: there were more.`;
   if (cpuMs >= APP_CPU_MAX_MS) return what + "That is the most an app can have: do less per request, or split the work (a queue).";
-  if (cpuMs <= APP_FREE_CPU_MS) return what + `That is the limit without a saved card: with one (a monthly top-up or auto-recharge) it is ${APP_LIMITS.cpuMs.toLocaleString("en-US")} ms.`;
+  if (c.free) return what + `That is the limit without a saved card: with one (a monthly top-up or auto-recharge) it is ${APP_LIMITS.cpuMs.toLocaleString("en-US")} ms.`;
   if (c.cpuWaits) return what + `wrangler.json's "limits" asks for more, which isn't on for this company yet.${payLifts()}`;
   return what + `"limits": {"cpu_ms": ${APP_CPU_MAX_MS}} in wrangler.json raises it (that is the most) with the next deploy.`;
 }
@@ -819,7 +838,13 @@ export function codePaused(rec: AppRecord, read: boolean): boolean {
   const v = rec.version;
   if (!v || v.kind !== "worker") return false;
   if (!v.loaderId) return true;
-  return rec.overLimit && rec.main && read && v.files.includes("index.html");
+  return rec.overLimit && rec.main && read && hasWebsite(v);
+}
+
+/** A worker version has website pages to serve as files: index.html in its
+ *  assets folder, or at the top without one. */
+export function hasWebsite(v: RecordVersion): boolean {
+  return v.files.includes(v.assets ? inDir(v.assets.dir, "index.html") : "index.html");
 }
 
 export function isNoindex(rec: AppRecord, noindex?: boolean): boolean {
@@ -846,7 +871,8 @@ export function visitGate(
   }
   const v = rec.version;
   const read = req.method === "GET" || req.method === "HEAD";
-  const fromFiles = !!v && (v.kind === "static" || (isImagePath(req.url.pathname) && !!fileAt(v, req.url.pathname)) || codePaused(rec, read));
+  const paused = codePaused(rec, read);
+  const fromFiles = !!v && (v.kind === "static" || (isImagePath(req.url.pathname) && !!fileAt(v, req.url.pathname)) || paused || (read && !!assetPath(v, req.url.pathname)));
   return { counted: !(rec.main && read && fromFiles) };
 }
 
@@ -1045,6 +1071,15 @@ function isAsset(v: RecordVersion, path: string): boolean {
   return v.files.includes(path) && !v.serverModules.includes(path) && !isPrivateFile(path);
 }
 
+/** The file of a worker version's assets folder a GET of this path gets
+ *  before the code (app-assets.ts), or null: none, or run_worker_first. */
+function assetPath(v: RecordVersion, pathname: string): string | null {
+  if (v.kind !== "worker" || !v.assets) return null;
+  const decoded = safeDecode(pathname);
+  if (decoded === null || workerFirst(v.assets, decoded)) return null;
+  return findAsset(pathname, v.assets, (p) => isAsset(v, p));
+}
+
 /** Whether a version has a file of its own at a root path (robots.txt,
  *  favicon.ico): in its assets folder when it has one. */
 function hasOwnFile(v: RecordVersion, name: string): boolean {
@@ -1155,7 +1190,7 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   // the version has no such file
   const read = request.method === "GET" || request.method === "HEAD";
   const paused = codePaused(rec, read);
-  const fromFiles = v.kind === "static" || (paused && rec.main && v.files.includes("index.html"));
+  const fromFiles = v.kind === "static" || (paused && rec.main && hasWebsite(v));
   if (ownFile && fromFiles && !hasOwnFile(v, ownFile)) {
     const mine = await made();
     if (mine) return { response: mine, kind: "static", lines };
@@ -1181,7 +1216,7 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   const decoded = safeDecode(pathname);
   if (v.assets && read && !paused && decoded !== null && !workerFirst(v.assets, decoded)) {
     const has = (p: string) => isAsset(v, p);
-    const file = findAsset(pathname, v.assets, has) || (v.assets.notFound === "single-page-application" && isNavigation(request) ? notFoundAsset(pathname, v.assets, has)?.path : null);
+    const file = assetPath(v, pathname) || (v.assets.notFound === "single-page-application" && isNavigation(request) ? notFoundAsset(pathname, v.assets, has)?.path : null);
     if (file) return { response: await fileResponse(v, file, 200, request, deps), kind: "static", lines };
   }
   // Images (fonts, PDFs, audio) of a worker app are served as files, before
@@ -1195,11 +1230,14 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     // would (forms and APIs pause). Past the free daily limit: no error
     const over = !!v.loaderId;
     const why = over ? null : "This app uses what needs a saved card with a monthly top-up or auto-recharge (deployApp says what), and the owner has none now";
-    if (rec.main && read && v.files.includes("index.html")) {
+    if (rec.main && read && hasWebsite(v)) {
+      // (with an assets folder, that folder's files: serveFiles)
       return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true, oldForms: rec.oldForms }), kind: "static", ...(why ? { error: `${why}: served as static files.` } : {}), lines };
     }
-    return { response: page(503, "App paused", "This app is paused. Please come back later."), error: `${why}.`, kind: "worker", lines };
+    return { response: page(503, "App paused", "This app is paused. Please come back later."), ...(why ? { error: `${why}.` } : {}), kind: "worker", lines };
   }
+  // Without a saved card: no WebSockets (they keep the app running between requests)
+  if (rec.tier !== "paid" && isWebSocketRequest(request)) return { response: new Response(FREE_REFUSED.websockets, { status: 403, headers: { "content-type": "text/plain;charset=utf-8" } }), error: FREE_REFUSED.websockets, kind: "worker", lines };
   try {
     const response = await runCaptured(() => deps.run(request), request, lines);
     if (wantsFavicon && response.status === 404) {

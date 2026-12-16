@@ -3,7 +3,7 @@
 // signup-form recipe, skills/start-my-business/signup-form.md: verifyHuman
 // and subscribe are all it asks of the platform). Static sites with a form
 // keep working unchanged; deployApp nudges each one to move
-// (STATIC_SIGNUP_NUDGE, apps.ts). Remove this file, its table and the
+// (STATIC_SIGNUP_NUDGE, app-free-notes.ts). Remove this file, its table and the
 // edge's path once no company has had a static sign-up in the last 30 days
 // (SELECT MAX(created_at) FROM static_signup WHERE env = 'production', per
 // company DO; TODO.md in the Firmkit company files).

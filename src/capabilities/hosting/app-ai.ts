@@ -47,7 +47,7 @@ import { PROCESSORS, dpaRefusal, requireDpa, type SubprocessorId, AI_MAKERS_FROM
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
-import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
+import { addDailyAmount, capDay, freeKey, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
 import { usageBuffer, companySink } from "../../platform/usage";
 import { AI_ALIASES, LICENCE_EXCLUDED, aiCatalog, markUnmetered, type AiKind, type AiModelInfo } from "./app-ai-catalog";
 import { GatewayUnread, UNIFIED_BILLING_FEE, gatewayConfig, gatewayNeurons, runGateway, type GatewayConfig } from "./app-ai-gateway";
@@ -183,14 +183,22 @@ export async function aiDpaCheck(deps: Pick<AiDeps, "db">, companyId: string, m:
   throw new AiError(`This company holds customer data, so its apps only use AI models whose maker has a DPA with us; ${m.maker} has none yet. Allowed: Cloudflare's models (@cf/...) and ${dpaMakers()}. An admin can change this in the company's settings.`, 403, "dpa_required");
 }
 
+/** A model through AI Gateway (Claude, GPT, Gemini and the other makers')
+ *  without a saved card: each free company would get them for free, and an
+ *  account can make many (review of #704). Workers AI's own (@cf/) stay. */
+export const freeGatewayRefusal = (id: string) =>
+  `${id.slice(0, 80)} runs through AI Gateway (Claude, GPT, Gemini and the other makers' models): that needs a saved card with a monthly top-up or auto-recharge. Without one, use a Workers AI model (its id starts with @cf/).`;
+
 /** The model, if this company's app may call it now; else AiError. An id
- *  Cloudflare dropped runs on its alias (AI_ALIASES). */
-export async function usableModel(deps: AiDeps, companyId: string, model: string): Promise<AiModelInfo> {
+ *  Cloudflare dropped runs on its alias (AI_ALIASES). tier: the company's
+ *  (without a saved card: Workers AI's models only). */
+export async function usableModel(deps: AiDeps, companyId: string, model: string, tier: Tier = "paid"): Promise<AiModelInfo> {
   const catalog = await deps.catalog();
   const m = catalog.get(model) ?? (Object.prototype.hasOwnProperty.call(AI_ALIASES, model) ? catalog.get(AI_ALIASES[model]) : undefined);
   if (!m) throw new AiError(`The model "${model.slice(0, 80)}" isn't in Cloudflare's catalog. env.AI.models() lists every model there is, with prices.`, 404, "model_not_found");
   const no = modelRefusal(m, !!deps.gateway, deps.now?.());
   if (no) throw new AiError(no, 404, "model_not_found");
+  if (tier !== "paid" && m.via === "gateway") throw new AiError(freeGatewayRefusal(m.id), 402, "card_needed");
   await aiDpaCheck(deps, companyId, m);
   return m;
 }
@@ -255,15 +263,19 @@ export function holdNeurons(m: Pick<AiModelInfo, "via" | "kind">, usd: number | 
 
 /** Hold the most a call can cost (neurons) in the company's day and budget, or throw why not. */
 export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, most: number, model = ""): Promise<AiReservation> {
-  const limit = AI_DAILY_NEURONS[caller.tier === "paid" ? "paid" : "free"];
-  const key = `app_ai:${caller.companyId}`;
+  const free = caller.tier !== "paid";
+  const limit = AI_DAILY_NEURONS[free ? "free" : "paid"];
+  // Without a saved card: one allowance per owner account, however many
+  // companies it has (review of #704)
+  const key = free ? await freeKey(deps.db, "app_ai", caller.companyId) : `app_ai:${caller.companyId}`;
+  const whose = free ? "the free" : "this company's";
   // The day of the reservation: a call across midnight settles on it
   const day = capDay(deps.now?.());
   const reserved = Math.max(1, Math.ceil(most));
   const usd = (n: number) => `$${(n * NEURON_USD).toFixed(2)}`;
-  if (reserved > limit) throw new AiError(`This call could cost up to ${reserved.toLocaleString("en-US")} neurons (about ${usd(reserved)}), more than this company's daily AI limit of ${limit.toLocaleString("en-US")} (${usd(limit)}): send less, ask for less (max_tokens, fewer or smaller images), or use a cheaper model.`, 402, "daily_limit");
+  if (reserved > limit) throw new AiError(`This call could cost up to ${reserved.toLocaleString("en-US")} neurons (about ${usd(reserved)}), more than ${whose} daily AI limit of ${limit.toLocaleString("en-US")} (${usd(limit)}): send less, ask for less (max_tokens, fewer or smaller images), or use a cheaper model.`, 402, "daily_limit");
   if (!(await reserveDailyAmount(deps.db, key, reserved, limit, day))) {
-    throw new AiError(`The company's daily AI limit (${limit.toLocaleString("en-US")} neurons, about ${usd(limit)}) is reached. It resets at 00:00 UTC.`, 429, "daily_limit");
+    throw new AiError(`${free ? "The free" : "The company's"} daily AI limit (${limit.toLocaleString("en-US")} neurons, about ${usd(limit)}) is reached. It resets at 00:00 UTC.`, 429, "daily_limit");
   }
   const budget = deps.budget;
   const id = crypto.randomUUID();
@@ -475,7 +487,7 @@ const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, given: unknown): Promise<unknown> {
   if (!given || typeof given !== "object" || Array.isArray(given)) throw new AiError("The second argument of env.AI.run is an object: the model's inputs, e.g. { messages: [...] } or { prompt }.");
   let inputs = given as Record<string, unknown>;
-  const m = await usableModel(deps, caller.companyId, model);
+  const m = await usableModel(deps, caller.companyId, model, caller.tier === "paid" ? "paid" : "free");
   if (m.via === "workers-ai" && !deps.ai) throw new AiError("AI isn't available right now.", 503, "unavailable");
   // Text through the gateway, and streams: in the formats of app-ai-api.ts
   if (m.kind === "text" && (m.via === "gateway" || inputs.stream)) return runWireInputs(deps, caller, m, inputs);
