@@ -98,6 +98,7 @@ import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleAttest } from "./mcp/attest";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
+import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, pruneDpa } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
@@ -359,6 +360,8 @@ const worker = {
       ctx.waitUntil(settleIdeas(env.DB).then(() => pruneIdeas(env.DB)).catch((e) => console.log("ideas cron failed", String(e).slice(0, 120))));
       // The companies' activity older than a year (audit.ts)
       ctx.waitUntil(pruneAudit(env.DB).catch((e) => console.log("audit prune failed", String(e).slice(0, 120))));
+      // A deleted company's DPA acceptances after 7 years (company-dpa.ts)
+      ctx.waitUntil(pruneDpa(env.DB).catch((e) => console.log("dpa prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
@@ -819,6 +822,21 @@ const worker = {
       // As updateCompany says it (tools/company.ts)
       return Response.json({ ok: true, ...out, ...(phone.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}) });
     }
+    // --- The company page's DPA card (company-dpa.ts): the owner and admins
+    // accept it for the business; in the company's activity. Same origin
+    // only (above) ---
+    const dpaMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/dpa$/);
+    if (dpaMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole(env.DB, dpaMatch[1], session.user.id, "admin", "c.id");
+      if (!company) return Response.json({ error: "Only the company's owner and admins accept this." }, { status: 404 });
+      const input = dpaInput((await request.json().catch(() => null)) as Record<string, unknown> | null);
+      if ("error" in input) return Response.json(input, { status: 400 });
+      const out = await acceptDpa(env, dpaMatch[1], input, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      if ("error" in out) return Response.json(out, { status: 400 });
+      return Response.json({ ok: true, version: out.version, acceptedAt: out.acceptedAt, copy: dpaPath(dpaMatch[1]) });
+    }
     // --- A company that holds customer data: a connection's person confirms
     // their AI account is covered by a DPA (attest.ts) ---
     const attestRes = await handleAttest(request, env, url, auth);
@@ -1009,7 +1027,7 @@ const worker = {
       return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
 
-    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?\/?$/);
+    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain|dpa))?)?\/?$/);
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) {
@@ -1020,6 +1038,19 @@ const worker = {
         const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, dashboardMatch[1] || "", session.user.id, "admin");
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         return domainPage(env, url, session.user, company);
+      }
+      if (dashboardMatch[2] === "dpa") {
+        // The filled-in DPA (company-dpa.ts): anyone in the team
+        const company = await companyWithRole<{ id: string; name: string; owner_email: string | null; owner_created: string | null }>(
+          env.DB,
+          dashboardMatch[1] || "",
+          session.user.id,
+          "member",
+          `c.id, c.name, (SELECT email FROM "user" WHERE id = c.user_id) AS owner_email, (SELECT createdAt FROM "user" WHERE id = c.user_id) AS owner_created`
+        );
+        if (!company) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        const copy = await dpaCopyHTML(env, { company, ownerEmail: company.owner_email, ownerCreatedAt: String(company.owner_created || ""), accepted: await lastDpa(env.DB, company.id), brand: brandOfHost(hostname) });
+        return new Response(copy, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex" } });
       }
       // New terms they were notified of and haven't OK'd (terms-versions.ts)
       const terms = await pendingTerms(env.DB, session.user.id);
@@ -1053,7 +1084,11 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
-        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
+        const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
+          .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
+          .catch(() => null);
+        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
