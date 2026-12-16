@@ -156,8 +156,11 @@ export function signupEmail(o: { brand: Brand; company: string; n: number; first
   return { subject: lines.subject, text: [lines.line, "", `${write}: ${o.next}`, "", `Stop these emails: ${o.stop}`].join("\n"), next: o.next, stop: o.stop };
 }
 
-/** "sent"; "no address" (no confirmed one: nothing to try again); "failed" (the day's cap, the mail provider: try again) */
-async function send(env: MailEnv, c: Owned, m: { n: number; first?: boolean; since?: boolean }, key: string): Promise<"sent" | "no address" | "failed"> {
+/** "sent"; "off" (the owner of now stopped these, also while a retry
+ *  waited) and "no address" (no confirmed one): nothing to try again;
+ *  "failed" (the day's cap, the mail provider): try again */
+async function send(env: MailEnv, c: Owned, m: { n: number; first?: boolean; since?: boolean }, key: string): Promise<"sent" | "off" | "no address" | "failed"> {
+  if (await env.DB.prepare(`SELECT 1 AS x FROM signup_mail WHERE company_id = ? AND off_by = ?`).bind(c.id, c.user_id).first()) return "off";
   if (!c.verified || !c.email) return "no address";
   if (!(await reserveDailyCap(env.DB, "signup_mail"))) {
     console.error("signup mail: the day's cap for all companies is reached");

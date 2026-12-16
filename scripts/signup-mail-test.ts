@@ -191,6 +191,19 @@ await test("a send that fails keeps what waits: the first is tried again the nex
   assert.equal(mails.at(-1)!.body.subject, "2 new sign-ups in Flaky Co");
 });
 
+company("waits", "ann", "Waits Co");
+
+await test("the owner turns them off while a retry waits: the hourly retry sends nothing", async () => {
+  mails = [];
+  assert.equal(await noteSignup(env, "waits", () => Promise.reject(new Error("D1 down"))), "not counted: again next hour");
+  assert.deepEqual(await setSignupMail(DB, "waits", false, { kind: "user", userId: "ann", via: "page" }), { on: false });
+  recount = () => Promise.resolve(1);
+  await retrySignupFirsts(env);
+  assert.equal(mails.length, 0);
+  assert.equal(await retrySignupFirsts(env), 0, "and it isn't tried again");
+  assert.equal(await sendSignupSummaries(env, T0 + 40 * SUMMARY_GAP_MS), 0);
+});
+
 await test("an owner without a confirmed address gets nothing", async () => {
   mails = [];
   assert.equal(await noteSignup(env, "cyco", one), "first: no address");
