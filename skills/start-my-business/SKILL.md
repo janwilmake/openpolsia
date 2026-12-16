@@ -101,7 +101,7 @@ When the founder wants a logo, an icon, brand colors, a favicon or a link previe
 
 ## When a person does it better
 
-Some work is better done by a person: a professional logo or illustration, a video, a voice-over, legal text checked by a lawyer, a translation by a native speaker, a hard technical job. Say so, and offer Fiverr: its own MCP server (https://mcp.fiverr.com/mcp, free, sign-in through Fiverr) lets the founder's AI find and hire freelancers from this chat. Payment always happens on Fiverr, after the founder's own yes; never pay or order for them.
+Some work is better done by a person: a professional logo or illustration, a video, a voice-over, legal text checked by a lawyer, a translation by a native speaker, a hard technical job. Say so, and offer Fiverr: its own MCP server (free, sign-in through Fiverr; Claude: https://claude.ai/directory/bab2230b-9dd2-4781-a247-a333cb2c1066, other AIs: https://mcp.fiverr.com/mcp) lets the founder's AI find and hire freelancers from this chat. Payment always happens on Fiverr, after the founder's own yes; never pay or order for them.
 
 ## Every app in the company's brand
 

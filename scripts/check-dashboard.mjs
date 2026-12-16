@@ -938,6 +938,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       wwCompanions.every((x) => ww.includes(`<a href="${x.docs.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">${x.name.replace(/&/g, "&amp;")}</a> <span class="tag">Official</span>${x.beta ? ' <span class="tag dim">Beta</span>' : ""}`))
   );
   check(
+    "/works-with: each companion listed in Claude's or Grok's directory links that listing (one click there)",
+    wwCompanions.every((x) => (!x.claude || ww.includes(`<a href="${x.claude}" target="_blank" rel="noopener">Claude</a>`)) && (!x.grok || ww.includes(`<a href="${x.grok}" target="_blank" rel="noopener">Grok</a>`))) && wwCompanions.some((x) => x.claude)
+  );
+  check(
     "/works-with: the social networks' row says where each network stands; no content calendar gap (scheduled posts cover it)",
     m.GAPS["social-networks"].networks.every((n) => ww.includes(`${n.name}: ${n.status.replace(/&/g, "&amp;")}`)) && !ww.includes("content calendar")
   );

@@ -134,6 +134,19 @@ await test("companions: official, hosted, https links, a note; every one used by
   assert.ok(gapsWithCompanions().every((g) => g.use.length > 0));
 });
 
+await test("companions: their Claude directory and Grok marketplace listings, where they have one; the paid SEO data comes after what's free", () => {
+  for (const c of Object.values(COMPANIONS)) {
+    assert.ok(!c.claude || /^https:\/\/claude\.ai\/(directory\/[0-9a-f-]{36}|plugins\/id\/plugin_[A-Za-z0-9]+)$/.test(c.claude), `${c.id}: ${c.claude}`);
+    assert.ok(!c.grok || /^https:\/\/grok\.com\/marketplace\/(connector\/[a-z0-9-]+|plugins\/[a-z0-9-]+\/[a-z0-9-]+)$/.test(c.grok), `${c.id}: ${c.grok}`);
+  }
+  assert.equal(COMPANIONS.dataforseo.claude, "https://claude.ai/plugins/id/plugin_019o6oNAP3Z23dpb2nksezZo");
+  assert.ok(COMPANIONS.semrush.claude && COMPANIONS.semrush.grok && COMPANIONS.hubspot.grok);
+  assert.ok(!COMPANIONS.moneybird.claude && !COMPANIONS.moneybird.grok, "not listed: no link");
+  const seo = GAPS["rank-tracking"];
+  assert.match(seo.meanwhile!, /testApp's seo.*screenshotPage.*getAnalytics.*optional extra/);
+  assert.ok(["dataforseo", "semrush"].every((id) => /^Paid/.test(COMPANIONS[id].note)));
+});
+
 // ---------- The tool ----------
 
 await test("no type: the type list (and other), nothing recorded; an unknown type the same", async () => {
@@ -162,7 +175,9 @@ await test("a type: covered, the gaps with companions' links, how to add one in 
   assert.equal(out.gaps[4].meanwhile, "a QR code to a payment link");
   assert.equal(out.gaps[1].use.length, 0, "Google Business: no companion");
   assert.ok(out.gaps[2].networks.includes("TikTok: private posts only until TikTok's audit"), "social: each network's status");
-  assert.match(out.addAs, /^Claude: Customize → Connectors → \+ Add → Add custom connector/);
+  assert.equal(sms.use[0].claude, "https://claude.ai/directory/c6474f8f-481d-4258-b34b-fee34f346f8d");
+  assert.equal(sms.use[1].grok, "https://grok.com/marketplace/plugins/bird/bird");
+  assert.match(out.addAs, /^Give the founder the companion's link for the AI they use, one click: claude .*grok .*Only without one: the url as a custom connector \(Claude: Customize → Connectors → \+ Add → Add custom connector; Grok: grok\.com\/connectors/);
   assert.match(out.tell, /what OpenPolsia covers/);
   assert.match(out.tell, /Never say OpenPolsia covers a gap/);
   assert.deepEqual(q("SELECT company_id, type_id, gaps FROM business_fit"), [{ company_id: "c1", type_id: "salon", gaps: "sms,google-business,social-networks,staff-scheduling,in-person-payments" }]);
@@ -193,15 +208,18 @@ await test("hit: a gap id gives its companions and is counted; other words give 
   assert.equal(out.recorded, true);
   assert.equal(out.gap.id, "sms");
   assert.deepEqual(out.gap.use.map((u: any) => u.name), ["Infobip", "Bird"]);
-  assert.match(out.tell, /doesn't do this yet, and offer Infobip or Bird/);
+  assert.match(out.tell, /doesn't do this yet, and offer Infobip or Bird \(a sign-up at that vendor\) with its link as addAs says/);
+  const seo = await run(ctxOf(), { hit: "rank-tracking" });
+  assert.match(seo.tell, /first what works meanwhile.*offer DataForSEO or Semrush as an optional extra/);
+  assert.equal(seo.gap.use[0].claude, "https://claude.ai/plugins/id/plugin_019o6oNAP3Z23dpb2nksezZo");
   const recipe = await run(ctxOf(), { hit: "time-tracking" });
   assert.match(recipe.tell, /but you can build it here/);
   const free = await run(ctxOf(), { hit: "Peppol e-invoices\nfor the Belgian government " + "x".repeat(300).slice(0, 200) });
   assert.equal(free.gap, null);
   assert.ok(free.gaps.includes("sms: SMS and WhatsApp messages and reminders (platform) → Infobip, Bird"));
   const rows = q("SELECT gap_id, note FROM business_gap_hit WHERE company_id = 'c1' ORDER BY id");
-  assert.deepEqual(rows.slice(0, 2), [{ gap_id: "sms", note: null }, { gap_id: "time-tracking", note: null }]);
-  assert.equal(rows.length, 2, "what the founder asked for is never stored");
+  assert.deepEqual(rows.slice(0, 3), [{ gap_id: "sms", note: null }, { gap_id: "rank-tracking", note: null }, { gap_id: "time-tracking", note: null }]);
+  assert.equal(rows.length, 3, "what the founder asked for is never stored");
   assert.equal((await run(ctxOf(), { hit: "  " })).gap, null);
 });
 
@@ -232,7 +250,7 @@ await test("over MCP: a company tool, read-only, in agent trials; the instructio
   for (const chatgpt of [false, true]) {
     const text = mcpInstructions({ id: "c1", name: "Canal Cuts" }, null, { chatgpt });
     assert.match(text, /At the start of a business, businessFit/);
-    assert.match(text, /businessFit with hit \(the gap's id\) names the companion to offer/);
+    assert.match(text, /businessFit with hit \(the gap's id\) names the companion to offer\. To add one, give the founder its directory link for their AI \(claude or grok, one click\), its URL as a custom connector only when there is none/);
     assert.match(text, /Never say OpenPolsia covers a gap/);
   }
   const skill = readFileSync(join(ROOT, "skills/start-my-business/SKILL.md"), "utf8");

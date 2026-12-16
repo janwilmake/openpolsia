@@ -16,7 +16,9 @@ export function worksWithPage(footer: FooterLinks): string {
         .map((id) => {
           const x = COMPANIONS[id];
           const tags = `<span class="tag">Official</span>${x.beta ? ' <span class="tag dim">Beta</span>' : ""}`;
-          return `<div><a href="${esc(x.docs)}" target="_blank" rel="noopener">${esc(x.name)}</a> ${tags}${x.url ? ` <code>${esc(x.url.replace(/^https:\/\//, ""))}</code>` : ` <small>${esc(x.note)}</small>`}</div>`;
+          // One click in Claude's or Grok's own directory, where it is listed
+          const add = [x.claude && `<a href="${esc(x.claude)}" target="_blank" rel="noopener">Claude</a>`, x.grok && `<a href="${esc(x.grok)}" target="_blank" rel="noopener">Grok</a>`].filter(Boolean).join(" · ");
+          return `<div><a href="${esc(x.docs)}" target="_blank" rel="noopener">${esc(x.name)}</a> ${tags}${x.url ? ` <code>${esc(x.url.replace(/^https:\/\//, ""))}</code>` : ` <small>${esc(x.note)}</small>`}${add ? ` <small>Add in ${add}</small>` : ""}</div>`;
         })
         .join("");
       // Where it stands here, per network (social-networks)
@@ -26,7 +28,7 @@ export function worksWithPage(footer: FooterLinks): string {
     .join("");
   const faq: [string, string][] = [
     ["Why another MCP server?", "Your AI uses several connectors at once: OpenPolsia for the website, email and payments, the vendor's own server for the rest."],
-    ["How do I add one?", "In Claude: Customize → Connectors → + Add → Add custom connector, paste the URL and sign in at the vendor. Your AI tells you which one when you need it."],
+    ["How do I add one?", "Where it says Add in Claude or Grok: one click in that AI's own directory, then sign in at the vendor. Otherwise paste the URL as a custom connector (Claude: Customize → Connectors → + Add → Add custom connector). Your AI tells you which one when you need it."],
     ["Are these made by OpenPolsia?", "No. Each is the vendor's own server, with its own account and prices. Several are in beta."]
   ];
   const body = `
@@ -38,7 +40,7 @@ export function worksWithPage(footer: FooterLinks): string {
     <p class="note">No official server yet for Google Business Profile, or for restaurant delivery and reservations.</p>
   </div></section>
 ${section({ h2: "Questions", body: faqBlock(faq) })}
-  <div class="wrap"><p class="legal">Names are their owners' trademarks, shown only to say OpenPolsia works next to them. OpenPolsia is not affiliated with or endorsed by them. Checked on the vendors' own pages, 7 December 2026.</p></div>`;
+  <div class="wrap"><p class="legal">Names are their owners' trademarks, shown only to say OpenPolsia works next to them. OpenPolsia is not affiliated with or endorsed by them. Checked on the vendors' own pages, 7 December 2026; Claude and Grok listings, 16 December 2026.</p></div>`;
   const description = "The official MCP servers to add next to OpenPolsia for what it doesn't do yet: e-signatures, SMS, shipping, a till, accounting, ads and more.";
   return page({ path: "/works-with", title: "OpenPolsia works with: MCP servers for the rest of your business", description, body, footer, ld: [appLd("/works-with", description), faqLd(faq)] });
 }

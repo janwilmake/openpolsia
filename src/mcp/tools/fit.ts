@@ -34,7 +34,7 @@ const FIT_TEXT: Record<Fit, string> = {
 export function addLine(ctx: Pick<ToolContext, "mcp" | "runBy">): string {
   if (ctx.mcp?.chatgpt) return "ChatGPT: chatgpt.com/plugins, + → Add custom MCP server, paste the URL, OAuth.";
   if (/claude[ -]?code/i.test(ctx.runBy || "")) return "Claude Code: claude mcp add --transport http <name> <url>, then /mcp to sign in.";
-  return "Claude: Customize → Connectors → + Add → Add custom connector, paste the URL, sign in at the vendor (search the Connectors directory for the name first). Other clients: add the URL as a remote MCP server.";
+  return "Give the founder the companion's link for the AI they use, one click: claude (Claude's directory: Add to Claude, then sign in at the vendor) or grok (Grok's marketplace: Add to Grok Bot). Only without one: the url as a custom connector (Claude: Customize → Connectors → + Add → Add custom connector; Grok: grok.com/connectors → New Connector → Custom; other AIs: a remote MCP server).";
 }
 
 /** A gap as the tool shows it: its companions with their links. */
@@ -48,7 +48,7 @@ export function gapView(gap: Gap) {
     ...(gap.meanwhile ? { meanwhile: gap.meanwhile } : {}),
     use: gap.use.map((id) => {
       const x = COMPANIONS[id];
-      return { name: x.name, ...(x.url ? { url: x.url } : {}), docs: x.docs, ...(x.beta ? { beta: true } : {}), note: x.note };
+      return { name: x.name, ...(x.claude ? { claude: x.claude } : {}), ...(x.grok ? { grok: x.grok } : {}), ...(x.url ? { url: x.url } : {}), docs: x.docs, ...(x.beta ? { beta: true } : {}), note: x.note };
     })
   };
 }
@@ -74,7 +74,7 @@ export function businessFitTool(ctx: ToolContext) {
             recorded,
             gap: gapView(gap),
             addAs,
-            tell: `Say in one line that ${brand} doesn't do this yet${gap.kind === "recipe" ? " as a tool, but you can build it here" : ""}${gap.use.length ? `, and offer ${gap.use.map((id) => COMPANIONS[id].name).join(" or ")} (a sign-up at that vendor)` : ""}. Never say ${brand} does it.`
+            tell: `Say in one line that ${brand} doesn't do this yet${gap.kind === "recipe" ? " as a tool, but you can build it here" : ""}${gap.meanwhile ? `; first what works meanwhile (do that part yourself)` : ""}${gap.use.length ? `, and offer ${gap.use.map((id) => COMPANIONS[id].name).join(" or ")}${gap.meanwhile ? " as an optional extra" : ""} (a sign-up at that vendor) with its link as addAs says` : ""}. Never say ${brand} does it.`
           };
         }
         return {
@@ -102,7 +102,7 @@ export function businessFitTool(ctx: ToolContext) {
         ...(known ? {} : { note: "No type fits, so no gaps are known yet: call with hit for the list of gaps." }),
         kinds: KINDS,
         addAs,
-        tell: `Tell the founder in 2-3 lines what ${brand} covers for this business, and for the gaps they need now which other MCP server to add next to ${brand} (a sign-up at that vendor; beta ones say so). Never say ${brand} covers a gap or when it will.`
+        tell: `Tell the founder in 2-3 lines what ${brand} covers for this business, and for the gaps they need now what works meanwhile, then which other MCP server to add next to ${brand} (a sign-up at that vendor; beta ones say so; its link as addAs says). Never say ${brand} covers a gap or when it will.`
       };
     }
   });
