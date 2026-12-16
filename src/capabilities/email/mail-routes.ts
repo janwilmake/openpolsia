@@ -290,7 +290,8 @@ async function sendForwardConfirm(env: RouteEnv, companyId: string, address: str
         "If you don't know why you got this, ignore it: nothing is forwarded to you without your click.",
         "",
         "OpenPolsia"
-      ].join("\n")
+      ].join("\n"),
+      look: { links: [{ url: link, button: "Review and confirm", full: true }] }
     },
     `mail-forward-confirm-${companyId}-${hash.slice(0, 16)}`
   );

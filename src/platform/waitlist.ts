@@ -86,6 +86,7 @@ import { alertAdmins, alertOwner } from "./owner-alert";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { platformEmailOutcome } from "../capabilities/email/mail";
 import type { Brand } from "./brand";
+import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
 import { sourceOfNewAccount } from "./start-flow";
@@ -204,12 +205,20 @@ export function waitlistPhone(raw: unknown): string | null {
 /** Jan's welcome email: plain text, in his words (approved 15 Dec 2026).
  *  name: the account's; only a plain first name is used. Without a link it
  *  asks for one, on the page that has the field and the number */
-export function janWelcome(brand: Brand, name: string | null | undefined, link: string | null): { subject: string; text: string } {
+export function janWelcome(brand: Brand, name: string | null | undefined, link: string | null): { subject: string; text: string; personal: true; look: Look } {
   const first = String(name || "").trim().split(/\s+/)[0] || "";
   const hey = /^\p{L}[\p{L}'-]{0,29}$/u.test(first) ? `Hey ${first},` : "Hey,";
   const site = link ? link.replace(/^https:\/\//, "").replace(/\/$/, "") : "";
   return {
     subject: "hey from jan",
+    personal: true,
+    look: {
+      links: [
+        { url: `https://${brand.siteDomain}/call`, words: "grab a time here" },
+        { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "leave your number here" },
+        { url: `https://${brand.siteDomain}${WAITLIST_CALL_PATH}`, words: "Drop them here" }
+      ]
+    },
     text: `${hey}
 
 Jan here, the guy behind ${brand.name}. Saw you signed up${site ? ` with ${site}` : ""}, cool!

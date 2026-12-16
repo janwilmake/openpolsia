@@ -344,7 +344,8 @@ await test("waiting list: GO keeps the address in this browser only, then sign-i
   assert.equal(welcome.subject, "hey from jan");
   assert.equal(welcome.from, "Jan <jan@openpolsia.com>");
   assert.equal(welcome.replyTo, "jan@firmkit.ai");
-  assert.equal(welcome.html, undefined, "plain text");
+  assert.match(welcome.html, /<a href="https:\/\/openpolsia\.com\/call">grab a time here<\/a>/, "the words are the links");
+  assert.doesNotMatch(welcome.html, /<img|<table|el-/, "a plain letter");
   assert.equal(
     welcome.text,
     "Hey,\n\nJan here, the guy behind OpenPolsia. Saw you signed up with rose-bakery.example.com, cool!\n\nCurious what you're working on. Easiest is a quick call: grab a time here https://openpolsia.com/call, or leave your number here https://openpolsia.com/waitlist/call and I'll ring you.\n\nCheers,\nJan\n"

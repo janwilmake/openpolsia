@@ -753,6 +753,7 @@ export async function warnHalfway(env: Env, companyId: string, now = Date.now())
   ]);
 }
 
+const EXPRESS_LOGIN = "https://connect.stripe.com/express_login";
 /** Money on the founder's account that is no company's here: they hear
  *  about it, no company and no app does. */
 export async function tellOwner(env: Env, owner: OwnerAccountRow, event: any): Promise<void> {
@@ -766,7 +767,8 @@ export async function tellOwner(env: Env, owner: OwnerAccountRow, event: any): P
     {
       to: u.email,
       subject: `${what} on your Stripe account belongs to no company`,
-      text: [`${what} of ${moneyText(Number(o.amount) || 0, String(o.currency || ""))} on your own Stripe account (${owner.seller}) isn't from a company you have here now. See it in your Stripe dashboard: https://connect.stripe.com/express_login`, "", "OpenPolsia"].join("\n")
+      text: [`${what} of ${moneyText(Number(o.amount) || 0, String(o.currency || ""))} on your own Stripe account (${owner.seller}) isn't from a company you have here now. See it in your Stripe dashboard: ${EXPRESS_LOGIN}`, "", "OpenPolsia"].join("\n"),
+      look: { links: [{ url: EXPRESS_LOGIN, words: "See it in your Stripe dashboard" }] }
     },
     `stripe-${event.id}`
   );

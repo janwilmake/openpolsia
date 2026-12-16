@@ -2,6 +2,7 @@
 // the tool does: mcp/confirm-in-chat.ts. Apart, so the Account page and the
 // tool list need nothing else of it.
 import type { Env } from "./types";
+import type { EmailLink } from "./email-layout";
 import { brandOf } from "./brand";
 import { CONFIRM_LABEL, CONFIRM_RISK } from "./pages/account-pages";
 import { sendPlatformEmail } from "../capabilities/email/mail";
@@ -37,7 +38,7 @@ export async function setConfirmInChat(env: Env, userId: string, on: boolean, no
 }
 
 /** An email to the founder, with where to turn it off. */
-export async function tellFounder(env: Env, userId: string, subject: string, lines: string[], key: string): Promise<void> {
+export async function tellFounder(env: Env, userId: string, subject: string, lines: string[], key: string, links: EmailLink[] = []): Promise<void> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>().catch(() => null);
   if (!u?.email || !env.RESEND_API_KEY) return;
   const brand = brandOf(u.brand);
@@ -47,7 +48,7 @@ export async function tellFounder(env: Env, userId: string, subject: string, lin
     textIsData: true,
     subject: subject.replace(/\s+/g, " ").slice(0, 150),
     text: [...lines, "", `Wasn't this you? Turn it off at https://${brand.siteDomain}/account and disconnect that AI at https://${brand.siteDomain}/mcp.`, "", brand.name].join("\n"),
-    look: {}
+    look: { links: [...links, { url: `https://${brand.siteDomain}/account`, words: "Turn it off" }, { url: `https://${brand.siteDomain}/mcp`, words: "disconnect that AI" }] }
   };
   const send = () => sendPlatformEmail(env.RESEND_API_KEY!, mail, key).catch(() => false);
   if (!((await send()) || (await send()))) console.error("confirm in chat: founder not emailed", userId);

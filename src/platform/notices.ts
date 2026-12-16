@@ -57,12 +57,12 @@
 // - sent: user_terms gets the notice's terms version as notified
 //   (terms-versions.ts).
 import { EARLY_BUILDER_MONTHS } from "./pricing";
-import { brandMail, brandOf, type Brand } from "./brand";
+import { ALL_BRANDS, brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
 import { BV_ALL_FROM, bvFrom, bvSignsUp, day, madeUnderW } from "./entity";
 import { notEvalUser } from "./evals";
-import { emailLayout, type LaidOutHtml } from "./email-layout";
+import { emailLayout, writtenOut, type LaidOutHtml } from "./email-layout";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
 import { getVersion, recordNotified, VERSION_ID } from "./terms-versions";
@@ -197,14 +197,17 @@ function chooseBlocks(tpl: string, flags: Record<Flag, boolean>): { text: string
 
 const SENTINEL = (i: number) => `\u0000${i}\u0000`;
 
-/** Inline markdown of one line, as HTML: **bold**, [text](https://...),
- *  bare https links. The line is escaped first. */
+/** Inline markdown of one line, as HTML: **bold**, [text](https://...), and
+ *  "The new terms: https://...", whose words become the link (the template's
+ *  own: never with a value in them). Any other address stays written out,
+ *  which saveNotice refuses. The line is escaped first. */
 function inlineHtml(line: string): string {
   let s = escapeHtml(line);
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   // Markdown links aside first, so a URL in a link's text isn't linked again
   const links: string[] = [];
   s = s.replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => `\u0001${links.push(`<a href="${u}">${t}</a>`) - 1}\u0001`);
+  s = s.replace(/(^|[.?!]\s+)([^.?!:\u0000\u0001]{1,60}): (https:\/\/[^\s<)\u0001]+[^\s<).,;:!?\u0001])/g, (m, pre: string, words: string, u: string, at: number, all: string) => `${pre}\u0001${links.push(`<a href="${u}">${words}</a>`) - 1}\u0001${pre && at + m.length === all.length ? "." : ""}`);
   s = s.replace(/(^|[\s(])(https:\/\/[^\s<)\u0001]+[^\s<).,;:!?\u0001])/g, (_m, pre: string, u: string) => `${pre}<a href="${u}">${u}</a>`);
   return s.replace(/\u0001(\d+)\u0001/g, (_m, i: string) => links[Number(i)]);
 }
@@ -277,6 +280,18 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   const text = fill(mail.text, false);
   const html = emailLayout({ brand: r.brand, bodyHtml: fill(mail.html, true), bv: !r.moves, why: `You get this because you have a ${r.brand.name} account.` });
   return { subject, text, html, variant, unfilled: unfilled(`${subject}\n${text}`) };
+}
+
+/** The first address a reader would see written out, in any brand and plan, or null */
+function addressShown(n: Pick<Draft, "subject" | "body">): string | null {
+  for (const brand of ALL_BRANDS)
+    for (const plan of ["free", "paid_one", "paid_many", "unpaid"] as PlanGroup[])
+      for (const moves of [true, false]) {
+        const r = renderNotice(n, { userId: "", email: "", name: "Ann", brand, companies: 2, plan, planCompanies: plan === "free" ? 0 : 2, planUnitCents: null, moves });
+        const shown = "error" in r ? [] : writtenOut(r.html);
+        if (shown.length) return shown[0];
+      }
+  return null;
 }
 
 /** What a send must confirm: the text as stored, the pages of its terms
@@ -404,6 +419,8 @@ export async function saveNotice(env: Pick<Env, "DB" | "BV_FROM">, b: Record<str
   if ("error" in d) return { error: d.error, status: 400 };
   const move = moveProblem(d, now);
   if (move) return { error: move, status: 400 };
+  const shown = addressShown(d);
+  if (shown) return { error: `The words are the link, not the address: write [words](${shown})`, status: 400 };
   const started = await db.prepare(`SELECT 1 AS x FROM notice_send WHERE notice_id = ? LIMIT 1`).bind(id).first();
   if (started) return { error: "This notice has sends: its text can't change. Make a new notice.", status: 409 };
   const iso = new Date(now).toISOString();

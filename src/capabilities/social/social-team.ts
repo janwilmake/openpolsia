@@ -36,6 +36,7 @@
 //   connect links per invite and day, emails per company and day (and the
 //   platform's social_email cap); posts: social.ts reservePost.
 import { requireDpa } from "../../platform/subprocessors";
+import type { Look } from "../../platform/email-layout";
 import { recordAudit } from "../../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -203,7 +204,7 @@ async function emailInvite(env: Env, db: D1Database, companyId: string, companyN
     "",
     brand.name
   ].join("\n");
-  const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to, subject: `${companyName} invites you to connect your social accounts`.slice(0, 150), text, brand, textIsData: true }).catch(() => false);
+  const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to, subject: `${companyName} invites you to connect your social accounts`.slice(0, 150), text, look: { links: [{ url: `${url}?v=${code}`, button: "Open it", full: true }] }, brand, textIsData: true }).catch(() => false);
   return { sent, hash: sent ? await verifyHash(code) : null };
 }
 
@@ -319,9 +320,16 @@ export async function emailColleagues(
       "",
       brand.name
     ].join("\n");
+    // (an address in the post itself stays as it was written)
+    const look: Look = {
+      links: [
+        { url: approve, button: "Read and decide" },
+        { url: leave, words: "Disconnect your account" }
+      ]
+    };
     const sent = await sendPlatformEmail(
       env.RESEND_API_KEY,
-      { to: p.email, subject: `${ctx.companyName}: ${answer ? "an answer" : "a post"} for your ${where} to approve`.slice(0, 150), text, brand, textIsData: true },
+      { to: p.email, subject: `${ctx.companyName}: ${answer ? "an answer" : "a post"} for your ${where} to approve`.slice(0, 150), text, look, brand, textIsData: true },
       `social-approve-${card.id}-${person}-${await postContentHash(p0)}`
     ).catch(() => false);
     (sent ? out.emailed : out.notEmailed).push(p.name);

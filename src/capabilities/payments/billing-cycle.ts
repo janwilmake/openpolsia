@@ -117,7 +117,7 @@ type NoticeEnv = Pick<Env, "DB" | "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY" |
 async function mail(env: NoticeEnv, userId: string, subject: string, lines: string[], key: string): Promise<boolean> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>();
   if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "usage_email"))) return false;
-  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: brandOf(u.brand) }, key);
+  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), look: { links: [{ url: `${(env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/billing`, button: "Open billing" }] }, brand: brandOf(u.brand) }, key);
 }
 
 /**

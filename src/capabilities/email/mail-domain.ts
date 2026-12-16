@@ -994,7 +994,8 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         brand,
         to: f.email,
         subject: what === "verified" ? `${address} is ready` : what === "removed" ? `Email on ${row.domain} was removed` : `Email on ${row.domain} isn't set up`,
-        text: text.join("\n")
+        text: text.join("\n"),
+        look: { links: [{ url: domainPageUrl(env, row.company_id), button: "Your domain page" }] }
       },
       `mail-domain-${what}-${row.domain}-${row.created_at}`
     );
@@ -1039,7 +1040,7 @@ async function emailPaused(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AU
       "",
       "OpenPolsia"
     ];
-    return await sendPlatformEmail(env.RESEND_API_KEY, { brand, to: f.email, subject: `Email on ${rows[0].domain}${rows.length > 1 ? " and more" : ""} is paused`, text: text.join("\n") }, `mail-domain-paused-${companyId}-${pausedAt}`);
+    return await sendPlatformEmail(env.RESEND_API_KEY, { brand, to: f.email, subject: `Email on ${rows[0].domain}${rows.length > 1 ? " and more" : ""} is paused`, text: text.join("\n"), look: { links: [{ url: `${base}/billing`, button: "Open billing" }] } }, `mail-domain-paused-${companyId}-${pausedAt}`);
   } catch (e) {
     console.log("mail domain email failed", String(e).slice(0, 120));
     return false;

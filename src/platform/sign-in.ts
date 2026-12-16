@@ -293,9 +293,10 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
   const providers = await providerWords(env.DB, email, stringsOf(lang).signIn.or);
   // Named OpenPolsia: sendMail puts the brand's name in
   const t = (k: keyof Strings["mail"]) => fill(stringsOf(lang).mail[k], { brand: "OpenPolsia", email, provider: providers ?? "", ...minutes });
-  let text: string[];
+  let text: string[], link: string;
   if (providers) {
-    text = [t("use"), `${base}${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`];
+    link = `${base}${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`;
+    text = [t("use"), link];
   } else {
     let minted = "";
     await emailLinkAuth(env, url, (t) => (minted = t))
@@ -305,12 +306,14 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
     // On the way to the waiting list's thank-you page: its address goes with
     // the link on the server, for another browser (waitlist.ts)
     if (next === WAITLIST_THANKS_PATH) await rememberForLink(env.DB, request, url, minted, new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000));
-    text = [t("as"), `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? `&own=${own}` : ""}`, "", t("works")];
+    link = `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? `&own=${own}` : ""}`;
+    text = [t("as"), link, "", t("works")];
   }
   const sent = await sendMail(env.RESEND_API_KEY, {
     to: email,
     subject: t("subject"),
     text: [t("hi"), "", ...text, "", t("ignore"), "", "OpenPolsia"].join("\n"),
+    look: { links: [{ url: link, button: stringsOf(lang).signIn.title, full: true }], lang: langTag(lang) },
     brand
   }).catch(() => false);
   if (!sent) console.log("sign-in email not sent");

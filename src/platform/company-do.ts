@@ -4,7 +4,7 @@ import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
 import { budgetAlertText, payerAlertText } from "./budget-alert";
 import { COVERED_SQL, payerOf, payersReady } from "../capabilities/payments/payer-of";
-import { payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
+import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -2269,7 +2269,7 @@ export class CompanyDO extends DurableObject<Env> {
       const t = texts.payer;
       await sendPlatformEmail(
         this.env.RESEND_API_KEY,
-        { to: pays.email, subject: t.title, text: ["Hi,", "", t.line, "", t.next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
+        { to: pays.email, subject: t.title, text: ["Hi,", "", t.line, "", t.next, "", "OpenPolsia"].join("\n"), look: { links: payerLinks(payerPageUrl(await companyBrand(this.env.DB, companyId), companyId)) }, brand: await companyBrand(this.env.DB, companyId) },
         `usage-payer-${kind}${s.stop ? "-" + s.stop : ""}-${companyId}-${who!.arrangement}-${s.month}`
       ).catch((e) => console.error("payer's budget email failed", String(e).slice(0, 120)));
     }

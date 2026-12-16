@@ -290,6 +290,7 @@ Quelque chose d'indispensable ? Répondez à cet e-mail : Jan le lit.
 
 Vous avez changé d'avis ? Cliquez sur "Remove Jan" : {site}/dashboard`,
     readySubject: "Votre première version est prête",
+    see: "Voir le site",
     ready: `La première version de "{company}" est prête. La voici (connectez-vous d'abord) :
 {preview}
 

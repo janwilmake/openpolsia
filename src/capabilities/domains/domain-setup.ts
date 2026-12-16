@@ -76,6 +76,7 @@ import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertAdmins } from "../../platform/owner-alert";
 import { isPrivateIp } from "../../platform/net-guard";
 import { sendPlatformEmail, undeliverable } from "../email/mail";
+import type { Look } from "../../platform/email-layout";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
@@ -1253,7 +1254,8 @@ async function emailOnce(
   row: DomainRow,
   column: "live_emailed_at" | "stuck_emailed_at" | "expiry_warned_at",
   subject: string,
-  body: (name: string, company: string) => string
+  body: (name: string, company: string) => string,
+  share: string
 ): Promise<boolean> {
   const at = new Date().toISOString();
   const claimed = await env.DB.prepare(`UPDATE custom_domain SET ${column} = ? WHERE hostname = ? AND ${column} IS NULL RETURNING hostname`)
@@ -1262,7 +1264,12 @@ async function emailOnce(
   if (!claimed) return false;
   let sent = false;
   try {
-    sent = await emailFounder(env, row.company_id, subject, body, `domain-${column}-${row.hostname}-${row.created_at}`);
+    sent = await emailFounder(env, row.company_id, subject, body, `domain-${column}-${row.hostname}-${row.created_at}`, {
+      links: [
+        { url: dashboardUrl(env, row), button: "Your domain page" },
+        { url: share, words: "Steps to send to whoever manages your domain" }
+      ]
+    });
   } finally {
     if (!sent) {
       await env.DB.prepare(`UPDATE custom_domain SET ${column} = NULL WHERE hostname = ? AND ${column} = ?`).bind(row.hostname, at).run();
@@ -1272,7 +1279,7 @@ async function emailOnce(
 }
 
 /** One platform email to the company's founder (counts against the daily cap). */
-async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string) => string, key: string): Promise<boolean> {
+async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string) => string, key: string, look?: Look): Promise<boolean> {
   const f = await founderOf(env.DB, companyId);
   if (!f?.email) console.log("domain email skipped: no address");
   // (an address nothing reaches, e.g. an eval account's: no slot of the daily cap)
@@ -1280,7 +1287,7 @@ async function emailFounder(env: Env, companyId: string, subject: string, body: 
   else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
   else {
     const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
-    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name), brand: await companyBrand(env.DB, companyId) }, key));
+    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name), look, brand: await companyBrand(env.DB, companyId) }, key));
   }
   return false;
 }
@@ -1373,7 +1380,7 @@ function appLabel(row: DomainRow): string {
 }
 
 /** The "is live" email for a company's entries (each: liveEntry's addresses). */
-function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: string, company: string) => string } {
+function liveEmail(entries: DomainRow[][]): { subject: string; look?: Look; body: (name: string, company: string) => string } {
   if (entries.length === 1) {
     const [main, ...more] = entries[0];
     const preview = envOf(main) === "preview";
@@ -1382,6 +1389,7 @@ function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: stri
     const extra = !preview && !entries[0].some((r) => r.is_primary === 1);
     return {
       subject: `${main.hostname} is live`,
+      look: { links: entries[0].map((r, i) => ({ url: `https://${r.hostname}`, ...(i ? { show: r.hostname } : { button: `Open ${r.hostname}` }) })) },
       body: (name, company) =>
         [
           `Hi ${name},`,
@@ -1404,6 +1412,7 @@ function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: stri
   const preview = rows.some((r) => envOf(r) === "preview");
   return {
     subject: `${entries.length} domains are live`,
+    look: { links: rows.map((r) => ({ url: `https://${r.hostname}`, show: r.hostname })) },
     body: (name, company) =>
       [
         `Hi ${name},`,
@@ -1474,14 +1483,14 @@ async function emailLiveOnce(env: Env, companyId: string, entries: DomainRow[][]
       kept.push(entry);
     }
     if (!kept.length) return false;
-    const { subject, body } = liveEmail(kept);
+    const { subject, body, look } = liveEmail(kept);
     // One entry: the key it always had (a retry of the same email is one email)
     const first = kept[0][0];
     const key =
       kept.length === 1
         ? `domain-live_emailed_at-${first.hostname}-${first.created_at}`
         : `domain-live-${companyId}-${await shortHash(kept.flat().map((r) => r.hostname).sort().join(","))}`;
-    sent = await emailFounder(env, companyId, subject, body, key);
+    sent = await emailFounder(env, companyId, subject, body, key, look);
   } finally {
     if (!sent) {
       for (const h of claimed) await env.DB.prepare(`UPDATE custom_domain SET live_emailed_at = NULL WHERE hostname = ? AND live_emailed_at = ?`).bind(h, at).run();
@@ -1732,6 +1741,7 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
         "",
         "OpenPolsia",
       ].join("\n"),
+      look: { links: fresh ? [{ url: dashboardUrl(env, fresh), button: "Open the domain page" }] : [] },
     },
     `domain-lapsed-${row.hostname}-${row.lapsed_at || row.updated_at}`
   )
@@ -1819,6 +1829,7 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
             "",
             "OpenPolsia",
           ].join("\n"),
+          look: { links: [{ url: dash, button: "Open the domain page" }] },
         },
         `domain-released-${r.hostname}-${r.created_at}`
       );
@@ -1844,7 +1855,8 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
         `Steps to send to whoever manages your domain: ${share}`,
         "",
         "OpenPolsia",
-      ].join("\n")
+      ].join("\n"),
+      share
     );
     if (sent) {
       await env.DB.prepare(`UPDATE custom_domain SET stuck_emailed_at = COALESCE(stuck_emailed_at, ?) WHERE hostname = ?`)
@@ -1872,7 +1884,8 @@ async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRo
         "You can also ask the AI in the chat: \"why isn't my domain working?\"",
         "",
         "OpenPolsia",
-      ].join("\n")
+      ].join("\n"),
+      share
     );
   }
 }
