@@ -27,7 +27,7 @@ import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/idea
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
 import { validTimeZone } from "./capabilities/social/post-schedule";
 import { handleIdeasMail, isIdeasAddress } from "./platform/ideas/replies";
-import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
+import { handleWeeklyReviewStop, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, mailDomainGate, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { mailNumbers, mailNumbersLine } from "./capabilities/email/mail-numbers";
@@ -436,8 +436,6 @@ const worker = {
           .then((r) => r && r.sent && console.log("billing notices sent", r.sent))
           .catch((e) => console.log("billing notices failed", String(e).slice(0, 120)))
       );
-      // Reminders to connect an AI (weekly-review.ts)
-      ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("connect reminders sent", n)).catch((e) => console.log("connect reminders failed", String(e).slice(0, 120))));
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
       ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
