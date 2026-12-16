@@ -239,6 +239,13 @@ export const de: Strings = {
     stopped: "Beendet",
     stoppedLine: "Du bekommst diese E-Mails nicht mehr. Doch wieder? Frag deine KI nach deinen täglichen Ideen."
   },
+  signupMail: {
+    next: "Sieh dir mit {brand} die neuen Anmeldungen meiner Firma {company} an und schreib ihnen.",
+    stopAsk: "Keine E-Mails mehr zu den Anmeldungen von {company}?",
+    stopNow: "Diese E-Mails beenden",
+    stopped: "Beendet",
+    stoppedLine: "Die Anmeldungen werden weiter gespeichert, und deine KI sieht sie weiter. Doch wieder diese E-Mails? Schalte sie auf der Seite der Firma ein oder frag deine KI."
+  },
   ownerMail: {
     follow: "Hilf mir mit {brand} bei der E-Mail {code} an meine Firma {company}.",
     followAll: "Geh mit {brand} die E-Mails durch, die bei meiner Firma {company} auf Antwort warten.",

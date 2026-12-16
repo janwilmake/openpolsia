@@ -239,6 +239,13 @@ export const nl: Strings = {
     stopped: "Gestopt",
     stoppedLine: "Je krijgt deze mails niet meer. Toch weer? Vraag je AI om je dagelijkse ideeën."
   },
+  signupMail: {
+    next: "Bekijk met {brand} de nieuwe aanmeldingen van mijn bedrijf {company} en schrijf ze.",
+    stopAsk: "Geen mails meer over de aanmeldingen van {company}?",
+    stopNow: "Stop deze mails",
+    stopped: "Gestopt",
+    stoppedLine: "De aanmeldingen worden nog steeds bewaard, en je AI ziet ze nog. Toch weer deze mails? Zet ze aan op de pagina van het bedrijf, of vraag het je AI."
+  },
   ownerMail: {
     follow: "Help me met {brand} verder met e-mail {code}, gestuurd aan mijn bedrijf {company}.",
     followAll: "Loop met {brand} de e-mails na die op antwoord wachten bij mijn bedrijf {company}.",
