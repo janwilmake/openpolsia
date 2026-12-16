@@ -39,6 +39,7 @@ import { appEdge } from "./capabilities/hosting/app-edge";
 import type { ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { appAuthStartProvider, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback } from "./capabilities/hosting/app-auth-broker";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, slugOfCompanyAddress } from "./platform/hosts";
+import { renamedTo } from "./platform/slug-hold";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
@@ -55,6 +56,7 @@ import { pruneDailyCaps } from "./platform/caps";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
+import { runDeleteRetries } from "./platform/delete-retry";
 import { moveDocFilesCron } from "./capabilities/files/doc-files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
@@ -97,6 +99,7 @@ import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleAttest } from "./mcp/attest";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
+import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, pruneDpa } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
@@ -203,22 +206,25 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   return !!origin && origin !== url.origin;
 }
 
-/** The bounce text for mail to a company's old address, <slug>@openpolsia.com
- *  (also under its slug from before migration 0037): where to write now.
+/** The bounce text for mail to a company's old address: <slug>@openpolsia.com
+ *  (also under its slug from before migration 0037), or a slug it had on a
+ *  company mail domain (<slug>@openpolsia.app, @firmkit.cloud) within the
+ *  year it is held for it after a rename (slug-hold.ts): where to write now.
  *  Nothing is forwarded. null when it isn't one. */
 async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   const a = String(to || "").trim().toLowerCase();
   const at = a.lastIndexOf("@");
-  if (at <= 0 || a.slice(at + 1) !== PLATFORM_DOMAIN) return null;
+  if (at <= 0) return null;
   const local = a.slice(0, at);
+  const domain = a.slice(at + 1).replace(/\.$/, "");
+  const companyMail = slugOfCompanyAddress(a) !== null;
+  if (domain !== PLATFORM_DOMAIN && !companyMail) return null;
   if (!/^[a-z0-9_-]{1,64}$/.test(local)) return null;
   try {
-    const row =
-      (await env.DB.prepare(`SELECT slug FROM "company" WHERE slug = ?`).bind(local).first<{ slug: string }>()) ||
-      (await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
-        .bind(local)
-        .first<{ slug: string }>());
-    return row?.slug ? `This address has moved. Please write to ${companyAddress(row.slug)}` : null;
+    const current =
+      (!companyMail && (await env.DB.prepare(`SELECT slug FROM "company" WHERE slug = ?`).bind(local).first<{ slug: string }>())?.slug) || (await renamedTo(env.DB, local));
+    if (!current) return null;
+    return `This address has moved. Please write to ${companyMail ? `${current}@${domain}` : companyAddress(current)}`;
   } catch {
     return null;
   }
@@ -357,6 +363,8 @@ const worker = {
       ctx.waitUntil(settleIdeas(env.DB).then(() => pruneIdeas(env.DB)).catch((e) => console.log("ideas cron failed", String(e).slice(0, 120))));
       // The companies' activity older than a year (audit.ts)
       ctx.waitUntil(pruneAudit(env.DB).catch((e) => console.log("audit prune failed", String(e).slice(0, 120))));
+      // A deleted company's DPA acceptances after 7 years (company-dpa.ts)
+      ctx.waitUntil(pruneDpa(env.DB).catch((e) => console.log("dpa prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
@@ -460,6 +468,8 @@ const worker = {
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // ... and app databases and repos of deleted companies whose delete failed (delete-retry.ts)
+      ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
       // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
       ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
@@ -817,6 +827,21 @@ const worker = {
       // As updateCompany says it (tools/company.ts)
       return Response.json({ ok: true, ...out, ...(phone.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}) });
     }
+    // --- The company page's DPA card (company-dpa.ts): the owner and admins
+    // accept it for the business; in the company's activity. Same origin
+    // only (above) ---
+    const dpaMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/dpa$/);
+    if (dpaMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole(env.DB, dpaMatch[1], session.user.id, "admin", "c.id");
+      if (!company) return Response.json({ error: "Only the company's owner and admins accept this." }, { status: 404 });
+      const input = dpaInput((await request.json().catch(() => null)) as Record<string, unknown> | null);
+      if ("error" in input) return Response.json(input, { status: 400 });
+      const out = await acceptDpa(env, dpaMatch[1], input, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      if ("error" in out) return Response.json(out, { status: 400 });
+      return Response.json({ ok: true, version: out.version, acceptedAt: out.acceptedAt, copy: dpaPath(dpaMatch[1]) });
+    }
     // --- A company that holds customer data: a connection's person confirms
     // their AI account is covered by a DPA (attest.ts) ---
     const attestRes = await handleAttest(request, env, url, auth);
@@ -1007,7 +1032,7 @@ const worker = {
       return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
 
-    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?\/?$/);
+    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain|dpa))?)?\/?$/);
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) {
@@ -1018,6 +1043,19 @@ const worker = {
         const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, dashboardMatch[1] || "", session.user.id, "admin");
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         return domainPage(env, url, session.user, company);
+      }
+      if (dashboardMatch[2] === "dpa") {
+        // The filled-in DPA (company-dpa.ts): anyone in the team
+        const company = await companyWithRole<{ id: string; name: string; owner_email: string | null; owner_created: string | null }>(
+          env.DB,
+          dashboardMatch[1] || "",
+          session.user.id,
+          "member",
+          `c.id, c.name, (SELECT email FROM "user" WHERE id = c.user_id) AS owner_email, (SELECT createdAt FROM "user" WHERE id = c.user_id) AS owner_created`
+        );
+        if (!company) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        const copy = await dpaCopyHTML(env, { company, ownerEmail: company.owner_email, ownerCreatedAt: String(company.owner_created || ""), accepted: await lastDpa(env.DB, company.id), brand: brandOfHost(hostname) });
+        return new Response(copy, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex" } });
       }
       // New terms they were notified of and haven't OK'd (terms-versions.ts)
       const terms = await pendingTerms(env.DB, session.user.id);
@@ -1051,7 +1089,11 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
-        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
+        const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
+          .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
+          .catch(() => null);
+        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1199,7 +1241,8 @@ const worker = {
     }
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`).bind(slug).first<Company>();
     if (!company) {
-      message.setReject("Unknown recipient");
+      // A slug a company had before (renamed within the year): its new address
+      message.setReject((await movedAddressNote(env, untagSignup(message.to))) || "Unknown recipient");
       return;
     }
     const mail = await fromCloudflare(message);

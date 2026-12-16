@@ -427,7 +427,7 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
   if (!owner) return forbidden("No such company.");
 
   // Any history here: the TXT record first (needsTxt)
-  const txt = await needsTxt(env, hostname, c.companyId);
+  let txt = await needsTxt(env, hostname, c.companyId);
   // The row first: it holds the hostname (its PRIMARY KEY), not served
   // until Cloudflare has it (cf_id). Proven by the user's record to us
   // (and, with history, the TXT record first: verified_at stays empty)
@@ -445,6 +445,12 @@ async function add(env: Env, c: AppDomainsCaller, request: Request, now: number)
     throw e;
   }
   const drop = () => env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ? AND company_id = ? AND added_by = '${ADDED_BY_APP}' AND cf_id IS NULL`).bind(hostname, c.companyId).run();
+  // Asked again now that the row holds the name: a claim ("*" ticked) or a
+  // name connected meanwhile by another company asks for the TXT record
+  if (!txt && (await needsTxt(env, hostname, c.companyId))) {
+    await env.DB.prepare(`UPDATE custom_domain SET verified_at = NULL WHERE hostname = ? AND company_id = ? AND added_by = '${ADDED_BY_APP}' AND cf_id IS NULL`).bind(hostname, c.companyId).run();
+    txt = true;
+  }
 
   // Its first day, from the owner's wallet (prepaid: a short wallet is
   // recharged once from the saved card, else it isn't added)

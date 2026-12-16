@@ -23,6 +23,9 @@ import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domai
 import { companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
+import { reserveDailyLimit } from "../../platform/caps";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
+import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, holdCurrentSlug, slugHeldByOther, slugSuggestions } from "../../platform/slug-hold";
 import { validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { analyticsSummary, recentTotals } from "../../capabilities/analytics/analytics-summary";
 import { wrapUntrusted } from "../../platform/cards";
@@ -44,6 +47,7 @@ import { KPIS_MAX, LINE_MAX, RUN_SOURCES, contextChange, contextShown, readConte
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
+import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
@@ -57,7 +61,15 @@ const platformOrigin = (ctx: ToolContext) => ctx.mcp?.origin || `https://${PLATF
 const accountOf = async (ctx: ToolContext): Promise<AccountSecrets> => (ctx.apps ? await ctx.apps.accountSecrets(true).catch(() => NO_ACCOUNT_SECRETS) : NO_ACCOUNT_SECRETS);
 /** The caller is the company's owner (the account level is theirs). */
 const callerOwns = (ctx: ToolContext, account: AccountSecrets) => !!account.ownerId && (ctx.mcp?.userId ?? "") === account.ownerId;
-const ACCOUNT_OWNER_ONLY = "Account secrets are the owner's own (every company they own): only the owner sets, moves or deletes them.";
+/** A slug another company has or holds: a few to try instead, made from the
+ *  requested one alone (no other company's slug is read or named). */
+const slugTaken = (slug: string) => ({
+  error: "Slug is already taken",
+  requested: slug,
+  suggestions: slugSuggestions(slug, MAX_CHOSEN_SLUG_LENGTH, (s) => isValidSlug(s) && !isReservedSlug(s)),
+  hint: "The suggestions may be taken too: try one."
+});
+const ACCOUNT_OWNER_ONLY ="Account secrets are the owner's own (every company they own): only the owner sets, moves or deletes them.";
 
 /** Google search (gsc.ts): the app's own domains only, the last 28 days.
  *  Queries and page URLs come from searchers: wrapped as untrusted. */
@@ -289,7 +301,7 @@ export function companyInfoTools(ctx: ToolContext) {
     updateCompany: tool({
       description:
         "Change the company's name, slug, description or postal address (every newsletter's footer shows it), its details (identity, the registrant of domains bought here), where it shows in the founder's list (parent), or its context: oneLiner, stage, kpis. " +
-        "A new slug changes the website's and email address at once; the old ones stop working. identity only from what the founder told you. " +
+        "A new slug changes the website's and email address at once; the old ones stop working (kept a year for this company only). identity only from what the founder told you. " +
         "Context: update it unasked, only from what the founder said or what was changed in this chat; reads alone write nothing.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
@@ -297,7 +309,7 @@ export function companyInfoTools(ctx: ToolContext) {
           .string()
           .optional()
           .describe(
-            `Unique; lowercase letters and digits, single hyphens, max ${MAX_CHOSEN_SLUG_LENGTH} chars (taken: the answer lists others)`
+            `Unique; lowercase letters and digits, single hyphens, max ${MAX_CHOSEN_SLUG_LENGTH} chars (taken: the answer suggests others)`
           ),
         description: z
           .string()
@@ -327,6 +339,10 @@ export function companyInfoTools(ctx: ToolContext) {
           .boolean()
           .optional()
           .describe(`Owner or admin, alone: true turns on "${CUSTOMER_DATA_LABEL}": only providers with a DPA get its data, and each AI connection works here only after its user confirms (a link, once per company) that their AI account is covered by a DPA with the company, this one too; apps with sign-in can read its files (env.COMPANY); false: off`),
+        dpa: z
+          .object({ legalName: z.string(), regNo: z.string(), address: z.string(), contactEmail: z.string().optional(), accept: z.boolean() })
+          .optional()
+          .describe("Owner or admin, alone, only after the founder's yes: accept our DPA (/dpa) for the business: its legal name, registration number (e.g. KvK), registered address; contactEmail for privacy notices (default the owner's). The answer has the filled-in copy's link"),
         parent: z
           .string()
           .nullable()
@@ -340,7 +356,19 @@ export function companyInfoTools(ctx: ToolContext) {
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, parent, oneLiner, stage, kpis, source }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, dpa, parent, oneLiner, stage, kpis, source }) => {
+        // The DPA accepted for the business (company-dpa.ts): alone
+        if (dpa !== undefined) {
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give dpa alone." };
+          const role = ctx.mcp?.role ?? "owner";
+          if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins accept the DPA." };
+          const input = dpaInput(dpa);
+          if ("error" in input) return input;
+          if (!ctx.env) return { error: "Not available here. Accept it on the company's page." };
+          const out = await acceptDpa(ctx.env, ctx.companyId, input, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          if ("error" in out) return out;
+          return { updated: true, dpa: { accepted: true, legalName: out.legalName, version: out.version, at: out.acceptedAt, copy: platformOrigin(ctx) + dpaPath(ctx.companyId) }, note: "The copy opens for the company's team, signed in; it prints to PDF." };
+        }
         // The switch "This company holds customer data" (customer-data.ts): alone
         if (customerData !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give customerData alone." };
@@ -462,31 +490,21 @@ export function companyInfoTools(ctx: ToolContext) {
               ...(sanitized ? { suggested: sanitized } : {}),
             };
           }
-
+          const has = await ctx.db.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ slug: string }>();
+          // Its own slug already: nothing to change (a reserved one it had stays)
+          if (slug === has?.slug) slug = undefined;
+        }
+        if (slug) {
           if (isReservedSlug(slug)) {
             return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
           }
-
-          const existing = await ctx.db
-            .prepare(`SELECT slug FROM "company" WHERE slug = ? AND id != ?`)
-            .bind(slug, ctx.companyId)
-            .first();
-
-          if (existing) {
-            // Slug taken — return similar slugs so the AI can choose
-            const { results: similar } = await ctx.db
-              .prepare(
-                `SELECT slug FROM "company" WHERE slug LIKE ? ORDER BY slug`
-              )
-              .bind(`%${slug}%`)
-              .all();
-            return {
-              error: "Slug is already taken",
-              requested: slug,
-              existing_similar_slugs: similar.map((r: any) => r.slug),
-            };
-          }
+          // Another company's, or one another company stopped using within
+          // the year (slug-hold.ts). The answer names no other company's slug:
+          // suggestions made from the requested one only
+          const existing = await ctx.db.prepare(`SELECT 1 FROM "company" WHERE slug = ? AND id != ?`).bind(slug, ctx.companyId).first();
+          if (existing || (await slugHeldByOther(ctx.db, slug, ctx.companyId))) return slugTaken(slug);
         }
+        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()), ...(await applyPlacement()), ...(await applyContext()) };
 
         // Apply updates to D1
         const updates: string[] = [];
@@ -509,10 +527,28 @@ export function companyInfoTools(ctx: ToolContext) {
         }
         values.push(ctx.companyId);
 
-        await ctx.db
-          .prepare(`UPDATE "company" SET ${updates.join(", ")} WHERE id = ?`)
-          .bind(...values)
-          .run();
+        // The slug it had stays its own for a year (slug-hold.ts); the new one
+        // only while no other company has or holds it (also a change at the
+        // same time: the unique index, the hold in the same statement)
+        if (slug) {
+          // A few renames a day (each holds a slug for a year)
+          const paid = await isPaidCompany(ctx.db, ctx.companyId);
+          if (!(await reserveDailyLimit(ctx.db, `slug_rename:${ctx.companyId}`, paidCeiling(SLUG_RENAMES_PER_DAY, paid)))) {
+            return { error: `The slug was changed ${paidCeiling(SLUG_RENAMES_PER_DAY, paid)} times today. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}` };
+          }
+          await holdCurrentSlug(ctx.db, ctx.companyId, "rename");
+        }
+        const at = new Date().toISOString();
+        const changed = await ctx.db
+          .prepare(`UPDATE "company" SET ${updates.join(", ")} WHERE id = ?${slug ? ` AND ${NOT_HELD_BY_OTHER_SQL("?", "id", "?")}` : ""}`)
+          .bind(...values, ...(slug ? [slug, at] : []))
+          .run()
+          .catch((e) => {
+            if (slug && /UNIQUE|constraint/i.test(String(e))) return null;
+            throw e;
+          });
+        if (slug && !changed?.meta?.changes) return slugTaken(slug);
+        if (slug) await dropOwnHold(ctx.db, slug, ctx.companyId);
 
         // Update DO-stored metadata and context
         if (ctx.onMetadataUpdate) {

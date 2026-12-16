@@ -12,7 +12,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TESTS = {
-  admin: ["admin-test"],
+  admin: ["admin-test", "admin-audit-test"], // admin-audit-test: every admin route writes admin_audit, one company's data also its activity (a check on admin.ts's source)
+  "admin-audit": ["admin-audit-test"], // also in admin
   "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   gsc: ["gsc-test"], // Google Search Console for founders' domains (analytics/gsc.ts): the JWT with a test key, the pool and its 80% warning, the TXT record in our DNS or the founder's steps, sites.add and the sitemap, the daily pull, getAnalytics' search, never another company's data, move and removal, quotas (Google, Cloudflare and DNS faked)
@@ -55,7 +56,8 @@ const TESTS = {
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite)
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run
-  domains: ["domain-flow-test", "domain-hosts-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone)
+  domains: ["domain-flow-test", "domain-hosts-test", "wildcard-claim-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone); wildcard-claim-test (also alone)
+  "wildcard-claims": ["wildcard-claim-test"], // another company's "*" that isn't live yet or waits for its TXT (security review D1): the TXT proof for every name under it (connectDomain, an app's users' own: app-user-domains-test), "*.<zone>" in the history at the tick, a proven zone releasing others' unproven names (DNS and Cloudflare faked)
   "app-user-domains": ["app-user-domains-test"], // an app's own users bring their own domain ("domains": true, app-user-domains.ts): Cloudflare's API through the real AppGateway, isolation between apps and companies (ids, path tricks, zones, methods), refusals, the daily limit, the daily charge, the 7-day cleanup, the switch off, move, delete, the admin, the founder's list (Cloudflare and DNS faked)
   "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
   "domain-proxy": ["domain-proxy-test"], // connected hostnames behind Cloudflare's proxy: our own zones set to DNS only, no wrong emails or release, the DNS copy (Cloudflare, DNS and Resend mocked)
@@ -96,7 +98,8 @@ const TESTS = {
   "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   bash: ["bash-test", "bash-workerd-test"], // the bash tool: what a command does to documents and stored files (text, images, R2), one undo, conflicts, odd titles, limits, the same as real bash; in workerd: the isolate, time and CPU limits, the transaction
-  trash: ["trash-test"],
+  trash: ["trash-test", "delete-retry-test"], // delete-retry-test: failed deletes of a deleted company's app databases and repos kept and retried until done (delete-retry.ts)
+  "delete-retry": ["delete-retry-test"], // also in trash
   "tool-search": ["tool-search-test", "tool-surface-test"], // the MCP tools' descriptions: how they open, their length, and whether a search finds the right tool for what founders ask (research/tool-findability.md)
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (recurring, payments, wallet use, sales, the CSV)
@@ -122,7 +125,8 @@ const TESTS = {
   payer: ["payer-test"], // someone in the team pays for a company (payer.ts): the right, accepting, the switch in a month, the owner's 7 days, failures, leaks; the real worker and CompanyDO
   "founder-intro": ["founder-intro-test"], // who the founder is (founder-intro.ts): founderIntro, saveFounderIntro, /account, the question; the real worker, D1 on SQLite
   "confirm-in-chat": ["confirm-in-chat-test"], // "Confirm in the chat" (confirm-switch.ts, confirm-in-chat.ts): the switch, each action on and off, whose a code is, used, expired, changed, the database failing, ChatGPT, a secret's value in no log; the real worker, every migration
-  subprocessors: ["subprocessors-test"], // the sub-processor list (subprocessors.ts) and the switch "This company holds customer data" (customer-data.ts): /security from the list, requireDpa at every processor, the switch on the page and in updateCompany, the AI attestation (the link, the Allow page, 180 days); the real worker, D1 on SQLite
+  subprocessors: ["subprocessors-test", "dpa-test"], // the sub-processor list (subprocessors.ts) and the switch "This company holds customer data" (customer-data.ts): /security from the list, requireDpa at every processor, the switch on the page and in updateCompany, the AI attestation (the link, the Allow page, 180 days); the real worker, D1 on SQLite
+  dpa: ["dpa-test"], // the DPA accepted per company (company-dpa.ts): the card, the row and the activity, the copy for the team, updateCompany's dpa, the version from /dpa; also in subprocessors
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo

@@ -5732,7 +5732,10 @@ export class CompanyApps {
                     "INSERT INTO app_object_sweep (op, app, app_key, env, cls, name, incarnation, tries) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     r.op, r.app, r.app_key, r.env, r.cls, r.name, r.incarnation, r.tries + 1
                   );
-                } else console.error(`apps: object not ${r.op === "wipe" ? "deleted" : "stopped"}`, r.app, r.cls, r.name, String(e).slice(0, 200));
+                } else if (r.op === "wipe") {
+                  // Kept in D1 and tried until it is gone (delete-retry.ts): this list goes with the company
+                  await (await late()).queueDeleteRetry(this.o.env?.DB, companyId, "app-object", { key: r.app_key, env: r.env, cls: r.cls, name: r.name, incarnation: r.incarnation }, e);
+                } else console.error("apps: object not stopped", r.app, r.cls, r.name, String(e).slice(0, 200));
               }
               this.sql.exec("DELETE FROM app_object_sweep WHERE id = ?", r.id);
             })

@@ -31,7 +31,7 @@ import { addressHash } from "../src/capabilities/email/outreach";
 import { BRANDS, brandText } from "../src/platform/brand";
 import { sha256Hex } from "../src/platform/encode";
 import { BV, BV_ALL_FROM, bvSignsUp, day, entityTexts, partyOf, W } from "../src/platform/entity";
-import { entityBlocks, fillMarkers } from "../src/platform/pages/price-pages";
+import { entityBlocks, fillMarkers, renderPricePage } from "../src/platform/pages/price-pages";
 import { EARLY_BUILDER_MONTHS, FREE_ALLOWANCE_USD } from "../src/platform/pricing";
 import { feeFlatFrom, feeFlatFromProblem } from "../src/capabilities/payments/fee";
 import { bracketMonths, monthName, switchName } from "../src/capabilities/payments/fee-tiers";
@@ -257,11 +257,11 @@ This email is about your contract, so it also goes to you if you turned off our 
   for (const out of [paid, many, unpaid, free, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
 });
 
-// The move and the six new sub-processors (research/notice-mailer.md), one email, 16 January 2027
+// The move and the new sub-processors and controllers (research/notice-mailer.md), one email, 16 January 2027
 const moveSection = approvedDoc.slice(approvedDoc.indexOf("## The notice: move-subprocessors-2027-01"));
 const MOVE = { subject: moveSection.match(/Subject: `([^`]+)`/)![1], body: moveSection.match(/```\n([\s\S]*?)\n```/)![1] };
 
-await test("the move and sub-processors notice: the code's date, the move only for accounts that move, the six sub-processors and the right to object for all, nothing unfilled", () => {
+await test("the move and sub-processors notice: the code's date, the move only for accounts that move, the new sub-processors and controllers and the right to object for all, nothing unfilled", () => {
   assert.ok(moveSection.length > 100, "the section is in the doc");
   assert.equal(moveProblem(MOVE, NOW), null);
   const date = day(Date.parse(BV_ALL_FROM));
@@ -274,7 +274,9 @@ await test("the move and sub-processors notice: the code's date, the move only f
   assert.match(moves.text, /Close your account before 16 January 2027 and we refund the credit you paid for and didn't use\./);
   assert.doesNotMatch(bv.text, /Wilmake|sole proprietorship|Close your account/);
   for (const out of [moves, bv]) {
-    for (const s of ["Microsoft", "Google", "Unipile", "Deepgram", "TikTok", "WhatsApp"]) assert.ok(out.text.includes(`${s}`), s);
+    for (const s of ["Microsoft", "Google", "Unipile", "TikTok", "WhatsApp"]) assert.ok(out.text.includes(`${s}`), s);
+    assert.doesNotMatch(out.text, /Deepgram/, "Deepgram: Cloudflare-hosted on Workers AI, not a sub-processor");
+    assert.match(out.text, /separate controllers, not as our sub-processors/);
     assert.match(out.text, /Reply before 16 January 2027/);
     assert.match(out.text, /\/security#subprocessors/);
     assert.deepEqual(out.unfilled, []);
@@ -330,8 +332,8 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   const live2 = readFileSync(join(ROOT, "public/terms.html"), "utf8");
   const e2 = { ...env, FEE_TIERS_FROM: prod.FEE_TIERS_FROM, FEE_FLAT_FROM: prod.FEE_FLAT_FROM, BV_FROM: "" };
   const [pre, post] = await Promise.all([flatFrom * 1000 - 1, flatFrom * 1000].map((t) => renderLegalPage("terms", live2, e2, t)));
-  assert.match(pre, /Last updated: 13 December 2026<[\s\S]*20% of the first €100/);
-  assert.match(post, /Last updated: 13 December 2026<[\s\S]*is 10% of each payment a company takes/);
+  assert.match(pre, /Last updated: 15 December 2026<[\s\S]*20% of the first €100/);
+  assert.match(post, /Last updated: 15 December 2026<[\s\S]*is 10% of each payment a company takes/);
   const b = bracketMonths(prod, flatFrom);
   assert.equal(b?.until, "2027-01");
   assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));
@@ -376,8 +378,8 @@ await test("Jan builds it for me (#486): the terms, privacy page and sub-process
     assert.equal(page("terms").includes("If you ask for it, Jan, who makes the service, joins your company as a member and builds a first version with AI. Jan can see and change what is in the company."), bv);
     assert.equal(page("privacy").includes("Jan builds your first version. Only if you ask for it. Jan joins your company as a member, can see and change what is in it, and does the work with Claude, made by Anthropic."), bv);
     assert.equal(page("privacy").includes("only to run the service, build in your company when you ask for it, answer your support request"), bv);
-    assert.equal(page("security").includes("If you ask Jan to build in your company, Jan does it with Claude"), bv);
-    assert.ok(!/Anthropic also when Jan/.test(page("security")), "not a sub-processor: not in the table");
+    assert.equal(page("security").includes("If you ask Jan to build in your company, Jan does it with Claude, made by Anthropic: our sub-processor for that"), bv);
+    // Anthropic is our sub-processor for it (Jan, 15 Dec 2026): its row is in the list (subprocessors-test)
   }
   assert.ok(words(raw("terms-2027-02-01")).includes("If you ask for it, Jan, who makes the service, joins your company as a member"));
   assert.ok(words(raw("privacy-2027-02-01")).includes("Jan builds your first version. Only if you ask for it."));
@@ -403,13 +405,16 @@ await test("/terms, /privacy, /dpa and /security: W's text until BV_FROM; from t
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
   const words = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   for (const f of ["terms", "privacy", "dpa", "security"]) {
-    const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1)));
+    // (who the one admin is: the director of Wilmake B.V., on both sides of BV_FROM; Jan, 15 Dec 2026)
+    const old = words(entityBlocks(raw(f), bvSignsUp(E, from - 1))).replace(/the director of Wilmake B\.V\./g, "the director");
     assert.doesNotMatch(old, /Wilmake B\.V\.|\{\{BV|\{\{W_|16 December|16 January/, `${f}: nothing of the BV before BV_FROM`);
     const now = words(fillMarkers(entityBlocks(raw(f), bvSignsUp(E, from)), entityTexts(E)));
     assert.match(now, /Last updated: 16 December 2026/, f);
     assert.doesNotMatch(now, /\{\{BV|\{\{W_|if:(bv|w)-->/, f);
     if (f === "security") {
-      assert.match(now, /W \(KvK 64843769\) Only for accounts made on or after 16 December 2026, up to and including 15 January 2027: runs the systems for Wilmake B\.V\./);
+      // (the W and BV rows are in the one sub-processor table: price-pages.ts)
+      const served = words(await renderPricePage("/security", raw(f), E, from));
+      assert.match(served, /W \(KvK 64843769\) Only for accounts made on or after 16 December 2026, up to and including 15 January 2027: runs the systems for Wilmake B\.V\./);
       continue;
     }
     assert.match(now, /Account made on or after 16 December 2026: Wilmake B\.V\./, f);
