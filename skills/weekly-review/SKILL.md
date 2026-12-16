@@ -35,7 +35,7 @@ In this order, a few lines each:
 
 ## With the founder in the chat
 
-Show the review, then ask which action to do now, and do it with them. When cards wait, end by pointing at `listApprovals`: the founder approves, edits or rejects them there, one at a time. Decide a card with `decideApproval` only on the founder's word for that card.
+Show the review with the actions as a list. End with one question: `nextStep` when an answer has one (the server instructions say how), else which action to do now; then do it with them. When cards wait, end by pointing at `listApprovals`: the founder approves, edits or rejects them there, one at a time. Decide a card with `decideApproval` only on the founder's word for that card.
 
 ## In an older scheduled run
 

@@ -1,8 +1,9 @@
 // Not a check: an eval with a real model. Does the founder's own AI end an
 // answer that finished a task with exactly one next step, the one the
-// platform says (nextStep: founder-step.ts stepForAI, offered as mcp.ts
+// platform says (nextStep: founder-step.ts aiStepOf, offered as mcp.ts
 // NEXT_STEP_LINE says)? Each founder state runs Claude Code headless as the
-// founder's Claude against a stand-in MCP server: this script itself (serve
+// founder's Claude (the skill evals' runner, evals/claude-turn.mjs) against
+// a stand-in MCP server: this script itself (serve
 // <state>) with the real server instructions, the real tool list and canned
 // answers that carry the state's nextStep, made by the same function as the
 // live one (aiStepOf). Nothing live is touched, so it tests this branch.
@@ -14,11 +15,12 @@
 //     OP_BEFORE=1         as before nextStep: no NEXT_STEP_LINE, no nextStep in the answers
 //
 // Needs `claude` (Claude Code, signed in: it uses that account, no API key).
-// A run passes when the reply has exactly one question (links left out), in
-// its last paragraph, which is about the state's step (and with its link, for a step
-// that is a page); for the state without a nextStep, when it asks at most one.
-import { spawn } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// A run passes when the reply's last message has exactly one question (links
+// left out), in its last paragraph, which is about the state's step (and
+// with its link, for a step that is a page); for the state without a
+// nextStep, when it asks at most one.
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -30,6 +32,7 @@ import { mcpInstructions, NEXT_STEP_LINE, withCompanyArg } from "../src/mcp/mcp"
 import { listedTools } from "../src/mcp/tool-surface";
 import { nextSkill, type StageFacts } from "../src/mcp/mcp-stage";
 import { aiStepOf, type StepId } from "../src/platform/founder-step";
+import { SERVER, claudeTurn } from "./evals/claude-turn.mjs";
 
 const ORIGIN = "https://openpolsia.com";
 const COMPANY = { id: "c-eval", name: "Saltmarsh Pottery", slug: "saltmarsh-pottery" };
@@ -118,7 +121,7 @@ function answerOf(s: State, name: string, live: boolean): string {
 }
 
 /** serve <state>: the stand-in MCP server on stdin/stdout (one JSON-RPC message a line) */
-async function serve(name: string, log: string) {
+async function serve(name: string) {
   const s = STATES[name];
   const list = await tools();
   const all = mcpInstructions(COMPANY, nextSkill(s.stage), { origin: ORIGIN });
@@ -137,7 +140,6 @@ async function serve(name: string, log: string) {
     if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "OpenPolsia", version: "eval" }, instructions } });
     else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: list } });
     else if (m.method === "tools/call") {
-      appendFileSync(log, JSON.stringify({ tool: m.params?.name, args: m.params?.arguments ?? {} }) + "\n");
       const tool = String(m.params?.name);
       if (tool === "promoteApp") live = true;
       send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: answerOf(s, tool, live) }] } });
@@ -145,33 +147,17 @@ async function serve(name: string, log: string) {
   }
 }
 
-/** One chat: claude -p as the founder's Claude, only this server */
-function chat(state: string, model: string): Promise<{ text: string; calls: string[]; costUsd: number; error?: string }> {
+/** One chat: claude -p as the founder's Claude, only this server (the skill evals' runner) */
+async function chat(state: string, model: string): Promise<{ text: string; calls: string[]; costUsd: number; error?: string }> {
   const dir = mkdtempSync(join(tmpdir(), "op-next-step-"));
-  const log = join(dir, "calls.jsonl");
-  writeFileSync(log, "");
-  const config = join(dir, "mcp.json");
-  writeFileSync(config, JSON.stringify({ mcpServers: { op: { type: "stdio", command: process.execPath, args: [process.argv[1], "serve", state, log] } } }));
-  const argv = ["-p", STATES[state].chat, "--output-format", "json", "--model", model, "--strict-mcp-config", "--mcp-config", config, "--tools", "", "--allowedTools", "mcp__op", "--disable-slash-commands", "--setting-sources", "project"];
-  return new Promise((done) => {
-    const child = spawn("claude", argv, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err += d));
-    const timer = setTimeout(() => child.kill("SIGTERM"), 10 * 60_000);
-    child.on("close", () => {
-      clearTimeout(timer);
-      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).tool as string);
-      rmSync(dir, { recursive: true, force: true });
-      try {
-        const r = JSON.parse(out);
-        done({ text: String(r.result ?? ""), calls, costUsd: Number(r.total_cost_usd) || 0, ...(r.is_error ? { error: String(r.result).slice(0, 200) } : {}) });
-      } catch {
-        done({ text: "", calls, costUsd: 0, error: (err || out).slice(0, 300) || "no answer" });
-      }
-    });
-  });
+  const mcpConfig = join(dir, "mcp.json");
+  writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: process.execPath, args: [process.argv[1], "serve", state] } } }));
+  try {
+    const r = await claudeTurn({ message: STATES[state].chat, sessionId: randomUUID(), resume: false, mcpConfig, model, cwd: dir, minutes: 10 });
+    return { text: r.last, calls: r.toolCalls.map((c: { tool: string }) => c.tool), costUsd: r.costUsd, ...(r.errors.length ? { error: r.errors.join("; ").slice(0, 300) } : {}) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** What's wrong with a reply in a state, or null */
@@ -211,5 +197,5 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-if (process.argv[2] === "serve") await serve(process.argv[3], process.argv[4]);
+if (process.argv[2] === "serve") await serve(process.argv[3]);
 else await main();

@@ -95,8 +95,8 @@ import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/members";
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
-import { introStep, isRunCall, markRun } from "../platform/founder-intro";
-import { stepForAI } from "../platform/founder-step";
+import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
+import { aiStepOf, dashboardStep, inTime, refreshStep } from "../platform/founder-step";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -208,9 +208,9 @@ const HELP_LINE =
   "The founder can't connect an AI, gets a permission question at every step, or their admin has to allow this: give them https://openpolsia.com/help (#connect, #asks, #admin for a text to send the admin). What you can fix yourself, fix.";
 
 /** How the founder's own AI offers their one next step (founder-step.ts
- *  stepForAI; the answers that carry it: nextStep in mcp.ts) */
+ *  aiStepOf; the answers that carry it: nextStep in mcp.ts) */
 export const NEXT_STEP_LINE =
-  'Never leave the founder stuck: whoami (call it first in a chat) and companyOverview have nextStep, the one step that gets the founder further now, and an answer that just finished a step (a page put live, a form tested) has the new one. With the founder in the chat, end each answer that finishes a task with it: your last sentence is a single question, in their language, that offers that one step as something you can do now (nextStep.next as a question, e.g. "Shall I check that your form saves sign-ups?"). Only that one, also over an idea of your own: no list of options, no other question or suggestion in the answer, and the newest nextStep counts. Their yes: do what nextStep.yes says, as if they had asked it. nextStep.link instead: a page only they can open, so the question gives the link (e.g. "Stripe needs a few more details: will you finish them at <link>?"). No nextStep: at most one suggestion, the way the skill you follow says. A no or "later": don\'t bring it up again in this chat. Not in a scheduled run, and not when your answer already ends with a question (one you need answered first, the daily ideas offer, who the founder is).';
+  'Never leave the founder stuck: whoami (call it first in a chat) and companyOverview have nextStep, the one step that gets the founder further now, and an answer that just finished a step (a page put live, a form tested) has the new one. With the founder in the chat, end each answer that finishes a task with it: your last sentence is a single question, in their language, that offers that one step as something you can do now (nextStep.next as a question, e.g. "Shall I check that your form saves sign-ups?"). Only that one, also over an idea of your own: no list of options, no other question or suggestion in the answer, and the newest nextStep counts. If your answer just did what nextStep says, it\'s done: call whoami for the new one. When nextStep doesn\'t fit this company\'s nextSkill, follow nextSkill. Their yes: do what nextStep.yes says, as if they had asked it. nextStep.link instead: a page only they can open, so the question gives the link (e.g. "Stripe needs a few more details: will you finish them at <link>?"). No nextStep: at most one suggestion, the way the skill you follow says. A no or "later": don\'t bring it up again in this chat. Not in a scheduled run, and not when your answer already ends with a question (one you need answered first, the daily ideas offer, who the founder is).';
 
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
@@ -1042,14 +1042,24 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       });
       ctx.waitUntil(logged);
       // The founder's one next step (founder-step.ts, the dashboard's Next
-      // line), for the owner's own AI in a chat: with whoami, the overview
-      // and an answer that finished a step; worked out after this call is
-      // logged, so what it just did counts. One question at a time: not
+      // line), for the owner's own AI in a chat: with whoami and the
+      // overview the hourly row; after a page put live or a form tested (or
+      // a row from before their AI's first call) made again first, which
+      // moves the dashboard on too. Only while they own one company: the
+      // step is the founder's, not a company's. One question at a time: not
       // beside the daily ideas' offer or the intro's question. How to offer
       // it: NEXT_STEP_LINE
       if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || wentLive || name === "testAppWrite")) {
-        await logged.catch(() => {});
-        const step = await stepForAI(env, grant.user_id, { origin: issuer, chatgpt });
+        const userId = grant.user_id;
+        const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), dashboardStep(env, userId));
+        const [one, running, kept] = await Promise.all([
+          env.DB.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = ?`).bind(userId).first<{ n: number }>().then((r) => r?.n === 1).catch(() => false),
+          inRun(env.DB, grant.id),
+          wentLive || name === "testAppWrite" ? fresh() : dashboardStep(env, userId)
+        ]);
+        // "Connect" or "first message" can't be true while their AI calls: from before it did
+        const id = kept === "connect" || kept === "ask" ? await fresh() : kept;
+        const step = one && !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
         if (step) answer = withLine(answer, "nextStep", step);
       }
       ctx.waitUntil(

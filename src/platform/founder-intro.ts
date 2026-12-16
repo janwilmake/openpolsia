@@ -227,6 +227,13 @@ export async function markRun(db: D1Database, grantId: string, now = Date.now())
   await db.prepare(`UPDATE mcp_grant SET run_at = ? WHERE id = ?`).bind(iso(now), grantId).run().catch(() => {});
 }
 
+/** Whether this connection said, at most RUN_MS ago, that it runs a
+ *  scheduled task (markRun); false when it can't be read */
+export async function inRun(db: D1Database, grantId: string, now = Date.now()): Promise<boolean> {
+  const r = await db.prepare(`SELECT run_at FROM mcp_grant WHERE id = ?`).bind(grantId).first<{ run_at: string | null }>().catch(() => null);
+  return !!r?.run_at && r.run_at > iso(now - RUN_MS);
+}
+
 /** Whether a call's arguments say it is a scheduled run: dailyIdeas without
  *  founderAsks (true, or "true" as text), or source "routine" */
 export function isRunCall(tool: string, ...args: unknown[]): boolean {
