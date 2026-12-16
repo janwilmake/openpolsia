@@ -87,7 +87,7 @@ import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
 import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
-import { onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
+import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
@@ -210,8 +210,9 @@ const HELP_LINE =
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
  *  to the pricing page (origin: the platform origin). Without a company,
- *  the first company the founder chose when they connected (onboarding,
- *  onboarding.ts) is what to do first. Without a session (sessionless:
+ *  what to do first: the one question in the chat (onboarding.ts
+ *  firstCompanyStep), or a choice stored before 16 December 2026
+ *  (onboarding). Without a session (sessionless:
  *  2026-07-28, server/discover) the company is the founder's only one; with
  *  more (choose) none is named: every call passes company. */
 export function mcpInstructions(
@@ -247,7 +248,7 @@ export function mcpInstructions(
         : `This session works on the company "${name}". listCompanies shows all of the founder's companies: to work on another one, pass its company (slug or id) to every company tool call. createCompany makes a new one (this session then works on it; other chats don't move).`
     : onboarding
       ? `The founder has no company yet. ${onboardingStep(onboarding)}`
-      : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
+      : `${firstCompanyStep()} Until then the company tools answer that a company is needed.`;
   return [
     // An agent trial (mcp-trial.ts): what it is and the claim link first
     ...(trial ? [trialInstructions(trial)] : []),

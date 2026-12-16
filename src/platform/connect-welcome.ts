@@ -32,8 +32,8 @@ export function clientLabel(name: string | null | undefined): string {
   return KNOWN_CLIENTS.find((k) => s === k.toLowerCase() || s.startsWith(k.toLowerCase() + " ")) || "your AI";
 }
 
-/** The first message. What they want to do isn't in it: their AI already
- *  knows it from /start (onboarding.ts, whoami), and else asks. */
+/** The first message. What they want to do isn't in it: their AI asks it
+ *  in the chat (onboarding.ts firstCompanyStep, whoami). */
 export const firstMessage = (brandName: string): string => `Use ${brandName} to start my company. Put a landing page live, then turn on my daily ideas.`;
 
 /** app: what the connection proved to be (appOf), null: not known. Claude,

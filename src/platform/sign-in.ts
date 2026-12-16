@@ -27,8 +27,7 @@
 //   email says which to use instead, and the link page refuses (unused).
 // - asked for in an app's browser (X, Instagram ...), where Google refuses:
 //   the link goes on to /start/open/<code> (start-flow.ts carryToBrowser),
-//   which brings the answer and the first visit along to the browser it
-//   opens in;
+//   which brings the first visit along to the browser it opens in;
 // - its page has the line about the terms too (below), and its button
 //   accepts them: it may be another browser than the one that asked, or a
 //   link someone else asked for;
@@ -67,7 +66,7 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
-import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
+import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
 import { FROM_FIELD, mailLineHTML } from "./pages/sign-in-choices";
 import { mailStepsOf, mailStepsParams, recordMailStepsAtSignUp, type MailStepsSeen } from "./mail-steps";
@@ -180,7 +179,7 @@ const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { er
   if (!isStartPath(next)) return signInPageHTML(v);
   const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
   // (that page isn't put through brandText: the line in this brand's name)
-  return signInStepHTML({ ...v, path }, { ...v, back: startBack(request, url, next), note: START_DRAFT?.signInNote?.({ lang, brand: v.brand }) }).replace(mailLineHTML(lang), () => mailLineHTML(lang, v.brand.name));
+  return signInStepHTML({ ...v, path }, { ...v, back: startBack(next), note: START_DRAFT?.signInNote?.({ lang, brand: v.brand }) }).replace(mailLineHTML(lang), () => mailLineHTML(lang, v.brand.name));
 };
 const minutes = { minutes: String(EMAIL_LINK_MINUTES) };
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
@@ -250,9 +249,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
 
-/** The sign-in page as a step of "Get started": the way back to the answer */
-const startBack = (request: Request, url: URL, next: string) =>
-  next === START_PATH ? `${START_PATH}/${readStartCookie(request, url)?.answer?.method === "existing" ? "grow" : "new"}` : undefined;
+/** The sign-in page as a step of "Get started": back to the home page */
+const startBack = (next: string) => (next === START_PATH ? "/" : undefined);
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   const body = await request.text().catch(() => "");

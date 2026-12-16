@@ -88,22 +88,7 @@ export const ptBr: Strings = {
     english: "Estas páginas estão em inglês:"
   },
   start: {
-    choose: "O que você quer fazer?",
-    chooseNew: "Criar uma empresa",
-    chooseGrow: "Fazer minha empresa crescer",
-    idea: "Qual é a sua ideia?",
-    ideaHint: "Uma linha basta",
-    build: "Criar minha ideia",
-    or: "ou",
-    surprise: "Me surpreenda",
-    grow: "Qual empresa?",
-    growHint: "O nome ou o site, e o que ela faz",
-    next: "Continuar",
-    empty: "Escreva uma linha primeiro.",
-    long: "No máximo 500 caracteres.",
-    many: "São muitas empresas novas em um dia. Continue amanhã ou pelo seu painel.",
-    back: "Voltar",
-    skip: "Pular"
+    back: "Voltar"
   },
   ai: {
     title: "Qual IA você usa?",
@@ -172,10 +157,6 @@ export const ptBr: Strings = {
     allowSafe: "Pagamentos e reembolsos reais ainda esperam seu clique. E-mails saem na hora. Antes de publicar, o Claude deve perguntar a você.",
     paste: "Agora envie isto para {ai}:",
     firstNew: "Use {brand} para criar minha empresa.",
-    firstGrow: "Use {brand} para fazer minha empresa crescer.",
-    ready: "Sua nova empresa está pronta",
-    newIdea: "Use {brand} para criar minha empresa {company} e colocar o site no ar.",
-    newSurprise: "Use {brand} para me surpreender: escolha um negócio que combine comigo e crie na minha empresa {company}.",
     growThis: "Use {brand} para fazer minha empresa {company} crescer.",
     open: "Abrir {ai}",
     claudeNote: "Não funciona? No chat: *+*, *Connectors*, ative {brand}.",
@@ -222,7 +203,6 @@ export const ptBr: Strings = {
     signsOut: "Você entrou como {email}: essa conta vai sair.",
     inAppTitle: "Abra isto no {browser}",
     inAppWhy: "O login com o Google não funciona dentro de {app}.",
-    inAppIdea: "Sua ideia vem junto.",
     inAppIos: "Toque em *•••* no topo e depois em *Abrir no Safari* ou *Abrir no navegador*.",
     inAppAndroid: "Ou toque em *⋮* no topo e depois em *Abrir no navegador*.",
     inAppOpen: "Abrir no Chrome",

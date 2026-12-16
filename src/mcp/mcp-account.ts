@@ -79,7 +79,9 @@ import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payment
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
-import { clearOnboarding, createCompanyArgs, onboardingStep, onboardingForAgent } from "../platform/onboarding";
+import { clearOnboarding, createCompanyArgs, firstCompanyStep, onboardingStep, onboardingForAgent } from "../platform/onboarding";
+import { introLink } from "../platform/founder-intro";
+import { addLinks } from "../platform/waitlist";
 import { checkPlacement, effectiveParents, nestedTree, placementRows, savePlacement } from "../platform/company-tree";
 import { contextShown, readContexts } from "../platform/company-context";
 import { IDEAS_TOOLS, runIdeasTool } from "../platform/ideas/ideas";
@@ -347,13 +349,14 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "createCompany",
     description:
-      'Start a new company for the founder. method "idea" or "existing" (text: the founder\'s words; an existing business with its website) or "surprise" (link: a page about the founder, optional). Ask the founder first, unless whoami has their choice (onboarding). This session works on it from then on; a chat without a session passes its id as company. Nothing runs by itself: go on with the start-my-business skill. For a client: parent (the founder\'s agency company), then readSkill start-my-business for-someone-else.md. Companies are free and unlimited.',
+      'Start a new company for the founder. method "idea" or "existing" (text: the founder\'s words; an existing business with its website), link: the website or social profile they gave (kept with their profile). Ask the founder first, as whoami says (doNow). This session works on it from then on; a chat without a session passes its id as company. Nothing runs by itself: go on with the start-my-business skill. For a client: parent (the founder\'s agency company), then readSkill start-my-business for-someone-else.md. Companies are free and unlimited.',
     inputSchema: {
       type: "object",
       properties: {
-        method: { type: "string", enum: ["idea", "existing", "surprise"] },
-        text: { type: "string", description: '"idea" and "existing": the founder\'s words' },
-        link: { type: "string", description: '"surprise": a page about the founder (optional)' },
+        // (an old tool list may still send "surprise": accepted, not offered)
+        method: { type: "string", enum: ["idea", "existing"] },
+        text: { type: "string", description: "The founder's words" },
+        link: { type: "string", description: "Optional: the website or social profile the founder gave (https)" },
         parent: { type: "string", description: "Optional: the founder's company (id or slug) to show it under, e.g. their agency" }
       },
       required: ["method"],
@@ -465,8 +468,7 @@ const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ er
 const companyView = (c: McpCompany) => ({ id: c.id, slug: c.slug, name: c.name });
 
 /** A tool that works inside a company, called while the user has none. */
-export const noCompanyAnswer = (): McpCallAnswer =>
-  fail("The founder has no company yet. Create one with createCompany (ask the founder for the idea first).");
+export const noCompanyAnswer = (): McpCallAnswer => fail(firstCompanyStep());
 
 /** whoami without a company; with the first company the founder chose
  *  when they connected (onboarding.ts), what to do now. */
@@ -483,7 +485,7 @@ async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallA
           doNow: onboardingStep(chosen),
           workingOn: "No company yet: make it now from onboarding (doNow)."
         }
-      : { workingOn: "No company yet. createCompany makes one (ask the founder for the idea first); listCompanies shows companies made elsewhere." }),
+      : { doNow: firstCompanyStep(), workingOn: "No company yet: ask the one question in doNow, then createCompany. listCompanies shows companies made elsewhere." }),
     nextSkill: nextSkill(null)
   });
 }
@@ -667,10 +669,14 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const method = a.method;
       const text = typeof a.text === "string" ? a.text.trim() : "";
       const link = typeof a.link === "string" ? a.link.trim() : "";
-      if (method !== "idea" && method !== "existing" && method !== "surprise") return fail('method must be "idea", "existing" or "surprise", e.g. createCompany {"method": "idea", "text": "<the founder\'s idea in their words>"}.');
+      // "surprise" (no text, maybe a link) is no longer offered; an old tool list may send it
+      if (method !== "idea" && method !== "existing" && method !== "surprise") return fail('method must be "idea" or "existing", e.g. createCompany {"method": "idea", "text": "<the founder\'s idea in their words>"}.');
       if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs the argument text (the founder's words), e.g. createCompany {"method": "${method}", "text": "<${method === "idea" ? "the idea" : "the business and its website"} in their words>"}.`);
       if (text.length > 2000 || link.length > 500) return fail("text: at most 2,000 characters; link: at most 500.");
       if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
+      // Kept with the founder's profile, as the waiting list keeps its links (founder-intro.ts), when it is a public https page;
+      // never for a company made under another (parent: a client's, built by an agency): that link isn't the founder's
+      const kept = link && !a.parent ? introLink(link) : null;
       // Under another company of theirs (company-tree.ts): checked before it is made
       if (a.parent !== undefined && a.parent !== null && typeof a.parent !== "string") return fail("parent: the id or slug of another company of the founder's.");
       const placed = a.parent ? await checkPlacement(db, userId, null, a.parent) : null;
@@ -688,6 +694,7 @@ export async function runAccountTool(env: Env, ctx: ExecutionContext, state: Mcp
       const under = placed?.parent ? await savePlacement(db, userId, c.id, placed.parent.id).catch((e) => ({ error: String(e).slice(0, 120) })) : null;
       // The first company the founder chose when they connected is made now
       await clearOnboarding(db, userId).catch((e) => console.error("onboarding not cleared", String(e).slice(0, 120)));
+      if (kept) await addLinks(db, userId, [kept]);
       // This session only (a new session starts on it: the latest made);
       // without a session, the connection's company only when it had none
       if (state.sessionHash) await setSessionCompany(db, state.sessionHash, c.id);

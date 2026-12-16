@@ -1,28 +1,23 @@
-// The pages of /oauth/authorize (mcp-oauth.ts), where an outside agent
+// The page of /oauth/authorize (mcp-oauth.ts), where an outside agent
 // (Claude Code, claude.ai, ...) asks to use the founder's companies, in the
-// look of the start flow (start-pages.ts). One thing a page:
-//
-//   what do you want to do   someone with no company yet only, in the
-//   one line about it        visitor's language, with Skip (start-flow.ts asksFirstCompany)
-//   Allow                    for everyone: who asks, where the access goes,
-//                            what it can do. In English: it is what people agree to
+// look of the start flow (start-pages.ts): Allow, for everyone, with who
+// asks, where the access goes and what it can do. In English: it is what
+// people agree to. Nothing is asked before it (16 December 2026): the
+// founder's AI asks about their first company in the chat (onboarding.ts).
 //
 // Shown only to the signed-in founder. No company is picked here (each MCP
 // session works on one, see mcp-account.ts). There is one access level (full,
-// decision of 6 December 2026). No script; every form posts to /oauth/consent
+// decision of 6 December 2026). No script; the form posts to /oauth/consent
 // (same-origin only, see isCrossSiteWrite in worker.ts). Everything from the
 // client (its name, where it sends people back) is escaped, and a name the
 // app chose itself is marked as unchecked: what the founder can trust is
 // where the access goes (the redirect host).
 import type { Brand } from "../../platform/brand";
-import type { Onboarding } from "../../platform/onboarding";
-import { line, shell, type AnswerError } from "../../platform/pages/start-pages";
-import { esc, icon } from "../../platform/pages/site-kit";
-import { DEFAULT_LANG, agreeEnglish, stringsOf, type Lang } from "../../platform/strings";
+import { shell } from "../../platform/pages/start-pages";
+import { esc } from "../../platform/pages/site-kit";
+import { DEFAULT_LANG, agreeEnglish } from "../../platform/strings";
 
 const CSS = `
-.foot button{border:0;background:none;padding:6px 0;font:inherit;color:var(--muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
-.foot button:hover{color:var(--ink)}
 .connect h1{font-size:clamp(28px,5vw,38px);margin-bottom:20px}
 .connect main{padding-top:clamp(24px,6vh,64px)}
 .box{border:1px solid #f0c36d;background:#fff6e0;border-radius:12px;padding:12px 16px;margin-bottom:16px;overflow-wrap:anywhere}
@@ -40,41 +35,7 @@ const hiddenHTML = (h: Hidden) =>
     .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
     .join("");
 const formHTML = (hidden: Hidden, body: string) => `<form method="post" action="/oauth/consent">${hiddenHTML(hidden)}${body}</form>`;
-const view = (brand: Brand, lang: Lang) => ({ brand, lang, nonce: "", phone: false, path: "", agree: "" });
-
-// ---------- The questions ----------
-
-/** The pages with a line: a new company, or the one they have */
-export type LinePage = "new" | "grow";
-/** Where someone is in the questions, with what they typed and for which
- *  page: all of it only in the form, so Back and an error keep it */
-export interface Ask {
-  page: "choose" | LinePage;
-  typed: LinePage;
-  text: string;
-}
-const askFields = (a: Ask): Hidden => ({ page: a.page, typed: a.typed, onboarding_text: a.text });
-
-/** A question. hidden: signed for the questions only, it allows nothing. */
-export function askPageHTML(a: Ask, o: { hidden: Hidden; brand: Brand; lang: Lang; error?: AnswerError }): string {
-  const s = stringsOf(o.lang).start;
-  const skip = `<button name="step" value="skip">${esc(s.skip)}</button>`;
-  const show = (title: string, fields: Hidden, body: string) => shell(view(o.brand, o.lang), title, `<h1>${esc(title)}</h1>${formHTML({ ...o.hidden, ...fields }, body)}`, { still: true, css: CSS });
-  if (a.page === "choose") {
-    const opt = (page: LinePage, label: string) => `<li><button class="opt" name="step" value="${page}">${esc(label)}${icon("arrow")}</button></li>`;
-    return show(s.choose, askFields(a), `<ul class="opts">${opt("new", s.chooseNew)}${opt("grow", s.chooseGrow)}</ul><p class="foot">${skip}</p>`);
-  }
-  const isNew = a.page === "new";
-  // The first button is what Enter in the line does
-  return show(
-    isNew ? s.idea : s.grow,
-    { page: a.page, typed: a.page },
-    `${line(isNew ? s.ideaHint : s.growHint, a.typed === a.page ? a.text : "", o.error ? s[o.error] : "")}
-<button class="btn full" name="onboarding" value="${isNew ? "idea" : "existing"}">${esc(s.next)}</button>
-${isNew ? `<div class="or">${esc(s.or)}</div><button class="btn plain full" name="onboarding" value="surprise">${esc(s.surprise)}</button>` : ""}
-<p class="foot"><button name="step" value="choose">${esc(s.back)}</button>${skip}</p>`
-  );
-}
+const view = (brand: Brand) => ({ brand, lang: DEFAULT_LANG, nonce: "", phone: false, path: "", agree: "" });
 
 // ---------- Allow ----------
 
@@ -115,10 +76,6 @@ export interface ConsentView {
   /** Signed for Allow */
   hidden: Hidden;
   error?: string;
-  /** What they said about their first company: stored with Allow only */
-  answer?: Onboarding | null;
-  /** Back to the questions: where they were, with fields signed for those */
-  back?: { hidden: Hidden; ask: Ask } | null;
   /** Their companies that hold customer data (customer-data.ts): one box
    *  each, the sentence to tick; unticked, this AI is refused there */
   attest?: { id: string; text: string }[];
@@ -132,11 +89,9 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
   const host = esc(v.redirectHost);
   const sub = v.known ? "Known app (Claude)" : v.verifiedHost ? `Name from ${esc(v.verifiedHost)}` : "Name chosen by the app, not checked";
   const list = (items: string[]) => `<ul class="can">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
-  const a = v.answer;
-  const answer: Hidden = a ? { onboarding: a.method, onboarding_text: a.text ?? a.link ?? "" } : {};
   const title = `Connect ${v.clientName}`;
   return shell(
-    view(brand, DEFAULT_LANG),
+    view(brand),
     title,
     `<h1>${esc(title)}</h1>
 <p class="who">${sub}</p>
@@ -146,11 +101,10 @@ ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
 <p>${esc(ACCESS_INTRO)}</p>${list(ACCESS_SHORT)}
 <details><summary>Everything it can do</summary>${list(ACCESS_ITEMS)}</details>
 <p class="note">${ACCESS_NOTE.map(esc).join("<br>")}</p>
-${formHTML({ ...v.hidden, ...answer }, `${v.attest?.length ? `<div class="box"><p>Your companies that hold customer data work with this app only if you tick their box (you can do it later):</p>${v.attest
+${formHTML(v.hidden, `${v.attest?.length ? `<div class="box"><p>Your companies that hold customer data work with this app only if you tick their box (you can do it later):</p>${v.attest
       .map((t) => `<p><label><input type="checkbox" name="attest" value="${esc(t.id)}"> ${esc(t.text)}</label></p>`)
       .join("")}<p class="note">${esc(v.attestNote || "")}</p></div>` : ""}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
-<p class="agree">${CONSENT_AGREE_HTML}</p>
-${v.back ? formHTML({ ...v.back.hidden, ...askFields(v.back.ask) }, `<p class="foot"><button name="step" value="back">${esc(stringsOf(DEFAULT_LANG).start.back)}</button></p>`) : ""}`,
+<p class="agree">${CONSENT_AGREE_HTML}</p>`,
     { still: true, css: CSS, cls: "connect" }
   );
 }

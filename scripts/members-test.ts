@@ -2201,44 +2201,35 @@ await test("joined: which AI, then the first task to copy (never in a link); the
   assert.deepEqual(await invitedFor(DB, "c50", "u2"), {});
   const later: any = (await invitedFor(DB, "c50", "u50", Date.now() + 15 * 86400_000)).invited;
   assert.deepEqual([later.why, later.firstTask], [WHY, undefined]);
-  // Then their own business: the first message is about that, not the inviter's
+  // An old page's line of their own (the questions went on 16 December 2026) changes nothing: still the inviter's first message
   const mine = await call(ORIGIN + "/start/new", { method: "POST", headers: { ...sameSite(cookie), "content-type": "application/x-www-form-urlencoded" }, body: "onboarding=idea&onboarding_text=My+own+bakery+in+Ghent" });
-  assert.equal(mine.status, 303);
-  const own = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
-  assert.ok(/data-copy/.test(own) && !/whyco|homepage|wrote this/.test(own), own.slice(own.indexOf("<main"), own.indexOf("</main")));
-  // The same typed signed out, carried by the browser: a newer line wins, one from before they joined doesn't
-  for (const [joinedAt, whose] of [[Date.now() - 60_000, "own"], [Date.now() + 60_000, "invite"]] as const) {
-    main.prepare(`UPDATE start_flow SET method = 'invite' WHERE user_id = 'u50'`).run();
-    main.prepare(`UPDATE company_invite SET accepted_at = ? WHERE accepted_by = 'u50'`).run(joinedAt);
-    const out = await call(ORIGIN + "/start/new", { method: "POST", headers: { ...sameSite(""), "content-type": "application/x-www-form-urlencoded" }, body: "onboarding=idea&onboarding_text=My+own+bakery+in+Ghent" });
-    assert.match(out.headers.get("location") ?? "", /^\/sign-in/);
-    const carried = out.headers.get("set-cookie")!.split(";")[0];
-    await call(ORIGIN + "/start", { headers: { cookie: `${cookie}; ${carried}` } });
-    assert.equal(/homepage/.test(await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text()), whose === "invite", whose);
-  }
+  assert.equal(mine.headers.get("location"), "/start");
+  const still = await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text();
+  assert.ok(/whyco/.test(still) && /homepage/.test(still) && !/bakery/.test(still), still.slice(still.indexOf("<main"), still.indexOf("</main")));
   // Out of the team: the last step no longer names the company
   main.prepare(`DELETE FROM company_member WHERE user_id = 'u50'`).run();
   assert.deepEqual(await invitedFor(DB, "c50", "u50"), {});
   assert.ok(!(await (await call(ORIGIN + "/start/done", { headers: { cookie } })).text()).includes("whyco"));
 });
 
-await test("connecting an AI: no question about a first company for who is in a company or has an open invite to their own verified address; their AI isn't told to make one", async () => {
+await test("connecting an AI: no question about a first company for anyone; a choice stored before 16 December 2026 isn't told to who is in a company or has an open invite to their own verified address", async () => {
   const reg = await call(ORIGIN + "/oauth/register", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ client_name: "Agent", redirect_uris: ["http://localhost:3000/cb"] }) });
   const u = new URL(ORIGIN + "/oauth/authorize");
   for (const [k, v] of Object.entries({ response_type: "code", client_id: (await reg.json() as any).client_id, redirect_uri: "http://localhost:3000/cb", code_challenge: "c".repeat(43), code_challenge_method: "S256" })) u.searchParams.set(k, v);
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u55', 'Nia', 'Nia@example.org', 1, ?, ?)`).run(nowIso, nowIso);
   const cookie = await sessionCookie("u55");
+  // Nobody is asked about a first company before Allow (16 December 2026): the same page for all
   const asked = async () => {
     const html = await (await call(String(u), { headers: { cookie } })).text();
-    assert.notEqual(html.includes('value="allow"'), html.includes('name="step"'), "one or the other");
-    return html.includes('name="step"');
+    assert.ok(html.includes('value="allow"'), "Allow");
+    return html.includes('name="step"') || html.includes('name="onboarding');
   };
-  assert.equal(await asked(), true, "new, and in nothing");
+  assert.equal(await asked(), false, "new, and in nothing");
   const inv = await tool(owner.token, "members", { action: "invite", email: "nia@example.org", company: "whyco" });
   assert.equal(inv.isError, false, JSON.stringify(inv.data));
   assert.equal(await asked(), false, "an open invite");
   const set = (sql: string, ...a: any[]) => main.prepare(sql).run(...a);
-  // With an idea stored before the invite: their AI isn't told it while the invite is open
+  // With an idea stored before 16 December 2026 and before the invite: their AI isn't told it while the invite is open
   const { onboardingForAgent, pendingOnboarding } = await import("../src/platform/onboarding");
   const told = async () => (await onboardingForAgent(DB, "u55"))?.text ?? null;
   const own = JSON.stringify({ method: "idea", text: "Own bakery", at: new Date().toISOString() });
@@ -2247,17 +2238,16 @@ await test("connecting an AI: no question about a first company for who is in a 
   set(`UPDATE company_invite SET revoked_at = 1 WHERE email = 'nia@example.org'`);
   assert.equal(await told(), "Own bakery", "withdrawn");
   set(`UPDATE company_invite SET revoked_at = NULL WHERE email = 'nia@example.org'`);
-  set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
   set(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u55'`);
-  assert.equal(await asked(), true, "not their address for sure");
+  assert.equal(await told(), "Own bakery", "not their address for sure");
   set(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u55'`);
   const { expires_at } = q(`SELECT expires_at FROM company_invite WHERE email = 'nia@example.org'`)[0];
   set(`UPDATE company_invite SET expires_at = 1 WHERE email = 'nia@example.org'`);
-  assert.equal(await asked(), true, "expired");
-  set(`UPDATE company_invite SET expires_at = ?, revoked_at = 1 WHERE email = 'nia@example.org'`, expires_at);
-  assert.equal(await asked(), true, "withdrawn");
-  set(`UPDATE company_invite SET revoked_at = NULL WHERE email = 'nia@example.org'`);
-  // Joined, with an idea of their own still waiting from before
+  assert.equal(await told(), "Own bakery", "expired");
+  set(`UPDATE company_invite SET expires_at = ? WHERE email = 'nia@example.org'`, expires_at);
+  assert.equal(await told(), null);
+  set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
+  // Joined: on to which AI, as everyone who joins
   const join = await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cookie) });
   assert.equal(join.headers.get("location"), "/start/ai");
   assert.equal(await asked(), false, "a member");
@@ -2265,18 +2255,18 @@ await test("connecting an AI: no question about a first company for who is in a 
   const nia = connect("u55");
   const who = await tool(nia.token, "whoami");
   assert.match(who.data.company, /\(whyco\)/);
-  assert.ok(!/Own bakery|createCompany \{/.test(JSON.stringify(who.data) + JSON.stringify(await rpc(nia.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }))));
+  assert.ok(!/Own bakery|createCompany \{|one question/.test(JSON.stringify(who.data) + JSON.stringify(await rpc(nia.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }))));
   assert.equal(await told(), null);
-  assert.equal((await pendingOnboarding(DB, "u55"))?.text, "Own bakery", "still theirs on /start");
-  // A form that has a choice in it anyway stores none for a member
+  assert.equal((await pendingOnboarding(DB, "u55"))?.text, "Own bakery", "kept until it runs out");
+  // A form that has a choice in it anyway (an Allow page from before) stores none
   set(`UPDATE "user" SET onboarding = NULL WHERE id = 'u55'`);
   const fields = Object.fromEntries([...(await (await call(String(u), { headers: { cookie } })).text()).matchAll(/type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
   const allow = await call(ORIGIN + "/oauth/consent", { method: "POST", headers: sameSite(cookie), body: new URLSearchParams({ ...fields, onboarding: "idea", onboarding_text: "Own bakery", decision: "allow" }).toString() });
   assert.match(allow.headers.get("location") ?? "", /^http:\/\/localhost:3000\/cb\?code=/);
   assert.equal(q(`SELECT onboarding FROM "user" WHERE id = 'u55'`)[0].onboarding, null);
-  // Out again, with nothing of their own: a new start
+  // Out again, with nothing of their own: Allow, and their AI asks the one question
   set(`DELETE FROM company_member WHERE user_id = 'u55'`);
-  assert.equal(await asked(), true);
+  assert.equal(await asked(), false);
   set(`DELETE FROM company_invite WHERE email = 'nia@example.org'`);
 });
 

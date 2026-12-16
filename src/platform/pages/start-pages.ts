@@ -1,14 +1,13 @@
-// The pages of the start flow (start-flow.ts): one question or one task a
-// page, in the landing page's colours, light and dark. They
+// The pages of the start flow (start-flow.ts): one task a page, in the
+// landing page's colours, light and dark. They
 // are forms and links, and work without script up to the install step; the
 // one small script copies, notes the install click and waits for the
 // connection. Every text is in strings/; brand names come from the brand
 // (no brandText here: a page can show the visitor's own line).
 import { brandText, inConfig, type Brand } from "../brand";
-import { ONBOARDING_TEXT_MAX } from "../onboarding";
 import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choices";
 import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
-import { PLAN_STEPS, type StartOffer, type StartPlan } from "../start-hooks";
+import { PLAN_STEPS, type StartPlan } from "../start-hooks";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
 import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
 
@@ -26,25 +25,17 @@ export interface StartView {
   inApp?: boolean;
   /** This page's address: the language menu's links */
   path: string;
-  /** HTML under the button that gives the answer ("" without a draft site) */
-  agree: string;
-  /** Who builds it: two buttons, or none: the page's own */
-  offer?: StartOffer | null;
-  /** The offer went while they were choosing */
-  gone?: string;
   /** The company they just joined by an invite */
   joined?: string | null;
 }
 
-/** The company of an answer given by someone who already had one. made: new
- *  for it; else the one of theirs they named under "Grow my company" */
+/** The company someone came in by an invite: join, someone else's; grow:
+ *  handed over to them */
 export interface StartCompany {
   id: string;
   name: string;
   slug: string;
-  made: boolean;
-  /** join: someone else's, by an invite */
-  how: "idea" | "surprise" | "grow" | "join";
+  how: "grow" | "join";
   /** join: the first message the inviter left */
   task?: string | null;
   /** join: who wrote it */
@@ -104,7 +95,6 @@ label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
 .err{color:#a3261c;font-size:15px;margin-top:8px}
 @media (prefers-color-scheme:dark){.err{color:#ff9d92}}
 .btn.less{min-height:46px;font-size:16px}
-.offer{margin:10px 4px 4px;font-size:15px;color:var(--muted)}
 .mail .line{margin-top:14px}
 .who{color:var(--muted);margin:-14px 0 20px;overflow-wrap:anywhere}
 .in{display:flex;align-items:center;gap:8px;color:var(--forest);font-weight:600;margin-bottom:10px;overflow-wrap:anywhere}
@@ -167,63 +157,13 @@ ${o.script ? `<script nonce="${v.nonce}">${o.script}</script>` : ""}
 
 const back = (s: Strings, href: string) => `<p class="foot"><a href="${href}">${esc(s.start.back)}</a></p>`;
 
-/** /start: a new company, or grow mine */
-export function choosePageHTML(v: StartView): string {
-  const s = stringsOf(v.lang);
-  const opt = (href: string, label: string) => `<li><a class="opt" href="${href}">${esc(label)}${icon("arrow")}</a></li>`;
-  return shell(v, s.start.choose, `<h1>${esc(s.start.choose)}</h1><ul class="opts">${opt("/start/new", s.start.chooseNew)}${opt("/start/grow", s.start.chooseGrow)}</ul>`);
-}
-
-export type AnswerError = "empty" | "long" | "many";
-export const line = (hint: string, text: string, error: string) =>
-  `<label for="line">${esc(hint)}</label><input class="line" id="line" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" autofocus value="${esc(text)}"${error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
-    error ? `<p class="err" id="err" role="alert">${esc(error)}</p>` : ""
-  }`;
-/** Who builds it: each button is the choice. The first, unseen button is off,
- *  so Enter in the line chooses nothing. No offer: the page's own button. */
-const buttons = (v: StartView, own: string) =>
-  v.offer
-    ? `<button disabled hidden></button>
-<button class="btn full" name="build" value="1">${esc(v.offer.yes)}</button><p class="offer">${esc(v.offer.note)}</p>
-<button class="btn plain less full" name="build" value="0">${esc(v.offer.no)}</button>`
-    : `${v.gone ? `<p class="offer" role="status">${esc(v.gone)}</p>` : ""}${own}`;
-const errorText = (s: Strings, e?: AnswerError) => (e ? s.start[e] : "");
-
-/** /start/new: the idea in one line, or "Surprise me" */
-export function newPageHTML(v: StartView, text: string, error?: AnswerError): string {
-  const s = stringsOf(v.lang);
-  return shell(
-    v,
-    s.start.idea,
-    `<h1>${esc(s.start.idea)}</h1>
-<form method="post" action="/start/new">${line(s.start.ideaHint, text, errorText(s, error))}
-${buttons(v, `<button class="btn full" name="onboarding" value="idea">${esc(s.start.build)}</button>`)}
-<div class="or">${esc(s.start.or)}</div>
-<button class="btn plain${v.offer ? " less" : ""} full" name="onboarding" value="surprise">${esc(s.start.surprise)}</button>${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
-${back(s, "/start")}`
-  );
-}
-
-/** /start/grow: the company they already have, in one line */
-export function growPageHTML(v: StartView, text: string, error?: AnswerError): string {
-  const s = stringsOf(v.lang);
-  return shell(
-    v,
-    s.start.grow,
-    `<h1>${esc(s.start.grow)}</h1>
-<form method="post" action="/start/grow">${line(s.start.growHint, text, errorText(s, error))}
-${buttons(v, `<button class="btn full" name="onboarding" value="existing">${esc(s.start.next)}</button>`)}${v.agree ? `<p class="agree">${v.agree}</p>` : ""}</form>
-${back(s, "/start")}`
-  );
-}
-
 /** The sign-in page as a step (sign-in.ts): the same ways in as the one for
  *  everyone (sign-in-choices.ts), in this flow's look. No script: it has
  *  the sign-in pages' headers. */
 export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { next: string; action: string; microsoft: boolean; error?: string; email?: string; fromField?: boolean; signedInAs?: string; back?: string; note?: string }): string {
   const s = stringsOf(v.lang).signIn;
   return shell(
-    { nonce: "", phone: false, agree: "", ...v },
+    { nonce: "", phone: false, ...v },
     s.title,
     `<h1>${esc(s.title)}</h1>${o.signedInAs ? `<p class="who">${esc(fill(s.signedInAs, { email: o.signedInAs }))}</p>` : ""}
 ${o.error && o.email === undefined ? `<p class="err" role="alert">${esc(o.error)}</p>` : ""}${signInChoices({ lang: v.lang, action: o.action, next: o.next, microsoft: o.microsoft, email: o.email, fromField: o.fromField, emailError: o.email === undefined ? undefined : o.error, open: !!o.error })}${o.note ? `<p class="agree">${o.note}</p>` : ""}${o.back ? `
@@ -236,7 +176,7 @@ ${o.error && o.email === undefined ? `<p class="err" role="alert">${esc(o.error)
  *  Google refuses: /start/open/<code> (start-flow.ts carryToBrowser). Out to
  *  the phone's own browser at this address (link), or a sign-in link by
  *  email that goes on to it (next). app: its name, null for another. */
-export function inAppPageHTML(v: StartView, o: { app: string | null; link: string; next: string; idea: boolean; error: boolean }): string {
+export function inAppPageHTML(v: StartView, o: { app: string | null; link: string; next: string; error: boolean }): string {
   const s = stringsOf(v.lang);
   const w = s.signIn;
   const browser = v.android ? "Chrome" : v.phone ? "Safari" : w.yourBrowser;
@@ -248,7 +188,7 @@ export function inAppPageHTML(v: StartView, o: { app: string | null; link: strin
   return shell(
     v,
     title,
-    `<h1>${esc(title)}</h1><p class="who">${esc(fill(w.inAppWhy, { app: o.app ?? w.thisApp }))}${o.idea ? ` ${esc(w.inAppIdea)}` : ""}</p>
+    `<h1>${esc(title)}</h1><p class="who">${esc(fill(w.inAppWhy, { app: o.app ?? w.thisApp }))}</p>
 ${how}<p class="note">${esc(w.inAppCopy)}</p>${copyBox(s, o.link, { one: true })}
 <div class="or">${esc(w.or)}</div>
 <form method="post" action="/sign-in" class="mail"><input type="hidden" name="next" value="${esc(o.next)}"><input class="line" type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${esc(w.emailLabel)}"${o.error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
@@ -264,7 +204,7 @@ ${how}<p class="note">${esc(w.inAppCopy)}</p>${copyBox(s, o.link, { one: true })
 export function signInMessageHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { title: string; line: string; /** Under the button, HTML (agreeHTML) */ agree?: string; button?: { label: string; action: string; fields?: Record<string, string> } }): string {
   const b = o.button;
   return shell(
-    { nonce: "", phone: false, agree: "", ...v },
+    { nonce: "", phone: false, ...v },
     o.title,
     `<h1>${esc(o.title)}</h1><p>${esc(o.line)}</p>${
       b
@@ -387,18 +327,19 @@ const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
 /** /start/done: connected; the first message, in the AI where a link can
  *  carry it. message: the draft's own (it can hold the company's name, so
  *  it is only copied, never put in a link). */
-export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; grow: boolean; message: string | null; plan?: StartPlan | null; draft?: string; /** Their new company, or the one of theirs they named */ company?: StartCompany | null; /** Something of theirs is live and daily ideas are off: the link that turns them on */ ideas?: string | null }): string {
+export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; message: string | null; plan?: StartPlan | null; draft?: string; /** The company they came in by an invite */ company?: StartCompany | null; /** Something of theirs is live and daily ideas are off: the link that turns them on */ ideas?: string | null }): string {
   const s = stringsOf(v.lang);
   const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
-  const own = fill(o.grow ? s.done.firstGrow : s.done.firstNew, vars);
+  // Their AI asks about their first company in the chat (onboarding.ts)
+  const own = fill(s.done.firstNew, vars);
   const c = o.company ?? null;
   // Theirs by an invite: the first message its inviter left, else a look around
   const theirs = c?.how === "join" && !o.message;
   if (c && theirs) o = { ...o, message: `${fill(s.done.joinUse, { ...vars, company: `"${c.name}" (${c.slug})` })} ${c.task || s.done.joinLook}` };
   // The company by name and slug: its name can be their own line, so this is
   // copied too, never in a link
-  if (c && !o.message) o = { ...o, message: fill(c.how === "grow" ? s.done.growThis : c.how === "surprise" ? s.done.newSurprise : s.done.newIdea, { ...vars, company: c.how === "surprise" ? c.slug : `"${c.name}" (${c.slug})` }) };
-  const title = c?.made ? s.done.ready : fill(s.done.title, vars);
+  if (c && !o.message) o = { ...o, message: fill(s.done.growThis, { ...vars, company: `"${c.name}" (${c.slug})` }) };
+  const title = fill(s.done.title, vars);
   const open = o.guide?.ref === "claude" ? `https://claude.ai/new${o.message ? "" : `?q=${encodeURIComponent(own)}`}` : o.guide?.ref === "chatgpt" ? "https://chatgpt.com/" : "";
   const note = o.guide?.ref === "claude" ? s.done.claudeNote : o.guide?.ref === "chatgpt" || o.guide?.ref === "gemini-app" ? s.done.chatgptNote : "";
   const plan = planHTML(s, o.plan ?? null);

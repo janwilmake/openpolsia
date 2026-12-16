@@ -10,7 +10,7 @@
 
 Check every feature against these. When two of them conflict, say so and choose on purpose.
 
-1. **Starting a company takes almost no effort.** Describe an idea (or not even that), and within minutes there's a company with a name, a plan and a live website.
+1. **Starting a company takes almost no effort.** Give your website or describe an idea in one sentence, and within minutes there's a company with a name, a plan and a live website.
 2. **No AI knowledge or online-business experience needed.** No prompts to write, no tools to choose, no jargon. Claude knows what a business needs next and explains it simply.
 3. **Runs on the side, about 15 minutes a day.** Claude does the work. The founder stays in control and can step in at any moment, or just watch.
 4. **One Google sign-up is enough to get your first revenue.** Don't make founders connect anything they don't need to. OpenPolsia provides the email address, the website, the hosting and payments. Every extra account to create or connect costs founders.

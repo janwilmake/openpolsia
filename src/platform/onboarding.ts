@@ -1,18 +1,40 @@
-// The first company of a brand-new founder: what they want to do, and one
-// line about it. Asked on /start (start-flow.ts), or when they connect an AI
-// without having been there (the pages before Allow: connect-pages.ts,
-// mcp-oauth.ts; only an Allow stores it). The choice waits on the user
-// (user.onboarding, migration 0051) until the agent's first call: whoami and
-// the server instructions (mcp-account.ts, mcp.ts) tell it to make the
-// company with createCompany and put its landing page with a sign-up form
-// live at once. createCompany clears it; once the founder has any company,
-// or is in someone else's, the agent isn't told.
+// A brand-new founder's first company. Nobody is asked about it on a page
+// any more (16 December 2026): the home page takes a website or social
+// profile for the waiting list (waitlist.ts), and someone who connects an AI
+// straight away signs in, allows it and is back in their AI. There the AI
+// asks one short question in the chat (firstCompanyStep, said in whoami and
+// the server instructions: mcp-account.ts, mcp.ts) and makes the company.
+//
+// Before that, /start and the pages before Allow asked it and stored the
+// answer on the user (user.onboarding, migration 0051) for the agent's first
+// call. Nothing writes it now; a stored one still waits up to
+// ONBOARDING_TTL_MS and is done as before (onboardingStep). From 24 December
+// 2026 none is left: then everything about user.onboarding here, in
+// mcp-account.ts and mcp.ts can go (the column may stay).
+// createCompany clears it; once the founder has any company, or is in
+// someone else's, the agent isn't told.
 //
 // No imports: the pages and mcp.ts use it as it is.
 
-export type OnboardingMethod = "idea" | "existing" | "surprise";
-export const ONBOARDING_METHODS: OnboardingMethod[] = ["idea", "existing", "surprise"];
-export const ONBOARDING_TEXT_MAX = 500;
+/** The one question a founder without a company is asked, in the chat */
+export const FIRST_QUESTION = "What's your website or LinkedIn (or another social)? Or tell me your idea in one sentence.";
+
+/** What the agent does first for a founder with no company and nothing
+ *  stored, said the same in whoami and the server instructions. (The next
+ *  steps after it: the start-my-business skill.) */
+export function firstCompanyStep(): string {
+  return (
+    `The founder has no company yet. Ask them this one question, in their language, and nothing else first: "${FIRST_QUESTION}" ` +
+    `A link: look at that public page only. Their business: createCompany {"method": "existing", "text": "<the business in a line>", "link": "<the link>"} (the link is kept with their profile, so we can look at it too). A page about them, not a business: ask in one line what they want to start. ` +
+    `An idea: createCompany {"method": "idea", "text": "<their sentence>"}. ` +
+    `Then at once the start-my-business skill, step "Live in minutes": the landing page with a working sign-up form, live; give them the address.`
+  );
+}
+
+/** A choice stored before 16 December 2026: "surprise" was one of them */
+type OnboardingMethod = "idea" | "existing" | "surprise";
+const ONBOARDING_METHODS: OnboardingMethod[] = ["idea", "existing", "surprise"];
+const LINE_MAX = 500;
 
 export interface Onboarding {
   method: OnboardingMethod;
@@ -24,38 +46,9 @@ export interface Onboarding {
   at: string;
 }
 
-/** What the form had, for showing it again (an error) */
-export interface OnboardingInput {
-  method: OnboardingMethod;
-  text: string;
-}
-
 /** One line: control characters out, spaces collapsed. */
 const oneLine = (v: unknown) =>
   typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim() : "";
-
-/** A form's onboarding fields (onboarding: the method,
- *  onboarding_text: the founder's line, or the link for "surprise").
- *  null: skipped (nothing chosen, or "idea"/"existing" left empty).
- *  An error says what to fix; input is what to show again. */
-export function onboardingFromForm(p: URLSearchParams): { onboarding: Onboarding | null; input: OnboardingInput } | { error: string; input: OnboardingInput } {
-  const asked = p.get("onboarding") || "";
-  const text = oneLine(p.get("onboarding_text"));
-  const method: OnboardingMethod = (ONBOARDING_METHODS as string[]).includes(asked) ? (asked as OnboardingMethod) : "idea";
-  const input = { method, text: text.slice(0, ONBOARDING_TEXT_MAX) };
-  if (text.length > ONBOARDING_TEXT_MAX) return { error: `At most ${ONBOARDING_TEXT_MAX} characters.`, input };
-  const at = new Date().toISOString();
-  if (method === "surprise") {
-    if (!text) return { onboarding: { method, at }, input };
-    // A bare domain ("jan.example.com/about") is a link too
-    const link = /^https?:\/\//i.test(text) ? text : /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(text) ? "https://" + text : "";
-    if (!link || /\s/.test(link)) return { error: "The page about you: a web address, or leave it empty.", input };
-    return { onboarding: { method, link, at }, input };
-  }
-  // A method that isn't one of ours, or "idea"/"existing" left empty: skipped
-  if (!text || (asked && !(ONBOARDING_METHODS as string[]).includes(asked))) return { onboarding: null, input };
-  return { onboarding: { method, text, at }, input };
-}
 
 /** The user has no company yet (only they see the onboarding). */
 export async function hasNoCompany(db: D1Database, userId: string): Promise<boolean> {
@@ -67,22 +60,14 @@ export async function inNoCompany(db: D1Database, userId: string): Promise<boole
   return !(await db.prepare(`SELECT 1 AS x FROM "company" WHERE user_id = ?1 UNION ALL SELECT 1 FROM company_member WHERE user_id = ?1 LIMIT 1`).bind(userId).first());
 }
 
-/** Store the choice, only while the user has no company. */
-export async function saveOnboarding(db: D1Database, userId: string, o: Onboarding): Promise<void> {
-  await db
-    .prepare(`UPDATE "user" SET onboarding = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?2)`)
-    .bind(JSON.stringify(o), userId)
-    .run();
-}
-
 /** The stored choice, read back as one of ours, or null. */
 export function parseOnboarding(raw: string | null | undefined): Onboarding | null {
   if (!raw) return null;
   try {
     const o = JSON.parse(raw);
     if (!o || !(ONBOARDING_METHODS as string[]).includes(o.method)) return null;
-    const text = oneLine(o.text).slice(0, ONBOARDING_TEXT_MAX);
-    const link = oneLine(o.link).slice(0, ONBOARDING_TEXT_MAX);
+    const text = oneLine(o.text).slice(0, LINE_MAX);
+    const link = oneLine(o.link).slice(0, LINE_MAX);
     if (o.method !== "surprise" && !text) return null;
     return { method: o.method, ...(o.method !== "surprise" ? { text } : link ? { link } : {}), at: String(o.at || "") };
   } catch {

@@ -88,22 +88,7 @@ export const es: Strings = {
     english: "Estas páginas están en inglés:"
   },
   start: {
-    choose: "¿Qué quieres hacer?",
-    chooseNew: "Crear una empresa",
-    chooseGrow: "Hacer crecer mi empresa",
-    idea: "¿Cuál es tu idea?",
-    ideaHint: "Con una línea basta",
-    build: "Crear mi idea",
-    or: "o",
-    surprise: "Sorpréndeme",
-    grow: "¿Qué empresa?",
-    growHint: "Su nombre o su web, y qué hace",
-    next: "Continuar",
-    empty: "Escribe primero una línea.",
-    long: "Como máximo 500 caracteres.",
-    many: "Son muchas empresas nuevas en un día. Sigue mañana o desde tu panel.",
-    back: "Volver",
-    skip: "Omitir"
+    back: "Volver"
   },
   ai: {
     title: "¿Qué IA usas?",
@@ -172,10 +157,6 @@ export const es: Strings = {
     allowSafe: "Los pagos y reembolsos reales siguen esperando tu clic. Los correos salen al momento. Antes de publicar, Claude tiene que preguntarte.",
     paste: "Ahora envía esto a {ai}:",
     firstNew: "Usa {brand} para crear mi empresa.",
-    firstGrow: "Usa {brand} para hacer crecer mi empresa.",
-    ready: "Tu nueva empresa está lista",
-    newIdea: "Usa {brand} para crear mi empresa {company} y publica su web.",
-    newSurprise: "Usa {brand} para sorprenderme: elige un negocio que encaje conmigo y créalo en mi empresa {company}.",
     growThis: "Usa {brand} para hacer crecer mi empresa {company}.",
     open: "Abrir {ai}",
     claudeNote: "¿No funciona? En el chat: *+*, *Connectors*, activa {brand}.",
@@ -222,7 +203,6 @@ export const es: Strings = {
     signsOut: "Has iniciado sesión como {email}: esa sesión se cerrará.",
     inAppTitle: "Abre esto en {browser}",
     inAppWhy: "El inicio de sesión con Google no funciona dentro de {app}.",
-    inAppIdea: "Tu idea viene contigo.",
     inAppIos: "Toca *•••* arriba y luego *Abrir en Safari* o *Abrir en el navegador*.",
     inAppAndroid: "O toca *⋮* arriba y luego *Abrir en el navegador*.",
     inAppOpen: "Abrir en Chrome",

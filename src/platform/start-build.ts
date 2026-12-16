@@ -1,5 +1,8 @@
-// "Jan builds it for me": one of two buttons in the start flow (start-flow.ts,
-// plugged in by start-hooks.ts); the other is their own AI. Chosen, the
+// "Jan builds it for me": one of two buttons the start flow's questions had
+// (start-flow.ts, plugged in by start-hooks.ts); the other was their own AI.
+// The questions are gone since 16 December 2026, so nobody chooses it now
+// (it was off already); a build that waits still finishes here. To be
+// deleted, with its admin list and BUILD_TOOLS. Chosen, the
 // company is made at sign-up from the founder's own line, and Jan joins it as
 // an ordinary member
 // (members.ts) through a separate account, BUILDER_EMAIL: shown in the

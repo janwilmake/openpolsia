@@ -264,7 +264,7 @@ export async function handleTrialStart(request: Request, env: Env, url: URL): Pr
       .run();
     // No email or name: the company DO has no founder to write to. Its slug
     // says nothing (co-<id>): a trial's hosts can't look like anyone's
-    company = await createCompanyRecord(env, { id: userId, email: null, name: null }, idea ? "describe" : "surprise", idea || undefined, site.id === DEFAULT_BRAND.id ? undefined : site.id, {
+    company = await createCompanyRecord(env, { id: userId, email: null, name: null }, "describe", idea || undefined, site.id === DEFAULT_BRAND.id ? undefined : site.id, {
       id: companyId,
       plainSlug: true
     });

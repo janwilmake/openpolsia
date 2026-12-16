@@ -309,8 +309,9 @@ export async function fieldCounts(db: D1Database, days = 30, now = Date.now()): 
 
 /** Links added behind the ones there are, each address once, up to
  *  LINKS_MAX. full: some didn't fit. onlyEmpty: only as the first ones. A
- *  first link after the admins' note: one more note is due (waitlistTick) */
-async function addLinks(db: D1Database, userId: string, links: string[], onlyEmpty = false): Promise<{ ok: boolean; full: string[] }> {
+ *  first link after the admins' note: one more note is due (waitlistTick).
+ *  Also the link createCompany gets with a first answer (mcp-account.ts) */
+export async function addLinks(db: D1Database, userId: string, links: string[], onlyEmpty = false): Promise<{ ok: boolean; full: string[] }> {
   let full: string[] = [];
   const r = await changeLinks(db, userId, (was) => {
     full = [];

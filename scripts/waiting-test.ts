@@ -350,7 +350,9 @@ await test("who waits: /dashboard has the same block as the waiting list's page,
   assert.ok(dash.includes(block), "the component as it is");
   assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))));
   assert.ok(dash.includes("Use another account") && dash.includes("back@example.com") && !dash.includes("Get started") && !dash.includes('href="/start"'));
-  for (const p of ["/start", "/start/new", "/start/grow", "/start/ai", "/start/connect/claude", "/start/done"]) assert.equal(at(await b.get(p)), "/dashboard", p);
+  for (const p of ["/start", "/start/ai", "/start/connect/claude", "/start/done"]) assert.equal(at(await b.get(p)), "/dashboard", p);
+  // The questions' old addresses: /start, and so the dashboard
+  for (const p of ["/start/new", "/start/grow"]) assert.equal(at(await b.get(p)), "/start", p);
   assert.equal(at(await b.post("/start/ai", { ai: "claude" })), "/dashboard");
   // Its forms come back to the page they are on
   assert.equal(at(await b.post("/waitlist/links", { links: "shop.example", from: "dashboard" })), "/dashboard");
@@ -361,12 +363,12 @@ await test("who waits: /dashboard has the same block as the waiting list's page,
   assert.ok(nl.includes('<div class="wl" lang="nl">') && nl.includes(LANGS.nl.landing.linksAsk));
 });
 
-await test("what someone typed on /start before they signed in is kept for their first company, and they land on the dashboard's block", async () => {
+await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; they land on the dashboard's block", async () => {
   const b = new Browser();
-  assert.equal(at(await b.post("/start/new", { onboarding: "idea", onboarding_text: "Zebra yoga" })), "/sign-in?next=/start");
+  assert.equal(at(await b.post("/start/new", { onboarding: "idea", onboarding_text: "Zebra yoga" })), "/start");
   assert.equal((await signIn("typed@example.com", "google", "/start", b)).to, "/start");
   assert.equal(at(await b.get("/start")), "/dashboard");
-  assert.match(q(`SELECT onboarding FROM "user" WHERE email = 'typed@example.com'`)[0].onboarding, /Zebra yoga/);
+  assert.equal(q(`SELECT onboarding FROM "user" WHERE email = 'typed@example.com'`)[0].onboarding, null);
   assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST));
 });
 
@@ -388,7 +390,7 @@ await test("with a company (from Jan, say), a team or a connected AI: /dashboard
   run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-ai', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("ai@example.com"), new Date().toISOString());
   const page = plain(await (await ai.get("/dashboard")).text());
   assert.ok(page.includes("Your AI is ready: send it your first message.") && !page.includes("Get started") && page.includes("No companies for") && !page.includes(LIST));
-  assert.equal((await ai.get("/start")).status, 200);
+  assert.equal(at(await ai.get("/start")), "/start/done");
 });
 
 await test("who came in by a company's Claude organisation (auto-connect) is in its team: their first sign-in here goes to the dashboard with that company; never the list, a note or a welcome", async () => {
@@ -429,7 +431,7 @@ await test("WAITLIST off: new accounts go to the dashboard with Get started, and
   delete env.WAITLIST;
   assert.equal(where, "/dashboard");
   assert.ok(dash.includes("Get started") && !dash.includes(LIST));
-  assert.equal(start.status, 200);
+  assert.equal(at(start), "/start/ai");
 });
 
 // ---------- The welcome and the notes ----------

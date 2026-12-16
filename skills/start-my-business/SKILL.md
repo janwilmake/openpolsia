@@ -1,6 +1,6 @@
 ---
 name: start-my-business
-description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the company's FIRM.md (what it is, for whom, its stage), the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
+description: "Start the founder's business on OpenPolsia, fast: from one answer (their website or LinkedIn or another social, or an idea in one sentence) to a company with a live landing page that collects sign-ups within minutes, then the company's FIRM.md (what it is, for whom, its stage), the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
 ---
 
 # Start my business
@@ -20,17 +20,16 @@ How you work:
 
 ## 0. Where are we
 
-Call `whoami`. If it has `onboarding` (what the founder chose when they connected), do what it says: `createCompany` with that choice, then step 2 at once, no questions first. No company and no onboarding: step 1. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a FIRM.md document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies`, ask which one, and pass its id as `company` to every call.
+Call `whoami`. No company: do what it says to do now (usually step 1's question), then step 2 at once. With a company that already existed, step 2 doesn't apply (it never renames a company or puts a page live without asking): skip what is done, a FIRM.md document (step 3), a live website (`listApps`: the app "site" has a live version; else step 4, which asks first), the welcome email (step 5). If the founder has several companies, `listCompanies`, ask which one, and pass its id as `company` to every call.
 
-## 1. The idea
+## 1. The first question
 
-One question, then build. Ask which one fits:
+No company yet: ask one short question, nothing before it: "What's your website or LinkedIn (or another social)? Or tell me your idea in one sentence."
 
-- **I have an idea.** "What do you want to sell, and to whom?" One sentence is enough to start.
-- **I already have a business.** What they sell and its website, if there is one. Don't invent a new business: you grow the one they have.
-- **Surprise me.** Ask for a link about them (a profile or personal site) or their skills and interests. Many people share a name: only use facts from sources that clearly belong to this person (the same email, username or a linked profile), never guess where they live or what they do, and say which source you used. If you can't find them with confidence, work from what they told you and say so. Pick one business that fits them and say it in three lines.
+- **A link.** Look at that public page only. Their business: `createCompany` method "existing", text: the business in a line, link: the link (kept with their profile, so we can look at it too). Don't invent a new business: you grow the one they have. A page about them, not a business: ask in one line what they want to start.
+- **An idea.** `createCompany` method "idea", text: their sentence.
 
-Then `createCompany`: method "idea", "existing" or "surprise", with the founder's own words. Only when this business has no company yet. A project that grew inside another company of theirs (an app, its repo, a domain) gets its own company with `createCompany`, then `moveToCompany` brings each piece over with its data, one at a time (a dry run first says what moves and what stays).
+Only when this business has no company yet. A project that grew inside another company of theirs (an app, its repo, a domain) gets its own company with `createCompany`, then `moveToCompany` brings each piece over with its data, one at a time (a dry run first says what moves and what stays).
 
 The business is for someone else (a client, a friend, the person they are meeting): also follow for-someone-else.md (in this skill). It says what to leave out and how to hand it over.
 
