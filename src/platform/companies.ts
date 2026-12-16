@@ -1,6 +1,7 @@
 // Making a company, and deleting one for good: at the end of its days in the
 // trash (company-trash.ts: what deleteCompany does), and with the account.
 import { retireDpa } from "./company-dpa";
+import { forgetOldForms } from "./old-forms-gate";
 import { endPayer } from "../capabilities/payments/payer";
 import { forgetCompanyParents } from "./company-tree";
 import { endCompanyAds } from "../capabilities/ads/ads";
@@ -229,6 +230,7 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... its DPA acceptances stay 7 years, proof of the contract (company-dpa.ts)
   await retireDpa(env.DB, companyId).catch((e) => console.log("dpa retire on company delete failed", String(e).slice(0, 120)));
+  await forgetOldForms(env.DB, companyId).catch((e) => console.log("old forms forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
   // account's delete), not from the trash, where it was held already

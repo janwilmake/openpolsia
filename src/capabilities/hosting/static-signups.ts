@@ -25,11 +25,14 @@
 // and not counted. The newsletter box goes straight to the company's list
 // (the token was checked here once: Turnstile tokens work once).
 // The founder deletes sign-ups with deleteSignups (by address or date).
+// A page whose form posts to itself is served with that form pointed here
+// (old-forms.ts, withSavedForms).
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import { isSignupRequest, type AppEnv, type Tier } from "./app-serve";
-import { CONSENT_CHARS, listDoor, turnstileRequired, verifyTurnstile } from "../email/list-door";
+import { CONSENT_CHARS, listDoor, turnstileRequired, turnstileSiteKey, verifyTurnstile } from "../email/list-door";
+import type { OldFormPage } from "./old-forms";
 import { singleAddress } from "../email/address";
 
 export { isSignupRequest };
@@ -188,6 +191,33 @@ export interface StaticSignupDeps {
   list?(body: { email: string; form: string | null; page: string | null; ref: string | null; consent: string | null }): Promise<string>;
 }
 
+/** Whether the company's old sign-up forms save (old-forms.ts): its owner of
+ *  now was told by an email of ours, and nobody said no
+ *  (platform/old-forms-gate.ts writes it, migration 0166). */
+export async function oldFormsOn(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+  return !!(await db
+    .prepare(`SELECT 1 AS x FROM old_form_company o JOIN "company" c ON c.id = o.company_id AND c.user_id = o.told_user WHERE o.company_id = ? AND o.told_at <= ? AND o.no_at IS NULL`)
+    .bind(companyId, new Date(now).toISOString())
+    .first());
+}
+
+/** Longer pages are served as they are (the longest old page is 65 KB) */
+export const OLD_FORM_PAGE_CHARS = 1_000_000;
+
+export type SaveOldForms = typeof import("./old-forms").saveOldForms;
+/** A page's old sign-up forms pointed at /signup (old-forms.ts), with the
+ *  Turnstile widget where handleStaticSignup asks for its token. Whatever
+ *  goes wrong, the page is served as it is. */
+export async function withSavedForms(save: SaveOldForms, env: Partial<Env>, appEnv: AppEnv, html: string, page: Pick<OldFormPage, "url" | "isPage">): Promise<string> {
+  if (html.length > OLD_FORM_PAGE_CHARS || !/<form\b/i.test(html) || !/mail|correo|courriel/i.test(html)) return html;
+  try {
+    return await save(html, { ...page, siteKey: appEnv === "production" ? turnstileSiteKey(env, page.url.host) : null });
+  } catch (e) {
+    console.error("old forms: page served as it is", String(e).slice(0, 200));
+    return html;
+  }
+}
+
 /** POST /signup on a static site: as handleSignup answers it in a worker app. */
 export async function handleStaticSignup(request: Request, d: StaticSignupDeps): Promise<Response> {
   const url = new URL(request.url);
@@ -221,18 +251,23 @@ export async function handleStaticSignup(request: Request, d: StaticSignupDeps):
     for (const [k, v] of new URLSearchParams(raw)) if (Object.keys(fields).length < 30) fields[k] = v;
   }
   const keys = Object.keys(fields);
-  const pick = (test: (k: string) => boolean) => {
-    const k = keys.find(test);
-    return k ? String(fields[k]).trim() : "";
+  // Kept in a column of its own; every other field goes to the extra ones
+  const own = new Set<string>();
+  const pick = (...tests: RegExp[]) => {
+    const k = tests.map((t) => keys.find((k) => t.test(k))).find((k) => k !== undefined);
+    const value = k === undefined ? "" : String(fields[k]).trim();
+    if (value) own.add(k!);
+    return value;
   };
   if (keys.some((k) => HONEYPOTS.includes(k.toLowerCase()) && String(fields[k]).trim())) return answer(true, "Thanks! You're on the list.");
-  const email = pick((k) => /email/i.test(k)).toLowerCase();
+  const email = pick(/email/i).toLowerCase();
   if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email)) return answer(false, "Please enter a valid email address.");
-  const name = pick((k) => /name/i.test(k) && !/email/i.test(k)).slice(0, 100);
-  const message = pick((k) => /message|msg|comment/i.test(k)).slice(0, 1000);
+  const name = pick(/^(full|your)?[\s_-]*name$/i, /^(nombre|nome|nom|naam|vorname|prenom)$/i, /^(?!.*email).*name/i).slice(0, 100);
+  const message = pick(/message|msg|comment|mensaje|mensagem|messaggio|nachricht|bericht/i).slice(0, 1000);
   const extra: Record<string, string> = {};
   for (const k of keys) {
-    if (/email/i.test(k) || HONEYPOTS.includes(k.toLowerCase()) || k === TURNSTILE_FIELD || (name && /name/i.test(k)) || (message && /message|msg|comment/i.test(k))) continue;
+    // (a second address, a friend's say, is never kept)
+    if (own.has(k) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(fields[k]).trim()) || HONEYPOTS.includes(k.toLowerCase()) || k === TURNSTILE_FIELD) continue;
     const next = { ...extra, [k.slice(0, 50)]: String(fields[k]).slice(0, 500) };
     // At most 4 KB of extra fields: the rest is left out
     if (JSON.stringify(next).length > STATIC_SIGNUP_LIMITS.fieldsBytes) break;

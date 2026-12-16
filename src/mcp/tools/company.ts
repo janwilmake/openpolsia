@@ -48,6 +48,7 @@ import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedI
 import { ROLE_NOTE } from "../../platform/members";
 import { CUSTOMER_DATA_LABEL, PHONE_KEY_NOT_REPLACED, attestLink, setCustomerData } from "../../platform/customer-data";
 import { acceptDpa, dpaInput, dpaPath } from "../../platform/company-dpa";
+import { stopOldForms } from "../../platform/old-forms-gate";
 import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
@@ -344,6 +345,10 @@ export function companyInfoTools(ctx: ToolContext) {
           .object({ legalName: z.string(), regNo: z.string(), address: z.string(), contactEmail: z.string().optional(), accept: z.boolean() })
           .optional()
           .describe("Owner or admin, alone, only after the founder's yes: accept our DPA (/dpa) for the business: its legal name, registration number (e.g. KvK), registered address; contactEmail for privacy notices (default the owner's). The answer has the filled-in copy's link"),
+        oldForms: z
+          .boolean()
+          .optional()
+          .describe("Owner or admin, alone, only when the founder says no: false, for good: what visitors send with the website's old sign-up forms isn't saved"),
         parent: z
           .string()
           .nullable()
@@ -357,7 +362,18 @@ export function companyInfoTools(ctx: ToolContext) {
           .describe(`Only the KPIs named change ({name, remove: true} drops one; max ${KPIS_MAX}). Default: visitors, sign-ups, paying customers, revenue, or the founder's own. Values only from real numbers`),
         source: z.enum(RUN_SOURCES).optional().describe("routine: no person in this chat (the owner's connection only). Default chat")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, dpa, parent, oneLiner, stage, kpis, source }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets, customerData, dpa, oldForms, parent, oneLiner, stage, kpis, source }) => {
+        // No to saving what old sign-up forms send (old-forms-gate.ts): alone
+        if (oldForms !== undefined) {
+          if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, dpa, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give oldForms alone." };
+          if (oldForms) return { error: "Only false. To save sign-ups, let the website's form post to /signup (the signup-form recipe), then deployApp and promoteApp." };
+          const role = ctx.mcp?.role ?? "owner";
+          if (role !== "owner" && role !== "admin") return { error: "Only the company's owner and admins change this." };
+          if (!ctx.env) return { error: "Not available here." };
+          const out = await stopOldForms(ctx.env, ctx.companyId, { kind: "mcp", userId: ctx.mcp?.userId ?? "", label: ctx.mcp?.actor ?? null, via: "mcp" });
+          if ("error" in out) return out;
+          return { updated: true, oldForms: false, note: "Old sign-up forms save nothing, for good. Sign-ups saved before stay: queryAppDb lists them, changeAppData deleteSignups deletes them." };
+        }
         // The DPA accepted for the business (company-dpa.ts): alone
         if (dpa !== undefined) {
           if ([name, slug, description, postalAddress, identity, clear, accountSecrets, customerData, parent, oneLiner, stage, kpis].some((v) => v !== undefined)) return { error: "Give dpa alone." };

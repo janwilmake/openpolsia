@@ -370,7 +370,7 @@ import {
 } from "./app-scripts";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
-import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, oldFormsOn, readStaticSignups, staticSignupCount, storeStaticSignup, withSavedForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import type { buildApp } from "./app-build";
@@ -5414,6 +5414,7 @@ export class CompanyApps {
       this.accountSecrets().catch(() => null),
       // Old versions judged (app-trust.ts) before a sandbox id names them
       this.settleTrust().catch(() => null),
+      asks && this.knowOldForms(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
       asks && this.knowPays(this.version(env === "preview" ? asks.preview_version : asks.production_version)),
       this.usageStatus().catch(() => null), // (kept: read again below)
     ]);
@@ -5433,7 +5434,7 @@ export class CompanyApps {
     } catch (e) {
       console.error("apps: usage not read", String(e).slice(0, 200));
     }
-    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}|${budget || ""}`;
+    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}|${budget || ""}|${this.oldForms?.on || ""}`;
     const ck = name + "\u0001" + env;
     const hit = this.recordCache.get(ck);
     // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
@@ -5448,7 +5449,7 @@ export class CompanyApps {
     // Whether its code may run was never read (D1 failed): no "needs a card"
     // page for a company that may well have one; the edge answers 503
     if (a && this.paidCache?.known === false && this.version(env === "preview" ? a.preview_version : a.production_version)?.kind === "worker") throw new Error("the owner's account couldn't be read");
-    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}) };
+    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}), ...(this.oldForms?.on ? { oldForms: true as const } : {}) };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
     else {
@@ -6195,6 +6196,26 @@ export class CompanyApps {
     }
   }
 
+  /** Whether its old sign-up forms save (old-forms.ts), read at most once a
+   *  minute, only for a site that may be served from files. A read that
+   *  failed keeps the last answer; without one it is no. */
+  private oldForms: { on: boolean; at: number } | null = null;
+  private async knowOldForms(v: VersionRow | undefined): Promise<void> {
+    if (!v || !this.o.env?.DB || (v.kind !== "static" && this.paidCache?.value) || (this.oldForms && Date.now() - this.oldForms.at < 60_000)) return;
+    const was = this.oldForms?.on;
+    const on = await oldFormsOn(this.o.env.DB, await this.o.companyId()).catch((e) => {
+      if (!/no such table/i.test(String(e))) console.error("apps: old forms not read", String(e).slice(0, 200));
+      return was ?? false;
+    });
+    this.oldForms = { on, at: Date.now() };
+    if (was !== undefined && was !== on) this.near.changed();
+  }
+  /** The owner was told, or said no: seen at once. */
+  oldFormsChanged(): void {
+    this.oldForms = null;
+    this.recordsChanged();
+  }
+
   /** Its apps sign in by email link only: the switch "This company holds
    *  customer data" is on and neither Google nor Microsoft has a DPA with us
    *  (subprocessors.ts). As last read, for sandboxId (synchronous); the
@@ -6536,6 +6557,7 @@ export class CompanyApps {
         ran = (!v.has_app_class || this.entryDefault(v)) && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       },
+      forms: (html, page) => withSavedForms(async (h, p) => (await late()).saveOldForms(h, p), this.o.env, env, html, page),
       // A sign-up on a site served from files (static-signups.ts)
       signup: async (req) =>
         handleStaticSignup(req, {
