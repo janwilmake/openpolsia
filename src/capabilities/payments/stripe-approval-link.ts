@@ -42,7 +42,10 @@
 // (approvalPage with a confirmation instead of a link), and Confirm, by
 // the link or the inbox, needs a passkey check of the founder's in the last
 // STEPUP_MS (an AI driving the browser can't pass the system's prompt).
-// The chat's yes (via "chat") is the founder's own opt-in and stays as it was.
+// A rule (an app's live one, the posting rule) lasts: its check is made for
+// that card alone and used once, not a batch's (OWN_CHECK_ACTIONS).
+// The chat's yes (via "chat") is the founder's own opt-in and stays as it
+// was, but never turns the posting rule on: that is always the passkey.
 // A single post's link needs no passkey and isn't in the inbox (an admin
 // decides it too); the posting rule, which lets the AI post from then on, does.
 import { recordAudit } from "../../platform/audit";
@@ -57,8 +60,8 @@ import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHT
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
 import { snapshotLanding } from "../ads/ads-landing";
 import { selfFetch } from "../../platform/self-fetch";
-import { closeCardConfirmation, inboxLine, indexCard } from "../../platform/confirmations";
-import { hasStepup, stepupBanner, verifyHref } from "../../platform/stepup";
+import { cardConfirmationId, closeCardConfirmation, inboxLine, indexCard } from "../../platform/confirmations";
+import { hasStepup, stepupBanner, useStepup, verifyHref } from "../../platform/stepup";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { confirmText, ownerAccountFor, startSharing } from "./stripe-owner";
@@ -75,6 +78,8 @@ export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
 export const APPROVAL_LINKS_PER_DAY = 50;
 /** Card actions only a confirm link approves, never decideCard over MCP */
 export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION, STRIPE_OWNER_ACCOUNT_ACTION, STRIPE_SHARED_LINK_ACTION, POST_RULE_ACTION];
+/** ... of which the founder's yes outlasts a batch's passkey check */
+const OWN_CHECK_ACTIONS = [STRIPE_APP_RULE_ACTION, POST_RULE_ACTION];
 const TOKEN = /^opap_[A-Za-z0-9_-]{43}$/;
 const MINUTES = APPROVAL_LINK_TTL_MS / 60_000;
 export const approvalLinkHash = (token: string) => sha256Hex("stripe-approval:" + token);
@@ -266,6 +271,8 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   }
   if (!post && company.role !== "owner") return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
   const postRule = action === POST_RULE_ACTION;
+  // A standing permission to post: never by a yes in the chat (the AI could post with it at once)
+  if (postRule && who.via === "chat") return pageOf("On the page", "Only the owner turns a posting rule on, with their passkey: open the link, or your approvals page.", 409);
   const rule = action === STRIPE_APP_RULE_ACTION;
   // An ad campaign (ads-tools.ts): its card's lines, exactly what is approved
   const ads = action === ADS_CAMPAIGN_ACTION;
@@ -287,11 +294,14 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
 
   // Approving needs the founder's passkey check (stepup.ts), except their own
   // yes in the chat, and a single post (the rule that covers posts needs it)
-  const stepped = post || who.via === "chat" || (await hasStepup(request, env, userId));
+  const own = OWN_CHECK_ACTIONS.includes(action) && who.via === "link";
+  const only = own ? ("confirmation" in source ? source.confirmation : await cardConfirmationId(env.DB, userId, company.id, card.id)) : null;
+  if (own && !only) return pageOf("Not now", "This can't be checked now. Ask your agent for a new link.", 409);
+  const stepped = post || who.via === "chat" || (await hasStepup(request, env, userId, only ? { purpose: only } : {}));
   // Without one the page says what to do first (verify, add one, wait for it, where it is)
   const shown = async (r: Response) => {
     if (stepped) return r;
-    const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname)];
+    const [html, banner] = [await r.text(), await stepupBanner(env, userId, url, url.pathname, only)];
     return new Response(html.replace("<main>", () => "<main>" + banner), { status: r.status, headers: CONSENT_HEADERS });
   };
   const getPage = async (): Promise<Response> => {
@@ -328,7 +338,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   const decision = form.get("decision");
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
   // Confirm without a passkey check: to the check first (nothing used up)
-  if (decision === "approve" && !stepped) return new Response(null, { status: 303, headers: { Location: verifyHref(url.pathname), "Cache-Control": "no-store" } });
+  if (decision === "approve" && !stepped) return new Response(null, { status: 303, headers: { Location: verifyHref(url.pathname, only), "Cache-Control": "no-store" } });
   // A post as the founder read it (the link stays unused when it changed since)
   const current = post && decision === "approve" ? await stub.mcpPostSeen(ref, card.id) : null;
   if (current && "error" in current.shown) return pageOf("Nothing done", `This post can't go out as it is: ${current.shown.error} The link still works.`, 409);
@@ -351,6 +361,7 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
       : { ok: false as const, why: "the campaign has no landing page" };
     if (!snap.ok) return pageOf("Nothing done", `The ad's landing page couldn't be read: ${snap.why}. Fix the page, then open this link again (it is still unused).`, 400);
   }
+  if (only && decision === "approve" && !(await useStepup(request, env, userId, only))) return new Response(null, { status: 303, headers: { Location: verifyHref(url.pathname, only), "Cache-Control": "no-store" } });
   // Used at once (one use), only by the founder it was made for: a second
   // click finds it used
   const used =

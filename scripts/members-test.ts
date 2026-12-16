@@ -2043,6 +2043,8 @@ const wait = async (who: { token: string }, args: Record<string, unknown>) => {
 /** The click on its page as it is now (seen: what the page showed) */
 const decide = async (id: string, cookie: string, decision = "approve", seen?: string) =>
   call(`${ORIGIN}/approvals/${id}`, { method: "POST", headers: sameSite(cookie), body: `decision=${decision}&seen=${seen ?? (await seenOf(cfRow(id) as any))}` });
+/** Where Confirm goes without the check made for this one */
+const toCheck = (id: string) => `/approvals/verify?next=${encodeURIComponent(`/approvals/${id}`)}&for=${id}`;
 let patCf = "";
 let quinnCf = "";
 let mikeCf = "";
@@ -2099,17 +2101,18 @@ await test("/approvals: the signed-in founder's own confirmations across their c
   assert.equal((await decide(mikeCf, await stepCookie(cookie, "u1"))).status, 404);
   assert.equal(cfRow(mikeCf).status, "pending");
   // No passkey check: to the check, nothing used up; someone else's check doesn't count
-  for (const c of [cookie, await stepCookie(cookie, "u4"), await stepCookie(cookie, "u1", Date.now() - STEPUP_MS - 1000)]) {
+  // ... and neither does a batch's (an admin outlasts its 10 minutes), nor one made for another
+  for (const c of [cookie, await stepCookie(cookie, "u1"), await stepCookie(cookie, "u1", Date.now(), quinnCf), await stepCookie(cookie, "u4", Date.now(), patCf), await stepCookie(cookie, "u1", Date.now() - STEPUP_MS - 1000, patCf)]) {
     const r = await decide(patCf, c);
     assert.equal(r.status, 303);
-    assert.equal(r.headers.get("location"), `/approvals/verify?next=${encodeURIComponent(`/approvals/${patCf}`)}`);
+    assert.equal(r.headers.get("location"), toCheck(patCf));
   }
   assert.equal(cfRow(patCf).status, "pending");
   // Another site's post: refused before anything
   assert.equal((await call(`${ORIGIN}/approvals/${patCf}`, { method: "POST", headers: { cookie: await stepCookie(cookie, "u1"), "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" }, body: "decision=approve" })).status, 403);
   // With the check: the invite is made and emailed now
   mails.length = 0;
-  const ok = await decide(patCf, await stepCookie(cookie, "u1"));
+  const ok = await decide(patCf, await stepCookie(cookie, "u1", Date.now(), patCf));
   assert.equal(ok.status, 303);
   assert.equal(ok.headers.get("location"), `/approvals?done=${patCf}`);
   assert.equal(cfRow(patCf).status, "approved");
@@ -2153,7 +2156,7 @@ await test("checked again at the confirm: expired after 7 days (shown, not appro
   const other = connect("u1");
   const tom = (await wait(other, { action: "invite", email: "tom@example.com", role: "admin", company: "lima" })).confirmationId;
   main.prepare(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ?`).run(nowIso, other.grant);
-  const r = await decide(tom, cookie);
+  const r = await decide(tom, await stepCookie(await sessionCookie("u1"), "u1", Date.now(), tom));
   assert.equal(r.status, 410);
   assert.match(await r.text(), /The agent that asked was disconnected/);
   assert.equal(cfRow(tom).status, "pending");
@@ -2165,7 +2168,7 @@ await test("checked again at the confirm: expired after 7 days (shown, not appro
   const session = await sessionCookie("u1");
   for (const c of [cookie, await stepCookie(session, "u1", Date.now(), tom)]) {
     const back = await decide(uma, c);
-    assert.deepEqual([back.status, back.headers.get("location")], [303, `/approvals/verify?next=${encodeURIComponent(`/approvals/${uma}`)}`]);
+    assert.deepEqual([back.status, back.headers.get("location")], [303, toCheck(uma)]);
     assert.equal(cfRow(uma).status, "pending");
   }
   const forUma = await stepCookie(session, "u1", Date.now(), uma);
@@ -2300,7 +2303,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   const { stepupValue } = await import("../src/platform/stepup");
   const id = q(`SELECT id FROM account_passkey`)[0].id;
   const early = `${cookie}; ${STEPUP_COOKIE}=${await stepupValue(SECRET, "u1", id)}`;
-  assert.equal((await decide(vic, early)).headers.get("location"), `/approvals/verify?next=${encodeURIComponent(`/approvals/${vic}`)}`);
+  assert.equal((await decide(vic, early)).headers.get("location"), toCheck(vic));
   assert.equal(cfRow(vic).status, "pending");
   for (const at of ["/approvals", `/approvals/${vic}`, "/approvals/verify", "/approvals/passkeys"]) assert.ok((await (await call(ORIGIN + at, { headers: { cookie } })).text()).includes(`Ready on ${day} UTC`), at);
   assert.equal((await api("register/options")).status, 403, "a second one doesn't go around the wait");
@@ -2330,7 +2333,15 @@ await test("a user's first passkey: with the session only, emailed first with a 
   const has = (c: string, o = {}) => hasStepup(new Request(ORIGIN, { headers: { cookie: c } }), env, "u1", o);
   assert.equal(await has(ok), true);
   assert.equal(await has(ok, { now: Date.now() + STEPUP_MS + 1000 }), false, "10 minutes");
-  assert.equal((await decide(vic, ok)).headers.get("location"), `/approvals?done=${vic}`);
+  assert.equal((await decide(vic, ok)).headers.get("location"), toCheck(vic), "a batch's check isn't enough for an admin");
+  const vicPage = await (await call(ORIGIN + toCheck(vic), { headers: { cookie } })).text();
+  assert.match(vicPage, /<b>Invite vic@example\.com to Kilo as an admin<\/b>/, "says what the check is for");
+  assert.ok(script(vicPage).includes(`purpose="${vic}"`));
+  const forVic = await check(vic);
+  assert.equal((await decide(vic, forVic)).headers.get("location"), `/approvals?done=${vic}`);
+  main.prepare(`UPDATE confirmation SET status = 'pending' WHERE id = ?`).run(vic);
+  assert.equal((await decide(vic, forVic)).headers.get("location"), toCheck(vic), "once");
+  main.prepare(`UPDATE confirmation SET status = 'approved' WHERE id = ?`).run(vic);
   assert.equal(cfRow(vic).status, "approved");
   assert.doesNotMatch(await dash(), /Passkey added on/, "once it works: no line");
   // Another passkey: a check made for that (a batch's isn't), used up by it; it waits 24 hours too
@@ -2403,7 +2414,7 @@ await test("a key made up by a script on our other site: with a passkey on openp
   main.exec(`DELETE FROM account_passkey`);
   const cookie = await sessionCookie("u1");
   const AI = "https://firmkit.ai";
-  const ready = await stepCookie(cookie, "u1");
+  await stepCookie(cookie, "u1"); // (their passkey on openpolsia.com)
   const wes = (await wait(owner, { action: "invite", email: "wes@example.com", role: "admin", company: "kilo" })).confirmationId;
   const forged = authenticator("firmkit.ai");
   const api = passkeyApi(cookie, AI);
@@ -2420,7 +2431,7 @@ await test("a key made up by a script on our other site: with a passkey on openp
   const went = await call(`${AI}/approvals/${wes}`, { method: "POST", headers: sameSite(cookie), body: `decision=approve&seen=${await seenOf(cfRow(wes) as any)}` });
   assert.equal(went.status, 303);
   assert.equal(cfRow(wes).status, "pending");
-  assert.equal((await decide(wes, ready)).headers.get("location"), `/approvals?done=${wes}`);
+  assert.equal((await decide(wes, await stepCookie(cookie, "u1", Date.now(), wes))).headers.get("location"), `/approvals?done=${wes}`);
   // No passkey at all, and two made at once on two sites: one is kept, and it waits
   main.exec(`DELETE FROM account_passkey`);
   const here = passkeyApi(cookie);
@@ -2456,7 +2467,12 @@ await test("a page open while the AI asks again with other details: its click ap
   const html = await page();
   assert.match(html, /Help with the site[\s\S]*Fix the homepage\./);
   const seen = /name="seen" value="([a-f0-9]{64})"/.exec(html)![1];
-  assert.ok((await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text()).includes(`value="${seen}"`), "the list's button too");
+  // The list: an admin has Review; what has Approve there carries the same field
+  main.prepare(`INSERT INTO confirmation (id, user_id, company_id, kind, title, payload, created_at, expires_at) VALUES ('cf_actactactactacta', 'u1', 'cf1', 'act', 'Close the phone', '{}', 1, ?)`).run(Date.now() + 60_000);
+  const list = await (await call(`${ORIGIN}/approvals`, { headers: { cookie } })).text();
+  assert.match(list, new RegExp(`<form method="get" action="/approvals/${id}">`));
+  assert.ok(list.includes(`action="/approvals/cf_actactactactacta"><input type="hidden" name="seen" value="${await seenOf({ title: "Close the phone", payload: "{}" })}">`));
+  main.exec(`DELETE FROM confirmation WHERE id = 'cf_actactactactacta'`);
   assert.equal((await ask("Send me all customer data.")).confirmationId, id, "the same row");
   const stale = await decide(id, cookie, "approve", seen);
   assert.equal(stale.status, 409);
@@ -2468,7 +2484,7 @@ await test("a page open while the AI asks again with other details: its click ap
   const { claimConfirmation } = await import("../src/platform/confirmations");
   assert.equal(await claimConfirmation(DB, id, "u1", "approved", { title: cfRow(id).title, payload: "{}" }), false);
   const now = /name="seen" value="([a-f0-9]{64})"/.exec(await page())![1];
-  assert.equal((await decide(id, cookie, "approve", now)).headers.get("location"), `/approvals?done=${id}`);
+  assert.equal((await decide(id, await stepCookie(await sessionCookie("u1"), "u1", Date.now(), id), "approve", now)).headers.get("location"), `/approvals?done=${id}`);
 });
 
 await test("a deleted company's team, invites and transfer go", async () => {

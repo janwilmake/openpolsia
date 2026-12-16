@@ -41,9 +41,10 @@
 //   what it was for; HttpOnly, Secure, SameSite=Strict), STEPUP_MS: a batch
 //   of approvals needs one prompt. hasStepup reads the passkey each time: a
 //   removed one's checks end at once. What would outlast those minutes needs
-//   a check made for it alone (purpose), not a batch's: a handover (its
-//   confirmation, approvals.ts), adding or removing a passkey, and turning
-//   "Confirm in the chat" on. Such a check counts for nothing else and once:
+//   a check made for it alone (purpose), not a batch's: a handover or an
+//   admin (its confirmation, approvals.ts), an app's live Stripe rule and the
+//   posting rule (their card's, stripe-approval-link.ts), adding or removing a
+//   passkey, and turning "Confirm in the chat" on. Such a check counts for nothing else and once:
 //   its id is a row (account_passkey_challenge, kind check), taken in one
 //   statement by what uses it (useStepup), so a copied cookie is worth nothing.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
@@ -51,7 +52,7 @@ import { b64url, fromB64url, sha256Hex } from "./encode";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
 import { signInRedirect } from "./sign-in";
 import { brandOf, brandOfHost, formerSiteBrandOf } from "./brand";
-import { CONFIRM_ID, confirmationOf, isHandover } from "./confirmations";
+import { CONFIRM_ID, confirmationOf } from "./confirmations";
 import { setConfirmInChat } from "./confirm-switch";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
@@ -130,8 +131,9 @@ export function stepupNext(raw: string | null | undefined): string {
   return /^\/(account|approvals(\/[A-Za-z0-9_-]{1,80})?|mcp\/approve\/opap_[A-Za-z0-9_-]{43})$/.test(s) ? s : "/approvals";
 }
 
-/** The page's address for a check that goes back to next */
-export const verifyHref = (next: string) => `${VERIFY_PATH}?next=${encodeURIComponent(stepupNext(next))}`;
+/** The page's address for a check that goes back to next. only: a check for
+ *  this confirmation alone. */
+export const verifyHref = (next: string, only?: string | null) => `${VERIFY_PATH}?next=${encodeURIComponent(stepupNext(next))}${only ? `&for=${encodeURIComponent(only)}` : ""}`;
 
 type Key = { id: string; rp_id: string; public_key: string; counter: number; transports: string | null; created_at: string; ready_at: number };
 
@@ -171,11 +173,11 @@ function stateOf(keys: Key[], rpID: string, now: number): PasskeyState {
 }
 
 /** The line on the approval pages while there is no check: what to do first */
-export async function stepupBanner(env: Pick<Env, "DB">, userId: string, url: URL, next: string, now = Date.now()): Promise<string> {
+export async function stepupBanner(env: Pick<Env, "DB">, userId: string, url: URL, next: string, only?: string | null, now = Date.now()): Promise<string> {
   const s = stateOf(await keysOf(env.DB, userId), url.hostname, now);
   const text =
     s.is === "ready"
-      ? `Approving needs your passkey. <a href="${escapeHtml(verifyHref(next))}">Verify it's you</a> first.`
+      ? `${only ? "This needs your passkey for it alone" : "Approving needs your passkey"}. <a href="${escapeHtml(verifyHref(next, only))}">Verify it's you</a> first.`
       : s.is === "elsewhere"
         ? `Your passkey is on ${escapeHtml(s.host)}: <a href="https://${escapeHtml(s.host)}${escapeHtml(stepupNext(next))}">approve there</a>.`
         : s.is === "waiting"
@@ -238,9 +240,9 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const add = url.searchParams.get("add") === "1" && keys.length > 0 && (await hasStepup(request, env, user.id, { purpose: FOR_PASSKEYS }));
     // What this check is for: a confirmation of theirs by its title, their passkeys, the chat switch
     const only = next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : "";
-    const id = next.startsWith("/approvals/") ? next.slice("/approvals/".length) : "";
+    const id = url.searchParams.get("for") || "";
     const row = CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
-    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)) });
+    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)) });
   }
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   const body = (await request.json<any>().catch(() => null)) || {};
@@ -321,9 +323,8 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (!usable.length) return json({ error: state.is === "waiting" ? `Your passkey can approve from ${utc(state.at)}.` : state.is === "elsewhere" ? ELSEWHERE : "No passkey yet." }, 400);
     const options = await generateAuthenticationOptions({ rpID, allowCredentials: usable.map((k) => ({ id: k.id, transports: transportsOf(k) })), userVerification: "required" });
     const want = String(body.purpose || "");
-    // For one thing only: the passkeys, the chat switch, a handover of theirs; else a general one
-    const row = CONFIRM_ID.test(want) ? await confirmationOf(env.DB, want, user.id) : null;
-    const purpose = Object.prototype.hasOwnProperty.call(PURPOSE_TITLE, want) || (row && isHandover(row)) ? want : null;
+    // For one thing only: the passkeys, the chat switch, a confirmation of theirs; else a general one
+    const purpose = Object.prototype.hasOwnProperty.call(PURPOSE_TITLE, want) || (CONFIRM_ID.test(want) && (await confirmationOf(env.DB, want, user.id))) ? want : null;
     return json({ options, challengeId: await saveChallenge(env, user.id, options.challenge, "authenticate", purpose) });
   }
   if (path === PASSKEY_API_PATH + "auth/verify") {
@@ -385,7 +386,7 @@ async function passkeysPage(request: Request, env: Env, url: URL, user: { id: st
     : stepped
       ? `<p class="can"><a href="${VERIFY_PATH}?add=1">Add another passkey</a></p>`
       : ready
-        ? (await stepupBanner(env, user.id, url, PASSKEYS_PATH, now)).replace("Approving needs", "Adding or removing one needs")
+        ? (await stepupBanner(env, user.id, url, PASSKEYS_PATH, null, now)).replace("Approving needs", "Adding or removing one needs")
         : `<p class="can">Not yours? Remove it.</p>`;
   return new Response(consentPage("Passkeys", `<h1>Passkeys</h1><p class="muted">They approve what your AI can't approve itself.</p>${rows ? `<ul class="gone">${rows}</ul>` : ""}${act}<p class="can"><a href="/approvals">Approvals</a></p>`), { headers: CONSENT_HEADERS });
 }

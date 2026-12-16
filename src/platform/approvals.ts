@@ -3,8 +3,8 @@
 // writes, an app's live rule, ads, handovers and admins, deletes a restore
 // doesn't undo. One line each (what, company, who asked, when, until when)
 // with Approve and Decline, so a batch goes one after the other after a
-// call; a card (its amount, customer or rule is on its page) and a handover
-// have Review instead. Approving needs a passkey check in the last STEPUP_MS (stepup.ts),
+// call; a card (its amount, customer or rule is on its page), a handover
+// and an admin have Review instead. Approving needs a passkey check in the last STEPUP_MS (stepup.ts),
 // declining doesn't.
 // - GET /approvals: the list (only the signed-in user's own rows, of
 //   companies they still own). ?done=<id>: what came of the last one.
@@ -13,7 +13,7 @@
 // - POST /approvals/<id> decision=approve|reject (same-origin only, worker.ts
 //   isCrossSiteWrite): checked again (theirs, waiting, not expired, still
 //   what the page showed (seen), the asking connection still connected), used
-//   once, then run. A handover needs a passkey check made for it alone.
+//   once, then run. A handover or an admin needs a passkey check made for it alone.
 // - /approvals/verify, /approvals/passkeys: stepup.ts.
 // The pages have no script, a strict CSP and are never framed (CONSENT_HEADERS).
 import { escapeHtml, type Env } from "./types";
@@ -21,7 +21,7 @@ import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
-import { CARD_ACTION_LABEL, INBOX_PATH, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { CARD_ACTION_LABEL, INBOX_PATH, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, needsOwnCheck, settleConfirmation, type ConfirmationRow } from "./confirmations";
 import { handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { liveGrant } from "../mcp/grants";
@@ -64,7 +64,7 @@ async function items(env: Env, userId: string): Promise<Item[]> {
   for (const r of rows) {
     let title = r.title;
     let askedBy = r.asked_by || "";
-    let review = isHandover(r);
+    let review = needsOwnCheck(r);
     if (r.kind === "card") {
       const card = (await cardsOf(r)).find((c) => c.id === r.card_id);
       const action = String((card?.payload as any)?._action || "");
@@ -158,8 +158,9 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (row.kind === "card") return approvalPage(request, env, url, { confirmation: row.id }, { id: user.id, email: user.email, via: "link" }, ctx);
   if (row.status !== "pending") return pageOf("Already handled", `This isn't waiting any more (${row.status}). Nothing was done now.`, 410);
   if (row.expires_at <= Date.now()) return pageOf("Expired", "This waited 7 days, the most. Ask your AI again if you still want it.", 410);
-  const stepped = await hasStepup(request, env, user.id, isHandover(row) ? { purpose: row.id } : {});
-  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path), path);
+  const only = needsOwnCheck(row) ? row.id : null;
+  const stepped = await hasStepup(request, env, user.id, only ? { purpose: only } : {});
+  if (request.method === "GET") return itemPage(row, stepped ? "" : await stepupBanner(env, user.id, url, path, only), path);
 
   const body = await request.text().catch(() => "");
   const form = new URLSearchParams(body.length <= 2000 ? body : "");
@@ -167,13 +168,13 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Decline on the page.", 400);
   if (decision === "approve") {
     if (form.get("seen") !== (await seenOf(row))) return pageOf("It changed", "Your AI asked for this again with other details after this page was made. Nothing was done: open it again and look.", 409);
-    if (!stepped) return back303(verifyHref(path));
+    if (!stepped) return back303(verifyHref(path, only));
     // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts)
     const own = row.kind === "act" && !row.grant_id;
     const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
     if (!own && (!grant || grant.user_id !== user.id)) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
-    // A handover's check is for it alone, once
-    if (isHandover(row) && !(await useStepup(request, env, user.id, row.id))) return back303(verifyHref(path));
+    // A handover's or an admin's check is for it alone, once
+    if (only && !(await useStepup(request, env, user.id, only))) return back303(verifyHref(path, only));
   }
   if (!(await claimConfirmation(env.DB, row.id, user.id, decision === "approve" ? "approved" : "declined", decision === "approve" ? row : undefined))) return pageOf("Already handled", "This isn't waiting any more, or it changed just now. Nothing was done.", 410);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);

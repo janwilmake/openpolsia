@@ -434,7 +434,7 @@ const TOOLS: McpToolDef[] = [
     title: "Posting rule",
     description:
       "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
-      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click turns it on. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own approval.\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own approval.\n" +
       "[stopPostingRule] Stops it at once: every post waits for the founder again.",
     inputSchema: {
       type: "object",
@@ -1344,7 +1344,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
 }
 
 /** postRule: ask the owner for the posting rule (a card and a confirm link,
- *  only their click turns it on: the model could otherwise set it and use
+ *  only their click with their passkey turns it on, never a yes in the chat: the model could otherwise set it and use
  *  it), or stop it at once (post-rule.ts). */
 async function postRule(x: AppToolContext, company: McpAppCompany, a: Record<string, any>): Promise<McpCallAnswer> {
   const before = await postRuleOf(x.env.DB, company.id);
@@ -1361,7 +1361,7 @@ async function postRule(x: AppToolContext, company: McpAppCompany, a: Record<str
   if ("error" in link) return fail(link.error);
   x.waitUntil(x.stub.mcpAccountNote("asked you for a posting rule (a card and a confirm link)", x.actor).catch(() => {}));
   return answer(
-    `Not on yet: only the owner turns on a posting rule. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it allows (${ruleText(r)}) and click Allow (it needs their passkey, and also waits on their approvals page for 7 days).${before ? ` Until then the rule that is on stays: ${ruleText(before)}.` : " Until then every post waits for them."} The card waits in listApprovals (id ${card.cardId}).`,
+    `Not on yet: only the owner turns on a posting rule. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it allows (${ruleText(r)}) and click Allow (it needs their passkey, never only a yes in the chat, and also waits on ${link.approvals?.inbox ?? "their approvals page"} for 7 days).${before ? ` Until then the rule that is on stays: ${ruleText(before)}.` : " Until then every post waits for them."} The card waits in listApprovals (id ${card.cardId}).`,
     { action: "allow", networks: r.networks, maxPerDay: r.maxPerDay, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
   );
 }

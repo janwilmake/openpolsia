@@ -6247,14 +6247,29 @@ companies.c1.db.exec(STRIPE_LOCAL_SQL);
 const liveKey = "opsk_live_" + "A".repeat(42) + "L";
 
 /** A live Stripe request's confirm link, opened or clicked in a browser */
+/** A rule outlasts a batch's 10 minutes: refused with a batch's check and one
+ *  made for something else, the link still unused (entry: its inbox entry) */
+async function ownCheck(url: string, entry: string) {
+  for (const purpose of [undefined, "passkeys", "cf_AAAAAAAAAAAAAAAA"]) {
+    const r = await call(url, { method: "POST", headers: sameSite(await stepped(founder, purpose), { "content-type": "application/x-www-form-urlencoded" }), body: "decision=approve" });
+    assert.equal(r.status, 303, String(purpose));
+    assert.equal(new URL(r.headers.get("location")!, ORIGIN).searchParams.get("for"), entry);
+  }
+}
 /** The founder's session with a passkey check a moment ago (stepup.ts: approving needs one; its own checks: confirmations-test.ts) */
-const stepped = async (cookie: string) => {
+const stepped = async (cookie: string, purpose?: string) => {
   const user = /sess_([A-Za-z0-9]+)_/.exec(decodeURIComponent(cookie))?.[1];
-  return user ? `${cookie}; ${await stepupFor(main, SECRET, user)}` : cookie;
+  return user ? `${cookie}; ${await stepupFor(main, SECRET, user, { purpose })}` : cookie;
 };
 const openLink = async (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie: await stepped(cookie) } } : {});
-const clickLink = async (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
-  call(url, { method: "POST", headers: sameSite(await stepped(cookie), { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+const clickLink = async (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) => {
+  const click = async (purpose?: string) =>
+    call(url, { method: "POST", headers: sameSite(await stepped(cookie, purpose), { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+  const r = await click();
+  // A rule: sent to a check for it alone, then clicked again
+  const only = r.status === 303 && new URL(r.headers.get("location")!, ORIGIN).searchParams.get("for");
+  return only ? click(only) : r;
+};
 
 await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
@@ -6510,6 +6525,7 @@ await test("decideCard and stripeRule: allowing an app's kind of live request is
     assert.equal((await clickLink(byModel.data.approvalUrl, three)).status, 404);
     assert.equal(rules().length, 0);
     // The founder's click allows it
+    await ownCheck(byModel.data.approvalUrl, q(`SELECT id FROM confirmation WHERE card_id = ?`, byModel.data.card.id)[0].id);
     const allowed = await clickLink(byModel.data.approvalUrl, founder);
     assert.equal(allowed.status, 200);
     assert.match(await allowed.text(), /Allowed.*shop can send this kind of live request now/s);
@@ -6702,7 +6718,9 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     // ... which lets the AI post from then on: the owner's passkey, and it waits in their inbox
     const noKey = await bare(ask.data.approvalUrl, "decision=approve");
     assert.equal(noKey.status, 303);
-    assert.match(noKey.headers.get("location")!, /^\/approvals\/verify\?next=/);
+    const entry = q(`SELECT id FROM confirmation WHERE card_id = ?`, ask.data.cardId)[0].id;
+    assert.equal(new URL(noKey.headers.get("location")!, ORIGIN).searchParams.get("for"), entry);
+    await ownCheck(ask.data.approvalUrl, entry);
     assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0);
     assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ? AND status = 'pending'`, ask.data.cardId)[0].n, 1);
     const allowed = await clickLink(ask.data.approvalUrl, founder);

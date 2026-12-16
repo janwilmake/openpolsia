@@ -66,6 +66,14 @@ export function isHandover(r: Pick<ConfirmationRow, "kind" | "payload">): boolea
   }
 }
 
+/** What lasts longer than a batch's 10 minutes: a handover, a new admin. It
+ *  needs a passkey check made for it alone (stepup.ts), so its page first. */
+export const needsOwnCheck = (r: Pick<ConfirmationRow, "kind">): boolean => r.kind === "team";
+
+/** The inbox entry of a card (its own check is made for it), or null */
+export const cardConfirmationId = (db: D1Database, userId: string, companyId: string, cardId: string): Promise<string | null> =>
+  db.prepare(`SELECT id FROM confirmation WHERE company_id = ? AND card_id = ? AND user_id = ?`).bind(companyId, cardId, userId).first<{ id: string }>().then((r) => r?.id ?? null);
+
 /** A new confirmation (kind team, delete or act), or why not. The same pending
  *  ask (same company, kind and key) is given back instead of a second one. */
 export async function addConfirmation(

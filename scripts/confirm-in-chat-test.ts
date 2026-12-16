@@ -6,6 +6,8 @@
 // faked. Buying a domain, a number and ads, with their own fakes, are in
 // domain-sales-test, phone-test and ads-test.
 import { stepupFor } from "./stepup-fake";
+import { sha256Hex } from "../src/platform/encode";
+import { approvalLinkHash } from "../src/capabilities/payments/stripe-approval-link";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -537,18 +539,29 @@ await test("an app's live Stripe rule: the same", async () => {
   assert.equal(allow.actions.length, 1, allow.raw);
 });
 
-await test("the posting rule (post-rule.ts): postRule allow's link has a code too; the founder's yes in the chat turns it on as their click would, nothing before", async () => {
+await test("the posting rule (post-rule.ts): never by a yes in the chat: the answer has the link and the approvals page, no code; a code made for it anyway does nothing", async () => {
   companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status = 'pending'", now);
   run(`DELETE FROM post_rule`);
   const r = await tool(ada, "postRule", { action: "allow", networks: ["linkedin", "x"], maxPerDay: 2 });
   assert.match(r.raw, /\/mcp\/approve\/opap_/, "the link is there as always");
-  assert.equal(r.actions.length, 1, r.raw);
-  assert.match(r.actions[0].what, /Let your AI approve its own posts\?/);
-  assert.match(r.actions[0].what, /on LinkedIn and X, at most 2 a day/);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM post_rule`)[0].n, 0, "nothing on yet");
-  const done = await confirm(ada, r.actions[0].code);
-  assert.ok(!done.isError, done.raw);
-  assert.deepEqual(q(`SELECT networks, max_per_day, user_id FROM post_rule WHERE company_id = 'c1'`), [{ networks: '["linkedin","x"]', max_per_day: 2, user_id: "u1" }]);
+  assert.match(r.raw, /needs their passkey, never only a yes in the chat, and also waits on https:\/\/openpolsia\.com\/approvals for 7 days/);
+  assert.equal(r.actions.length, 0, r.raw);
+  const card = q(`SELECT card_id AS id FROM confirmation WHERE company_id = 'c1' AND status = 'pending' ORDER BY rowid DESC LIMIT 1`)[0].id;
+  const again = await tool(ada, "decideCard", { id: card, decision: "approve" });
+  assert.match(again.raw, /\/mcp\/approve\/opap_/);
+  assert.equal(again.actions.length, 0, "decideCard's link neither");
+  const link = r.raw.match(/\/mcp\/approve\/(opap_[A-Za-z0-9_-]{43})/)![1];
+  run(
+    `INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at) SELECT ?, grant_id, user_id, 'c1', ?, 'x', ?, ? FROM stripe_approval_link WHERE token_hash = ?`,
+    await sha256Hex(`confirm-chat:${q(`SELECT grant_id AS g FROM stripe_approval_link WHERE token_hash = ?`, await approvalLinkHash(link))[0].g}:RULECODE`), JSON.stringify({ k: "approve", hash: await approvalLinkHash(link) }), now, Date.now() + 60_000, await approvalLinkHash(link)
+  );
+  const forced = await confirm(ada, "RULECODE");
+  assert.ok(forced.isError);
+  assert.match(forced.data.error, /only its page can do it now\. This call did nothing/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM post_rule`)[0].n, 0);
+  assert.equal(q(`SELECT used_at AS u FROM stripe_approval_link WHERE token_hash = ?`, await approvalLinkHash(link))[0].u, null, "the link still works");
+  // On (as the owner's click with their passkey stores it)
+  run(`INSERT INTO post_rule (company_id, networks, max_per_day, user_id, created_at) VALUES ('c1', '["x"]', 2, 'u1', ?)`, now);
   // Stopping it: at once, no code
   const stop = await tool(ada, "postRule", { action: "revoke" });
   assert.equal(stop.actions.length, 0);
