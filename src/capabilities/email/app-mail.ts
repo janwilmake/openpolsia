@@ -913,8 +913,6 @@ export function forwardTag(tags: unknown): string | null {
   return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
-/** The company of a company email (tags op_company and op_kind mail, or
- *  outreach: earlier outreach email, outreach.ts), or null. */
 /** The company of a forward to its owner (owner-mail.ts OWNER_MAIL_KIND), or null */
 export function ownerMailTag(tags: unknown): string | null {
   const map: Record<string, string> = {};
@@ -926,6 +924,8 @@ export function ownerMailTag(tags: unknown): string | null {
   return map.op_kind === "owner_mail" && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
+/** The company of a company email (tags op_company and op_kind mail, or
+ *  outreach: earlier outreach email, outreach.ts), or null. */
 export function companyMailTag(tags: unknown): string | null {
   const map: Record<string, string> = {};
   if (Array.isArray(tags)) {
