@@ -387,6 +387,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       autoConnect: await by("claude_org_trust", "ORDER BY created_at", ["set_by", "off_by"]),
       // The DPA accepted for it (company-dpa.ts)
       dpa: await by("company_dpa", "ORDER BY id"),
+      // Told that its website's old forms save, or said no (old-forms-gate.ts)
+      oldForms: await by("old_form_company", "", ["told_mail"]),
       ...data
     });
   }
@@ -789,6 +791,9 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE ai_attestation SET user_id = '' WHERE user_id = ?`,
     // A DPA they accepted for a company stays with it (company-dpa.ts), not who
     `UPDATE company_dpa SET accepted_by = '', accepted_by_email = NULL WHERE accepted_by = ?`,
+    // That a company's old forms may not save stays with it (old-forms-gate.ts), not who
+    `UPDATE old_form_company SET no_by = '' WHERE no_by = ?`,
+    `UPDATE old_form_company SET told_user = '' WHERE told_user = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is
     `UPDATE notice_send SET email = 'deleted account' WHERE user_id = ?`

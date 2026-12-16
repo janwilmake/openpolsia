@@ -4,7 +4,8 @@
 // (storeStaticSignup on its SQLite). A visitor gets the page, sends the form
 // it holds as a browser would, and the address is in the list. And every
 // form that must stay as it is: the page goes out byte for byte. Turnstile is
-// faked (the Worker's fetch). The pages are made up here.
+// faked (the Worker's fetch). The pages are made up here. Only for a company
+// whose owner was told and didn't say no (the record's oldForms).
 // Run: node scripts/check.mjs old-forms
 import assert from "node:assert/strict";
 import { build } from "esbuild";
@@ -14,6 +15,7 @@ const SOURCE = `
 import { DurableObject } from "cloudflare:workers";
 import { AppEdge } from "./src/capabilities/hosting/app-edge";
 import { readStaticSignups, storeStaticSignup } from "./src/capabilities/hosting/static-signups";
+import { saveOldForms } from "./src/capabilities/hosting/old-forms";
 const tokens = [];
 globalThis.fetch = async (url, init) => {
   if (!String(url).includes("/turnstile/v0/siteverify")) throw new Error("no network here: " + url);
@@ -26,7 +28,7 @@ export class CompanyDO extends DurableObject {
   set(site) { this.site = site; }
   appEdgeRecord(app, env) {
     const s = this.site;
-    return { app, env, found: true, main: s.main ?? true, disabled: false, previewToken: "tok", tier: s.tier || "free", overLimit: false, stamp: "s",
+    return { app, env, found: true, main: s.main ?? true, disabled: false, previewToken: "tok", tier: s.tier || "free", overLimit: false, stamp: "s", ...(s.oldForms === false ? {} : { oldForms: true }),
       version: { id: "v", filesId: "v", hash: "h", kind: s.kind || "static", database: false, files: Object.keys(s.files), serverModules: s.serverModules || [], loaderId: null, ...(s.redirects ? { redirects: s.redirects } : {}), ...(s.assets ? { assets: s.assets } : {}) } };
   }
   appEdgeFile(id, path) { return this.site.files[path] ?? null; }
@@ -47,7 +49,9 @@ export default {
     const preview = request.headers.get("x-preview");
     // (the runtime's own host: the site's address comes in a header)
     const to = new Request("https://" + (request.headers.get("x-host") || "acme.openpolsia.app") + u.pathname + u.search, request);
-    return new AppEdge().serve(to, { ...env, ...on }, ctx, { companyId: company, slug: "acme", app: "site", env: preview ? "preview" : "production", via: "subdomain", ...(preview ? { token: "tok" } : {}) });
+    const edge = new AppEdge();
+    edge.saveOldForms = saveOldForms;
+    return edge.serve(to, { ...env, ...on }, ctx, { companyId: company, slug: "acme", app: "site", env: preview ? "preview" : "production", via: "subdomain", ...(preview ? { token: "tok" } : {}) });
   }
 };`;
 
@@ -81,7 +85,7 @@ async function test(name: string, fn: () => Promise<unknown>) {
 }
 
 let companies = 0;
-type Site = { files: Record<string, string>; kind?: string; tier?: string; main?: boolean; serverModules?: string[]; redirects?: unknown[]; assets?: unknown };
+type Site = { files: Record<string, string>; oldForms?: boolean; kind?: string; tier?: string; main?: boolean; serverModules?: string[]; redirects?: unknown[]; assets?: unknown };
 async function site(files: string | Record<string, string>, more: Partial<Site> = {}, headers: Record<string, string> = {}) {
   const base = { "x-company": "c" + ++companies, ...headers };
   const go = (path: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => mf.dispatchFetch("http://x" + path, { redirect: "manual", ...init, headers: { ...base, ...init.headers } } as any);
@@ -103,11 +107,12 @@ async function site(files: string | Record<string, string>, more: Partial<Site> 
         if (name && name in values) body.append(name, values[name]);
       }
       if (o.token) body.append("cf-turnstile-response", o.token);
-      const to = new URL(attr(tag, "action") || path, "http://x" + path).pathname;
+      const at = new URL(attr(tag, "action") || path, "http://x" + path);
+      const to = at.pathname + at.search;
       const post = attr(tag, "method")?.toLowerCase() === "post";
       return post
         ? go(to, { method: "POST", body: body.toString(), headers: { "content-type": attr(tag, "enctype") || "application/x-www-form-urlencoded", referer: `https://${headers["x-host"] || "acme.openpolsia.app"}${path}`, "cf-connecting-ip": o.ip || "198.51.100.7" } })
-        : go(to + "?" + body);
+        : go(at.pathname + "?" + body);
     }
   };
 }
@@ -122,9 +127,9 @@ await test("a form that posts to its own page is saved: no action, an empty one,
     assert.equal(res.headers.get("content-type"), "text/html;charset=utf-8");
     assert.equal(res.headers.get("cache-control"), "public, max-age=60");
     const sent = await res.text();
-    const rest = (h: string) => h.replace(/<form\b[^>]*>/, "<form>");
+    const rest = (h: string) => h.replace(/<form\b[^>]*>/, "<form>").replace(/<input type="text" name="website_url"[^>]*>/, "");
     assert.equal(rest(sent), rest(html), attrs);
-    assert.match(sent, /<form [^>]*action="\/signup"/, attrs);
+    assert.match(sent, /<form [^>]*action="\/signup\?f=old"/, attrs);
     const ok = await s.send({ email: "Ann@example.com" });
     assert.equal(ok.status, 200, attrs);
     assert.match(await ok.text(), /Thanks! You're on the list\.|Thanks! You&#39;re on the list\./);
@@ -134,11 +139,11 @@ await test("a form that posts to its own page is saved: no action, an empty one,
 });
 
 await test("a form without a method (the address went into the URL) is posted; an email field without a name gets one; every form of the page; other fields kept", async () => {
-  const get = await site(FORM("", '<input type="text" name="name"><input type="email" name="email"><textarea name="message"></textarea>'));
+  const get = await site(FORM("", '<input type="text" name="name" placeholder="Your name"><input type="email" name="email"><textarea name="message" placeholder="Your message"></textarea>'));
   assert.equal((await get.send({ name: "Bo", email: "bo@example.com", message: "Hi" })).status, 200);
   assert.deepEqual((await get.saved()).rows.map((r) => [r.name, r.email, r.message]), [["Bo", "bo@example.com", "Hi"]]);
 
-  const two = FORM('method="post"', '<input type=email placeholder="Your email">') + FORM('method="post" action="#b"', '<input type="email" name="correo"><input name="telefono" type="tel">');
+  const two = FORM('method="post"', '<input type=email placeholder="Your email">') + FORM('method="post" action="#b"', '<input type="email" name="correo"><input name="telefono" type="tel" placeholder="Tel&eacute;fono">');
   const s = await site(two);
   assert.equal((await s.send({ email: "a@example.com" })).status, 200);
   assert.equal((await s.send({ email: "b@example.com", telefono: "123" }, { nth: 1 })).status, 200);
@@ -213,7 +218,49 @@ await test("left as they are, byte for byte: forms with a target, sensitive fiel
     "in a script": `<script>const t = \`${FORM(post)}\`</script>`,
     "no form at all": '<input type="email" placeholder="Email"><a href="mailto:hi@example.com">Join</a>',
     "eleven fields": FORM(post, email + Array.from({ length: 10 }, (_, i) => `<input name="q${i}">`).join("")),
-    "a very long page": FORM(post) + " ".repeat(1_000_000)
+    "a very long page": FORM(post) + " ".repeat(1_000_000),
+    // Only what we know: a name we don't know, or a word, and it stays
+    "a password called pwd": FORM(post, email + '<input name="pwd" placeholder="Password">'),
+    "Kennwort": FORM(post, email + '<label for="k">Kennwort</label><input id="k" name="kennwort">'),
+    "mot de passe": FORM(post, email + '<input name="motdepasse" placeholder="Mot de passe">'),
+    "a password in a name field": FORM(post, email + '<label for="n">Password</label><input id="n" name="name">'),
+    "a one-time code": FORM(post, email + '<input name="code" inputmode="numeric" placeholder="6-digit code">'),
+    "a one-time code by autocomplete": FORM(post, email + '<input name="name" autocomplete="one-time-code" placeholder="Name">'),
+    "Kontonummer": FORM(post, email + '<input name="kontonummer" placeholder="Kontonummer">'),
+    "Kontonummer in a message field": FORM(post, email + '<label for="m">Kontonummer</label><input id="m" name="message">'),
+    "N&uacute;mero de cuenta": FORM(post, email + '<label>N&uacute;mero de cuenta <input name="mensaje"></label>'),
+    "Num&eacute;ro de carte": FORM(post, email + '<input name="message" placeholder="Num&eacute;ro de carte">'),
+    "Codice fiscale": FORM(post, email + '<label for="c">Codice fiscale</label><input id="c" name="cognome">'),
+    "personnummer": FORM(post, email + '<input name="personnummer" placeholder="Personnummer">'),
+    "cpfCliente": FORM(post, email + '<input name="cpfCliente" placeholder="CPF">'),
+    "health": FORM(post, email + '<label for="h">Any health conditions?</label><textarea id="h" name="message"></textarea>'),
+    "pregnancy": FORM(post, email + '<input name="comments" placeholder="Are you pregnant?">'),
+    "religion": FORM(post, email + '<select name="type"><option>Christian</option><option>Muslim</option><option>Jewish</option></select>'),
+    "ethnicity": FORM(post, email + '<label>Ethnicity <input name="type"></label>'),
+    "a criminal record": FORM(post, email + '<input name="question" placeholder="Do you have a criminal record?">'),
+    "a child's name": FORM(post, email + '<label for="c">Your child&rsquo;s name</label><input id="c" name="name">'),
+    "a child's age": FORM(post, email + '<input name="message" placeholder="Child\'s age">'),
+    "a birthday by autocomplete": FORM(post, email + '<input name="name" placeholder="Name" autocomplete="bday">'),
+    "Accedi": FORM(post, email, "Accedi"),
+    "Entrar": FORM(post, email, "Entrar"),
+    "Acceder": FORM(post, email, "Acceder"),
+    "Anmelden": FORM(post, email, "Jetzt anmelden"),
+    "Logga in": FORM(post, email, "Logga in"),
+    "a login form by id": FORM(`id="loginForm" ${post}`, email, "Get started"),
+    "Reset password": FORM(post, email, "Reset password"),
+    "send a reset link": FORM(post, email, "Send me a reset link"),
+    "pay": FORM(post, email, "Pagar"),
+    "a payment by class": FORM(`class="checkout" ${post}`, email, "Get it"),
+    "delete my data": FORM(post, email, "Delete my data"),
+    "request deletion": FORM(post, email, "Request deletion of my data"),
+    "a question outside a label": FORM(post, email + "<div>Passport number</div><input name=\"x1\">"),
+    "a question outside a label, a known name": FORM(post, email + "<div>Passport number</div><input name=\"message\">"),
+    "a field without words": FORM(post, email + '<input name="name">'),
+    "a handler on an element around the form": `<div onsubmit="send(event)">${FORM(post)}</div>`,
+    "data-action around the form": `<div data-controller="signup" data-action="submit->signup#send">${FORM(post)}</div>`,
+    "data-action on the button": `<form ${post}>${email}<button data-action="signup#send">Join</button></form>`,
+    "a friend's address": FORM(post, email + '<input type="email" name="friend_email" placeholder="Your friend&rsquo;s email">'),
+    "a button that says nothing of signing up": FORM(post, email, "Send")
   };
   for (const [what, html] of Object.entries(left)) assert.equal(await (await site({ "index.html": html, "thanks.html": "x" })).page(), html, what);
   // The post of such a form is refused as before, and nothing is kept
@@ -226,15 +273,60 @@ await test("left as they are, byte for byte: forms with a target, sensitive fiel
 await test("not mistaken for another kind: a script that does something else, smooth scrolling, structured data, 'no credit card required' beside the form, a card-like class", async () => {
   const post = 'class="card signup" method="post" action="#"';
   for (const more of ["<script>year.textContent = new Date().getFullYear()</script>", "<script>a.addEventListener('click', (e) => { e.preventDefault(); scroll() })</script>", "<script>f.addEventListener('submit', () => { thanks.hidden = false })</script>", '<script src="/menu.js"></script>', '<script type="application/ld+json">{"potentialAction":"fetch(submit) preventDefault"}</script>', "<p>No credit card required. Already in? Log in.</p>"]) {
-    assert.match(await (await site(FORM(post) + more)).page(), /action="\/signup"/, more);
+    assert.match(await (await site(FORM(post) + more)).page(), /action="\/signup\?f=old"/, more);
   }
   // Ordinary contact fields, and a newsletter box nobody ticked yet
-  const s = await site(FORM(post, '<input type="email" name="email"><input name="name"><input name="business_name"><select name="type"><option>a</select><input type="checkbox" name="newsletter" value="yes">'));
+  const s = await site(FORM(post, '<input type="email" name="email"><input name="name" placeholder="Name"><input name="business_name" placeholder="Business name"><select name="type"><option>a</select><input type="checkbox" name="newsletter" value="yes">'));
   assert.equal((await s.send({ email: "a@example.com", name: "Ann", business_name: "Kites Ltd", type: "a" })).status, 200);
   assert.deepEqual((await s.saved()).rows.map((r) => [r.name, r.fields]), [["Ann", { business_name: "Kites Ltd", type: "a" }]]);
   assert.deepEqual((await s.saved()).subscribed, [], "no tick, no newsletter");
   await s.send({ email: "b@example.com", newsletter: "yes" });
   assert.deepEqual((await s.saved()).subscribed, ["b@example.com"], "the tick asks for the double opt-in");
+});
+
+await test("the forms of the real pages: other languages, an example name, the site's name on the button, a question with a label; mensaje and mensagem are the message", async () => {
+  const es = await site(FORM('method="post" action=""', '<label for="n">Nombre</label><input id="n" name="nombre" placeholder="Ej. Mar&iacute;a P&eacute;rez"><input type="email" name="correo" placeholder="Tu correo"><textarea name="mensaje" placeholder="&iquest;Qu&eacute; necesitas?"></textarea>', "Quiero acceso anticipado"));
+  assert.equal((await es.send({ nombre: "Ana", email: "ana@example.com", mensaje: "Hola" })).status, 200);
+  assert.deepEqual((await es.saved()).rows.map((r) => [r.name, r.email, r.message]), [["Ana", "ana@example.com", "Hola"]]);
+  const pt = await site(FORM('method="post"', '<input name="nome" placeholder="Seu nome"><input type="email" name="email" placeholder="Seu melhor email"><textarea name="mensagem" placeholder="Mensagem (opcional)"></textarea>', "Quero participar"));
+  assert.equal((await pt.send({ nome: "Rui", email: "rui@example.com", mensagem: "Ol&aacute;" })).status, 200);
+  assert.deepEqual((await pt.saved()).rows.map((r) => r.message), ["Ol&aacute;"]);
+  const fr = await site(FORM('method="post"', '<label for="p">Pr&eacute;nom</label><input id="p" name="prenom" placeholder="Jean Dupont"><input type="email" name="email" placeholder="Votre email">', "Je m&rsquo;inscris"));
+  assert.match(await fr.page(), /action="\/signup\?f=old"/);
+  const brand = await site(FORM('method="post"', '<input type="email" name="email" placeholder="you@example.com">', "Join Roar Kingdom"), {}, { "x-host": "roar-kingdom.openpolsia.app" });
+  assert.match(await brand.page(), /action="\/signup\?f=old"/);
+  const select = await site(FORM('method="post"', '<input type="email" name="email"><label for="r">What best describes you?</label><select id="r" name="role"><option>Business owner</option><option>Agency</option></select>'));
+  assert.match(await select.page(), /action="\/signup\?f=old"/);
+});
+
+await test("a field for bots, as in our recipes: in every form we change, out of sight; filled in, nothing is kept", async () => {
+  const s = await site(FORM('method="post"'));
+  const html = await s.page();
+  assert.match(html, /<input type="text" name="website_url" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute!important;width:1px!important;height:1px!important;[^"]*opacity:0!important;[^"]*">/);
+  assert.equal((await s.send({ email: "bot@example.com", website_url: "https://spam.example" })).status, 200);
+  assert.equal((await s.saved()).rows.length, 0);
+  assert.equal((await s.send({ email: "ann@example.com", website_url: "" })).status, 200);
+  assert.equal((await s.saved()).rows.length, 1);
+});
+
+await test("a second address (a friend's, confirm_email) and a box ticked beforehand are never kept", async () => {
+  const s = await site(FORM('method="post"'));
+  await s.go("/signup?f=old", { method: "POST", body: "email=a%40example.com&confirm_email=a%40example.com&friend_email=b%40example.com&company=Kites", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.9" } });
+  assert.deepEqual((await s.saved()).rows.map((r) => r.fields), [{ company: "Kites" }]);
+  const ticked = FORM('method="post"', '<input type="email" name="email"><label><input type="checkbox" name="newsletter" value="yes" checked> Send me news</label>');
+  assert.equal(await (await site(ticked)).page(), ticked);
+});
+
+await test("the gate: a company whose owner wasn't told (or said no) gets its page byte for byte, and a post from an old form is refused; /signup itself still saves", async () => {
+  const html = FORM('method="post"');
+  const s = await site(html, { oldForms: false });
+  assert.equal(await s.page(), html);
+  const post = (path: string) => s.go(path, { method: "POST", body: "email=a%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.8" } });
+  // A page that was still open from before the no
+  assert.equal((await post("/signup?f=old")).status, 405);
+  assert.equal((await s.saved()).rows.length, 0);
+  assert.equal((await post("/signup")).status, 200);
+  assert.equal((await s.saved()).rows.length, 1);
 });
 
 await test("the limits are /signup's: honeypots, a bad address, a repeat, 5 a visitor a day", async () => {
@@ -253,7 +345,7 @@ await test("Turnstile: the widget where /signup asks for its token (a live site 
   const html = await on.page();
   assert.equal(html.match(/<div class="cf-turnstile" data-sitekey="0xSITE" data-appearance="interaction-only"><\/div>/g)?.length, 2);
   assert.equal(html.match(/turnstile\/v0\/api\.js/g)?.length, 1);
-  assert.match(html, /<\/button><div class="cf-turnstile"/, "inside the form");
+  assert.match(html, /<\/button><input type="text" name="website_url"[^>]*><div class="cf-turnstile"/, "inside the form");
   assert.equal((await on.send({ email: "a@example.com" })).status, 400, "no token");
   assert.equal((await on.send({ email: "a@example.com" }, { token: "bad" })).status, 400);
   assert.equal((await on.saved()).rows.length, 0);
@@ -276,7 +368,7 @@ await test("Turnstile: the widget where /signup asks for its token (a live site 
 await test("which sites: every page of a static app, its 404 page, a worker website served as files; never a worker app, never a site that redirects /signup, never a file that isn't HTML; HEAD has no body", async () => {
   const html = FORM('method="post"');
   const s = await site({ "index.html": "home", "pricing.html": html, "blog/index.html": html, "404.html": html, "form.txt": html }, { main: false });
-  for (const path of ["/pricing", "/pricing.html", "/blog/", "/nowhere"]) assert.match(await s.page(path), /action="\/signup"/, path);
+  for (const path of ["/pricing", "/pricing.html", "/blog/", "/nowhere"]) assert.match(await s.page(path), /action="\/signup\?f=old"/, path);
   assert.equal((await s.go("/nowhere")).status, 404);
   assert.equal(await s.page("/form.txt"), html);
   assert.equal((await s.send({ email: "a@example.com" }, { path: "/pricing" })).status, 200);

@@ -22,6 +22,7 @@ import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
 import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
+import { handleOldFormsStop, OLD_FORMS_STOP_PATH } from "./platform/old-forms-gate";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
 import { ideasStatus, lastIdeas } from "./platform/ideas/state";
@@ -688,6 +689,8 @@ const worker = {
     // idea's button, and stop
     if (url.pathname.startsWith(IDEA_PATH)) return handleIdeaLink(request, env, url);
     if (url.pathname.startsWith(IDEAS_STOP_PATH)) return handleIdeasStop(request, env, url);
+    // The no to saving what a website's old sign-up forms send (signed, in the email about it: old-forms-gate.ts)
+    if (url.pathname.startsWith(OLD_FORMS_STOP_PATH)) return handleOldFormsStop(request, env, url);
     // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
     if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 

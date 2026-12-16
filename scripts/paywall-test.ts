@@ -451,6 +451,9 @@ await test("handleStaticSignup: with our widget on the host every live sign-up p
     assert.deepEqual([stored.at(-1)!.name, stored.at(-1)!.message, stored.at(-1)!.fields], ["Ann", "Hi", { business_name: "Kites Ltd", last_name: "Lee", comments: "Later", email_updates: "no" }]);
     await post("first_name=Ann&email=o%40x.co", "www.acme.com");
     assert.deepEqual([stored.at(-1)!.name, stored.at(-1)!.fields], ["Ann", {}]);
+    // A second address (a friend's, the same one again) is never kept
+    await post("email=q%40x.co&confirm_email=q%40x.co&friend=f%40x.co&city=Gouda", "www.acme.com");
+    assert.deepEqual(stored.at(-1)!.fields, { city: "Gouda" });
     // At most 4 KB of extra fields
     const big = Array.from({ length: 20 }, (_, i) => `f${i}=${"x".repeat(400)}`).join("&");
     assert.equal((await post(`email=d%40x.co&${big}`, "www.acme.com")).status, 200);

@@ -631,6 +631,9 @@ export interface AppRecord {
   /** The company's monthly budget is reached (usage.ts): no app code runs
    *  until this time (ISO: the next month), or until the budget is raised (admin API) */
   budget?: string;
+  /** Its old sign-up forms save (old-forms.ts): the owner was told and didn't
+   *  say no (platform/old-forms-gate.ts) */
+  oldForms?: true;
   version: RecordVersion | null;
   /** A hash of everything above: the edge asks "still this?" with it */
   stamp: string;
@@ -785,6 +788,11 @@ export async function recordStamp(content: unknown): Promise<string> {
  *  (AppTarget.noindex). */
 /** A sign-up form post: POST to /signup (on a site served from files,
  *  OpenPolsia saves it: static-signups.ts). */
+/** Where an old form is pointed (old-forms.ts): /signup, saying it came from
+ *  one, so it is refused once the company said no (AppRecord.oldForms). */
+export const OLD_FORM_ACTION = "/signup?f=old";
+const fromOldForm = (request: Request) => new URL(request.url).search === OLD_FORM_ACTION.slice("/signup".length);
+
 export function isSignupRequest(request: Request): boolean {
   if (request.method !== "POST") return false;
   const p = new URL(request.url).pathname;
@@ -908,7 +916,7 @@ async function imageOf(v: RecordVersion, path: string, deps: ServeDeps, range?: 
 /** Serve a version's files. `filesOnly`: a worker version served as files
  *  (never its server modules). `main`: the website, where an old GET
  *  sign-up form (?email=...) gets a notice instead of the page. */
-async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, opts: { main?: boolean; filesOnly?: boolean } = {}): Promise<Response> {
+async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, opts: { main?: boolean; filesOnly?: boolean; oldForms?: boolean } = {}): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     // A form on a static page can't be sent anywhere
     const res = page(405, "This form can't be sent", "This page can't receive forms yet. Please try again later.");
@@ -946,7 +954,7 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
   }
   if (!file) return page(404, "Page not found", "This page doesn't exist.");
   const url = new URL(request.url);
-  const saves = deps.forms && isHtml(file) && !movesSignup(v, url);
+  const saves = opts.oldForms && deps.forms && isHtml(file) && !movesSignup(v, url);
   const isPage = (pathname: string) => {
     const path = safeDecode(pathname);
     return path !== null && isHtml(find(pathname, path.replace(/^\/+/, "")) || "");
@@ -1133,12 +1141,12 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   if (wantsFavicon && fromFiles && !hasOwnFile(v, "favicon.ico")) return { response: defaultFavicon(request.method), kind: "static", lines };
   // A sign-up form on a site served from files (a static app, or the
   // website without the plan): OpenPolsia saves it (static-signups.ts)
-  if (deps.signup && isSignupRequest(request) && (v.kind === "static" || (rec.tier !== "paid" && rec.main))) {
+  if (deps.signup && isSignupRequest(request) && (rec.oldForms || !fromOldForm(request)) && (v.kind === "static" || (rec.tier !== "paid" && rec.main))) {
     return { response: await deps.signup(request), kind: "static", lines };
   }
   // Reading files can only fail on OpenPolsia's side (the caller answers
   // that); errors while the app runs are the app's
-  if (v.kind === "static") return { response: await serveFiles(v, request, deps, { main: rec.main }), kind: "static", lines };
+  if (v.kind === "static") return { response: await serveFiles(v, request, deps, { main: rec.main, oldForms: rec.oldForms }), kind: "static", lines };
   const read = request.method === "GET" || request.method === "HEAD";
   const pathname = new URL(request.url).pathname;
   // An assets folder (app-assets.ts): its files before the code, unless
@@ -1162,7 +1170,7 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     // The website stays readable without the subscription: its files are
     // served as a static app would (forms and APIs pause)
     if (rec.main && read && v.files.includes("index.html")) {
-      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true }), kind: "static", error: "Worker apps need the trial or subscription: served as static files.", lines };
+      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true, oldForms: rec.oldForms }), kind: "static", error: "Worker apps need the trial or subscription: served as static files.", lines };
     }
     return {
       response: page(503, "App paused", "This app is paused. Please come back later."),

@@ -25,9 +25,7 @@ import { build, type Metafile } from "esbuild";
 const MAX_FIRST_KB = 1315;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
-// 385: a served page's old sign-up forms pointed at /signup (old-forms.ts, 16
-// Dec 2026): on visitors' page views, so not behind late()
-const MAX_DOOR_KB = 385;
+const MAX_DOOR_KB = 380;
 
 const options = {
   bundle: true,

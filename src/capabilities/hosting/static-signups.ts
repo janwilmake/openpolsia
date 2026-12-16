@@ -32,7 +32,7 @@ import { escapeHtml } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import { isSignupRequest, type AppEnv, type Tier } from "./app-serve";
 import { CONSENT_CHARS, listDoor, turnstileRequired, turnstileSiteKey, verifyTurnstile } from "../email/list-door";
-import { saveOldForms, type OldFormPage } from "./old-forms";
+import type { OldFormPage } from "./old-forms";
 import { singleAddress } from "../email/address";
 
 export { isSignupRequest };
@@ -191,10 +191,31 @@ export interface StaticSignupDeps {
   list?(body: { email: string; form: string | null; page: string | null; ref: string | null; consent: string | null }): Promise<string>;
 }
 
+/** Whether the company's old sign-up forms save (old-forms.ts): its owner of
+ *  now was told by an email of ours, and nobody said no
+ *  (platform/old-forms-gate.ts writes it, migration 0166). */
+export async function oldFormsOn(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+  return !!(await db
+    .prepare(`SELECT 1 AS x FROM old_form_company o JOIN "company" c ON c.id = o.company_id AND c.user_id = o.told_user WHERE o.company_id = ? AND o.told_at <= ? AND o.no_at IS NULL`)
+    .bind(companyId, new Date(now).toISOString())
+    .first());
+}
+
+/** Longer pages are served as they are (the longest old page is 65 KB) */
+export const OLD_FORM_PAGE_CHARS = 1_000_000;
+
+export type SaveOldForms = typeof import("./old-forms").saveOldForms;
 /** A page's old sign-up forms pointed at /signup (old-forms.ts), with the
- *  Turnstile widget where handleStaticSignup asks for its token. */
-export function withSavedForms(env: Partial<Env>, appEnv: AppEnv, html: string, page: Pick<OldFormPage, "url" | "isPage">): Promise<string> {
-  return saveOldForms(html, { ...page, siteKey: appEnv === "production" ? turnstileSiteKey(env, page.url.host) : null });
+ *  Turnstile widget where handleStaticSignup asks for its token. Whatever
+ *  goes wrong, the page is served as it is. */
+export async function withSavedForms(save: SaveOldForms, env: Partial<Env>, appEnv: AppEnv, html: string, page: Pick<OldFormPage, "url" | "isPage">): Promise<string> {
+  if (html.length > OLD_FORM_PAGE_CHARS || !/<form\b/i.test(html) || !/mail|correo|courriel/i.test(html)) return html;
+  try {
+    return await save(html, { ...page, siteKey: appEnv === "production" ? turnstileSiteKey(env, page.url.host) : null });
+  } catch (e) {
+    console.error("old forms: page served as it is", String(e).slice(0, 200));
+    return html;
+  }
 }
 
 /** POST /signup on a static site: as handleSignup answers it in a worker app. */
@@ -241,11 +262,12 @@ export async function handleStaticSignup(request: Request, d: StaticSignupDeps):
   if (keys.some((k) => HONEYPOTS.includes(k.toLowerCase()) && String(fields[k]).trim())) return answer(true, "Thanks! You're on the list.");
   const email = pick(/email/i).toLowerCase();
   if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email)) return answer(false, "Please enter a valid email address.");
-  const name = pick(/^(full|your)?[\s_-]*name$/i, /^(?!.*email).*name/i).slice(0, 100);
-  const message = pick(/message|msg|comment/i).slice(0, 1000);
+  const name = pick(/^(full|your)?[\s_-]*name$/i, /^(nombre|nome|nom|naam|vorname|prenom)$/i, /^(?!.*email).*name/i).slice(0, 100);
+  const message = pick(/message|msg|comment|mensaje|mensagem|messaggio|nachricht|bericht/i).slice(0, 1000);
   const extra: Record<string, string> = {};
   for (const k of keys) {
-    if (own.has(k) || HONEYPOTS.includes(k.toLowerCase()) || k === TURNSTILE_FIELD) continue;
+    // (a second address, a friend's say, is never kept)
+    if (own.has(k) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(fields[k]).trim()) || HONEYPOTS.includes(k.toLowerCase()) || k === TURNSTILE_FIELD) continue;
     const next = { ...extra, [k.slice(0, 50)]: String(fields[k]).slice(0, 500) };
     // At most 4 KB of extra fields: the rest is left out
     if (JSON.stringify(next).length > STATIC_SIGNUP_LIMITS.fieldsBytes) break;
