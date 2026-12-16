@@ -10,6 +10,13 @@
 // Dates and our own keys only. A company's milestones are its owner's; who
 // is only in someone else's company has no step.
 //
+// Per company (0170): each company of theirs has its own step, so a second
+// company starts at its own first one. The founder's own milestones (an AI
+// connected, daily ideas, voice, their shared Stripe) count in each; a
+// company's (live, form, payments, socials) only in that one. The founder's
+// step is the one of the company used last (company.last_used_at: set by
+// any member's tool call or a dashboard visit too).
+//
 // What can't be known: a tool question nobody answered in Claude, an admin's
 // block, whether a visitor is the founder (a day with two or more counts),
 // whether a form that was sent was a test. Stripe gives no time for "form
@@ -85,6 +92,8 @@ export type Track = keyof typeof TRACKS;
 export type Milestone = { [T in Track]: keyof (typeof TRACKS)[T]["steps"] }[Track];
 export const MILESTONES = Object.values(TRACKS).flatMap((t) => Object.keys(t.steps)) as Milestone[];
 export type Milestones = Partial<Record<Milestone, string>>;
+/** The founder's own, not a company's: in each company of theirs, kept once (founder_step.milestones) */
+const OWN = ["signedUp", "connected", "used", "ideasOffered", "ideasTried", "ideasOn", "allowSaid", "allowSeen", "confirmOn"] as const satisfies readonly Milestone[];
 
 // ---------- The steps ----------
 
@@ -240,7 +249,7 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
 
 // ---------- Where it comes from ----------
 
-type Row = { u: string; k: string; v: string | number | null };
+type Row = { u: string; co?: string | null; k: string; v: string | number | null };
 const iso = (v: string | number | null | undefined): string | undefined => {
   if (v === null || v === undefined || v === "") return undefined;
   const t = typeof v === "number" ? v : /^\d{4}-\d{2}-\d{2}/.test(v) ? Date.parse(v) : NaN;
@@ -253,9 +262,10 @@ const WRITES = Object.entries(TOOL_META).filter(([, t]) => !t.annotations.readOn
 const CLAUDE_IDS = CLAUDE_APP_IDS.map((id) => `'${id}'`).join(", ");
 const called = (...tools: string[]) => `m.tool IN (${tools.map((t) => `'${t}'`).join(", ")})`;
 
-/** Each gives rows (u: the founder, k: what, v: when or how many). mine(x):
- *  the part of WHERE that keeps it to one person. Milestones are k = their
- *  name; what can change back starts with "=". */
+/** Each gives rows (u: the founder, co: the company, for what is one
+ *  company's; k: what, v: when or how many). mine(x): the part of WHERE that
+ *  keeps it to one person. Milestones are k = their name; what can change
+ *  back starts with "=". */
 function sources(mine: (col: string) => string): string[] {
   const own = `JOIN "company" c ON c.id = {t}.company_id AND c.id NOT IN (SELECT id FROM eval_company)`;
   const of = (t: string) => own.replace("{t}", t);
@@ -270,48 +280,50 @@ function sources(mine: (col: string) => string): string[] {
     `SELECT g.user_id AS u, '=grant' AS k, MAX(COALESCE(g.last_used_at, g.created_at)) || '|' || g.created_at || '|' || g.client_name AS v FROM mcp_grant g ${w("g.user_id", "g.client_id <> 'agent-trial' AND g.revoked_at IS NULL")} GROUP BY 1`,
     `SELECT g.user_id AS u, '=seen' AS k, MAX(MAX(COALESCE(g.seen_at, ''), COALESCE(g.last_used_at, ''))) AS v FROM mcp_grant g ${w("g.user_id", "g.revoked_at IS NULL")} GROUP BY 1`,
     `SELECT g.user_id AS u, 'used' AS k, MIN(m.at) AS v FROM mcp_call m JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'company' AS k, MIN(c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1`,
-    `SELECT c.user_id AS u, '=company' AS k, 1 AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1`,
+    `SELECT c.user_id AS u, c.id AS co, 'company' AS k, MIN(c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1, 2`,
+    // (v: when their AI last used it, for the step of the one they work on)
+    `SELECT c.user_id AS u, c.id AS co, '=company' AS k, COALESCE(c.last_used_at, c.created_at) AS v FROM "company" c ${w("c.user_id", "c.id NOT IN (SELECT id FROM eval_company)")} GROUP BY 1, 2`,
     // (2: a live redirect, live too: repo-index.ts)
-    `SELECT c.user_id AS u, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1`,
+    `SELECT c.user_id AS u, c.id AS co, '=live' AS k, 1 AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1, 2`,
     `SELECT l.user_id AS u, '=listed' AS k, 1 AS v FROM waitlist_contact l ${w("l.user_id")}`,
     `SELECT cm.user_id AS u, '=member' AS k, 1 AS v FROM company_member cm ${w("cm.user_id")} GROUP BY 1`,
     // An open invite to their verified address (waitlist.ts INVITES_SQL)
     `SELECT iu.id AS u, '=invited' AS k, MIN(i.created_at) AS v FROM company_invite i JOIN "user" iu ON iu.emailVerified = 1 AND i.email = lower(iu.email) ${w("iu.id", "i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > {nowMs}")} GROUP BY 1`,
     `SELECT g.user_id AS u, '=called' AS k, MAX(m.at) AS v FROM mcp_call m JOIN mcp_grant g ON g.id = m.grant_id ${w("g.user_id", "m.at > {week}")} GROUP BY 1`,
-    `SELECT e.user_id AS u, 'live' AS k, MIN(e.first_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'site_live'")} GROUP BY 1`,
+    // (one row per app name, so mostly the first company's; '': none known, the founder's only)
+    `SELECT e.user_id AS u, COALESCE(e.company_id, '') AS co, 'live' AS k, MIN(e.first_at) AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'site_live'")} GROUP BY 1, 2`,
     // Live, but from before it was recorded: from now on
-    `SELECT c.user_id AS u, 'live' AS k, 'now' AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'form' AS k, MIN(t.day) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id", "t.signups > 0")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'form' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${called("testAppWrite")}`)} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'visitor' AS k, MIN(t.day) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id", "t.visitors >= 2")} GROUP BY 1`,
-    `SELECT c.user_id AS u, '=visitors' AS k, SUM(t.visitors) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'domain' AS k, MIN(d.active_at) AS v FROM custom_domain d ${of("d")} ${w("c.user_id", "d.active_at IS NOT NULL AND d.added_by IS NULL")} GROUP BY 1`,
+    `SELECT c.user_id AS u, c.id AS co, 'live' AS k, 'now' AS v FROM company_app a ${of("a")} ${w("c.user_id", "a.live IN (1, 2)")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'form' AS k, MIN(t.day) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id", "t.signups > 0")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'form' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${called("testAppWrite")}`)} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'visitor' AS k, MIN(t.day) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id", "t.visitors >= 2")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, '=visitors' AS k, SUM(t.visitors) AS v FROM company_traffic_day t ${of("t")} ${w("c.user_id")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'domain' AS k, MIN(d.active_at) AS v FROM custom_domain d ${of("d")} ${w("c.user_id", "d.active_at IS NOT NULL AND d.added_by IS NULL")} GROUP BY 1, 2`,
     // Daily ideas: on is the second day it ran by itself (ideas/state.ts)
     `SELECT s.user_id AS u, 'ideasOffered' AS k, s.first_offered_at AS v FROM ideas_state s ${w("s.user_id")}`,
     `SELECT s.user_id AS u, '=ideasStopped' AS k, 1 AS v FROM ideas_state s ${w("s.user_id", "s.stopped_at IS NOT NULL")}`,
     `SELECT r.user_id AS u, 'ideasTried' AS k, MIN(r.at) AS v FROM ideas_run r ${w("r.user_id")} GROUP BY 1`,
     `SELECT r.user_id AS u, 'ideasOn' AS k, MIN(r.at) AS v FROM ideas_run r ${w("r.user_id", "r.asked = 0 AND r.day > (SELECT MIN(x.day) FROM ideas_run x WHERE x.user_id = r.user_id AND x.asked = 0)")} GROUP BY 1`,
     // Get paid: the company's own account, or the founder's shared one (stripe-owner.ts)
-    `SELECT c.user_id AS u, 'payAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("setupPayments", "stripeStatus"))} GROUP BY 1`,
-    `SELECT c.user_id AS u, '=paying' AS k, 1 AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${called("setupPayments")}`)} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'payForm' AS k, MIN(CASE WHEN s.onboarding_for_email IS NULL THEN s.created_at ELSE s.onboarding_opened_at END) AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live'")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'payDone' AS k, 'now' AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.details_submitted = 1")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'payReady' AS k, 'now' AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.charges_enabled = 1")} GROUP BY 1`,
+    `SELECT c.user_id AS u, c.id AS co, 'payAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("setupPayments", "stripeStatus"))} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, '=paying' AS k, 1 AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", `m.ok = 1 AND ${called("setupPayments")}`)} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'payForm' AS k, MIN(CASE WHEN s.onboarding_for_email IS NULL THEN s.created_at ELSE s.onboarding_opened_at END) AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live'")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'payDone' AS k, 'now' AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.details_submitted = 1")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'payReady' AS k, 'now' AS v FROM stripe_account s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.charges_enabled = 1")} GROUP BY 1, 2`,
     `SELECT s.user_id AS u, 'payForm' AS k, s.created_at AS v FROM stripe_owner_account s ${w("s.user_id")}`,
     `SELECT s.user_id AS u, 'payDone' AS k, 'now' AS v FROM stripe_owner_account s ${w("s.user_id", "s.details_submitted = 1")}`,
     `SELECT s.user_id AS u, 'payReady' AS k, 'now' AS v FROM stripe_owner_account s ${w("s.user_id", "s.charges_enabled = 1")}`,
-    `SELECT c.user_id AS u, CASE l.mode WHEN 'live' THEN 'offer' ELSE 'offerTest' END AS k, MIN(l.at) AS v FROM stripe_api_log l ${of("l")} ${w("c.user_id", `l.method = 'POST' AND l.status BETWEEN 200 AND 299 AND l.path IN (${OFFER_PATHS})`)} GROUP BY 1, 2`,
-    `SELECT c.user_id AS u, 'offer' AS k, MIN(l.created_at) AS v FROM stripe_shared_link l ${of("l")} ${w("c.user_id", "l.url IS NOT NULL")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_charge s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.captured > 0")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_shared_charge s ${of("s")} ${w("c.user_id")} GROUP BY 1`,
+    `SELECT c.user_id AS u, c.id AS co, CASE l.mode WHEN 'live' THEN 'offer' ELSE 'offerTest' END AS k, MIN(l.at) AS v FROM stripe_api_log l ${of("l")} ${w("c.user_id", `l.method = 'POST' AND l.status BETWEEN 200 AND 299 AND l.path IN (${OFFER_PATHS})`)} GROUP BY 1, 2, 3`,
+    `SELECT c.user_id AS u, c.id AS co, 'offer' AS k, MIN(l.created_at) AS v FROM stripe_shared_link l ${of("l")} ${w("c.user_id", "l.url IS NOT NULL")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_charge s ${of("s")} ${w("c.user_id", "s.mode = 'live' AND s.captured > 0")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'paid' AS k, MIN(s.created_at) AS v FROM stripe_shared_charge s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
     // Get seen
-    `SELECT c.user_id AS u, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("connectSocial", "connectUnipile", "inviteSocial"))} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1`,
-    `SELECT c.user_id AS u, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1`,
+    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(m.at) AS v FROM mcp_call m ${of("m")} ${mineCall} ${w("c.user_id", called("connectSocial", "connectUnipile", "inviteSocial"))} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'socialAsked' AS k, MIN(l.created_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'socialOpened' AS k, MIN(l.used_at) AS v FROM social_connect_link l ${of("l")} ${w("c.user_id", "l.used_at IS NOT NULL")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM social_account s ${of("s")} ${w("c.user_id")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.connected_at) AS v FROM unipile_account s ${of("s")} ${w("c.user_id", "s.connected_at IS NOT NULL")} GROUP BY 1, 2`,
+    `SELECT c.user_id AS u, c.id AS co, 'social' AS k, MIN(s.created_at) AS v FROM whatsapp_sender s ${of("s")} ${w("c.user_id", "s.status = 'ONLINE'")} GROUP BY 1, 2`,
     // Voice: Always allow, said (STEP_SAID_PATH) or seen: 3 calls of one connection within 10 seconds
     `SELECT e.user_id AS u, 'allowSaid' AS k, e.first_at AS v FROM funnel_event e ${w("e.user_id", "e.kind = 'voice' AND e.feature = 'allow'")}`,
     // (Claude only, by proof: mcp-clients.ts; at least one of the three a change, as reads may run unasked; only this person's calls when one)
@@ -330,11 +342,24 @@ function sources(mine: (col: string) => string): string[] {
   ];
 }
 
-export interface Founder {
-  id: string;
+/** One company of theirs: the founder's own milestones (an AI connected,
+ *  daily ideas, voice) with this company's, what is true of it now, its step */
+export interface CompanyPlace {
   milestones: Milestones;
   now: Now;
   place: Place;
+}
+
+export interface Founder {
+  id: string;
+  /** All their companies together: the first time anywhere */
+  milestones: Milestones;
+  now: Now;
+  /** The step of the company used last (company; company.last_used_at), else the founder's own (connect, make a company) */
+  place: Place;
+  company: string | null;
+  /** Each company of their own, by id */
+  companies: Map<string, CompanyPlace>;
 }
 
 /** Everyone (user: one person), from the sources and what was kept before.
@@ -360,65 +385,100 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
         )
       )
     );
-  const kept = await (o.user ? db.prepare(`SELECT user_id AS u, milestones AS v FROM founder_step WHERE user_id = ?1`).bind(o.user) : db.prepare(`SELECT user_id AS u, milestones AS v FROM founder_step`))
-    .all<{ u: string; v: string }>()
+  const kept = await (o.user ? db.prepare(`SELECT user_id AS u, milestones AS v, companies AS c FROM founder_step WHERE user_id = ?1`).bind(o.user) : db.prepare(`SELECT user_id AS u, milestones AS v, companies AS c FROM founder_step`))
+    .all<{ u: string; v: string; c: string | null }>()
     .then((r) => r.results ?? [])
     .catch(() => []);
-  const people = new Map<string, { m: Milestones; n: Now }>();
+  type Who = { m: Milestones; n: Now };
+  const blank = (): Who => ({ m: {}, n: { connected: false, company: false, live: false, listed: false, member: false, paying: false, card: false, visitors: 0, ideasStopped: false } });
+  const people = new Map<string, Who & { cos: Map<string, Who & { used?: string; made?: string }> }>();
   // Only who has an account (and no eval or trial user): the first source
-  for (const r of answers[0]) people.set(r.u, { m: {}, n: { connected: false, company: false, live: false, listed: false, member: false, paying: false, card: false, visitors: 0, ideasStopped: false } });
+  for (const r of answers[0]) people.set(r.u, { ...blank(), cos: new Map() });
+  // Their companies, when each was made and last used
+  for (const rows of answers) {
+    for (const r of rows) {
+      const cos = r.co && (r.k === "=company" || r.k === "company") ? people.get(r.u)?.cos : undefined;
+      if (!cos) continue;
+      const c = cos.get(r.co!) ?? cos.set(r.co!, blank()).get(r.co!)!;
+      if (r.k === "=company") c.used = iso(r.v);
+      else c.made = iso(r.v);
+    }
+  }
+  const merge = (m: Milestones, json: unknown) => {
+    for (const [k, v] of Object.entries(json && typeof json === "object" ? json : {})) if (MILESTONES.includes(k as Milestone) && typeof v === "string") m[k as Milestone] = v;
+  };
   for (const r of kept) {
     const p = people.get(r.u);
     if (!p) continue;
     try {
-      for (const [k, v] of Object.entries(JSON.parse(r.v))) if (MILESTONES.includes(k as Milestone) && typeof v === "string") p.m[k as Milestone] = v;
+      merge(p.m, JSON.parse(r.v));
+      const each = r.c ? JSON.parse(r.c) : null;
+      if (each) for (const [id, c] of p.cos) merge(c.m, each[id]?.m);
+      else {
+        // Kept from before steps were per company (0170): their first company's
+        const oldest = [...p.cos.values()].sort((a, b) => (a.made ?? "").localeCompare(b.made ?? ""))[0];
+        if (oldest) merge(oldest.m, JSON.parse(r.v));
+      }
     } catch {}
   }
   const first = (m: Milestones, k: Milestone, v: string | undefined) => {
     if (v && (!m[k] || v < m[k]!)) m[k] = v;
   };
+  const apply = ({ m, n }: Who, r: Row) => {
+    if (!r.k.startsWith("=")) {
+      // "now": true now, no date known: the first hour we saw it
+      if (r.v === "now") m[r.k as Milestone] ??= at;
+      else first(m, r.k as Milestone, iso(r.v));
+      return;
+    }
+    const [a = "", b = "", ...c] = String(r.v).split("|");
+    if (r.k === "=grant") (n.connected = true), (n.since = iso(b)), (n.ai = c.join("|").slice(0, 40));
+    else if (r.k === "=seen") n.seen = iso(r.v);
+    else if (r.k === "=company") n.company = true;
+    else if (r.k === "=live") n.live = true;
+    else if (r.k === "=paying") n.paying = true;
+    else if (r.k === "=listed") n.listed = true;
+    else if (r.k === "=member") n.member = true;
+    else if (r.k === "=invited") n.invited = iso(r.v);
+    else if (r.k === "=called") n.called = iso(r.v);
+    else if (r.k === "=confirmOn") n.confirmOn = true;
+    else if (r.k === "=visitors") n.visitors += Number(r.v) || 0;
+    else if (r.k === "=ideasStopped") n.ideasStopped = true;
+    else if (r.k === "=did") n.did = iso(r.v);
+    else if (r.k === "=paywall") n.paywall = iso(r.v);
+    else if (r.k === "=card") n.card = true;
+    else if (r.k === "=help") n.help = { what: b, at: a };
+    else if (r.k === "=error") n.error = String(r.v).slice(0, 40);
+  };
+  // The founder's own rows count in each company of theirs; a company's, in that one
   for (const rows of answers) {
     for (const r of rows) {
       const p = people.get(r.u);
       if (!p || r.v === null) continue;
-      if (!r.k.startsWith("=")) {
-        // "now": true now, no date known: the first hour we saw it
-        if (r.v === "now") p.m[r.k as Milestone] ??= at;
-        else first(p.m, r.k as Milestone, iso(r.v));
-        continue;
-      }
-      const n = p.n;
-      const [a = "", b = "", ...c] = String(r.v).split("|");
-      if (r.k === "=grant") (n.connected = true), (n.since = iso(b)), (n.ai = c.join("|").slice(0, 40));
-      else if (r.k === "=seen") n.seen = iso(r.v);
-      else if (r.k === "=company") n.company = true;
-      else if (r.k === "=live") n.live = true;
-      else if (r.k === "=paying") n.paying = true;
-      else if (r.k === "=listed") n.listed = true;
-      else if (r.k === "=member") n.member = true;
-      else if (r.k === "=invited") n.invited = iso(r.v);
-      else if (r.k === "=called") n.called = iso(r.v);
-      else if (r.k === "=confirmOn") n.confirmOn = true;
-      else if (r.k === "=visitors") n.visitors = Number(r.v) || 0;
-      else if (r.k === "=ideasStopped") n.ideasStopped = true;
-      else if (r.k === "=did") n.did = iso(r.v);
-      else if (r.k === "=paywall") n.paywall = iso(r.v);
-      else if (r.k === "=card") n.card = true;
-      else if (r.k === "=help") n.help = { what: b, at: a };
-      else if (r.k === "=error") n.error = String(r.v).slice(0, 40);
+      apply(p, r);
+      if (typeof r.co !== "string") for (const c of p.cos.values()) apply(c, r);
+      else if (p.cos.has(r.co)) apply(p.cos.get(r.co)!, r);
     }
   }
-  const out = new Map<string, Founder>();
-  for (const [id, { m, n }] of people) {
-    const f = o.posts?.get(id);
-    if (f) first(m, "postProposed", iso(f.proposedAt)), first(m, "posted", iso(f.postedAt));
+  const place = ({ m, n }: Who, posts: (PostFacts | undefined)[]) => {
+    for (const f of posts) if (f) first(m, "postProposed", iso(f.proposedAt)), first(m, "posted", iso(f.postedAt));
     // A later one means the ones it can't be without, also where we didn't see them
     if (m.social) first(m, "socialOpened", m.social), first(m, "socialAsked", m.social);
     if (m.payForm) first(m, "payAsked", m.payForm);
     // Ready for voice: both halves (the later of the two), while the switch is on
     const allow = [m.allowSaid, m.allowSeen].filter((d): d is string => !!d).sort()[0];
     if (allow && m.confirmOn && n.confirmOn) first(m, "voice", [allow, m.confirmOn].sort()[1]);
-    out.set(id, { id, milestones: m, now: n, place: placeOf(m, n, { now, waitlist: waitlistOn(env) }) });
+    return placeOf(m, n, { now, waitlist: waitlistOn(env) });
+  };
+  const out = new Map<string, Founder>();
+  for (const [id, p] of people) {
+    // The founder's own, also what only the kept row still has (mcp_call forgets after 30 days)
+    for (const c of p.cos.values()) for (const k of OWN) first(c.m, k, p.m[k]);
+    const companies = new Map<string, CompanyPlace>([...p.cos].map(([co, c]) => [co, { milestones: c.m, now: c.n, place: place(c, [o.posts?.get(co)]) }]));
+    const founderPlace = place(p, [...p.cos.keys()].map((co) => o.posts?.get(co)));
+    // The company they work on: the one used last (company.last_used_at, which any member's call or a dashboard visit sets too)
+    const company = [...p.cos].sort(([, a], [, b]) => (b.used ?? "").localeCompare(a.used ?? ""))[0]?.[0] ?? null;
+    out.set(id, { id, milestones: p.m, now: p.n, place: company ? companies.get(company)!.place : founderPlace, company, companies });
   }
   return out;
 }
@@ -429,24 +489,36 @@ export const LATER_DAYS = 21;
 const DASHBOARD_WAIT_MS = 1500;
 
 /** The dashboard's step: the hourly run's row (one query), or, for who has
- *  none yet, worked out now; none while they said "later" to it, or when
- *  it can't be read in time. At most an hour behind. */
-export async function dashboardStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<StepId | null> {
-  return (await dashboardPlace(env, userId, now))?.step ?? null;
+ *  none yet (or a company that is newer), worked out now; none while they
+ *  said "later" to it, or when it can't be read in time. At most an hour
+ *  behind. company: that company's step (theirs: a member's has none);
+ *  without: the one of the company they work on. */
+export async function dashboardStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now(), company?: string): Promise<StepId | null> {
+  return (await dashboardPlace(env, userId, now, company))?.step ?? null;
 }
 
-/** The same, with their milestones (Get paid: something to buy yet?); null: not read in time */
-export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<{ step: StepId | null; milestones: Milestones } | null> {
+/** The same, with its milestones (Get paid: something to buy yet?) and the
+ *  company it is about; null: not read in time */
+export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now(), company?: string): Promise<{ step: StepId | null; milestones: Milestones; company: string | null } | null> {
   const read = async () => {
-    const row = await env.DB.prepare(`SELECT step, milestones, later_step, later_until FROM founder_step WHERE user_id = ?`).bind(userId).first<{ step: string | null; milestones: string; later_step: string | null; later_until: string | null }>();
-    const f = row ? null : await founderNow(env, userId);
-    let milestones: Milestones = f?.milestones ?? {};
-    if (row) try { milestones = JSON.parse(row.milestones); } catch {}
-    const step = row ? row.step : f?.place.step ?? null;
+    const row = await env.DB.prepare(`SELECT step, milestones, company_id, companies, later_step, later_until FROM founder_step WHERE user_id = ?`).bind(userId).first<{ step: string | null; milestones: string; company_id: string | null; companies: string | null; later_step: string | null; later_until: string | null }>();
+    let kept: { step: string | null; m: Milestones; company: string | null } | undefined;
+    if (row) try {
+      if (!company) kept = { step: row.step, m: JSON.parse(row.milestones), company: row.company_id };
+      else if (row.companies) { const c = JSON.parse(row.companies)[company]; if (c) kept = { step: c.step ?? null, m: c.m ?? {}, company }; }
+    } catch {}
+    const f = kept ? null : await founderNow(env, userId);
+    const fresh = company ? f?.companies.get(company) : f;
+    const step = kept ? kept.step : fresh?.place.step ?? null;
     const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
-    return { step: shown, milestones };
+    return { step: shown, milestones: kept?.m ?? fresh?.milestones ?? {}, company: kept ? kept.company : company ? (fresh ? company : null) : f?.company ?? null };
   };
   return inTime(read);
+}
+
+/** A step about one of several companies: the message to their AI names it */
+export function forCompany(s: Step | null, name: string | null | undefined): Step | null {
+  return s?.button && name && "say" in s.button ? { ...s, button: { ...s.button, say: s.button.say.replace(ASK_PREFIX, `${ASK_PREFIX}for ${name}, `) } } : s;
 }
 
 /** read's answer, or null when it fails or takes longer than DASHBOARD_WAIT_MS */
@@ -500,9 +572,15 @@ export async function stepLater(db: D1Database, userId: string, step: string, no
 /** One person's kept step made again now (after an answer of theirs on the
  *  dashboard), so the dashboard moves on without waiting for the hour */
 export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<void> {
-  const p = (await founders(env, { user: userId, now }))?.get(userId)?.place;
-  if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, new Date(now).toISOString(), userId).run();
+  const f = (await founders(env, { user: userId, now }))?.get(userId);
+  const p = f?.place;
+  if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, company_id = ?, companies = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, f.company, companiesJson(f), new Date(now).toISOString(), userId).run();
 }
+
+/** Milestones as kept: in MILESTONES' order, only what happened */
+const keptJson = (m: Milestones, leaveOut: readonly Milestone[] = []) => Object.fromEntries(MILESTONES.filter((k) => m[k] && !leaveOut.includes(k)).map((k) => [k, m[k]]));
+/** founder_step.companies: each company's step and its own milestones (the founder's: milestones) */
+const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones, OWN) }])));
 
 /** One person, now: their step and milestones; null: it can't be read */
 export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Founder | null> =>
@@ -521,21 +599,19 @@ export interface PostFacts {
 /** Companies asked in a run */
 const ASK_COMPANIES = 50;
 
-/** The first post proposed and the first one out, per founder: asked of the
+/** The first post proposed and the first one out, per company: asked of the
  *  companies that connected a social or added a card (their cards are in
  *  their own database). */
 async function readPostFacts(env: Pick<Env, "DB" | "COMPANY_DO">): Promise<Map<string, PostFacts>> {
   const { results } = await env.DB.prepare(
-    `SELECT c.id, c.user_id FROM "company" c WHERE c.id NOT IN (SELECT id FROM eval_company) AND (c.id IN (SELECT company_id FROM social_account) OR c.id IN (SELECT company_id FROM unipile_account)
+    `SELECT c.id FROM "company" c WHERE c.id NOT IN (SELECT id FROM eval_company) AND (c.id IN (SELECT company_id FROM social_account) OR c.id IN (SELECT company_id FROM unipile_account)
        OR c.id IN (SELECT m.company_id FROM mcp_call m WHERE ${called("requestApproval", "proposeCard")})) LIMIT ${ASK_COMPANIES}`
-  ).all<{ id: string; user_id: string }>();
+  ).all<{ id: string }>();
   const out = new Map<string, PostFacts>();
-  const least = (a?: string | null, b?: string | null) => (a && b ? (a < b ? a : b) : a || b || null);
   await Promise.all(
     (results ?? []).map(async (c) => {
       const f = await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts().catch(() => null);
-      const had = out.get(c.user_id);
-      if (f) out.set(c.user_id, { proposedAt: least(had?.proposedAt, f.postAt), postedAt: least(had?.postedAt, f.postedAt) });
+      if (f) out.set(c.id, { proposedAt: f.postAt, postedAt: f.postedAt });
     })
   );
   return out;
@@ -561,7 +637,7 @@ export async function founderStepTick(env: Pick<Env, "DB" | "WAITLIST" | "COMPAN
   const posts = await readPostFacts(env).catch(() => undefined);
   const all = await founders(env, { now, posts });
   const before = new Map(
-    ((await env.DB.prepare(`SELECT user_id, step, since, reason, stuck, milestones FROM founder_step`).all<{ user_id: string; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string }>()).results ?? []).map((r) => [r.user_id, r])
+    ((await env.DB.prepare(`SELECT user_id, step, since, reason, stuck, milestones, company_id, companies FROM founder_step`).all<{ user_id: string; step: string | null; since: string | null; reason: string | null; stuck: number; milestones: string; company_id: string | null; companies: string | null }>()).results ?? []).map((r) => [r.user_id, r])
   );
   const at = new Date(now).toISOString();
   const writes: D1PreparedStatement[] = [];
@@ -575,15 +651,16 @@ export async function founderStepTick(env: Pick<Env, "DB" | "WAITLIST" | "COMPAN
       continue;
     }
     if (place.stuck) stuck++;
-    const milestones = JSON.stringify(Object.fromEntries(MILESTONES.filter((k) => f.milestones[k]).map((k) => [k, f.milestones[k]])));
+    const milestones = JSON.stringify(keptJson(f.milestones));
+    const companies = companiesJson(f);
     const b = before.get(f.id);
-    if (b && b.step === place.step && b.since === place.since && b.reason === place.reason && !!b.stuck === place.stuck && b.milestones === milestones) continue;
+    if (b && b.step === place.step && b.since === place.since && b.reason === place.reason && !!b.stuck === place.stuck && b.milestones === milestones && b.company_id === f.company && b.companies === companies) continue;
     // (only for who still has an account: one deleted meanwhile doesn't come back)
     writes.push(
       env.DB.prepare(
-        `INSERT INTO founder_step (user_id, step, since, reason, stuck, milestones, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM "user" WHERE id = ?1)
-         ON CONFLICT(user_id) DO UPDATE SET step = excluded.step, since = excluded.since, reason = excluded.reason, stuck = excluded.stuck, milestones = excluded.milestones, updated_at = excluded.updated_at`
-      ).bind(f.id, place.step, place.since, place.reason, place.stuck ? 1 : 0, milestones, at)
+        `INSERT INTO founder_step (user_id, step, since, reason, stuck, milestones, company_id, companies, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM "user" WHERE id = ?1)
+         ON CONFLICT(user_id) DO UPDATE SET step = excluded.step, since = excluded.since, reason = excluded.reason, stuck = excluded.stuck, milestones = excluded.milestones, company_id = excluded.company_id, companies = excluded.companies, updated_at = excluded.updated_at`
+      ).bind(f.id, place.step, place.since, place.reason, place.stuck ? 1 : 0, milestones, f.company, companies, at)
     );
   }
   for (let i = 0; i < writes.length; i += BATCH) await env.DB.batch(writes.slice(i, i + BATCH));

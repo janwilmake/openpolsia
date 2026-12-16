@@ -513,18 +513,19 @@ await test("companyOverview and the log's list carry it in the middle of a chat 
   assert.ok(l.data.founderIntro, l.text);
 });
 
-await test("nextStep (founder-step.ts): the owner's own AI gets the one next step with whoami, companyOverview and a page put live; never beside the intro's hint, for a member, in an app view, in a scheduled run or with two companies", async () => {
+await test("nextStep (founder-step.ts): the owner's own AI gets the one next step with whoami, companyOverview and a page put live; never beside the intro's hint, for a member, in an app view, in a scheduled run; per company: a second one starts at its own first step", async () => {
   reset();
   // (the step leaves out evals' companies: their table, as 0025 makes it; the kept steps)
   main.exec(`CREATE TABLE IF NOT EXISTS eval_company (id TEXT PRIMARY KEY)`);
   main.exec(readFileSync(join(ROOT, "migrations/0164_founder_step.sql"), "utf8"));
+  main.exec(readFileSync(join(ROOT, "migrations/0170_company_step.sql"), "utf8"));
   run(`INSERT OR REPLACE INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada'), ('u2', 'Bo')`);
   forgetQuiet();
   // Nothing live: this call counts as their first tool used, so the step is the page
   const w = (await tool(ada.token, "whoami", {})).data;
   assert.deepEqual(w.nextStep, { id: "live", next: "Your website isn't live yet.", yes: "show me my website, then put it live when I say yes." });
   // The hourly run's row: whoami and the overview read it as it is
-  run(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('u1', 'live', '{}', ?)`, new Date().toISOString());
+  run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', 'live', '{}', 'c1', '{"c1":{"step":"live","m":{}}}', ?)`, new Date().toISOString());
   live("c1");
   assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "live", "at most an hour behind");
   // A page put live makes it again: the answer and the dashboard move on at once
@@ -541,9 +542,21 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   run(`UPDATE mcp_grant SET run_at = ? WHERE id = ?`, new Date().toISOString(), ada.grant);
   assert.equal((await tool(ada.token, "whoami", {})).data.nextStep, undefined, "a scheduled run");
   run(`UPDATE mcp_grant SET run_at = NULL`);
-  // A second company of her own: the step is the founder's, not the company's, so none
+  // A second company of her own starts at its own first step; the first one stays where it is
   addCompany("c9", "u1", "Second", "second");
-  assert.equal((await tool(ada.token, "whoami", {})).data.nextStep, undefined, "two companies");
+  assert.equal((await tool(ada.token, "whoami", { company: "second" })).data.nextStep?.id, "live", "the new company's own step");
+  assert.equal((await tool(ada.token, "companyOverview", { company: "acme" })).data.nextStep?.id, "form", "the first one's");
+  // A page put live in the second: its step moves on, nothing of it in the first
+  live("c9");
+  const s2 = (await tool(ada.token, "promoteApp", { company: "second", app: "site" })).data;
+  assert.equal(s2.nextStep?.id, "form", JSON.stringify(s2));
+  const kept = JSON.parse(q(`SELECT companies FROM founder_step WHERE user_id = 'u1'`)[0].companies);
+  assert.deepEqual([kept.c1.step, kept.c9.step], ["form", "form"]);
+  assert.equal((await tool(ada.token, "whoami", { company: "acme" })).data.nextStep?.id, "form");
+  // "later" on a company's page: back to that page; from elsewhere: the dashboard
+  const cookie = await sessionCookie("u1");
+  const later = (referer: string) => call(ORIGIN + "/api/step/later", { ...form(cookie, "step=form"), headers: { ...form(cookie, "").headers, referer } }).then((r) => r.headers.get("location"));
+  assert.deepEqual([await later(ORIGIN + "/dashboard/c9"), await later("https://evil.example.org/dashboard/c9"), await later(ORIGIN + "/billing")], ["/dashboard/c9", "/dashboard", "/dashboard"]);
   run(`DELETE FROM "company" WHERE id = 'c9'`);
   // The intro's hint goes out: no second question beside it
   run(`DELETE FROM founder_intro`);
