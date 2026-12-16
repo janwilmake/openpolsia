@@ -46,7 +46,7 @@ import { STILL_RUNNING, oneAtATime } from "../capabilities/shell/queue";
 import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { usableGrant } from "../platform/claude-org";
-import type { ToolContext } from "./tools/context";
+import { pageOf, type ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
 
 export const FILE_LINK_PATH = "/mcp/file/";
@@ -183,6 +183,7 @@ export function mcpFileTools(ctx: ToolContext) {
         const app = /^apps\/([^/]+)\/$/.exec(dir)?.[1];
         const withDocs = (o: Record<string, unknown>) => ({
           folder: dir,
+          page: pageOf(ctx, dir, true),
           documents: docs.documents,
           ...o,
           folders: [...new Set([...docs.folders, ...((o.folders as string[]) || [])])].sort(),
@@ -277,6 +278,7 @@ export function mcpFileTools(ctx: ToolContext) {
         const live = dst.scope.kind === "app" && dst.scope.env === "production";
         return {
           copied: { from: f, to: t, bytes: out.saved.size, contentType: out.saved.contentType },
+          page: pageOf(ctx, t),
           ...(trashed ? { trashed } : {}),
           note: dst.scope.kind === "app" ? `The ${live ? "live" : "preview"} app reads it with env.FILES.get("${dst.path}").` : "A company file: the founder sees it on their dashboard."
         };
@@ -348,6 +350,7 @@ export function mcpFileTools(ctx: ToolContext) {
       if (!res.ok || !out.saved) return { error: String(out.error || "Not copied.") };
       return {
         copied: { from, to, bytes: out.saved.size, contentType: out.saved.contentType, kind: "file" },
+        page: pageOf(ctx, to),
         ...(trashed ? { trashed } : {}),
         note: dst.scope.kind === "app" ? `The ${dst.scope.env === "production" ? "live" : "preview"} app reads it with env.FILES.get("${dst.path}").` : `A company file at ${to}${/^apps\//.test(to) ? ": online with the app's next deployApp" : ""}. ${from} stays (deleteFile removes it).`
       };
@@ -363,7 +366,7 @@ export function mcpFileTools(ctx: ToolContext) {
     let trashed: { id: string; line: string }[] | undefined;
     let id: string;
     if (at) {
-      if (String(at.content) === String(doc.content)) return { copied: { from, to, bytes: bytes.byteLength, kind: "document", id: at.id }, unchanged: true };
+      if (String(at.content) === String(doc.content)) return { copied: { from, to, bytes: bytes.byteLength, kind: "document", id: at.id }, page: pageOf(ctx, to), unchanged: true };
       if (ctx.mcp) {
         const k = await keepEditVersion(ctx.sql, ctx.db, ctx.mcp.grantId, at);
         if ("error" in k) return { error: `Not copied: ${k.error}` };
@@ -380,6 +383,7 @@ export function mcpFileTools(ctx: ToolContext) {
     ctx.onDataChange?.("document");
     return {
       copied: { from, to, bytes: isBase64Title(to) ? base64Bytes(String(doc.content)) : bytes.byteLength, kind: "document", id },
+      page: pageOf(ctx, to),
       ...(trashed ? { trashed } : {}),
       note: `A document: ${isImageTitle(to) ? "payload.media takes its path" : "readFile reads it by id"}. ${from} stays (deleteFile removes it).`
     };

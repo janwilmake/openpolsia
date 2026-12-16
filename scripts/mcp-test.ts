@@ -188,6 +188,7 @@ import { wrapDocument } from "../src/platform/cards";
 import { stepupFor } from "./stepup-fake";
 import { ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
+import { safeRepoPath } from "../src/capabilities/git/repos-host";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
 import { open as openSealed } from "../src/platform/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/mcp/routine-triggers";
@@ -5552,6 +5553,8 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
   const list = await s7("listFiles", { folder: "reports" });
   assert.equal(list.isError, false, JSON.stringify(list.json));
   assert.deepEqual(list.json.files.map((f: any) => f.path), ["reports/q3.pdf"]);
+  // Each file tool's answer has the founder's page of it (the files repo, repos-host.ts)
+  assert.match(list.json.page, /^https:\/\/[a-z.]+\/repo\/[a-z0-9-]+\/files\/tree\/reports$/);
   assert.match(String(list.json.storage), /No fixed limit: files are billed per MB per day/, "a paid company: no fixed limit, billed per MB-day");
   assert.equal(list.json.quotaBytes, undefined);
   assert.equal((await s7("listFiles", { folder: "private/" })).json.files.length, 0, "c2's folder isn't c1's");
@@ -5690,6 +5693,7 @@ await test("copyFile: an app's preview file into its live files on the server (p
   assert.equal(c.isError, false, JSON.stringify(c.json));
   assert.deepEqual(c.json.copied, { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf", bytes: pdf.byteLength, contentType: "application/pdf" });
   assert.equal(c.json.trashed, undefined);
+  assert.equal(c.json.page, undefined, "a live app's own files have no page");
   assert.match(c.json.note, /live app reads it with env\.FILES\.get\("products\/guide\.pdf"\)/);
   assert.deepEqual(r2.objects.get(live)?.bytes, pdf);
   assert.deepEqual(r2.objects.get("c1/apps/blog/preview/products/guide.pdf")?.bytes, pdf, "the preview's stays");
@@ -5706,6 +5710,16 @@ await test("copyFile: an app's preview file into its live files on the server (p
   const toCompany = await s7("copyFile", { from: "apps/blog/production/products/guide.pdf", to: "products/guide-copy.pdf" });
   assert.equal(toCompany.isError, false, JSON.stringify(toCompany.json));
   assert.deepEqual(r2.objects.get("c1/files/products/guide-copy.pdf")?.bytes, v2);
+  assert.match(toCompany.json.page, /\/files\/blob\/products\/guide-copy\.pdf$/);
+  // A document: its page after writeFile, editFile and readFile, each segment encoded ("'" too: the sign-in comes back to it)
+  const plan = await s7("writeFile", { title: "plans/Jan's plan.md", content: "# Plan" });
+  assert.match(plan.json.page, /\/files\/blob\/plans\/Jan%27s%20plan\.md$/, JSON.stringify(plan.json));
+  assert.equal((await s7("editFile", { title: "plans/Jan's plan.md", edits: [{ oldText: "Plan", newText: "The plan" }] })).json.page, plan.json.page);
+  assert.equal((await s7("readFile", { id: "plans/Jan's plan.md" })).json.page, plan.json.page);
+  assert.equal(safeRepoPath(new URL(plan.json.page).pathname), new URL(plan.json.page).pathname, "the sign-in comes back to it");
+  // A document whose path is also a folder is elsewhere in the tree (_other/): no page
+  await s7("writeFile", { title: "plans/Jan's plan.md/notes.md", content: "x" });
+  assert.equal((await s7("readFile", { id: "plans/Jan's plan.md" })).json.page, undefined);
   // Refused: no such file, a folder, the same file, a path outside the rules, another company's app
   assert.match((await s7("copyFile", { from: "apps/blog/preview/products/none.pdf", to: "apps/blog/production/products/none.pdf" })).json.error, /No file apps\/blog\/preview\/products\/none\.pdf/);
   assert.match((await s7("copyFile", { from: "apps/blog/preview/products/", to: "apps/blog/production/products/" })).json.error, /not folders/);

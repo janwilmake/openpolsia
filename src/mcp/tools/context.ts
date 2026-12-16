@@ -8,11 +8,11 @@ import { firmMdAfterRestore } from "../../platform/firm-md";
 import { withDocFiles } from "../../capabilities/files/doc-files";
 import { fileTrashHandler } from "../../capabilities/files/files-api";
 import { commandTrashHandler } from "../../capabilities/shell/save";
-import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
+import { filesPageUrl, repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
 import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
 import { companyAddress } from "../../platform/hosts";
-import { companyBrand } from "../../platform/brand";
+import { companyBrand, linkSite } from "../../platform/brand";
 import type { UploadAnswer, UploadEntry, UploadRequest } from "../mcp-upload";
 
 export interface ToolContext {
@@ -107,6 +107,19 @@ export const sitesDomainOf = (ctx: ToolContext): string | undefined => ctx.apps?
 /** The company's email address: on its own domain once verified, else on
  *  its brand's mail domain (<slug>@openpolsia.app, <slug>@firmkit.cloud) */
 export const mailAddressOf = async (ctx: ToolContext): Promise<string> => ctx.mailFrom || companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
+
+/** A file's or folder's page for the founder (repos.ts filesPageUrl), on the
+ *  site the agent connected to; undefined where there is none: a live app's
+ *  own files (apps/<app>/production/: not in the tree), a path that page
+ *  addresses can't hold (repos-host.ts repoUrlPath), or a document whose
+ *  path is also a folder (the tree has it under _other/). */
+export function pageOf(ctx: ToolContext, path: string, folder = false): string | undefined {
+  const p = String(path || "").replace(/^\/+|\/+$/g, "");
+  if (!ctx.mcp || p.length > 1024 || /^apps\/[^/]+\/production(\/|$)/.test(p)) return undefined;
+  if (p && p.split("/").some((s) => !s || s === "." || s === ".." || s.toLowerCase() === ".git" || /[\u0000-\u001f\u007f]/.test(s))) return undefined;
+  if (!folder && p && [...ctx.sql.exec("SELECT 1 FROM document WHERE title >= ? AND title < ? LIMIT 1", p + "/", p + "0")].length) return undefined;
+  return filesPageUrl(ctx.companySlug, p, folder, linkSite(ctx.mcp.origin).brand.siteDomain);
+}
 
 /** Text from anywhere on one line: no line breaks or control characters, capped. */
 export function oneLine(v: unknown, max: number): string {
