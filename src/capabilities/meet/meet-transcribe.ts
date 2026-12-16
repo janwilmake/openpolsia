@@ -93,9 +93,8 @@ export function novaLines(out: any): SpokenLine[] {
 export async function transcribeAudio(
   ai: MeetAi,
   open: () => Promise<ReadableStream<Uint8Array>>,
-  o: { contentType: string; mp3: boolean; language?: string; /** Not Deepgram's Nova (no DPA, subprocessors.ts): Whisper, mp3 only, else this refusal */ noDeepgram?: string | null }
+  o: { contentType: string; mp3: boolean; language?: string }
 ): Promise<{ model: typeof NOVA | typeof WHISPER; lines: SpokenLine[] }> {
-  if (o.noDeepgram && !o.mp3) throw new TranscribeError(o.noDeepgram);
   let language = String(o.language || "").toLowerCase().split(/[-_]/)[0];
   if (!language && o.mp3) {
     for await (const first of parts(await open(), DETECT_BYTES)) {
@@ -104,7 +103,7 @@ export async function transcribeAudio(
       break;
     }
   }
-  if (!o.noDeepgram && (!o.mp3 || !language || NOVA_LANGUAGES.includes(language))) {
+  if (!o.mp3 || !language || NOVA_LANGUAGES.includes(language)) {
     const out = await ai.run(NOVA, { audio: { body: await open(), contentType: o.contentType }, language: "multi", diarize: true, smart_format: true });
     if (!out?.results?.channels) throw new TranscribeError("The speech model gave no transcript.");
     return { model: NOVA, lines: novaLines(out) };

@@ -143,8 +143,8 @@ export const START_BUILD: StartDraftHooks = {
   },
 
   agree({ lang }) {
-    const { agree, terms, privacy } = stringsOf(lang).build;
-    return rich(agree).replace("{terms}", `<a href="/terms">${rich(terms)}</a>`).replace("{privacy}", `<a href="/privacy">${rich(privacy)}</a>`);
+    const { agree, terms, privacy, dpa } = stringsOf(lang).build;
+    return rich(agree).replace("{terms}", `<a href="/terms">${rich(terms)}</a>`).replace("{privacy}", `<a href="/privacy">${rich(privacy)}</a>`).replace("{dpa}", `<a href="/dpa">${rich(dpa)}</a>`);
   },
 
   async start(env, ctx, user, answer, { brand, build, lang }) {
