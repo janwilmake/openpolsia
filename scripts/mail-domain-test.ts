@@ -1712,6 +1712,41 @@ await test("the default: the first domain, unless only another app is on it (the
   assert.deepEqual(defaults(), ["grokmake.com"]);
 });
 
+await test("the website put on a domain while its email waited for its records: verified, it is the default (and the email says so); a failing domain made the default meanwhile leaves another as the default", async () => {
+  reset();
+  zone("shop.io");
+  const db = setupDb();
+  const { env } = envFor(db);
+  const defaults = () => (db.prepare(`SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).all() as any[]).map((r) => r.domain);
+  // Set up while only the app crm was on it: not the default
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('crm.shop.io', 'c1', 'shop.io', 'crm', 'production', 'active')`).run();
+  assert.ok((await createMailDomain(env, "c1", { domain: "shop.io" })).ok);
+  assert.deepEqual(defaults(), []);
+  // The website goes on www.shop.io while it waits (connectDomain: not verified, so nothing yet)
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('www.shop.io', 'c1', 'shop.io', 'site', 'production', 'active')`).run();
+  await promoteSiteMailDomain(env.DB, "c1", "www.shop.io");
+  assert.deepEqual(defaults(), []);
+  // Verified: the default
+  resendDomain = { id: "rd-shop.io", name: "shop.io", status: "verified", capabilities: { receiving: "enabled" }, records: resendRecords(true, "verified") };
+  calls = [];
+  await checkMailDomains(env);
+  assert.deepEqual(defaults(), ["shop.io"]);
+  assert.equal(await ownDomainAddress(env.DB, "c1"), "hello@shop.io");
+  const text = String(sent("/emails").filter((c) => c.method === "POST")[0].body.text);
+  assert.doesNotMatch(text, /keeps sending/, "the email knows it is the default");
+
+  // The cron read a pending domain as not the default; makeDefault made it the default meanwhile; it fails
+  const old = new Date(Date.now() - VERIFY_WINDOW_MS - 60_000).toISOString();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd-acme.com', 'hello', 0, 'pending', 0, ?)`).run(old);
+  const read = (await getMailDomain(env.DB, "c1", "acme.com"))!;
+  assert.ok((await setDefaultMailDomain(env.DB, "c1", "acme.com")).ok);
+  assert.deepEqual(defaults(), ["acme.com"]);
+  resendDomain = { id: "rd-acme.com", name: "acme.com", status: "pending", capabilities: { receiving: "enabled" }, records: resendRecords(true, "pending") };
+  await checkMailDomain(env, read);
+  assert.equal((await getMailDomain(env.DB, "c1", "acme.com"))!.status, "failed");
+  assert.deepEqual(defaults(), ["shop.io"], "never left without a default");
+});
+
 await test("the 'is ready' email of a domain that isn't the default says who keeps which address; 'Apps on' only when an app is on it", async () => {
   const ready = async (db: ReturnType<typeof setupDb>) => {
     const { env } = envFor(db);

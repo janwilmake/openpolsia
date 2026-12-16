@@ -55,6 +55,7 @@
 //    email per domain, naming the MX record to remove (mail to the domain
 //    bounces while it points to Resend). A deleted company's: at once.
 //    Removing the default domain, or its failing, makes another the default
+//    (and so does a domain getting verified while there is none)
 //    (promoteDefaultMailDomain: the website's first; never one that is only
 //    another app's); else there is none.
 // 5. Resend's domain limit (RESEND_DOMAIN_LIMIT, the plan's: Pro 10,
@@ -926,8 +927,10 @@ export async function checkMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY" | "
       // never marks a domain added since then failed (nor orphans it)
       .bind(JSON.stringify(records), at, row.company_id, row.domain, row.status, row.resend_domain_id)
       .first();
-    // A failed default isn't one: another takes over, as on removal
-    if (moved && row.is_default === 1) await promoteDefaultMailDomain(env.DB, row.company_id).run().catch(() => null);
+    // A failed default isn't one: another takes over, as on removal (always
+    // asked: nothing when there is a default, and a makeDefault meanwhile
+    // can't leave the company without one)
+    if (moved) await promoteDefaultMailDomain(env.DB, row.company_id).run().catch(() => null);
     // The founder hears about a setup that ran out of time (not about a
     // domain someone deleted at Resend after it worked)
     if (moved && row.status === "pending") await emailFounder(env, row, "failed");
@@ -940,7 +943,13 @@ export async function checkMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY" | "
   )
     .bind(next.status, next.receiving ? 1 : 0, JSON.stringify(records), at, next.status === "verified" ? at : null, row.company_id, row.domain, row.status, row.resend_domain_id)
     .first();
-  if (moved && next.justVerified) await emailFounder(env, { ...row, receiving: next.receiving ? 1 : 0 }, "verified");
+  if (moved && next.justVerified) {
+    // No default yet: this one may be it now (the website was put on its
+    // domain while it waited for its records, so connectDomain passed it by)
+    await promoteDefaultMailDomain(env.DB, row.company_id).run().catch(() => null);
+    const isDefault = (await getMailDomain(env.DB, row.company_id, row.domain).catch(() => null))?.is_default ?? row.is_default;
+    await emailFounder(env, { ...row, is_default: isDefault, receiving: next.receiving ? 1 : 0 }, "verified");
+  }
   // Not done yet (sending, or receiving we asked for): verify again
   if (next.status === "pending" || (receivingPlanned({ ...row, records: JSON.stringify(records) }) && !next.receiving)) {
     await startVerify(env.RESEND_API_KEY, row.resend_domain_id);
