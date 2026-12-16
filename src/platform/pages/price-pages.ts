@@ -26,7 +26,8 @@
 //   security); {{BV_FROM}}, {{BV_ALL_FROM}} and {{W_UNTIL}} are its days;
 // - the sub-processors on /security and /dpa (Annex 3): {{SUBPROCESSORS}}, the W and BV rows (ENTITY_SUBPROCESSOR_ROWS) and the rows from
 //   subprocessor-list.ts (a new one only from its listedFrom day).
-import { waitlistOn, type Env } from "../types";
+import { microsoftOn, waitlistOn, type Env } from "../types";
+import { withMicrosoft } from "./sign-in-choices";
 import { stripeTaxOn } from "../../capabilities/payments/stripe-tax";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
@@ -106,6 +107,7 @@ const ENTITY_SUBPROCESSOR_ROWS = `<!--if:bv--><tr><td>W (KvK 64843769)</td><td>O
  *  an account is with and the fee on sales (a version published ahead of its date). */
 export async function renderPricePage(path: string, html: string, env: Env, now = Date.now()): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
+  html = withMicrosoft(html, microsoftOn(env));
   if (html.includes("{{SUBPROCESSORS}}")) html = html.replace("{{SUBPROCESSORS}}", ENTITY_SUBPROCESSOR_ROWS + subprocessorRows(now));
   const flat = flatFeeOn(env, now);
   // The terms change on the notice's date (v3's billing part)

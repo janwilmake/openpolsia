@@ -57,6 +57,7 @@ import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src
 import { createCard } from "../src/platform/cards";
 import { BRANDS, brandText } from "../src/platform/brand";
 import { alsoWorksIn, landingHTML } from "../src/platform/pages/landing";
+import { withMicrosoft } from "../src/platform/pages/sign-in-choices";
 import { GUIDE_PAGES } from "../src/platform/pages/guides";
 import { forgetPlanPrice, planPriceCheck } from "../src/capabilities/payments/stripe";
 
@@ -198,7 +199,7 @@ const page = async (path: string, cookie = founder) => {
   return { status: res.status, location: res.headers.get("location"), html: await res.text() };
 };
 // What "/" serves: public/mcp.html with its shared parts (pages/landing.ts)
-const mcpHtml = landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8"));
+const mcpHtml = withMicrosoft(landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8")), false);
 /** A page without its addresses for search engines, which name openpolsia.com
  *  on every host (site-seo.ts SEO_HOME): the canonical and hreflang links,
  *  og:url, JSON-LD urls. Any other mention of OpenPolsia is left in. */
@@ -652,7 +653,7 @@ await test("Use another account: the same Log out, then the sign-in page with Go
   assert.equal((await page("/account", cookie)).status, 200, "still signed in");
   // Signed out on the sign-in page: its Google button asks for the chooser
   const html = await (await call("/sign-in?next=%2Fdashboard&switch=1")).text();
-  assert.match(html, /<input type="hidden" name="next" value="\/dashboard"><input type="hidden" name="switch" value="1"><input type="hidden" name="agreed" value="1"><div class="idp">/);
+  assert.match(html, /<input type="hidden" name="next" value="\/dashboard"><input type="hidden" name="switch" value="1"><input type="hidden" name="agreed" value="1">[^]*?<button type="submit" class="google"/);
 });
 
 await test("the billing page and the domain pages carry the same menu (Billing / Companies marked)", async () => {
@@ -778,7 +779,7 @@ await test('"/" is the landing page (public/mcp.html), /mcp too for browsers; /n
     assert.equal(res.headers.get("location"), ORIGIN + "/");
   }
   // Its sign-in link: the dashboard
-  assert.ok(mcpHtml.includes('<a href="/dashboard">Sign in</a>'));
+  assert.ok(mcpHtml.includes('<a href="/dashboard" data-sign-in>Sign in</a>'));
 });
 
 await test("the public pages (docs too): no start or chat on the dashboard, no AI credits; pricing has the fee and no plan", async () => {

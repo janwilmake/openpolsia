@@ -7,7 +7,7 @@ import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/pa
 import { payerOf, payersReady } from "./capabilities/payments/payer-of";
 import { handlePayerPage } from "./capabilities/payments/payer-routes";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
+import { createAuth, microsoftOn, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
@@ -131,6 +131,7 @@ import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-
 import { handleAccountRoutes } from "./platform/account-routes";
 import { introOf } from "./platform/founder-intro";
 import { confirmInChatOn, pruneConfirmCodes } from "./platform/confirm-switch";
+import { mayEmailSteps } from "./platform/mail-steps";
 import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -710,7 +711,7 @@ const worker = {
 
     // --- The home page's waiting list: the form's POST, its thanks page and
     // the phone number left there (waitlist.ts; the POSTs same-origin only, above) ---
-    const waitlistRes = await handleWaitlist(request, env, url, auth, landingPage, ctx);
+    const waitlistRes = await handleWaitlist(request, env, url, auth, (r, u, l, f) => landingPage(r, u, l, microsoftOn(env), f), ctx);
     if (waitlistRes) return waitlistRes;
 
     // --- "Get started": what to do, sign in, which AI, connected
@@ -1185,7 +1186,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id), mailSteps: await mayEmailSteps(env.DB, session.user.id) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
@@ -1241,7 +1242,7 @@ const worker = {
       const switched = langSwitch(request, url);
       if (switched) return switched;
       countLanding(request, env, ctx, url, lang);
-      return withFirstTouch(request, url, landingPage(request, url, lang));
+      return withFirstTouch(request, url, landingPage(request, url, lang, microsoftOn(env)));
     }
     const staticPages: Record<string, string> = {
       // From a scheduled version's date, its text (terms-versions.ts)

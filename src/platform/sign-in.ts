@@ -1,6 +1,7 @@
-// Sign-in for founders and their teams: /sign-in offers Google, Microsoft
-// (when its secrets are set: auth.ts) and a link emailed to an address the
-// visitor types. Every founder page that needs a session sends a signed-out
+// Sign-in for founders and their teams: /sign-in offers Google and, under
+// Other, a link emailed to an address the visitor types and Microsoft (when
+// its secrets are set: auth.ts); the home page's window has the same
+// (pages/sign-in-choices.ts, pages/join.ts) and posts here. Every founder page that needs a session sends a signed-out
 // visitor here (signInRedirect), with where to go after (next: a path on
 // this site only, safeNext). The admin pages don't: they stay Google and a
 // passkey (admin.ts).
@@ -45,6 +46,12 @@
 // the line (AGREED). Wherever the page was asked for (the dashboard, the
 // waiting list, an OAuth consent, a payer's or a domain's page), the line is
 // there. Apps' visitors never come here (app-auth.ts).
+// Next to it, the emails after sign-up and their box (mail-steps.ts): its
+// choice rides along like the terms (Google and Microsoft: the OAuth state),
+// and is stored only when the sign-in makes the account. The emailed link:
+// its page shows the line again for a new address (anyone can ask for a link
+// to any address), and only what its button posts counts; a no said where
+// the link was asked for comes along in the link (mail=no) and ticks the box.
 // Asking for a link (all counted by IP, an IPv6 address by its /64; the
 // keys hashed): SIGNIN_RATE (a rate limiting binding, 5 a minute) per IP
 // and per address from that IP; a day, per IP and per address from that
@@ -60,8 +67,10 @@ import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
-import { START_PATH, carryToBrowser, countStart, dropStartAnswer, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
+import { START_PATH, carryToBrowser, countField, countStart, dropStartAnswer, inAppOf, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
+import { FROM_FIELD, mailLineHTML } from "./pages/sign-in-choices";
+import { mailStepsOf, mailStepsParams, recordMailStepsAtSignUp, type MailStepsSeen } from "./mail-steps";
 import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
@@ -166,11 +175,12 @@ const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, sta
   return pageOf(o.title, o.line, status, { lang: langTag(lang), button, agree });
 };
 /** The sign-in page, as a step of "Get started" or on its own */
-const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; signedInAs?: string; chooseAccount?: boolean }): string => {
+const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; fromField?: boolean; signedInAs?: string; chooseAccount?: boolean }): string => {
   const v = { action: SIGN_IN_PATH, next, microsoft: microsoftOn(env), brand: brandOfHost(url.hostname), lang, ...o };
   if (!isStartPath(next)) return signInPageHTML(v);
   const path = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}${o.signedInAs ? "&switch=1" : ""}`;
-  return signInStepHTML({ ...v, path }, { ...v, back: startBack(request, url, next), note: START_DRAFT?.signInNote?.({ lang, brand: v.brand }) });
+  // (that page isn't put through brandText: the line in this brand's name)
+  return signInStepHTML({ ...v, path }, { ...v, back: startBack(request, url, next), note: START_DRAFT?.signInNote?.({ lang, brand: v.brand }) }).replace(mailLineHTML(lang), () => mailLineHTML(lang, v.brand.name));
 };
 const minutes = { minutes: String(EMAIL_LINK_MINUTES) };
 const see = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
@@ -208,11 +218,22 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   }
 
   // --- Its buttons ---
-  const via = String(form?.get("via") || "");
+  let via = String(form?.get("via") || "");
+  // An email address typed in the home page's website field (pages/join.ts),
+  // going on with it: this page with Other open and the address in it, in an
+  // answer to a POST (never in a web address). In an app's browser, where
+  // the rest here doesn't work: the link at once
+  const fromField = form?.get(FROM_FIELD) === "email";
+  if (via === "other") {
+    if (!inAppOf(request)) return new Response(signInPage(request, env, at, { email: String(form?.get("email") || "").trim().slice(0, 254), fromField }), { status: 200, headers: CONSENT_HEADERS });
+    via = "email";
+  }
   // From "Get started" (start-flow.ts): the step counted, no one named
   if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
   // Under the line about the terms: kept with the sign-in, stored when it completes
-  if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url);
+  // The emails after sign-up, when the page showed that line (mail-steps.ts)
+  const mail = mailStepsOf(form, brandOfHost(url.hostname).name);
+  if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url, mail);
   if (via === "google") return (await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1", newUserURL: firstStop(env, next) }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);
   if (via === "microsoft") {
     const failed = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}&failed=microsoft`;
@@ -222,8 +243,9 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     const email = String(form?.get("email") || "").trim().toLowerCase();
     // (the page in an app's browser shows it: start-flow.ts)
     if (!EMAIL.test(email) && isOpenPath(next)) return see(`${next}?e=1`);
-    if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254) }), { status: 400, headers: CONSENT_HEADERS });
-    return sendSignInEmail(request, env, ctx, url, email, next, lang);
+    if (!EMAIL.test(email)) return new Response(signInPage(request, env, at, { error: s.badEmail, email: email.slice(0, 254), fromField }), { status: 400, headers: CONSENT_HEADERS });
+    if (fromField) ctx.waitUntil(countField(env.DB, request, brandOfHost(url.hostname), lang, ["email-signin"]));
+    return sendSignInEmail(request, env, ctx, url, email, next, lang, mail);
   }
   return see(`${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`);
 }
@@ -240,7 +262,7 @@ async function readForm(request: Request): Promise<URLSearchParams> {
 /** "Email me a link": the asker's limits, then the same page at once; the
  *  email (a sign-in link, or, when its account signs in with Google or
  *  Microsoft, which to use) goes out after the answer (waitUntil). */
-async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, email: string, next: string, lang: Lang): Promise<Response> {
+async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, email: string, next: string, lang: Lang, mail: MailStepsSeen | null): Promise<Response> {
   const at: At = { lang, url, next };
   const ip = ipPrefix(request.headers.get("cf-connecting-ip") || "unknown");
   const hash = async (s: string) => (await sha256Hex(s)).slice(0, 32);
@@ -269,14 +291,14 @@ async function sendSignInEmail(request: Request, env: Env, ctx: Pick<ExecutionCo
     );
     return say(at, "pausedTitle", "paused", 503, {}, { label: stringsOf(lang).signIn.title, action: SIGN_IN_PATH, fields: { next } });
   }
-  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang, request, ownOf(next)).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
+  ctx.waitUntil(emailSignIn(env, url, email, toKey, linkNext(next, url.origin), lang, request, ownOf(next), mail).catch((e) => console.log("sign-in email failed", String((e as Error)?.message || e).slice(0, 120))));
   const s = stringsOf(lang).signIn;
   return say(at, "sentTitle", "sent", 200, { email, ...minutes }, undefined, next === START_PATH ? s.sameBrowser : isOpenPath(next) ? s.inAppSent : "");
 }
 
 /** After the answer: the address's own daily limit (over it: nothing
  *  sent), the 80% alert, then the email. */
-async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string, lang: Lang, request: Request, own: string): Promise<void> {
+async function emailSignIn(env: Env, url: URL, email: string, toKey: string, next: string, lang: Lang, request: Request, own: string, mail: MailStepsSeen | null): Promise<void> {
   if (!(await reserveDailyLimit(env.DB, `signin_link_to:${toKey}`, SIGN_IN_EMAILS_PER_ADDRESS_DAY))) return;
   const cap = DAILY_CAPS.signin_email;
   const used = Number(
@@ -306,7 +328,7 @@ async function emailSignIn(env: Env, url: URL, email: string, toKey: string, nex
     // On the way to the waiting list's thank-you page: its address goes with
     // the link on the server, for another browser (waitlist.ts)
     if (next === WAITLIST_THANKS_PATH) await rememberForLink(env.DB, request, url, minted, new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000));
-    link = `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? `&own=${own}` : ""}`;
+    link = `${base}${SIGN_IN_LINK_PATH}?token=${minted}&next=${encodeURIComponent(next)}${own && next === HOME ? `&own=${own}` : ""}${mailStepsParams(mail)}`;
     text = [t("as"), link, "", t("works")];
   }
   const sent = await sendMail(env.RESEND_API_KEY, {
@@ -351,7 +373,12 @@ async function emailLinkPage(
     const s = stringsOf(lang).signIn;
     const own = OWN.exec(url.searchParams.get("own") || "")?.[0];
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
-    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}) } }, other, agreeHTML(lang, s.agree));
+    const page = say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next, ...(own ? { own } : {}) } }, other, agreeHTML(lang, s.agree));
+    // A new address: the line about emails, in the button's form (a no said before ticks it)
+    const known = await env.DB.prepare(`SELECT 1 AS x FROM "user" WHERE lower(email) = ?`).bind(email).first().catch(() => true);
+    if (known) return page;
+    const html = (await page.text()).replace("</form>", () => `${mailLineHTML(lang, brandOfHost(url.hostname).name, url.searchParams.get("mail") === "no")}</form>`);
+    return new Response(html, { status: page.status, headers: page.headers });
   }
   const known = await env.DB.prepare(`SELECT 1 AS x FROM "user" WHERE lower(email) = ?`).bind(email).first().catch(() => true);
   const r = await emailLinkAuth(env, url, () => {})
@@ -370,6 +397,9 @@ async function emailLinkPage(
   ctx.waitUntil(recordCountry(env.DB, u.id, request));
   // The link's page showed the line about the terms, above this button's POST
   if (form!.get(AGREED) === "1") await recordAccepted(env.DB, u.id, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
+  // The emails after sign-up, as posted from the link's own page: only for the account this made
+  const mail = known ? null : mailStepsOf(form, brandOfHost(url.hostname).name);
+  if (mail) await recordMailStepsAtSignUp(env.DB, u.id, mail).catch((e) => console.error("mail steps choice not stored", String(e).slice(0, 120)));
   // A waiting list's address that came with the link (waitlist.ts)
   if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);
   const own = next === HOME ? OWN.exec(form!.get("own") || "")?.[0] : undefined;

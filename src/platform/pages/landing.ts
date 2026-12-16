@@ -1,7 +1,7 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
-// promise, the AIs it works with, and the waiting list's form: a website or
-// social profile and GO (POST /waitlist, waitlist.ts: sign in, then the
-// thank-you page; no AI to connect yet, Jan onboards people one by one);
+// promise, the AIs it works with, and the waiting list's form with its
+// sign-in window (join.ts): a website or social URL (LinkedIn first) and GO (POST /waitlist,
+// waitlist.ts: sign in, then the thank-you page; no AI to connect yet, Jan onboards people one by one);
 // under it a chat that shows what it does. /start stays for invites,
 // MCP sign-ups and the links people have. Its texts
 // come from strings/, a page per language (/nl, /pt-br, ...; English is /);
@@ -13,6 +13,8 @@ import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
+import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow } from "./join";
+import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
 /** The clients in the "Also works in" row, in the start flow's order: the
@@ -55,8 +57,8 @@ const head = (lang: Lang, title: string, description: string) => `<link rel="can
 
 /** What a sent form had, shown again with what to fix (waitlist.ts) */
 export interface LandingForm {
-  error: string;
-  url: string;
+  error?: string;
+  url?: string;
 }
 
 /** An app as on a phone's home screen (its icon, a rounded square), inside
@@ -122,8 +124,7 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   const text = (k: keyof typeof s, vars: Record<string, string> = BRAND) => esc(fill(s[k], vars));
   const parts: Record<string, string> = { lang: langTag(lang), langCode: lang, title: text("title"), description: text("description"), h1: rich(s.h1, BRAND, "em"),
     sub: text("sub").replace("{grokBot}", app("grok-bot", "Grok Bot", "#000")).replace("{claude}", app("claude", "Claude", "#D97757")),
-    url: text("url"), cta: text("cta"), signIn: text("signIn"),
-    urlValue: esc(form?.url ?? ""), error: form ? `<p class="err" role="alert">${esc(form.error)}</p>` : "",
+    signIn: text("signIn"),
     claudeLogo: logo({ si: "claude" }, ""), demoUsing: text("demoUsing", { brand: "OpenPolsia" }), demoPosts: text("demoPosts"), demoReplies: text("demoReplies"), demoReply: text("demoReply"),
     d1Ask: text("d1Ask"), d1Code: text("d1Code"), d1Live: text("d1Live", { site: "\u0000" }).replace("\u0000", siteLink()), d1Ask2: text("d1Ask2"), d1Form: text("d1Form"), d1Pay: text("d1Pay"),
     d2Call: text("d2Call"), d2Story: text("d2Story"), d2Sent: text("d2Sent"), d2Subject: text("d2Subject"), d2Draft: text("d2Draft"), d2To: text("d2To"), d2Send: text("d2Send"), d2Schedule: text("d2Schedule"), d3Ask: text("d3Ask"), d3Photo: text("d3Photo"),
@@ -143,9 +144,12 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   DEMO_PRICES.forEach((p, i) => (parts[`price${i + 1}`] = esc(eur.format(p))));
   parts.siteLabel = esc(DEMO_SITE.label);
   // The URL field's example per scene: the demo's site, then a profile on each
-  const phs = [DEMO_SITE.label, `instagram.com/${s.phName}`, `linkedin.com/in/${s.phName}`];
-  parts.ph1 = esc(phs[0]);
-  parts.phs = esc(phs.join("|"));
+  // LinkedIn first (Jan, 16 Dec 2026), then a website, then Instagram
+  const phs = [`linkedin.com/in/${s.phName}`, DEMO_SITE.label, `instagram.com/${s.phName}`];
+  parts.joinForm = joinForm(lang, { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error });
+  parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
+  parts.signInWindow = signInWindow(lang);
+  parts.joinScript = JOIN_SCRIPT;
   // Every other text as it is (the demo site and the newsletter in the modal)
   for (const k of Object.keys(s) as (keyof typeof s)[]) if (!(k in parts)) parts[k] = text(k);
   return page.replace("<!--lp:head-->", head(lang, parts.title, parts.description)).replace(/\{\{(\w+)\}\}/g, (all, k) => parts[k] ?? all);
@@ -270,15 +274,23 @@ ${waitlistBlock(lang, v)}
 
 /** The landing page as it is served, in the host's brand. One address (/)
  *  can answer in more than one language, so no shared cache keeps it. A
- *  page of one language (/nl) also saves that choice, for /start. */
-export function landingServer(page: string): (request: Request, url: URL, lang: Lang, form?: LandingForm) => Response {
-  const pages = new Map<Lang, string>();
-  return (request, url, lang, form) => {
-    if (form) return new Response(sitePage(landingHTML(page, lang, form), brandOfHost(url.hostname), landingPath(lang)), { status: 400, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store" } });
-    if (!pages.has(lang)) pages.set(lang, landingHTML(page, lang));
+ *  page of one language (/nl) also saves that choice, for /start.
+ *  microsoft: its button in the sign-in window (auth.ts microsoftOn). */
+export function landingServer(page: string): (request: Request, url: URL, lang: Lang, microsoft: boolean, form?: LandingForm) => Response {
+  const pages = new Map<string, string>();
+  return (request, url, lang, microsoft, form) => {
+    const key = lang + microsoft;
+    if (form) {
+      // What they typed goes in after the brand's names: never rewritten with them
+      const URL_AT = "\uE000u\uE000";
+      const shown = withMicrosoft(landingHTML(page, lang, { ...form, url: form.url && URL_AT }), microsoft);
+      const html = sitePage(shown, brandOfHost(url.hostname), landingPath(lang)).replace(URL_AT, () => esc(form.url!));
+      return new Response(html, { status: 400, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "no-store" } });
+    }
+    if (!pages.has(key)) pages.set(key, withMicrosoft(landingHTML(page, lang), microsoft));
     const headers = new Headers({ "Content-Type": "text/html;charset=utf-8", "Content-Language": langTag(lang), "Cache-Control": "private, no-cache", Vary: "Accept, Accept-Language, Cookie" });
     if (lang !== DEFAULT_LANG && url.pathname === landingPath(lang) && chosenLang(request) !== lang) headers.append("Set-Cookie", langCookie(lang, url));
     // Its addresses for search engines on SEO_HOME (site-seo.ts), also at /mcp?ref=...
-    return new Response(sitePage(pages.get(lang)!, brandOfHost(url.hostname), landingPath(lang)), { headers });
+    return new Response(sitePage(pages.get(key)!, brandOfHost(url.hostname), landingPath(lang)), { headers });
   };
 }

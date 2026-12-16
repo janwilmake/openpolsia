@@ -11,6 +11,7 @@
 // (brand-icons.ts) or monograms. Works with JS off:
 // scripts only add the Copy buttons and the GitHub star count.
 
+import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, signInWindow } from "./join";
 import { CLIENT_ICONS, SIMPLE_ICONS, VSCODE_SVG } from "./brand-icons";
 
 export const SITE = "https://openpolsia.com";
@@ -664,6 +665,8 @@ export interface FooterLinks {
 
 export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string; /** The page's language (default en) */ lang?: string }): string {
   const url = `${SITE}${o.path}`;
+  // A page with the waiting list's form has its sign-in window too (join.ts)
+  const join = o.body.includes('<form class="join"');
   const ld = o.ld && o.ld.length ? `\n  <script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": o.ld }).replace(/</g, "\\u003c")}</script>` : "";
   return `<!DOCTYPE html>
 <html lang="${o.lang || "en"}">
@@ -682,7 +685,7 @@ export function page(o: { path: string; title: string; description: string; body
   <meta name="twitter:card" content="summary" />`}
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <style>${CSS}${o.css || ""}</style>${ld}
+  <style>${CSS}${join ? JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS : ""}${o.css || ""}</style>${ld}
 </head>
 <body>
   <nav class="top"><div class="wrap">
@@ -700,7 +703,7 @@ export function page(o: { path: string; title: string; description: string; body
 ${o.body}
   </main>
   ${footerHTML(o.footer)}
-  <script>${SCRIPT}</script>
+  ${join ? `${signInWindow("en")}\n  <script>${JOIN_SCRIPT}</script>\n  ` : ""}<script>${SCRIPT}</script>
 </body>
 </html>`;
 }

@@ -75,6 +75,15 @@
 //   (ctx.waitUntil).
 //
 // In the admins' list: everyone waiting who saw the block or gave a link.
+// The form (pages/join.ts), what it takes besides an address:
+// - "@name": that Instagram (instagramOf);
+// - an email address: refused, never a link, never kept or logged; the page
+//   again, red: "We need a website or social, no email" (no way on with it).
+// With Accept: application/json (the page's script, before it opens the
+// sign-in window) the same answers as JSON: ok (the cookie is set), go
+// (signed in already), email, or error. Counted per day without an address
+// or a person (start_count, step "field"; GET /admin/api/waitlist field).
+//
 // A hidden field people leave empty (WAITLIST_HONEYPOT): filled, back
 // home, nothing kept. Someone already in (a company, an AI connected) goes to
 // the dashboard, nothing written. Opened inside an app (Instagram, X ...),
@@ -89,7 +98,8 @@ import type { Brand } from "./brand";
 import type { Look } from "./email-layout";
 import { sha256Hex } from "./encode";
 import { readFirstTouch, type FirstTouch } from "./signup-source";
-import { sourceOfNewAccount } from "./start-flow";
+import { countField, sourceOfNewAccount } from "./start-flow";
+import { EMAIL_TYPED } from "./email-typed";
 import { brandOf, brandOfHost } from "./brand";
 import type { Auth } from "./auth";
 import { waitlistThanksHTML, type LandingForm, type WaitlistView } from "./pages/landing";
@@ -142,10 +152,17 @@ const cookie = (url: URL, value: string, maxAge: number) => `${cookieName(url)}=
 
 /** A website or a social profile as https://, or null. A bare domain
  *  (example.com), x.com/name, instagram.com/name, linkedin.com/in/name,
- *  tiktok.com/@name; http:// becomes https://. */
+ *  tiktok.com/@name; http:// becomes https://; @name is instagram.com/name. */
 export function waitlistUrl(raw: unknown): string | null {
   const s = typeof raw === "string" ? raw.trim().replace(/^http:\/\//i, "https://") : "";
-  return s && s.length <= LINK_MAX ? introLink(s) : null;
+  return s && s.length <= LINK_MAX ? introLink(instagramOf(s) ?? s) : null;
+}
+
+/** "@name" as most people mean it: on Instagram, by its own rules for a name
+ *  (letters, digits, _ and ., at most 30, no . at an end or twice). Else null */
+function instagramOf(s: string): string | null {
+  const name = s.match(/^@([a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?)$/i)?.[1];
+  return name && !name.includes("..") ? `https://instagram.com/${name}` : null;
 }
 
 /** The cookie that keeps a checked address in this browser (also set again
@@ -277,6 +294,17 @@ async function changeLinks(db: D1Database, userId: string, change: (links: strin
     console.error("waitlist links not stored", String((e as Error)?.message || e).slice(0, 120));
   }
   return false;
+}
+
+/** What was given in the home page's website field, per day sums of the last
+ *  `days`: go (a link), handle (of those, "@name"), email (an email address
+ *  and GO), then email-link (a link after it) or email-signin (a sign-in
+ *  link asked for with it); the rest left */
+export async function fieldCounts(db: D1Database, days = 30, now = Date.now()): Promise<Record<string, number>> {
+  const out: Record<string, number> = { go: 0, handle: 0, email: 0, "email-link": 0, "email-signin": 0 };
+  const { results } = await db.prepare(`SELECT detail, SUM(n) AS n FROM start_count WHERE step = 'field' AND day > ? GROUP BY detail`).bind(new Date(now - days * 86400_000).toISOString().slice(0, 10)).all<{ detail: string; n: number }>();
+  for (const r of results ?? []) if (r.detail in out) out[r.detail] = Number(r.n);
+  return out;
 }
 
 /** Links added behind the ones there are, each address once, up to
@@ -651,12 +679,28 @@ export async function handleWaitlist(request: Request, env: Env, url: URL, auth:
   if (form.get(WAITLIST_HONEYPOT)) return see("/");
   const asked = form.get("lang");
   const lang: Lang = isLang(asked) ? asked : langOf(request);
+  const json = (request.headers.get("accept") || "").startsWith("application/json");
+  const answer = (v: Record<string, unknown>, status = 200, set?: string) => Response.json(v, { status, headers: { "Cache-Control": "no-store", ...(set ? { "Set-Cookie": set } : {}) } });
+  const count = (...details: string[]) => later(countField(env.DB, request, brandOfHost(url.hostname), lang, details));
+  // The page saw an email address there when they pressed GO (it isn't sent)
+  if (form.get("seen") === "email") return await count("email"), new Response(null, { status: 204 });
   // Checked as sent; only the copy shown back is cut
   const raw = String(form.get("url") || "");
+  const typed = raw.trim();
+  if (EMAIL_TYPED.test(typed) && typed.length <= 254) {
+    await count("email");
+    const error = stringsOf(lang).landing.isEmail;
+    return json ? answer({ email: true, error }, 400) : landingPage(request, url, lang, { error, url: typed });
+  }
   const link = waitlistUrl(raw);
-  if (!link) return landingPage(request, url, lang, { error: stringsOf(lang).landing.badUrl, url: raw.trim().slice(0, LINK_MAX) });
+  const error = stringsOf(lang).landing.badUrl;
+  if (!link) return json ? answer({ error }, 400) : landingPage(request, url, lang, { error, url: typed.slice(0, LINK_MAX) });
+  // was: an email address was in it before ("counted": that one is counted)
+  const was = form.get("was");
+  await count("go", ...(was === "email" ? ["email"] : []), ...(was === "email" || was === "counted" ? ["email-link"] : []), ...(typed.startsWith("@") ? ["handle"] : []));
   const keep = waitlistCookie(url, link);
   // Signed in already: kept now, on to the thank-you page
   const session = request.headers.has("cookie") ? await auth.api.getSession({ headers: request.headers }).catch(() => null) : null;
+  if (json) return answer(session ? { go: WAITLIST_THANKS_PATH } : { ok: true }, 200, keep);
   return session ? see(WAITLIST_THANKS_PATH, [keep]) : toSignIn(url, [keep]);
 }

@@ -421,7 +421,7 @@ await test("invite page: signed out, Google or an emailed link; another account 
   const outHtml = await out.text();
   assert.match(outHtml, /Join Acme\?/);
   assert.match(outHtml, /owner@example\.com invited b\*\*\*@example\.com\. Sign in as that address to join Acme\./);
-  assert.match(outHtml, new RegExp(`<form method="post" action="${path}">.*name="intent" value="google">Sign in with Google</button><button type="submit" name="intent" value="email-link">Email me a sign-in link</button>`, "s"));
+  assert.match(outHtml, new RegExp(`<form method="post" action="${path}">.*name="intent" value="google">Continue with Google</button></div><details class="more"><summary>Other</summary><div class="actions"><button type="submit" name="intent" value="email-link">Email me a sign-in link</button></div></details></form>`, "s"));
   assert.ok(!/<input[^>]*name="email"/.test(outHtml), "no address to type");
   const go = await call(ORIGIN + path, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "intent=google" });
   assert.equal(go.status, 302);
@@ -435,7 +435,7 @@ await test("invite page: signed out, Google or an emailed link; another account 
   const wrongHtml = await wrong.text();
   assert.match(wrongHtml, /This invite is for b\*\*\*@example\.com/);
   // No dead end: a button (a form POST, the page has no script) to the invited account, or an emailed link
-  assert.match(wrongHtml, new RegExp(`<form method="post" action="${path}">.*name="intent" value="switch">Sign in as b\\*\\*\\*@example\\.com</button><button type="submit" name="intent" value="email-link">Email me a sign-in link`, "s"));
+  assert.match(wrongHtml, new RegExp(`<form method="post" action="${path}">.*name="intent" value="switch">Sign in as b\\*\\*\\*@example\\.com</button></div><details class="more"><summary>Other</summary><div class="actions"><button type="submit" name="intent" value="email-link">Email me a sign-in link`, "s"));
   const sessions = () => q(`SELECT COUNT(*) AS n FROM session WHERE userId = 'u3'`)[0].n;
   const before = sessions();
   // A Join click (no intent) in the wrong account signs nobody out
@@ -470,7 +470,7 @@ await test("invite page with Microsoft on: its button too, to Microsoft for the 
   try {
     const path = new URL(bobInvite).pathname;
     const html = await (await call(ORIGIN + path)).text();
-    assert.match(html, new RegExp(`<form method="post" action="${path}">.*value="google">Sign in with Google</button><button type="submit" name="intent" value="microsoft">Sign in with Microsoft</button><button type="submit" name="intent" value="email-link">Email me a sign-in link</button>`, "s"));
+    assert.match(html, new RegExp(`<form method="post" action="${path}">.*value="google">Continue with Google</button></div><details class="more"><summary>Other</summary><div class="actions"><button type="submit" name="intent" value="email-link">Email me a sign-in link</button><button type="submit" name="intent" value="microsoft">Sign in with Microsoft</button></div></details></form>`, "s"));
     const go = await call(ORIGIN + path, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: "intent=microsoft" });
     assert.equal(go.status, 302);
     const ms = new URL(go.headers.get("location") || "");
@@ -482,7 +482,7 @@ await test("invite page with Microsoft on: its button too, to Microsoft for the 
     // Signed in as carol: "Sign in with Microsoft" signs her out first
     const carol = await sessionCookie("u3");
     const wrongHtml = await (await call(ORIGIN + path, { headers: { cookie: carol } })).text();
-    assert.match(wrongHtml, /value="switch">Sign in as b\*\*\*@example\.com<\/button><button type="submit" name="intent" value="switch-microsoft">Sign in with Microsoft<\/button><button type="submit" name="intent" value="email-link">/);
+    assert.match(wrongHtml, /value="switch">Sign in as b\*\*\*@example\.com<\/button><\/div><details class="more"><summary>Other<\/summary><div class="actions"><button type="submit" name="intent" value="email-link">[^<]*<\/button><button type="submit" name="intent" value="switch-microsoft">Sign in with Microsoft<\/button>/);
     const sw = await call(ORIGIN + path, { method: "POST", headers: sameSite(carol), body: "intent=switch-microsoft" });
     assert.equal(sw.status, 302);
     assert.equal(new URL(sw.headers.get("location") || "").searchParams.get("login_hint"), "bob@example.com");
@@ -2025,7 +2025,7 @@ await test("email link: never into an account that signs in with Google; a link 
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "erin@example.net");
   assert.ok(!mails[0].text.includes("?link="), "no sign-in link");
-  assert.match(mails[0].text, /erin@example\.net signs in with Google here\. To join Golf on OpenPolsia, open the invite and choose Sign in with Google:\nhttps:\/\/openpolsia\.com\/invite\/opiv_/);
+  assert.match(mails[0].text, /erin@example\.net signs in with Google here\. To join Golf on OpenPolsia, open the invite and press "Continue with Google":\nhttps:\/\/openpolsia\.com\/invite\/opiv_/);
   assert.equal(links(), before, "nothing minted");
   // A link made before hal's address got a Google account: refused, not used up
   const h = await tool(ed.token, "members", { action: "invite", email: "hal@example.net", company: "golf" });

@@ -100,7 +100,7 @@ for (const m of [
   "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
   "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
   "0067_founder_activity", "0072_members", "0121_invite_why", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
-  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations"
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account", "0091_mcp_call_error", "0127_founder_intro", "0133_confirm_in_chat", "0132_company_trash", "0161_confirmations", "0167_mail_steps"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -269,6 +269,7 @@ stripe.payments.pi_new = { received: 3630, refunded: 0 };
 stripe.payments.pi_old = { received: 2000, refunded: 0 };
 
 run(`INSERT INTO founder_intro (user_id, intro) VALUES ('u1', 'Olive grows olives'), ('u2', 'Dave')`);
+run(`INSERT INTO mail_steps (user_id, choice, at, text, lang, via, asked_at) VALUES ('u1', 'no', ?, 'We email you ... [ ] No thanks', 'en', 'sign-up', ?)`, nowIso, nowIso);
 
 run(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'the risk', ?)`, nowIso);
 // Their passkey, and what waited for it (stepup.ts, confirmations.ts)
@@ -342,6 +343,7 @@ await test("the file: only signed in as that account; the account, own companies
   assert.ok("error" in f.toolCalls[0], "a failed call's error text too");
   assert.equal(f.invoices[0].number, "INV-1");
   assert.equal(f.account.sessions.length, 0);
+  assert.deepEqual(f.account.mailSteps.map((m: any) => [m.choice, m.text, m.lang, m.via]), [["no", "We email you ... [ ] No thanks", "en", "sign-up"]], "the choice about emails, with what they saw");
   for (const s of ["SEALED-ROUTINE-TOKEN", "SEALED-AUTH", "SEALED-KEY", "token_hash", "token_enc", "opat_", "accessToken"]) assert.ok(!text.includes(s), `no ${s}`);
 });
 
@@ -373,6 +375,22 @@ await test("the dashboard's buttons: signed in, same-origin only", async () => {
   const j: any = await res.json();
   assert.deepEqual(j, { ok: true, email: "dave@example.com" });
   assert.ok(linkIn(lastMailTo("dave@example.com").text, "/account/export/"));
+});
+
+await test("emails with the next step (mail-steps.ts): the account page's switch, off when never asked; a change stored with its line; signed in, same-origin only", async () => {
+  const cookie = await sessionCookie("u2");
+  const api = (body: string, headers: Record<string, string> = { cookie, "sec-fetch-site": "same-origin" }) => call(ORIGIN + "/api/account/mail-steps", { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+  const page = async () => (await (await call(ORIGIN + "/account", { headers: { cookie } })).text()).match(/<input type="checkbox" role="switch" aria-describedby="mail-steps-line"[^>]*>/)![0];
+  assert.ok(!(await page()).includes("checked"), "never asked: off");
+  assert.equal((await api('{"on":true}', { "sec-fetch-site": "same-origin" })).status, 401);
+  assert.equal((await api('{"on":true}', { cookie, "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await api('{"on":"yes"}')).status, 400);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mail_steps WHERE user_id = 'u2'`)[0].n, 0);
+  assert.deepEqual(await (await api('{"on":true}')).json(), { ok: true });
+  assert.deepEqual(q(`SELECT choice, via, lang, text FROM mail_steps WHERE user_id = 'u2'`), [{ choice: "yes", via: "account", lang: "en", text: "[Emails with your next step] At most one a week, sometimes with a short story about OpenPolsia." }]);
+  assert.ok((await page()).includes("checked"));
+  await api('{"on":false}');
+  assert.equal(q(`SELECT choice FROM mail_steps WHERE user_id = 'u2'`)[0].choice, "no");
 });
 
 // ---------- The deletion ----------
@@ -459,7 +477,7 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   assert.deepEqual(forgotten, [{ company: "c3", email: "olive@example.com" }], "their cards there name them no more");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE email = 'olive@example.com'`)[0].n, 0);
   assert.deepEqual({ ...q(`SELECT email, why, task FROM company_invite WHERE id = 'inv_2'`)[0] }, { email: "", why: null, task: null });
-  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `confirm_in_chat WHERE user_id = 'u1'`, `account_passkey WHERE user_id = 'u1'`, `account_passkey_challenge WHERE user_id = 'u1'`, `confirmation WHERE user_id = 'u1'`, `confirm_chat_code WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
+  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `confirm_in_chat WHERE user_id = 'u1'`, `account_passkey WHERE user_id = 'u1'`, `account_passkey_challenge WHERE user_id = 'u1'`, `confirmation WHERE user_id = 'u1'`, `confirm_chat_code WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `founder_intro WHERE user_id = 'u1'`, `mail_steps WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
     assert.equal(q(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
   }
   assert.ok(exportKeys.every((k) => !r2.has(k)), "the export files gone");

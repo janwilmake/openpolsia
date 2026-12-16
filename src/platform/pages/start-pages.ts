@@ -6,7 +6,7 @@
 // (no brandText here: a page can show the visitor's own line).
 import { brandText, inConfig, type Brand } from "../brand";
 import { ONBOARDING_TEXT_MAX } from "../onboarding";
-import { AGREED_FIELD, GOOGLE_G, MICROSOFT_LOGO } from "../../mcp/pages/mcp-consent";
+import { AGREED_FIELD, SIGN_IN_CHOICES_CSS, signInChoices } from "./sign-in-choices";
 import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, rich, stringsOf, type Lang, type Strings } from "../strings";
 import { PLAN_STEPS, type StartOffer, type StartPlan } from "../start-hooks";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
@@ -105,12 +105,6 @@ label{display:block;color:var(--muted);font-size:15px;margin-bottom:8px}
 @media (prefers-color-scheme:dark){.err{color:#ff9d92}}
 .btn.less{min-height:46px;font-size:16px}
 .offer{margin:10px 4px 4px;font-size:15px;color:var(--muted)}
-.idp{display:grid;gap:12px}
-.idp button{position:relative;display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;padding:0 52px;border-radius:999px;background:#fff;font:600 17px var(--sans);cursor:pointer}
-.idp button:hover{background:#f6f7f8}
-.idp button svg{position:absolute;left:20px;top:50%;width:22px;height:22px;transform:translateY(-50%)}
-.idp .google{border:1px solid #747775;color:#1f1f1f}
-.idp .microsoft{border:1px solid #8c8c8c;color:#5e5e5e}
 .mail .line{margin-top:14px}
 .who{color:var(--muted);margin:-14px 0 20px;overflow-wrap:anywhere}
 .in{display:flex;align-items:center;gap:8px;color:var(--forest);font-weight:600;margin-bottom:10px;overflow-wrap:anywhere}
@@ -223,26 +217,18 @@ ${back(s, "/start")}`
   );
 }
 
-/** The sign-in page as a step (sign-in.ts): the same texts and fields as the
- *  one for everyone (signInPageHTML), in this flow's look. No script: it has
+/** The sign-in page as a step (sign-in.ts): the same ways in as the one for
+ *  everyone (sign-in-choices.ts), in this flow's look. No script: it has
  *  the sign-in pages' headers. */
-export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { next: string; action: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; back?: string; note?: string }): string {
+export function signInStepHTML(v: Pick<StartView, "brand" | "lang" | "path">, o: { next: string; action: string; microsoft: boolean; error?: string; email?: string; fromField?: boolean; signedInAs?: string; back?: string; note?: string }): string {
   const s = stringsOf(v.lang).signIn;
-  const next = `<input type="hidden" name="next" value="${esc(o.next)}">`;
   return shell(
     { nonce: "", phone: false, agree: "", ...v },
     s.title,
     `<h1>${esc(s.title)}</h1>${o.signedInAs ? `<p class="who">${esc(fill(s.signedInAs, { email: o.signedInAs }))}</p>` : ""}
-<form method="post" action="${esc(o.action)}">${next}${AGREED_FIELD}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${esc(s.google)}</span></button>${
-      o.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${esc(s.microsoft)}</span></button>` : ""
-    }</div></form>
-<div class="or">${esc(s.or)}</div>
-<form method="post" action="${esc(o.action)}" class="mail">${next}<input class="line" type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="${esc(s.emailLabel)}" value="${esc(o.email ?? "")}"${o.error ? ' aria-invalid="true" aria-describedby="err"' : ""}>${
-      o.error ? `<p class="err" id="err" role="alert">${esc(o.error)}</p>` : ""
-    }
-<button class="btn plain full" type="submit" name="via" value="email">${esc(s.send)}</button></form>
-<p class="agree">${agreeHTML(v.lang, s.agree)}</p>${o.note ? `<p class="agree">${o.note}</p>` : ""}${o.back ? `
-<p class="foot"><a href="${esc(o.back)}">${esc(s.back)}</a></p>` : ""}`
+${o.error && o.email === undefined ? `<p class="err" role="alert">${esc(o.error)}</p>` : ""}${signInChoices({ lang: v.lang, action: o.action, next: o.next, microsoft: o.microsoft, email: o.email, fromField: o.fromField, emailError: o.email === undefined ? undefined : o.error, open: !!o.error })}${o.note ? `<p class="agree">${o.note}</p>` : ""}${o.back ? `
+<p class="foot"><a href="${esc(o.back)}">${esc(s.back)}</a></p>` : ""}`,
+    { css: SIGN_IN_CHOICES_CSS + ".idp button{min-height:56px;font-size:17px}.other .idp button{min-height:52px;font-size:16px}.agree,.other summary{text-align:left;margin-left:0}.other summary{padding-left:0}" }
   );
 }
 

@@ -792,7 +792,7 @@ await test("GET /mcp: the page for browsers, 405 for an MCP client's stream; POS
   assert.match(page.headers.get("content-type") || "", /^text\/html/);
   const html = await page.text();
   assert.ok(
-    html.includes('<form class="join" method="post" action="/waitlist">'),
+    html.includes('<form class="join" method="post" action="/waitlist" novalidate>'),
     "the landing page: the waiting list's form"
   );
   for (const accept of ["text/event-stream", "text/event-stream, text/html", "application/json"]) {
@@ -8180,7 +8180,7 @@ await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (fir
   }
   // The MCP page for browsers on firmkit.cc (kept there, not redirected)
   const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
-  assert.ok(page.includes('<form class="join" method="post" action="/waitlist">'));
+  assert.ok(page.includes('<form class="join" method="post" action="/waitlist" novalidate>'));
   assert.doesNotMatch(page, /Open ?Polsia/);
 });
 

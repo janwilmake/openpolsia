@@ -11,11 +11,13 @@ export const en = {
     description: "Website, email, payments and customers, from the AI you already use.",
     h1: "AI that runs your company *while you sleep*",
     sub: "Works with your {grokBot} or {claude}. Ready in minutes.",
-    url: "Your website or best social media URL",
+    // The field's label (LinkedIn first); an email address typed in it: refused, no way on with it (pages/join.ts)
+    url: "Your website or social URL (e.g. LinkedIn)",
+    isEmail: "We need a website or social, no email",
     phName: "yourname",
-    noBiz: "No business yet? Paste your Instagram or LinkedIn. You'll shape your idea with your AI after signing in.",
+    noBiz: "No business yet? Paste your LinkedIn. You'll shape your idea with your AI after signing in.",
     cta: "GO",
-    badUrl: "Your website or a social media profile, like example.com or instagram.com/yourname.",
+    badUrl: "Your website or a social media profile, like linkedin.com/in/yourname or example.com.",
     thanksTitle: "You're on the waiting list.",
     thanks: "We'll onboard people gradually and email you when it's your turn.",
     thanksIdea: "Got an idea? Once you're in, just tell your AI and it builds it.",
@@ -193,15 +195,19 @@ export const en = {
   },
   signIn: {
     title: "Sign in",
-    google: "Sign in with Google",
+    google: "Continue with Google",
     microsoft: "Sign in with Microsoft",
     or: "or",
-    email: "Sign in with email instead",
+    // Under it: an emailed link and Microsoft (pages/sign-in-choices.ts)
+    other: "Other",
     emailLabel: "Email",
     send: "Email me a link",
     trust: "No password. We never see one.",
     // Under every way in (sign-in.ts): signing in accepts them; the links' words are build's (agreeHTML)
     agree: "By signing in you agree to the {terms}, the {privacy} and the {dpa}, and confirm you are 18 or older.",
+    // Next to it (sign-in-choices.ts mailLine): the emails after sign-up; the box is the no (mail-steps.ts). {brand} follows the brand
+    mailLine: "We email you your next step, sometimes with a short story about {brand}. At most one a week.",
+    mailNo: "No thanks",
     back: "Back",
     signedInAs: "You're signed in as {email}.",
     sameBrowser: "Open it in this browser to go on where you are.",

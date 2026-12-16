@@ -11,12 +11,14 @@ import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDown
 import { setConfirmInChat } from "./confirm-switch";
 import { FOR_CHAT, STEPUP_CLEAR, useStepup, verifyHref } from "./stepup";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
+import { mailStepsAccountText, setMailSteps } from "./mail-steps";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 
 export const ACCOUNT_EXPORT_API = "/api/account/export";
 export const ACCOUNT_DELETE_API = "/api/account/delete-link";
 export const ACCOUNT_INTRO_API = "/api/account/intro";
 export const ACCOUNT_CONFIRM_API = "/api/account/confirm-in-chat";
+export const ACCOUNT_MAIL_STEPS_API = "/api/account/mail-steps";
 
 const pageOf = (title: string, message: string, status = 200, headers: Record<string, string> = {}) =>
   new Response(deleteMessagePageHTML(title, message), { status, headers: { ...CONSENT_HEADERS, ...headers } });
@@ -86,6 +88,17 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     }
     await setConfirmInChat(env, session.user.id, on);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store", ...(on ? { "Set-Cookie": STEPUP_CLEAR } : {}) } });
+  }
+
+  // "Emails with your next step" (mail-steps.ts): {on}, the session is enough
+  if (p === ACCOUNT_MAIL_STEPS_API) {
+    if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const on = (await request.json<{ on?: unknown }>().catch(() => null))?.on;
+    if (typeof on !== "boolean") return Response.json({ ok: false, error: "Try again." }, { status: 400 });
+    await setMailSteps(env.DB, session.user.id, on, mailStepsAccountText(brandOfHost(url.hostname).name));
+    return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   }
 
   if (!p.startsWith(DELETE_PATH)) return null;
