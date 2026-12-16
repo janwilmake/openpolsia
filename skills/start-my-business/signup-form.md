@@ -10,13 +10,13 @@ Let every form post to /signup. On a static site (index.html, no index.js) OpenP
 </form>
 ```
 
-Optional fields such as name and message are kept, with the page and ref (the ?ref= tag the visitor came with). One sign-up per email, at most 5 per visitor a day. A company keeps up to 500 live sign-ups on the free plan (50 a day), 5,000 on the Company plan (500 a day); test sign-ups in the preview don't count. `changeAppData` deleteSignups deletes some (by address, or all before a date) when the founder asks.
+Optional fields such as name and message are kept, with the page and ref (the ?ref= tag the visitor came with). One sign-up per email, at most 5 per visitor a day. A company keeps up to 500 live sign-ups (50 a day), 5,000 (500 a day) with a saved card; test sign-ups in the preview don't count. `changeAppData` deleteSignups deletes some (by address, or all before a date) when the founder asks.
 
 Turnstile: when `listSubscribers` shows `turnstile.siteKey`, every form on the apps-domain address must have the widget, or its sign-ups are refused: add `<div class="cf-turnstile" data-sitekey="SITE_KEY"></div>` inside the form and `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` to the page. On the company's own domain leave it out. Without a site key, leave out both.
 
 Test it after `deployApp`: `testAppWrite` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb` (app "site", env preview or production): on a static site it lists the sign-ups, newest first, whatever the SQL.
 
-## With the Company plan: the app's own database
+## With a saved card: the app's own database
 
 A worker app keeps sign-ups in its own database instead, and can email each new sign-up. Make the app a worker app with exactly this apps/<app>/index.js:
 
@@ -48,7 +48,7 @@ Worker apps can send email from the company address. Add apps/<app>/openpolsia.j
 {"email": true}
 ```
 
-and send the email in index.js when the sign-up saved a new address (the from address is the company's: any address on its verified own email domains, e.g. hello@its-domain, is used as written; any other goes out from the company's default address. The name before it is yours to choose):
+and send the email in index.js when the sign-up saved a new address (the from address is the company's: any address on its verified own email domains, e.g. hello@its-domain, is used as written; none or any other goes out from the app's own domain when it has one set up for mail, else from the default domain. The name before it is yours to choose):
 
 ```js
 import { DurableObject } from "cloudflare:workers";

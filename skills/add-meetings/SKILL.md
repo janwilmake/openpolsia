@@ -13,7 +13,7 @@ Rules:
 - The pages follow the company's "Brand" document (colors, font, logo): in config.js `brand` where it has one, else as CSS variables; none yet: write it first (start-my-business skill, "Every app in the company's brand").
 - Only the founder's facts: the room's name, the hosts' addresses. Don't promise guests anything the founder didn't say.
 - Recording stays off until a host turns it on; while it records, everyone sees "This call is being recorded" and anyone in the call can stop it. Never change that, and never make a meeting that records from the start.
-- Worker apps need the Company plan (`whoami` shows the plan). On the free plan, offer the 3-day trial (or, once the founder's trial is used, the plan) with the link `deployApp` answers with (paywall).
+- Worker apps need a saved card with a monthly top-up or auto-recharge (`whoami` autoCharge shows it). Without one, `deployApp` answers with paywall: ask the founder once to add one, as that answer says.
 
 ## 1. The facts
 

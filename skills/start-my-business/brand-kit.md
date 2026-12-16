@@ -8,7 +8,7 @@ Rules:
 - Simple shapes: the icon must read at 16 pixels (a favicon): one or two shapes, at most two colors, no text smaller than the icon's half. Text in logo.svg uses the font stack, so it looks the same only where those fonts are; for print, the founder's designer turns the text into outlines.
 - Text colors need a contrast of at least 4.5 to 1 (WCAG AA): the brand page shows each pair. Fix a "too low" pair before you show the founder.
 - Only the founder's facts in the tagline and on the preview image: no claims, numbers or reviews they didn't give.
-- Worker app: the trial or the Company plan (`deployApp`'s paywall answer says how).
+- Worker app: needs a saved card (`deployApp`'s paywall answer says how).
 - A site just live has a screenshot link preview; with a card, offer a nicer one (the page's colors and font, a one-shape icon).
 
 ## 1. Ask, then draw

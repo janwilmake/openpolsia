@@ -9,7 +9,7 @@ Never build a password login, and never a login of your own.
 
 ## Set up
 
-A worker app (index.js; the Company plan). In apps/<app>/openpolsia.json:
+A worker app (index.js; needs a saved card). In apps/<app>/openpolsia.json:
 
 ```json
 { "auth": true }

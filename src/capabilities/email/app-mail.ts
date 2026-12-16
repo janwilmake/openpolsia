@@ -55,8 +55,11 @@
 //   receipts@acme.com) or is one of its brand addresses (<slug>@openpolsia.app,
 //   <slug>@firmkit.cloud); any other address (none, another company's, one
 //   on a shared domain, Resend's onboarding@resend.dev) is replaced by the
-//   company's default address (its default own domain, else the address on
-//   its brand's mail domain: <slug>@firmkit.cloud for a Firmkit company) and
+//   app's default address: <its address>@<the domain the live app is served
+//   from> when that is one of the company's verified email domains (www.grokmake.com:
+//   hello@grokmake.com; appMailRows), else the company's default (its
+//   default own domain, else the address on its brand's mail domain:
+//   <slug>@firmkit.cloud for a Firmkit company) and
 //   "from" is in OpenPolsia-Rewritten. The display name is the app's.
 //   Every cap, the pause and the suppression list are the company's,
 //   whatever address it sends from; app_email logs the address used.
@@ -83,7 +86,7 @@ import { requireDpa } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
-import { addressKey, singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { addressKey, singleAddress, addressIn, resolveFrom, appMailRows, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { companyBrand } from "../../platform/brand";
 import { FORWARD_KIND, forwardBounced } from "./mail-forward";
 import { COMPANY_MAIL_KIND, OUTREACH_KIND, companyPerson, outreachDoor, platformSuppress } from "./outreach";
@@ -1198,6 +1201,9 @@ export interface AppMailHost {
   /** The app environment's sign-in (signInLinkMail): its AUTH_SECRET, a
    *  preview's token and every active own hostname of it; null without "auth" */
   signInLink?: (app: string, env: AppEnv) => Promise<{ secret: string; previewToken: string | null; ownHosts: string[] } | null>;
+  /** The live app's own hostnames that answer (custom_domain): it sends
+   *  from the email domain it is served from (mail.ts appMailRows) */
+  appHosts?: (app: string) => Promise<string[]>;
 }
 
 interface CompanyFacts {
@@ -1579,8 +1585,10 @@ export class CompanyAppMail {
     const kept = env === "preview" ? email.text || email.html || "" : null;
 
     // The app's own address when the company may send from it, else the
-    // company's default (and "from" stays in OpenPolsia-Rewritten)
-    const rows = await verifiedMailDomains(this.h.env.DB, companyId);
+    // default: on the domain the app is served from when that is a verified
+    // email domain, else the company's default (and "from" stays in
+    // OpenPolsia-Rewritten)
+    const rows = appMailRows(await verifiedMailDomains(this.h.env.DB, companyId), (await this.h.appHosts?.(app).catch(() => null)) || []);
     const brand = await companyBrand(this.h.env.DB, companyId);
     const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress, brand) : null;
     // (With no address asked for, resolveFrom always has the default)

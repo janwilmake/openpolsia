@@ -7,7 +7,7 @@ Rules:
 - Links only go to the company's own website (config.js `site`): a path, never another site, so nobody can use the app to send people elsewhere. Every link carries ?ref=<source>.
 - Codes are short, lowercase words the founder can say out loud: flyer, podcast, window.
 - The app counts clicks per code and day; it keeps nothing about the person (no IP, no cookie).
-- Worker app: the trial or the Company plan (`deployApp`'s paywall answer says how).
+- Worker app: needs a saved card with a monthly top-up or auto-recharge (`deployApp`'s paywall answer says how).
 
 ## Build and test
 

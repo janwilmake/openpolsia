@@ -513,7 +513,7 @@ await test("sign-ups saved on the free plan stay listed after the upgrade to an 
     const free = textOf(await mcpRunTool(ctx(false), "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" }));
     assert.equal(free.total, 1);
     assert.equal(free.paywall, undefined);
-    assert.match(free.note, /its own database needs the Company plan/);
+    assert.match(free.note, /its own database needs a saved card with a monthly top-up or auto-recharge/);
   } finally {
     co.cleanup?.();
   }

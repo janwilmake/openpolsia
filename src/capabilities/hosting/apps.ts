@@ -123,7 +123,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { escapeHtml, type Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
-import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
+import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
 import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -503,10 +503,10 @@ export const OUTBOUND_LIMITS = { maxBodyBytes: 100 * 1024 * 1024 };
 const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
 const TEST_BODY_BYTES = 2048;
-/** deployApp on the Free plan: what the trial adds, before the agent works
- *  around a limit it read about */
+/** deployApp without the card gate: what a saved card adds, before the
+ *  agent works around a limit it read about */
 export const FREE_PLAN_NOTE =
-  "Free plan: static files (HTML, CSS, JS) only. The free trial adds code on the server (index.js), a database, AI in the app (env.AI: Claude, GPT, Gemini and open models, no API key), payments and the founder's own domain. If the app needs one of these, offer the founder the trial (whoami gives the link) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
+  "Without a saved card (a monthly top-up or auto-recharge): static files (HTML, CSS, JS) only. A saved card adds code on the server (index.js), a database, AI in the app (env.AI: Claude, GPT, Gemini and open models, no API key) and payments. If the app needs one of these, ask the founder once to add one (whoami autoCharge; walletSettings monthlyTopUp) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
 /** deployApp and listApps while an app has no live version */
 export const NOT_LIVE_NOTE =
   "Nothing is live yet: the preview address is secret and for the founder only (its emails do reach real recipients). To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
@@ -2033,7 +2033,8 @@ export class CompanyApps {
           previewToken: a.preview_token,
           ownHosts: (results ?? []).map((r) => r.hostname)
         };
-      }
+      },
+      appHosts: (app) => this.liveHosts(app)
     });
     this.newsletter = new CompanyList({
       sql: o.sql,
@@ -2100,14 +2101,25 @@ export class CompanyApps {
     };
   }
 
+  /** The live app's own hostnames that answer (custom_domain): app email
+   *  goes out from the email domain it is served from (mail.ts appMailRows). */
+  private async liveHosts(app: string): Promise<string[]> {
+    const { results } = await this.o.env.DB.prepare(
+      `SELECT hostname FROM custom_domain WHERE company_id = ? AND COALESCE(app_name, 'site') = ? AND COALESCE(env, 'production') = 'production' AND status IN ('active', 'active_redeploying')`
+    )
+      .bind(await this.o.companyId(), app)
+      .all<{ hostname: string }>();
+    return (results ?? []).map((r) => r.hostname);
+  }
+
   /** deployApp's note for an app with "email": true. */
-  private async emailDeployNote(): Promise<Record<string, unknown>> {
+  private async emailDeployNote(app: string): Promise<Record<string, unknown>> {
     let from: string | null = null;
     let fromDomains: string[] = [];
     try {
       const companyId = await this.o.companyId();
       const row = await this.o.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
-      const rows = await verifiedMailDomains(this.o.env.DB, companyId);
+      const rows = appMailRows(await verifiedMailDomains(this.o.env.DB, companyId), await this.liveHosts(app).catch(() => []));
       if (row?.slug) from = mailIdentity(row.slug, rows[0] || null, await companyBrand(this.o.env.DB, companyId)).address;
       fromDomains = rows.map((r) => r.domain);
     } catch {}
@@ -2116,7 +2128,7 @@ export class CompanyApps {
       ...(fromDomains.length ? { fromDomains } : {}),
       preview: `sent to the recipient too, at most ${APP_MAIL_LIMITS.previewDaily} a day; to an example.com address logged, not sent. env.APP_ENV is "preview" there`,
       production: "sent to the recipient",
-      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); any other address goes out from the company\'s default address (from).',
+      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); without one (or with any other) it goes out from the app\'s default address (from: on the domain the live app is served from when that is set up for mail, else the company\'s default domain).',
       check: "appLogs emails shows what was sent (preview: with the body)."
     };
   }
@@ -4221,7 +4233,7 @@ export class CompanyApps {
       ...configNote(config, configNotes, !!deployedVersion && !!this.cpuOf(deployedVersion).cpuWaits),
       ...scriptsNote(scripts),
       ...payments,
-      ...(appEmail ? { email: await this.emailDeployNote() } : {}),
+      ...(appEmail ? { email: await this.emailDeployNote(name) } : {}),
       ...(appAuth ? { auth: authDeployNote((await companyBrand(this.o.env?.DB, await this.o.companyId())).name) } : {}),
       ...(appPhone ? { phone: await this.phoneDeployNote(name, appPhone) } : {}),
       ...(appDomains ? { domains: DOMAINS_DEPLOY_NOTE } : {}),
@@ -6769,7 +6781,7 @@ export class CompanyApps {
           app: a.name,
           env,
           table: "signups",
-          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs the Company plan)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
+          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs a saved card with a monthly top-up or auto-recharge)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
           total: s.total,
           ...(staticSignupCount(this.sql) >= cap ? { full: true } : {}),
           rows: s.rows

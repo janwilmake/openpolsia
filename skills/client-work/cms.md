@@ -2,7 +2,7 @@
 
 The website's text and photos that change often (headline, opening hours, menu, prices, a photo) become blocks in the site's own database. The client signs in at /admin (Google, Microsoft or a link by email) and edits them in a plain form; the site shows the new text at once. Everything else on the site stays the AI's work.
 
-The site becomes a worker app (the trial or the Company plan). Sign-ups keep working.
+The site becomes a worker app (it needs a saved card with a monthly top-up or auto-recharge). Sign-ups keep working.
 
 ## 1. Agree on it
 

@@ -12,7 +12,7 @@ Rules:
 - Ask before you buy anything: say the number and its monthly price, and wait for the founder's yes. A number costs money every month until it is released.
 - Only the founder's facts in config.js: their mobile, hours, greetings. Never make up a company address or registration details for paperwork.
 - Recording is off. Turn it on only when the founder asks; the app then tells every caller ("This call may be recorded"). Recording laws differ per country: the founder decides.
-- Phone needs the Company plan and credit in the usage wallet (`wallet` tool; `walletSettings topUp` when it is low).
+- Phone needs the owner's own saved card with a monthly top-up or auto-recharge and credit in the usage wallet (`wallet` tool; `walletSettings topUp` when it is low).
 
 ## 1. The facts
 

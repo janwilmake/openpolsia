@@ -1,7 +1,7 @@
 // HTTP routes for email on the founder's own domain (see mail-domain.ts).
 // Owner only (session + company ownership; they're under /api/, so they
 // also pass the worker's cross-site guard, isCrossSiteWrite):
-//   POST   /api/company/:id/mail-domain              {domain, localPart?}  set up (Company plan)
+//   POST   /api/company/:id/mail-domain              {domain, localPart?}  set up (the card gate)
 //   POST   /api/company/:id/mail-domain/check        {domain?} check at Resend now
 //   POST   /api/company/:id/mail-domain/local-part   {localPart, domain?}
 //   DELETE /api/company/:id/mail-domain?domain=      remove one (no domain: only when there is one)

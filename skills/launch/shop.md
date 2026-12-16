@@ -9,7 +9,7 @@ Rules:
 - The app reads prices from config.js only; the page's form sends quantities, never prices. Never change that.
 - Shipping costs and delivery times show on the page before checkout; the button says "Order and pay"; the page links to the terms and the refund policy (legal.md). EU consumers can return goods within 14 days: never write that they can't.
 - Refunds and cancelled orders are the founder's decision (a live refund waits for their click, payments.md).
-- Worker app: the trial or the Company plan (`deployApp`'s paywall answer says how).
+- Worker app: needs a saved card with a monthly top-up or auto-recharge (`deployApp`'s paywall answer says how).
 
 ## Build and test
 

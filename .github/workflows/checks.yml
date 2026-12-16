@@ -39,6 +39,8 @@ jobs:
       - run: npx tsc --noEmit
       - name: Page checks
         run: node scripts/check-dashboard.mjs
+      - name: No "Company plan" in founder-facing text
+        run: node scripts/company-plan-check.mjs
       - name: No two migrations with one number
         run: |
           d=$(ls migrations | cut -c1-4 | sort | uniq -d)
