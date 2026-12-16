@@ -830,12 +830,12 @@ export class AppHost extends DurableObject<Env> {
     }
     this.inFlight++;
     try {
-      // An object besides App "main" on the free plan (after a downgrade):
+      // An object besides App "main" without the card gate (after it was lost):
       // kept, read-only
       const op = request.headers.get(OP_HEADER);
       const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === MOVE_COUNTS_OP || op === MOVE_EXPORT_OP;
       if (spec.tier !== "paid" && !(spec.cls === MAIN_CLASS && spec.name === MAIN_OBJECT) && !reads) {
-        return new Response(JSON.stringify({ error: "This object is read-only on the free plan (Durable Objects besides the app's main one need the trial or subscription)." }), {
+        return new Response(JSON.stringify({ error: "This object is read-only without a saved card (Durable Objects besides the app's main one need a saved card with a monthly top-up or auto-recharge)." }), {
           status: 403,
           headers: { "content-type": "application/json" }
         });

@@ -2021,20 +2021,15 @@ export class CompanyApps {
         const v = a ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
         if (!a || !v || !this.authOn(v) || !o.env?.BETTER_AUTH_SECRET) return null;
         const companyId = await o.companyId();
-        // Every hostname of this app environment that answers (several per app: domain-hosts)
-        const { results } = await o.env.DB.prepare(
-          `SELECT hostname FROM custom_domain WHERE company_id = ? AND COALESCE(app_name, 'site') = ? AND COALESCE(env, 'production') = ? AND status IN ('active', 'active_redeploying')`
-        )
-          .bind(companyId, app, env)
-          .all<{ hostname: string }>()
-          .catch(() => ({ results: [] as { hostname: string }[] }));
+        // Every hostname of this app environment that answers (several per app: domain-hosts), its users' own too
+        const hosts = await this.hostsOf(app, env).catch(() => []);
         return {
           secret: await appSessionSecret(o.env.BETTER_AUTH_SECRET, companyId, app, env, this.authEpoch(app, env), this.authSalt(app)),
           previewToken: a.preview_token,
-          ownHosts: (results ?? []).map((r) => r.hostname)
+          ownHosts: hosts.map((h) => h.hostname)
         };
       },
-      appHosts: (app) => this.liveHosts(app)
+      appHosts: (app) => this.mailAppHosts(app)
     });
     this.newsletter = new CompanyList({
       sql: o.sql,
@@ -2101,15 +2096,23 @@ export class CompanyApps {
     };
   }
 
-  /** The live app's own hostnames that answer (custom_domain): app email
-   *  goes out from the email domain it is served from (mail.ts appMailRows). */
-  private async liveHosts(app: string): Promise<string[]> {
+  /** The hostnames of an app environment that answer (custom_domain);
+   *  added_by: set when the app's users added it (app-user-domains), null
+   *  for the founder's own. App email goes out from the email domain of the
+   *  founder's own live ones (mail.ts appMailRows). */
+  private async hostsOf(app: string, env: AppEnv): Promise<{ hostname: string; added_by: string | null }[]> {
     const { results } = await this.o.env.DB.prepare(
-      `SELECT hostname FROM custom_domain WHERE company_id = ? AND COALESCE(app_name, 'site') = ? AND COALESCE(env, 'production') = 'production' AND status IN ('active', 'active_redeploying')`
+      `SELECT hostname, added_by FROM custom_domain WHERE company_id = ? AND COALESCE(app_name, 'site') = ? AND COALESCE(env, 'production') = ? AND status IN ('active', 'active_redeploying')`
     )
-      .bind(await this.o.companyId(), app)
-      .all<{ hostname: string }>();
-    return (results ?? []).map((r) => r.hostname);
+      .bind(await this.o.companyId(), app, env)
+      .all<{ hostname: string; added_by: string | null }>();
+    return results ?? [];
+  }
+
+  /** The founder's own hostnames of the live app (not its users'): where
+   *  its email goes out from (mail.ts appMailRows); [] when D1 fails. */
+  private async mailAppHosts(app: string): Promise<string[]> {
+    return (await this.hostsOf(app, "production").catch(() => [])).filter((h) => !h.added_by).map((h) => h.hostname);
   }
 
   /** deployApp's note for an app with "email": true. */
@@ -2119,7 +2122,8 @@ export class CompanyApps {
     try {
       const companyId = await this.o.companyId();
       const row = await this.o.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
-      const rows = appMailRows(await verifiedMailDomains(this.o.env.DB, companyId), await this.liveHosts(app).catch(() => []));
+      const verified = await verifiedMailDomains(this.o.env.DB, companyId);
+      const rows = verified.length > 1 ? appMailRows(verified, await this.mailAppHosts(app)) : verified;
       if (row?.slug) from = mailIdentity(row.slug, rows[0] || null, await companyBrand(this.o.env.DB, companyId)).address;
       fromDomains = rows.map((r) => r.domain);
     } catch {}
@@ -5796,7 +5800,7 @@ export class CompanyApps {
     // Moved here, the old copy not put away yet: usually seconds
     const ms = await this.moveIn.waits(name);
     if (ms) return { wait: "The app is still moving here.", ms };
-    if ((await this.tier()) !== "paid") return { wait: "Worker apps need the trial or subscription." };
+    if ((await this.tier()) !== "paid") return { wait: "Worker apps need a saved card with a monthly top-up or auto-recharge." };
     if ((await this.usageStatus()).reached) return { wait: "The company's monthly budget for apps is reached." };
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
@@ -5829,7 +5833,7 @@ export class CompanyApps {
         return {
           error: tier === "paid"
             ? `This company has ${limit.toLocaleString("en-US")} Durable Objects, the limit: delete data in existing ones or reuse them.`
-            : "Durable Objects besides the app's main one need the trial or subscription."
+            : "Durable Objects besides the app's main one need a saved card with a monthly top-up or auto-recharge."
         };
       }
       const full = this.objectsFullReason(tier);

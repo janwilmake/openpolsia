@@ -562,6 +562,8 @@ await test("an app without from sends from the domain it is served from when tha
     dom.run("www.grokmake.com", "grokmake", "production", "active", at);
     dom.run("www.book.example", "book", "production", "active", at);
     dom.run("www.beta-grok.com", "grokmake", "production", "active", at);
+    // A hostname the site's own users added (app-user-domains) is not the site's domain
+    t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, created_at, added_by) VALUES ('mail.grokmake.com', 'c1', 'site', 'production', 'active', ?, 'user-1')`).run(at);
     t.c.write("apps/grokmake/index.js", MAIL_APP);
     t.c.write("apps/grokmake/openpolsia.json", `{"email": true}`);
     const out = await t.c.apps.deploy({ name: "grokmake" }, "acme");

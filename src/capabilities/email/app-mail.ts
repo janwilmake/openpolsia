@@ -1201,8 +1201,9 @@ export interface AppMailHost {
   /** The app environment's sign-in (signInLinkMail): its AUTH_SECRET, a
    *  preview's token and every active own hostname of it; null without "auth" */
   signInLink?: (app: string, env: AppEnv) => Promise<{ secret: string; previewToken: string | null; ownHosts: string[] } | null>;
-  /** The live app's own hostnames that answer (custom_domain): it sends
-   *  from the email domain it is served from (mail.ts appMailRows) */
+  /** The founder's own hostnames of the live app that answer (custom_domain,
+   *  not its users'): it sends from the email domain it is served from
+   *  (mail.ts appMailRows) */
   appHosts?: (app: string) => Promise<string[]>;
 }
 
@@ -1588,7 +1589,9 @@ export class CompanyAppMail {
     // default: on the domain the app is served from when that is a verified
     // email domain, else the company's default (and "from" stays in
     // OpenPolsia-Rewritten)
-    const rows = appMailRows(await verifiedMailDomains(this.h.env.DB, companyId), (await this.h.appHosts?.(app).catch(() => null)) || []);
+    const verified = await verifiedMailDomains(this.h.env.DB, companyId);
+    // (Only with several verified domains can the app's own one differ from the default)
+    const rows = verified.length > 1 ? appMailRows(verified, (await this.h.appHosts?.(app).catch(() => null)) || []) : verified;
     const brand = await companyBrand(this.h.env.DB, companyId);
     const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress, brand) : null;
     // (With no address asked for, resolveFrom always has the default)

@@ -213,7 +213,8 @@ export function appMailRows(rows: VerifiedMailDomains, hosts: readonly string[])
   const its = new Set(hosts.map((h) => mailDomainOfHost(h, domains)));
   const i = rows.findIndex((r) => its.has(r.domain));
   if (i <= 0) return rows;
-  return Object.assign([rows[i], ...rows.slice(0, i), ...rows.slice(i + 1)], rows.paused ? { paused: rows.paused } : {});
+  // (A paused company has no rows: nothing to keep)
+  return [rows[i], ...rows.slice(0, i), ...rows.slice(i + 1)];
 }
 
 /** The company's verified own domains, the default first (the default
