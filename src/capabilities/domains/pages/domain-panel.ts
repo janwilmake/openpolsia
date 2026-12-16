@@ -465,7 +465,9 @@ export const DOMAIN_PANEL_SCRIPT = `
     }
     html += bareLine(p, d, stepsShown);
 
-    if (!d.live && p.share) {
+    // DNS in our account (bought or moved here): the records are ours to add, no one to send steps to
+    var dnsHere = isHere(p, d.zone);
+    if (!d.live && p.share && !dnsHere) {
       p.copy['share-url'] = p.share.url; p.copy['share-text'] = p.share.text;
       html += '<div class="dp-box"><div>For whoever manages your domain: only the steps for ' + e(d.hostname) + '.</div>'
         + '<div class="dp-line"><code style="word-break:break-all">' + e(p.share.url) + '</code></div>'
@@ -475,7 +477,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     html += '<div class="dp-foot">';
     if (!d.live) {
       html += '<button type="button" class="dp-b" data-dp="check"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Checking…' : 'Check now') + '</button>';
-      if (!p.share) html += '<button type="button" class="dp-b" data-dp="share">Send the steps to someone</button>';
+      if (!p.share && !dnsHere) html += '<button type="button" class="dp-b" data-dp="share">Send the steps to someone</button>';
     }
     html += '<button type="button" class="dp-b" data-dp="remove">Remove</button></div>';
     return html + msg(p);
