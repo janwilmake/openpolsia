@@ -117,6 +117,7 @@ const TESTS = {
   survey: ["survey-test"], // the grow skill's forms and surveys recipe, deployed and run
   "short-links": ["short-links-test"], // the grow skill's short links + QR recipe (the go app and its QR encoder), deployed and run
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts)
+  "get-paid": ["get-paid-test"], // the dashboard's Get paid: the company, the country said before Stripe's form, back into it, then something to buy (get-paid.ts, stripe-countries.ts)
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "weekly-review": ["weekly-review-test"], // the older weekly review: detection, sendWeeklyUpdate; the reminder to connect an AI, its stop link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export

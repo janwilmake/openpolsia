@@ -50,6 +50,8 @@ import { ALSO_CSS, WAITLIST_CSS, alsoWorksIn, waitlistBlock, type WaitlistView }
 import { agreeEnglish, type Lang } from "../strings";
 import { CHEVRON, ROUTINES_CSS, ROUTINES_LINE, ROUTINES_SCRIPT, nextLine, promptMenu, routinesButton, type RoutinesButton } from "./routines-button";
 import { stepOfId, type StepId } from "../founder-step";
+import { GET_PAID_CSS, getPaidButton, notInStripe } from "./get-paid-button";
+import { GET_PAID_PATH } from "../founder-step";
 import { SIMPLE_ICONS } from "./brand-icons";
 import { claudeAddUrl } from "./site-kit";
 import type { OverviewMoney, OverviewTraffic } from "../overview-numbers";
@@ -383,7 +385,7 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
   .rows.cos li.d3{margin-left:36px}
   .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{left:-9px;width:5px}
 }
-${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}`;
+${ACCOUNT_NAV_CSS}${ALSO_CSS}${ROUTINES_CSS}${GET_PAID_CSS}`;
 
 /** A repo (a branch) */
 const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
@@ -396,6 +398,9 @@ const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 /** A signed-in page: the menu, the body, the footer, the page's scripts. */
 /** The signed-in person's name and picture, for the menu (account-nav.ts) */
 export type Me = { id?: string; name?: string | null; image?: string | null } | null;
+
+/** A signed-in page of its own (Get paid: get-paid.ts), with the site's footer */
+export const signedInPage = (o: { title: string; brand: Brand; email: string; me?: Me; body: string; scripts?: string[]; approvals: number }): string => shell({ ...o, current: null, footer: siteFooter(o.brand) });
 
 function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[]; approvals: number }): string {
   const t = brandTemplate(o.brand);
@@ -733,7 +738,7 @@ function passkeyNotice(p: PasskeyLine | undefined): string {
  *  waiting list's block (waiting: they are on it), their open invites, or
  *  nothing to start (passing: told to go back where they came from), else the
  *  signed-in address and Get started; and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts) */ step?: StepId | null }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals: number; passkey?: PasskeyLine; waiting?: (WaitlistView & { lang: Lang }) | null; invites?: DashboardInvite[]; passing?: boolean; /** Their one next step (founder-step.ts) */ step?: StepId | null; /** Get paid (get-paid.ts): their country (null: not known); head: its button in the head (not when the Next line has it) */ getPaid?: { country: string | null; head: boolean } }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -744,12 +749,14 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
     : "";
   const passkey = passkeyNotice(i.passkey);
   const step = stepOfId(i.step);
-  const next = nextLine(step, i.routines, brand, i.step);
+  // Get paid's own step: its line says when Stripe isn't in their country
+  const paid = !!step?.button && "href" in step.button && step.button.href === GET_PAID_PATH;
+  const next = nextLine(step, i.routines, brand, i.step, paid ? notInStripe(i.getPaid?.country ?? null) : null);
   // Without a company: their AI goes on with it (the first message, the company); without an AI: Get started
   const toAI = !!next && !!step?.button && "say" in step.button;
   const who = `<span class="muted">Signed in as <strong>${escapeHtml(i.email)}</strong>.</span>${otherAccount}`;
   const body = n
-    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
+    ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.getPaid?.head ? getPaidButton(i.getPaid.country) : ""}${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}${next}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
     : i.waiting
     ? `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<style>${WAITLIST_CSS}</style>${waitlistBlock(i.waiting.lang, { ...i.waiting, from: "dashboard" })}

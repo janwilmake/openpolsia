@@ -1,7 +1,8 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
-import { dashboardStep, founderStepTick, refreshStep, stepLater } from "./platform/founder-step";
+import { dashboardPlace, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
+import { founderCountry, getPaid, GET_PAID_PATH } from "./platform/get-paid";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -11,7 +12,7 @@ import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, microsoftOn, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
-import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
+import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, signedInPage, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -975,11 +976,13 @@ const worker = {
         if (!acct) return Response.redirect(dashboard, 302);
         // Live payments being set up in a client's name (setupPayments for):
         // their form, never the founder's (stripe-client-setup.ts)
-        if (acct.onboarding_for_email || acct.onboarded_by_email || acct.created_for_email) return Response.redirect(`${dashboard}?payments=client`, 302);
+        // Get paid says where it stands: theirs to finish, done (then make something to buy), or try again (get-paid.ts)
+        const paid = `${url.origin}${GET_PAID_PATH}?company=${encodeURIComponent(company.id)}`;
+        if (acct.onboarding_for_email || acct.onboarded_by_email || acct.created_for_email) return Response.redirect(paid, 302);
         const fresh = await refreshAccount(env, company.id, "live").catch(() => acct);
-        if (fresh?.details_submitted) return Response.redirect(`${dashboard}?payments=connected`, 302);
+        if (fresh?.details_submitted) return Response.redirect(paid, 302);
         const r = await startLiveOnboarding(env, company.id, links).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 200), status: 502 }));
-        return "url" in r ? Response.redirect(r.url, 302) : Response.redirect(`${dashboard}?payments=error`, 302);
+        return "url" in r ? Response.redirect(r.url, 302) : Response.redirect(`${paid}&payments=error`, 302);
       }
       // In the founder's own name: read fresh; not over a client's form they
       // opened or Stripe verified; an account made for a client is replaced
@@ -1067,6 +1070,19 @@ const worker = {
       return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
 
+    // --- Get paid: the dashboard's straight way to Stripe's form, or back
+    // into it, then something to buy (get-paid.ts) ---
+    if (url.pathname === GET_PAID_PATH && request.method === "GET") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return signInRedirect(request, url.pathname + url.search);
+      const brand = brandOfHost(hostname);
+      const clients = await connectedClients(env.DB, session.user.id).catch(() => []);
+      const out = await getPaid(env, { userId: session.user.id, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) } });
+      if ("redirect" in out) return new Response(null, { status: 302, headers: { Location: out.redirect, "Cache-Control": "no-store" } });
+      const body = signedInPage({ title: "Get paid", brand, email: session.user.email, me: session.user, body: out.body, scripts: out.scripts, approvals: await pendingCount(env.DB, session.user.id) });
+      return new Response(body, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
+    }
+
     const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain|dpa))?)?\/?$/);
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
@@ -1136,7 +1152,7 @@ const worker = {
           .catch(() => null);
         return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last, step] = await Promise.all([
+      const [companies, loose, clients, ideas, last, founder, country] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1145,8 +1161,12 @@ const worker = {
         }),
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null),
-        dashboardStep(env, session.user.id)
+        dashboardPlace(env, session.user.id),
+        founderCountry(env.DB, session.user.id)
       ]);
+      // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
+      const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
+      const getPaidHere = getPaidOn ? { country, head: !(founder?.step && PAID_STEPS.includes(founder.step)) } : undefined;
       // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
       const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
       // On the waiting list (waitlist.ts): its block instead of Get started;
@@ -1157,7 +1177,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---

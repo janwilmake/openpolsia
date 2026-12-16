@@ -48,7 +48,7 @@ import {
   type FeeMonthLine,
   type MonthLine
 } from "./stripe-connect";
-import { BIG_VOLUME_TEXT, FEE_BPS, FEE_TEXT, flatFeeOn, feeText } from "./fee";
+import { BIG_VOLUME_TEXT, FEE_BPS, flatFeeOn, feeText, feeTextNow } from "./fee";
 import { BRACKETS_TEXT, bracketNote } from "./fee-tiers";
 import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "../files/images";
@@ -61,6 +61,7 @@ import { localMethodsNote, localMethodsOn } from "./stripe-local-methods";
 import { isSharing, sharingBlocker } from "./stripe-sharing";
 import { makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, ownerAccountFor, runSharedRequest, sellerError, sharedOn, sharedRequest, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
+import { stripeCountryRefusal } from "./stripe-countries";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
@@ -899,6 +900,9 @@ export function stripeTools(c: StripeToolsContext) {
         }
         const cc = String(country || "").trim().toUpperCase();
         if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
+        // Said before any card: a country Stripe doesn't take fails only after the founder's yes otherwise
+        const noStripe = stripeCountryRefusal(cc);
+        if (noStripe) return { error: noStripe };
         const who = client === undefined ? null : cleanClient(client);
         if (who && "error" in who) return { error: who.error };
         const row = await getAccount(env.DB, c.companyId, "live");
@@ -923,7 +927,7 @@ export function stripeTools(c: StripeToolsContext) {
             {
               kind: "decision",
               title: `Take payments in ${name}'s name: we email them Stripe's verification`,
-              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (manageTeam invite with role owner) with payments on. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}.`,
+              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (manageTeam invite with role owner) with payments on. OpenPolsia's fee is ${feeTextNow(env)}.`,
               payload: { country: cc, for: who.email, _for_email: who.email, ...(who.name ? { _for_name: who.name } : {}), _action: STRIPE_ONBOARD_ACTION }
             },
             "operator",
@@ -946,7 +950,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}; the rest goes to your bank.`,
+            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",

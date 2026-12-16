@@ -69,7 +69,7 @@ import { handlePaymentsSetupLink } from "../src/capabilities/payments/stripe-cli
 import { mailboxKey, sameMailbox } from "../src/platform/client-email";
 import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/capabilities/payments/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
-import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
+import { ensureLiveAccount, paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
 import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, disputeFeeReturnsFrom, forgetDisputeFeeStart, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
 import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/platform/pages/admin-metrics";
 import { askApproval, liveModeText, monthText, pastMonthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
@@ -1553,6 +1553,15 @@ await test("setupPayments: a founder-only card that opens Stripe with only what 
   assert.equal(cardsOf(STRIPE_ONBOARD_ACTION).length, 0);
   d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
   assert.match(String((await run(tools().setupPayments, { country: "Netherlands" })).error), /two letters/);
+  // A country Stripe doesn't take: said before any card, with the source (stripe-countries.ts)
+  const calls0 = calls.length;
+  assert.match(String((await run(tools().setupPayments, { country: "cm" })).error), /Stripe doesn't take businesses in Cameroon yet \(stripe\.com\/global, 16 Dec 2026\)/);
+  assert.match(String((await run(tools().setupPayments, { country: "GH" })).error), /In Ghana, Stripe works through Paystack/);
+  assert.equal(cardsOf(STRIPE_ONBOARD_ACTION).length, 0);
+  // ... and when the account would be made (the dashboard's Get paid, a card from before): no call to Stripe
+  const made = await ensureLiveAccount(env, "c-none", { country: "CM" });
+  assert.ok("error" in made && /Cameroon/.test(made.error) && made.status === 400);
+  assert.equal(calls.length, calls0);
   const out = await run(tools().setupPayments, { country: "nl" });
   assert.ok(out.cardId, JSON.stringify(out));
   const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;

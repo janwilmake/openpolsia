@@ -21,6 +21,8 @@ import type { CompanyFacts } from "./source-funnel";
 import { waitlistOn, type Env } from "./types";
 
 const DAY = 86400_000;
+/** The dashboard's Get paid (get-paid.ts) */
+export const GET_PAID_PATH = "/get-paid";
 const HOUR = 3600_000;
 
 // ---------- The milestones ----------
@@ -110,7 +112,8 @@ export const STEPS = {
   card: { name: "Add a card", track: "online", next: "What you asked for needs a card.", button: { label: "Add your card", href: "/billing" }, after: DAY },
   form: { name: "Test the form", track: "online", next: "Check that your form saves sign-ups.", button: ask("Test it", "test the form on my website, fix it if it doesn't save, and show me my sign-ups. No form yet? Add one."), after: 3 * DAY },
   choose: { name: "Choose: get paid or get seen", track: "online", next: "Take payments, or tell people about it?", button: ask("Choose", "my website is live. Shall we take payments, or tell people about it? Ask me which, then start."), after: 3 * DAY },
-  payForm: { name: "Finish Stripe's form", track: "paid", next: "Stripe still needs a few details.", button: ask("Finish it", "open Stripe's form again where I stopped."), after: DAY },
+  // Get paid: straight to Stripe's form, or back into it (get-paid.ts); the dashboard's own "Get paid" then hides
+  payForm: { name: "Finish Stripe's form", track: "paid", next: "Stripe still needs a few details.", button: { label: "Finish it", href: GET_PAID_PATH }, after: DAY },
   offer: { name: "Make something to buy", track: "paid", next: "You can take payments. Make something to buy.", button: ask("Make it", "make something people can buy on my website."), after: 3 * DAY },
   social: { name: "Connect a social", track: "seen", next: "Tell people: connect one of your socials.", button: ask("Connect", "help me connect one of my socials, so I can tell people about my business."), after: 3 * DAY },
   post: { name: "First post", track: "seen", next: "Your social is connected. Write the first post.", button: ask("Write it", "write a first post about my business for me to approve."), after: 3 * DAY },
@@ -121,7 +124,7 @@ export const STEPS = {
   voiceConfirm: { name: "Voice: turn on Confirm in the chat", track: "voice", next: "Always allow is on. Now turn on Confirm in the chat.", button: { label: "Turn it on", href: "/account" }, after: 7 * DAY },
   // (the dashboard has its own button for it: routines-button.ts)
   ideas: { name: "Daily ideas on", track: "online", after: 7 * DAY },
-  pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: ask("Take payments", "help me take payments on my website."), after: 7 * DAY }
+  pay: { name: "Take payments", track: "paid", next: "Ready to get paid?", button: { label: "Get paid", href: GET_PAID_PATH }, after: 7 * DAY }
 } satisfies Record<string, Step>;
 export type StepId = keyof typeof STEPS;
 export const stepOfId = (id: string | null | undefined): Step | null => (id && Object.hasOwn(STEPS, id) ? STEPS[id as StepId] : null);
@@ -426,11 +429,19 @@ const DASHBOARD_WAIT_MS = 1500;
  *  none yet, worked out now; none while they said "later" to it, or when
  *  it can't be read in time. At most an hour behind. */
 export async function dashboardStep(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<StepId | null> {
-  const read = async (): Promise<StepId | null> => {
-    const row = await env.DB.prepare(`SELECT step, later_step, later_until FROM founder_step WHERE user_id = ?`).bind(userId).first<{ step: string | null; later_step: string | null; later_until: string | null }>();
-    const step = row ? row.step : (await placeNow(env, userId))?.step ?? null;
-    if (!step || !stepOfId(step)) return null;
-    return row?.later_step === step && row.later_until && Date.parse(row.later_until) > now ? null : (step as StepId);
+  return (await dashboardPlace(env, userId, now))?.step ?? null;
+}
+
+/** The same, with their milestones (Get paid: something to buy yet?); null: not read in time */
+export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: string, now = Date.now()): Promise<{ step: StepId | null; milestones: Milestones } | null> {
+  const read = async () => {
+    const row = await env.DB.prepare(`SELECT step, milestones, later_step, later_until FROM founder_step WHERE user_id = ?`).bind(userId).first<{ step: string | null; milestones: string; later_step: string | null; later_until: string | null }>();
+    const f = row ? null : await founderNow(env, userId);
+    let milestones: Milestones = f?.milestones ?? {};
+    if (row) try { milestones = JSON.parse(row.milestones); } catch {}
+    const step = row ? row.step : f?.place.step ?? null;
+    const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
+    return { step: shown, milestones };
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -460,9 +471,13 @@ export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: str
   if (p) await env.DB.prepare(`UPDATE founder_step SET step = ?, since = ?, reason = ?, stuck = ?, updated_at = ? WHERE user_id = ?`).bind(p.step, p.since, p.reason, p.stuck ? 1 : 0, new Date(now).toISOString(), userId).run();
 }
 
-/** The one step of one person, now; null: it can't be read */
-export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Place | null> =>
-  (await founders(env, { user: userId }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId)?.place ?? null;
+/** One person, now: their step and milestones; null: it can't be read */
+export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Founder | null> =>
+  (await founders(env, { user: userId }).catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)))?.get(userId) ?? null;
+export const placeNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Place | null> => (await founderNow(env, userId))?.place ?? null;
+
+/** Steps whose button is Get paid's: the dashboard shows no second one */
+export const PAID_STEPS: readonly StepId[] = ["pay", "payForm", "offer"];
 
 // ---------- Posts: in the company's own database ----------
 
