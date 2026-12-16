@@ -13,10 +13,16 @@
 // A registration proves nothing about who made it: there is no attestation,
 // so a script in the page can make up a key of its own. So:
 // - adding one never counts as a check (no cookie);
-// - the user's FIRST passkey, on whatever host, needs only the session, and
-//   approves only FIRST_PASSKEY_WAIT_MS after it was added (ready_at). Its
-//   email, accepted by the mailer before the passkey is stored, has a link
-//   that removes it (no session needed, PASSKEY_REMOVE_MS);
+// - every passkey approves only PASSKEY_WAIT_MS after it was added
+//   (ready_at). Its email, accepted by the mailer before the passkey is
+//   stored, has a link that removes it (no session needed,
+//   PASSKEY_REMOVE_MS), and the dashboard says so while it waits: until then
+//   the session is enough to remove it;
+// - the user's FIRST one, on whatever host, needs only the session. After a
+//   removal by the emailed link it waits PASSKEY_HOLD_MS
+//   (account_passkey_hold): else an AI that reads the founder's mail could
+//   take their real passkey away and put its own in its place in a day. The
+//   next check with a ready passkey ends that;
 // - any other one needs a check with a ready one first, counted per user
 //   over every host. A check is made on the host of its passkey (rp_id), so
 //   on another host the pages send the founder to where theirs is.
@@ -37,13 +43,15 @@
 //   removed one's checks end at once. What would outlast those minutes needs
 //   a check made for it alone (purpose), not a batch's: a handover (its
 //   confirmation, approvals.ts), adding or removing a passkey, and turning
-//   "Confirm in the chat" on. The last two use their check up.
+//   "Confirm in the chat" on. Such a check counts for nothing else and once:
+//   its id is a row (account_passkey_challenge, kind check), taken in one
+//   statement by what uses it (useStepup), so a copied cookie is worth nothing.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { escapeHtml, noStoreJson as json, type Env } from "./types";
 import { signInRedirect } from "./sign-in";
 import { brandOf, brandOfHost, formerSiteBrandOf } from "./brand";
-import { CONFIRM_ID, confirmationOf } from "./confirmations";
+import { CONFIRM_ID, confirmationOf, isHandover } from "./confirmations";
 import { setConfirmInChat } from "./confirm-switch";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
@@ -51,8 +59,10 @@ import type { Auth } from "./auth";
 
 /** How long one passkey check lets the founder approve */
 export const STEPUP_MS = 10 * 60_000;
-/** How long a user's first passkey waits before it can approve */
-export const FIRST_PASSKEY_WAIT_MS = 24 * 3600_000;
+/** How long a new passkey waits before it can approve */
+export const PASSKEY_WAIT_MS = 24 * 3600_000;
+/** ... the next first one after a removal by the emailed link */
+export const PASSKEY_HOLD_MS = 7 * 86400_000;
 /** How long the email's link removes a passkey */
 export const PASSKEY_REMOVE_MS = 7 * 86400_000;
 export const STEPUP_COOKIE = "op_stepup";
@@ -72,31 +82,46 @@ async function hmac(secret: string, data: string) {
 }
 
 /** The cookie's value for a check now with this passkey (the tests make one
- *  the same way). purpose: the confirmation it was made for. */
-export async function stepupValue(secret: string, userId: string, passkeyId: string, now = Date.now(), purpose: string | null = null): Promise<string> {
-  const body = `${userId}.${passkeyId}.${now + STEPUP_MS}.${purpose || "-"}`;
+ *  the same way). only: the one thing it was made for, and its row's id. */
+export async function stepupValue(secret: string, userId: string, passkeyId: string, now = Date.now(), only: { purpose: string; id: string } | null = null): Promise<string> {
+  const body = `${userId}.${passkeyId}.${now + STEPUP_MS}.${only ? `${only.purpose}.${only.id}` : "-.-"}`;
   return `${body}.${await hmac(secret, `approve-stepup|${body}`)}`;
 }
 
-/** Whether this browser passed a check for this user in the last STEPUP_MS,
- *  with a passkey that is still theirs and ready. purpose: only a check made
- *  for that confirmation counts. Unreadable: no. */
-export async function hasStepup(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, o: { purpose?: string; now?: number } = {}): Promise<boolean> {
+/** The check this browser carries: this user's, in the last STEPUP_MS, with a
+ *  passkey that is still theirs and ready, made for purpose (none: for
+ *  approving in general). Its row's id ("-": a general one), or null. */
+async function checkOf(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, o: { purpose?: string; now?: number } = {}): Promise<string | null> {
   const now = o.now ?? Date.now();
   const m = (request.headers.get("cookie") || "").match(new RegExp(`(?:^|;\\s*)${STEPUP_COOKIE}=([^;]+)`));
-  if (!m || !env.BETTER_AUTH_SECRET) return false;
-  const [uid, kid, exp, purpose, sig, more] = m[1].split(".");
-  if (!uid || uid !== userId || !kid || !sig || more !== undefined || !(Number(exp) > now) || Number(exp) > now + STEPUP_MS + 60_000) return false;
-  if (o.purpose && purpose !== o.purpose) return false;
-  if (sig !== (await hmac(env.BETTER_AUTH_SECRET, `approve-stepup|${uid}.${kid}.${exp}.${purpose}`))) return false;
-  return !!(await env.DB.prepare(`SELECT 1 AS x FROM account_passkey WHERE id = ? AND user_id = ? AND ready_at <= ?`).bind(kid, userId, now).first().catch(() => null));
+  if (!m || !env.BETTER_AUTH_SECRET) return null;
+  const [uid, kid, exp, purpose, id, sig, more] = m[1].split(".");
+  if (!uid || uid !== userId || !kid || !id || !sig || more !== undefined || !(Number(exp) > now) || Number(exp) > now + STEPUP_MS + 60_000) return null;
+  if (purpose !== (o.purpose ?? "-")) return null;
+  if (sig !== (await hmac(env.BETTER_AUTH_SECRET, `approve-stepup|${uid}.${kid}.${exp}.${purpose}.${id}`))) return null;
+  return (await env.DB.prepare(`SELECT 1 AS x FROM account_passkey WHERE id = ? AND user_id = ? AND ready_at <= ?`).bind(kid, userId, now).first().catch(() => null)) ? id : null;
+}
+
+/** Whether there is such a check (one for a purpose: not used yet). Unreadable: no. */
+export async function hasStepup(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, o: { purpose?: string; now?: number } = {}): Promise<boolean> {
+  const id = await checkOf(request, env, userId, o);
+  if (!id || !o.purpose) return !!id;
+  return !!(await env.DB.prepare(`SELECT 1 AS x FROM account_passkey_challenge WHERE id = ? AND user_id = ? AND kind = 'check' AND purpose = ?`).bind(id, userId, o.purpose).first().catch(() => null));
+}
+
+/** Use a check made for this purpose up, for what is done right after: true
+ *  for one caller only, whoever else carries the same cookie. */
+export async function useStepup(request: Request, env: Pick<Env, "BETTER_AUTH_SECRET" | "DB">, userId: string, purpose: string): Promise<boolean> {
+  const id = await checkOf(request, env, userId, { purpose });
+  if (!id) return false;
+  return !!(await env.DB.prepare(`DELETE FROM account_passkey_challenge WHERE id = ? AND user_id = ? AND kind = 'check' AND purpose = ? AND expires_at > ? RETURNING id`).bind(id, userId, purpose, Date.now()).first());
 }
 
 /** Checks for one thing only: the founder's passkeys, the chat switch */
 export const FOR_PASSKEYS = "passkeys";
 export const FOR_CHAT = "chat";
 const PURPOSE_TITLE: Record<string, string> = { [FOR_PASSKEYS]: "Add or remove a passkey", [FOR_CHAT]: 'Turn on "Confirm in the chat"' };
-/** Uses this browser's check up */
+/** The cookie of a used check, out of the browser */
 export const STEPUP_CLEAR = `${STEPUP_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 
 /** Where the check goes back to: the inbox, a confirm link, the account page */
@@ -116,21 +141,34 @@ async function keysOf(db: D1Database, userId: string): Promise<Key[]> {
   return results ?? [];
 }
 
-/** Whether the user has no passkey at all: the dashboard's line (unreadable: not shown) */
-export const needsPasskey = (db: D1Database, userId: string): Promise<boolean> =>
-  keysOf(db, userId).then((k) => !k.length, () => false);
+/** The dashboard's line: no passkey yet (none, with how long one waits), or
+ *  the ones that still wait, each to remove with the session (unreadable: no line) */
+export type PasskeyLine = { none: string } | { waiting: { id: string; added: string }[] } | null;
+export async function passkeyLine(db: D1Database, userId: string, owner: boolean, now = Date.now()): Promise<PasskeyLine> {
+  try {
+    const keys = await keysOf(db, userId);
+    if (!keys.length) return owner ? { none: waitWords(await heldFirst(db, userId)) } : null;
+    const waiting = keys.filter((k) => k.ready_at > now).map((k) => ({ id: k.id, added: utc(Date.parse(k.created_at)) }));
+    return waiting.length ? { waiting } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Was a passkey removed by the emailed link, with no check since: the next first one waits longer */
+const heldFirst = async (db: D1Database, userId: string): Promise<boolean> => !!(await db.prepare(`SELECT 1 AS x FROM account_passkey_hold WHERE user_id = ?`).bind(userId).first());
+const waitWords = (held: boolean) => (held ? "7 days" : "24 hours");
 
 /** What the founder can do here now: check (ready), only on another host
  *  (elsewhere), wait for their first one (waiting), or add one (none) */
 export type PasskeyState = { is: "ready" } | { is: "elsewhere"; host: string } | { is: "waiting"; at: number } | { is: "none" };
+const whyWait = (held: boolean) => `A new one works ${waitWords(held)} after you add it, so nobody else in your browser can add one and approve at once.`;
 function stateOf(keys: Key[], rpID: string, now: number): PasskeyState {
   const ready = keys.filter((k) => k.ready_at <= now);
   if (ready.some((k) => k.rp_id === rpID)) return { is: "ready" };
   if (ready.length) return { is: "elsewhere", host: ready[0].rp_id };
   return keys.length ? { is: "waiting", at: Math.min(...keys.map((k) => k.ready_at)) } : { is: "none" };
 }
-
-const WHY_WAIT = "The first one works 24 hours after you add it, so nobody else in your browser can add one and approve at once.";
 
 /** The line on the approval pages while there is no check: what to do first */
 export async function stepupBanner(env: Pick<Env, "DB">, userId: string, url: URL, next: string, now = Date.now()): Promise<string> {
@@ -141,8 +179,8 @@ export async function stepupBanner(env: Pick<Env, "DB">, userId: string, url: UR
       : s.is === "elsewhere"
         ? `Your passkey is on ${escapeHtml(s.host)}: <a href="https://${escapeHtml(s.host)}${escapeHtml(stepupNext(next))}">approve there</a>.`
         : s.is === "waiting"
-          ? `Ready on ${utc(s.at)}: your first passkey can approve from then. Declining works now.`
-          : `Approving needs a passkey. <a href="${escapeHtml(verifyHref(next))}">Add one</a>. ${WHY_WAIT}`;
+          ? `Ready on ${utc(s.at)}: your passkey can approve from then. Declining works now.`
+          : `Approving needs a passkey. <a href="${escapeHtml(verifyHref(next))}">Add one</a>. ${whyWait(await heldFirst(env.DB, userId))}`;
   return `<div class="box">${text}</div>`;
 }
 
@@ -202,7 +240,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const only = next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : "";
     const id = next.startsWith("/approvals/") ? next.slice("/approvals/".length) : "";
     const row = CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
-    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title } : only ? { id: only, title: PURPOSE_TITLE[only] } : null });
+    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)) });
   }
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   const body = (await request.json<any>().catch(() => null)) || {};
@@ -235,7 +273,10 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     );
     if (!v.verified || !v.registrationInfo) return json({ error: "The passkey couldn't be checked." }, 400);
     const c = v.registrationInfo.credential;
-    const readyAt = checked ? now : now + FIRST_PASSKEY_WAIT_MS;
+    // One check adds one passkey (the check is used up here, also when the rest fails)
+    if (checked && !(await useStepup(request, env, user.id, FOR_PASSKEYS))) return json({ error: "Verify with the passkey you have first." }, 403);
+    // (read after the passkeys: a removal by email takes the passkey and leaves this in one batch)
+    const readyAt = now + (!checked && (await heldFirst(env.DB, user.id)) ? PASSKEY_HOLD_MS : PASSKEY_WAIT_MS);
     // The founder hears of it before it exists, with the way to undo it: no email, no passkey
     const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const told =
@@ -249,7 +290,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
           textIsData: true,
           subject: "A passkey was added to your account",
           text: [
-            `A passkey was added to your ${brand.name} account on ${utc(now)}. It approves what your AI can't approve itself (payments, handovers, deletes)${checked ? "" : `, from ${utc(readyAt)}`}.`,
+            `A passkey was added to your ${brand.name} account on ${utc(now)}. It approves what your AI can't approve itself (payments, handovers, deletes), from ${utc(readyAt)}.`,
             "",
             `Wasn't you? Remove it (this link works ${PASSKEY_REMOVE_MS / 86400_000} days): ${origin}${REMOVE_PATH}${token}`,
             "",
@@ -269,7 +310,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
       .run();
     if (!r.meta.changes) return json({ error: "Your passkeys changed meanwhile, so it wasn't added. Try again." }, 409);
     // Never a check: whoever added it still has to use it, once it is ready
-    const done = json({ ok: true, readyAt, ready: readyAt <= now ? null : utc(readyAt) });
+    const done = json({ ok: true, readyAt, ready: utc(readyAt) });
     if (checked) done.headers.append("Set-Cookie", STEPUP_CLEAR);
     return done;
   }
@@ -280,7 +321,9 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     if (!usable.length) return json({ error: state.is === "waiting" ? `Your passkey can approve from ${utc(state.at)}.` : state.is === "elsewhere" ? ELSEWHERE : "No passkey yet." }, 400);
     const options = await generateAuthenticationOptions({ rpID, allowCredentials: usable.map((k) => ({ id: k.id, transports: transportsOf(k) })), userVerification: "required" });
     const want = String(body.purpose || "");
-    const purpose = CONFIRM_ID.test(want) || PURPOSE_TITLE[want] ? want : null;
+    // For one thing only: the passkeys, the chat switch, a handover of theirs; else a general one
+    const row = CONFIRM_ID.test(want) ? await confirmationOf(env.DB, want, user.id) : null;
+    const purpose = Object.prototype.hasOwnProperty.call(PURPOSE_TITLE, want) || (row && isHandover(row)) ? want : null;
     return json({ options, challengeId: await saveChallenge(env, user.id, options.challenge, "authenticate", purpose) });
   }
   if (path === PASSKEY_API_PATH + "auth/verify") {
@@ -298,21 +341,31 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     }).catch(() => ({ verified: false }) as any);
     if (!v.verified) return json({ error: "The passkey couldn't be checked." }, 400);
     await env.DB.prepare(`UPDATE account_passkey SET counter = ? WHERE id = ?`).bind(v.authenticationInfo.newCounter, key.id).run();
-    const cookie = `${STEPUP_COOKIE}=${await stepupValue(env.BETTER_AUTH_SECRET, user.id, key.id, Date.now(), asked.purpose)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${STEPUP_MS / 1000}`;
+    // They have a passkey that waited and works: what a removal by email held is over
+    await env.DB.prepare(`DELETE FROM account_passkey_hold WHERE user_id = ?`).bind(user.id).run();
+    const only = asked.purpose ? { purpose: asked.purpose, id: b64url(crypto.getRandomValues(new Uint8Array(16))) } : null;
+    if (only) await env.DB.prepare(`INSERT INTO account_passkey_challenge (id, user_id, challenge, kind, purpose, expires_at) VALUES (?, ?, '', 'check', ?, ?)`).bind(only.id, user.id, only.purpose, Date.now() + STEPUP_MS).run();
+    const cookie = `${STEPUP_COOKIE}=${await stepupValue(env.BETTER_AUTH_SECRET, user.id, key.id, Date.now(), only)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${STEPUP_MS / 1000}`;
     return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": cookie } });
   }
   return json({ error: "Not found" }, 404);
 }
 
-/** The founder's passkeys: each with where and since when; Remove and
- *  another one after a check */
+/** The founder's passkeys: each with where and since when; Remove (one that
+ *  works) and another one after a check */
 async function passkeysPage(request: Request, env: Env, url: URL, user: { id: string; email: string }, keys: Key[]): Promise<Response> {
   const stepped = await hasStepup(request, env, user.id, { purpose: FOR_PASSKEYS });
   if (request.method === "POST") {
-    if (!stepped) return new Response(null, { status: 303, headers: { Location: verifyHref(PASSKEYS_PATH), "Cache-Control": "no-store" } });
     const body = await request.text().catch(() => "");
     const id = new URLSearchParams(body.length <= 4000 ? body : "").get("remove") || "";
-    const gone = await env.DB.prepare(`DELETE FROM account_passkey WHERE id = ? AND user_id = ? RETURNING id`).bind(id, user.id).first();
+    if (!keys.some((k) => k.id === id)) return pageOf("Not found", "This passkey was removed already.", 404);
+    // One that still waits can't approve anything: the session is enough, so
+    // the founder is never locked out by one they didn't add
+    let gone = await env.DB.prepare(`DELETE FROM account_passkey WHERE id = ? AND user_id = ? AND ready_at > ? RETURNING id`).bind(id, user.id, Date.now()).first();
+    if (!gone) {
+      if (!(await useStepup(request, env, user.id, FOR_PASSKEYS))) return new Response(null, { status: 303, headers: { Location: verifyHref(PASSKEYS_PATH), "Cache-Control": "no-store" } });
+      gone = await env.DB.prepare(`DELETE FROM account_passkey WHERE id = ? AND user_id = ? RETURNING id`).bind(id, user.id).first();
+    }
     if (!gone) return pageOf("Not found", "This passkey was removed already.", 404);
     await tellRemoved(env, user.id, id);
     return new Response(null, { status: 303, headers: { Location: PASSKEYS_PATH, "Cache-Control": "no-store", "Set-Cookie": STEPUP_CLEAR } });
@@ -323,17 +376,17 @@ async function passkeysPage(request: Request, env: Env, url: URL, user: { id: st
   const rows = keys
     .map(
       (k) =>
-        `<li><b>${e(k.rp_id)}</b>, added ${e(k.created_at.slice(0, 10))}${k.ready_at > now ? `. Ready on ${utc(k.ready_at)}` : ""}${stepped ? `<form method="post" action="${PASSKEYS_PATH}"><button type="submit" name="remove" value="${e(k.id)}">Remove</button></form>` : ""}</li>`
+        `<li><b>${e(k.rp_id)}</b>, added ${e(k.created_at.slice(0, 10))}${k.ready_at > now ? `. Ready on ${utc(k.ready_at)}` : ""}${stepped || k.ready_at > now ? `<form method="post" action="${PASSKEYS_PATH}"><button type="submit" name="remove" value="${e(k.id)}">Remove</button></form>` : ""}</li>`
     )
     .join("");
   const ready = keys.some((k) => k.ready_at <= now);
   const act = !keys.length
-    ? `<p class="can"><a href="${verifyHref(PASSKEYS_PATH)}">Add a passkey</a>. ${WHY_WAIT}</p>`
+    ? `<p class="can"><a href="${verifyHref(PASSKEYS_PATH)}">Add a passkey</a>. ${whyWait(await heldFirst(env.DB, user.id))}</p>`
     : stepped
       ? `<p class="can"><a href="${VERIFY_PATH}?add=1">Add another passkey</a></p>`
       : ready
         ? (await stepupBanner(env, user.id, url, PASSKEYS_PATH, now)).replace("Approving needs", "Adding or removing one needs")
-        : `<p class="can">Not yours? Remove it with the link in the email about it.</p>`;
+        : `<p class="can">Not yours? Remove it.</p>`;
   return new Response(consentPage("Passkeys", `<h1>Passkeys</h1><p class="muted">They approve what your AI can't approve itself.</p>${rows ? `<ul class="gone">${rows}</ul>` : ""}${act}<p class="can"><a href="/approvals">Approvals</a></p>`), { headers: CONSENT_HEADERS });
 }
 
@@ -347,11 +400,17 @@ async function removeByEmail(request: Request, env: Env, path: string): Promise<
   const row = hash ? await env.DB.prepare(`SELECT rp_id, created_at FROM account_passkey WHERE remove_hash = ? AND remove_until > ?`).bind(hash, Date.now()).first<{ rp_id: string; created_at: string }>() : null;
   if (!row) return pageOf("Link expired", "This passkey was removed already, or the link is too old: sign in and open Approvals, Passkeys.", 410, dash);
   if (request.method === "GET") {
-    const body = `<h1>Remove this passkey?</h1><p class="muted">Added ${escapeHtml(row.created_at.slice(0, 16).replace("T", " "))} UTC on ${escapeHtml(row.rp_id)}. It can't approve anything after that.</p>
+    const body = `<h1>Remove this passkey?</h1><p class="muted">Added ${escapeHtml(row.created_at.slice(0, 16).replace("T", " "))} UTC on ${escapeHtml(row.rp_id)}. It can't approve anything after that. Without another passkey, the next one you add works after 7 days.</p>
 <form method="post" action="${escapeHtml(path)}"><div class="actions"><button type="submit" class="primary">Remove it</button></div></form>`;
     return new Response(consentPage("Remove this passkey?", body), { headers: CONSENT_HEADERS });
   }
-  const gone = await env.DB.prepare(`DELETE FROM account_passkey WHERE remove_hash = ? AND remove_until > ? RETURNING id, user_id`).bind(hash, Date.now()).first<{ id: string; user_id: string }>();
+  // With it, in one batch: the next first passkey waits longer (PASSKEY_HOLD_MS)
+  const at = Date.now();
+  const [, del] = await env.DB.batch<{ id: string; user_id: string }>([
+    env.DB.prepare(`INSERT OR REPLACE INTO account_passkey_hold (user_id, removed_at) SELECT user_id, ?3 FROM account_passkey WHERE remove_hash = ?1 AND remove_until > ?2`).bind(hash, at, new Date(at).toISOString()),
+    env.DB.prepare(`DELETE FROM account_passkey WHERE remove_hash = ? AND remove_until > ? RETURNING id, user_id`).bind(hash, at)
+  ]);
+  const gone = del.results?.[0];
   if (!gone) return pageOf("Link expired", "This passkey was removed already.", 410, dash);
   await setConfirmInChat(env, gone.user_id, false).catch((e) => console.error("passkey removed: chat switch not off", String(e).slice(0, 120)));
   await tellRemoved(env, gone.user_id, gone.id);
@@ -378,7 +437,7 @@ export const stepupHeaders = (nonce: string) => ({
   "Referrer-Policy": "no-referrer"
 });
 
-function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next: string; purpose: { id: string; title: string } | null }): Response {
+function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next: string; purpose: { id: string; title: string } | null; held: boolean }): Response {
   const s = p.state;
   const create = p.add || s.is === "none";
   const go = create || s.is === "ready";
@@ -391,7 +450,7 @@ function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next:
 <h1>${create ? "Add a passkey" : "Verify it's you"}</h1>
 ${p.purpose && !create ? `<p><b>${esc(p.purpose.title)}</b></p>` : ""}<p class="muted">${esc(p.email)}. ${
     p.add
-      ? "Another passkey, for example on your phone."
+      ? `Another passkey, for example on your phone. ${whyWait(false)}`
       : s.is === "ready"
         ? p.purpose
           ? "Use your passkey for this."
@@ -399,8 +458,8 @@ ${p.purpose && !create ? `<p><b>${esc(p.purpose.title)}</b></p>` : ""}<p class="
         : s.is === "elsewhere"
           ? `Your passkey is on ${esc(s.host)}: <a href="https://${esc(s.host)}${esc(p.next)}">approve there</a>.`
           : s.is === "waiting"
-            ? `Ready on ${utc(s.at)}: your first passkey can approve from then.`
-            : `Approving needs a passkey (Touch ID, Windows Hello, your phone or a security key). ${WHY_WAIT}`
+            ? `Ready on ${utc(s.at)}: your passkey can approve from then.`
+            : `Approving needs a passkey (Touch ID, Windows Hello, your phone or a security key). ${whyWait(p.held)}`
   }</p>
 ${go ? `<p><button id="go" type="button">${create ? "Create a passkey" : "Verify with passkey"}</button></p>
 <p class="muted" id="hint">No passkey on this device? Your browser can show a QR code: scan it with your phone.</p>` : ""}

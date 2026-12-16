@@ -26,7 +26,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign as signData } from "node:crypto";
-import { FIRST_PASSKEY_WAIT_MS, PASSKEY_REMOVE_MS, STEPUP_COOKIE, STEPUP_MS, hasStepup } from "../src/platform/stepup";
+import { PASSKEY_HOLD_MS, PASSKEY_WAIT_MS, PASSKEY_REMOVE_MS, STEPUP_COOKIE, STEPUP_MS, hasStepup } from "../src/platform/stepup";
 import { stepupFor } from "./stepup-fake";
 import { CONFIRM_TTL_MS, indexCard, pendingCount, seenOf } from "../src/platform/confirmations";
 import { join } from "node:path";
@@ -2056,7 +2056,7 @@ await test("/approvals: the signed-in founder's own confirmations across their c
   const html = await list.text();
   assert.ok(html.indexOf("Hand Kilo over to quinn@example.com") > -1 && html.indexOf("Hand Kilo over to quinn@example.com") < html.indexOf("Invite pat@example.com to Kilo as an admin"), "newest first");
   assert.match(html, /Kilo · asked by Claude · /);
-  assert.match(html, /Approving needs a passkey\. <a href="\/approvals\/verify\?next=%2Fapprovals">Add one<\/a>\. The first one works 24 hours/);
+  assert.match(html, /Approving needs a passkey\. <a href="\/approvals\/verify\?next=%2Fapprovals">Add one<\/a>\. A new one works 24 hours/);
   assert.match(html, new RegExp(`action="/approvals/${quinnCf}"><button type="submit" class="primary">Review`), "a handover: its page first");
   assert.doesNotMatch(html, /zed@example\.com|Mike/, "another account's");
   assert.equal(await pendingCount(DB, "u1"), 2);
@@ -2134,7 +2134,13 @@ await test("checked again at the confirm: expired after 7 days (shown, not appro
     assert.deepEqual([back.status, back.headers.get("location")], [303, `/approvals/verify?next=${encodeURIComponent(`/approvals/${uma}`)}`]);
     assert.equal(cfRow(uma).status, "pending");
   }
-  assert.equal((await decide(uma, await stepCookie(session, "u1", Date.now(), uma))).headers.get("location"), `/approvals?done=${uma}`);
+  const forUma = await stepCookie(session, "u1", Date.now(), uma);
+  assert.equal((await decide(uma, forUma)).headers.get("location"), `/approvals?done=${uma}`);
+  // The handover's check is used up, and was never one for anything else
+  main.prepare(`UPDATE confirmation SET status = 'pending' WHERE id = ?`).run(uma);
+  assert.match((await decide(uma, forUma)).headers.get("location")!, /^\/approvals\/verify/);
+  main.prepare(`UPDATE confirmation SET status = 'approved' WHERE id = ?`).run(uma);
+  assert.equal(await hasStepup(new Request(ORIGIN, { headers: { cookie: await stepCookie(session, "u1", Date.now(), uma) } }), env, "u1"), false);
   assert.deepEqual(q(`SELECT email, role FROM company_invite WHERE company_id = 'cf2' AND role = 'owner'`), [{ email: "una@example.com", role: "owner" }]);
   assert.deepEqual(mails.map((m) => m.to), ["owner@example.com", "una@example.com"]);
 });
@@ -2247,7 +2253,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   assert.equal(reg.headers.get("set-cookie"), null, "adding one is no check");
   const row = q(`SELECT user_id, rp_id, ready_at FROM account_passkey`)[0];
   assert.deepEqual([row.user_id, row.rp_id], ["u1", "openpolsia.com"]);
-  assert.ok(Math.abs(row.ready_at - Date.now() - FIRST_PASSKEY_WAIT_MS) < 60_000);
+  assert.ok(Math.abs(row.ready_at - Date.now() - PASSKEY_WAIT_MS) < 60_000);
   assert.deepEqual(mails.map((m) => [m.to, m.subject]), [["owner@example.com", "A passkey was added to your account"]]);
   const link = REMOVE_LINK.exec(mails[0].text)![1];
   assert.ok(!JSON.stringify(q(`SELECT * FROM account_passkey`)).includes(link.split("/").pop()!), "only the token's hash is stored");
@@ -2264,9 +2270,11 @@ await test("a user's first passkey: with the session only, emailed first with a 
   assert.equal(cfRow(vic).status, "pending");
   for (const at of ["/approvals", `/approvals/${vic}`, "/approvals/verify", "/approvals/passkeys"]) assert.ok((await (await call(ORIGIN + at, { headers: { cookie } })).text()).includes(`Ready on ${day} UTC`), at);
   assert.equal((await api("register/options")).status, 403, "a second one doesn't go around the wait");
+  const added = (await dash()).match(/<form class="notice" method="post" action="\/approvals\/passkeys">Passkey added on (\d{4}-\d\d-\d\d \d\d:\d\d UTC)\. Not you\? <button type="submit" name="remove" value="([^"]+)">Remove it<\/button>/);
+  assert.equal(added?.[2], id, "while it waits: when, and Remove it");
   assert.doesNotMatch(await dash(), /Add a passkey/);
   // 24 hours later it checks: user verification required, each challenge once, only this account
-  main.prepare(`UPDATE account_passkey SET ready_at = ready_at - ?`).run(FIRST_PASSKEY_WAIT_MS + 1000);
+  main.prepare(`UPDATE account_passkey SET ready_at = ready_at - ?`).run(PASSKEY_WAIT_MS + 1000);
   const checkPage = await (await call(`${ORIGIN}/approvals/verify?next=%2Faccount`, { headers: { cookie } })).text();
   assert.match(checkPage, /Turn on &quot;Confirm in the chat&quot;/);
   assert.match(script(checkPage), /purpose="chat";[\s\S]*check\(\)\.then/);
@@ -2290,7 +2298,8 @@ await test("a user's first passkey: with the session only, emailed first with a 
   assert.equal(await has(ok, { now: Date.now() + STEPUP_MS + 1000 }), false, "10 minutes");
   assert.equal((await decide(vic, ok)).headers.get("location"), `/approvals?done=${vic}`);
   assert.equal(cfRow(vic).status, "approved");
-  // Another passkey: a check made for that (a batch's isn't), used up by it; it works at once
+  assert.doesNotMatch(await dash(), /Passkey added on/, "once it works: no line");
+  // Another passkey: a check made for that (a batch's isn't), used up by it; it waits 24 hours too
   const b = authenticator();
   assert.equal((await api("register/options", {}, ok)).status, 403);
   const forKeys = await check("passkeys");
@@ -2299,7 +2308,20 @@ await test("a user's first passkey: with the session only, emailed first with a 
   const second = await api("register/verify", { challengeId: o2.challengeId, response: b.create(o2.options) }, forKeys);
   assert.equal(second.status, 200, await second.clone().text());
   assert.match(second.headers.get("set-cookie") || "", /^op_stepup=; .*Max-Age=0$/);
-  assert.ok(q(`SELECT MAX(ready_at) AS r FROM account_passkey`)[0].r <= Date.now());
+  assert.ok(q(`SELECT MAX(ready_at) AS r FROM account_passkey`)[0].r > Date.now() + PASSKEY_WAIT_MS - 60_000);
+  // The same check again (its cookie kept): nothing more is added with it, one after the other or at once
+  assert.equal((await api("register/options", {}, forKeys)).status, 403);
+  const twice = await check("passkeys");
+  const [f1, f2] = [authenticator(), authenticator()];
+  const [p1, p2] = [await (await api("register/options", {}, twice)).json(), await (await api("register/options", {}, twice)).json()];
+  const two = await Promise.all([api("register/verify", { challengeId: p1.challengeId, response: f1.create(p1.options) }, twice), api("register/verify", { challengeId: p2.challengeId, response: f2.create(p2.options) }, twice)]);
+  assert.deepEqual(two.map((r) => r.status).sort(), [200, 403]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey`)[0].n, 3, "one check, one passkey");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey WHERE ready_at <= ?`, Date.now())[0].n, 1, "only the one that waited can approve");
+  main.prepare(`DELETE FROM account_passkey WHERE rowid = (SELECT MAX(rowid) FROM account_passkey)`).run();
+  // ... and a check for one thing is none for another
+  assert.equal(await has(twice), false);
+  assert.equal(await has(await check("passkeys")), false, "not a batch's");
   // The emailed links: no session needed, a page with a button first; a removed passkey's checks end at once
   const link2 = REMOVE_LINK.exec(mails[0].text)![1];
   main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('u1', 'x', ?)`).run(nowIso);
@@ -2316,6 +2338,29 @@ await test("a user's first passkey: with the session only, emailed first with a 
   main.prepare(`UPDATE account_passkey SET remove_until = ?`).run(Date.now() + PASSKEY_REMOVE_MS);
   assert.equal((await post(link)).status, 200);
   assert.equal(await has(ok), false);
+  // Removed by email: the next first one waits 7 days, not one (an AI that reads the mail could have done it);
+  // removing that with the session and adding again doesn't shorten it
+  for (const how of ["the next one", "again"]) {
+    assert.match(await dash(), /It works 7 days after you add it/);
+    const next = authenticator();
+    const o = await (await api("register/options")).json();
+    assert.equal((await api("register/verify", { challengeId: o.challengeId, response: next.create(o.options) })).status, 200);
+    const k = q(`SELECT id, ready_at FROM account_passkey`)[0];
+    assert.ok(Math.abs(k.ready_at - Date.now() - PASSKEY_HOLD_MS) < 60_000, how);
+    if (how === "again") break;
+    const gone = await call(`${ORIGIN}/approvals/passkeys`, { method: "POST", headers: sameSite(cookie), body: `remove=${encodeURIComponent(k.id)}` });
+    assert.equal(gone.headers.get("location"), "/approvals/passkeys", "one that waits: the session removes it");
+    assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey`)[0].n, 0);
+  }
+  // A check with a passkey that works ends that
+  main.exec(`DELETE FROM account_passkey`);
+  const last = authenticator();
+  const lo = await (await api("register/options")).json();
+  assert.equal((await api("register/verify", { challengeId: lo.challengeId, response: last.create(lo.options) })).status, 200);
+  main.exec(`UPDATE account_passkey SET ready_at = 0`);
+  const la = await (await api("auth/options")).json();
+  assert.equal((await api("auth/verify", { challengeId: la.challengeId, response: last.get(la.options) })).status, 200);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey_hold`)[0].n, 0);
   // Signed out: the ceremonies refuse
   assert.equal((await call(`${ORIGIN}/approvals/passkey/auth/options`, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: "{}" })).status, 401);
 });
@@ -2349,7 +2394,7 @@ await test("a key made up by a script on our other site: with a passkey on openp
   const [x, y] = [await (await api("register/options")).json(), await (await here("register/options")).json()];
   const both = await Promise.all([api("register/verify", { challengeId: x.challengeId, response: forged.create(x.options) }), here("register/verify", { challengeId: y.challengeId, response: own.create(y.options) })]);
   assert.equal(both.filter((b) => b.status === 200).length, 1);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey WHERE ready_at > ?`, Date.now() + FIRST_PASSKEY_WAIT_MS - 60_000)[0].n, 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey WHERE ready_at > ?`, Date.now() + PASSKEY_WAIT_MS - 60_000)[0].n, 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey`)[0].n, 1);
 });
 

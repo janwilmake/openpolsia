@@ -21,8 +21,8 @@ import type { Auth } from "./auth";
 import { signInRedirect } from "./sign-in";
 import { recordAudit } from "./audit";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
-import { CARD_ACTION_LABEL, INBOX_PATH, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, settleConfirmation, type ConfirmationRow } from "./confirmations";
-import { handleStepup, hasStepup, stepupBanner, verifyHref, PASSKEYS_PATH } from "./stepup";
+import { CARD_ACTION_LABEL, INBOX_PATH, seenOf, claimConfirmation, closeCardConfirmation, confirmationOf, inboxRows, isHandover, settleConfirmation, type ConfirmationRow } from "./confirmations";
+import { handleStepup, hasStepup, stepupBanner, useStepup, verifyHref, PASSKEYS_PATH } from "./stepup";
 import { approvalPage, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { liveGrant } from "../mcp/grants";
 import { confirmedTeamAction } from "../mcp/mcp-members";
@@ -34,17 +34,6 @@ const BACK = { href: INBOX_PATH, label: "Approvals" };
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message, BACK), { status, headers: CONSENT_HEADERS });
 const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const back303 = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
-/** A handover: the company becomes someone else's */
-function isHandover(r: Pick<ConfirmationRow, "kind" | "payload">): boolean {
-  if (r.kind !== "team") return false;
-  try {
-    const p = JSON.parse(r.payload);
-    return p.action === "transfer" || p.role === "owner";
-  } catch {
-    return true;
-  }
-}
-
 type CardsStub = { mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }> };
 
 /** One line of the list */
@@ -179,8 +168,12 @@ export async function handleApprovals(request: Request, env: Env, url: URL, auth
   if (decision === "approve") {
     if (form.get("seen") !== (await seenOf(row))) return pageOf("It changed", "Your AI asked for this again with other details after this page was made. Nothing was done: open it again and look.", 409);
     if (!stepped) return back303(verifyHref(path));
+    // (the founder's own ask on the domains page has no connection: domain-sales-routes.ts)
+    const own = row.kind === "act" && !row.grant_id;
     const grant = row.grant_id ? await liveGrant(env.DB, row.grant_id) : null;
-    if (!grant || grant.user_id !== user.id) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
+    if (!own && (!grant || grant.user_id !== user.id)) return pageOf("Connection revoked", "The agent that asked was disconnected, so this no longer works. Nothing was done.", 410);
+    // A handover's check is for it alone, once
+    if (isHandover(row) && !(await useStepup(request, env, user.id, row.id))) return back303(verifyHref(path));
   }
   if (!(await claimConfirmation(env.DB, row.id, user.id, decision === "approve" ? "approved" : "declined", decision === "approve" ? row : undefined))) return pageOf("Already handled", "This isn't waiting any more, or it changed just now. Nothing was done.", 410);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);

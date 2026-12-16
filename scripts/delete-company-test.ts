@@ -1452,7 +1452,7 @@ await test("a delete a restore doesn't undo (a phone number) waits for the found
   const shown = await page("u1");
   assert.equal(shown.status, 200);
   assert.match(shown.html, /<h1>Delete Acme: the phone number \+1 415 555 0100 is released for good<\/h1>/);
-  assert.match(shown.html, /Approving needs a passkey\. <a href="\/approvals\/verify\?next=[^"]+">Add one<\/a>\. The first one works 24 hours after you add it/);
+  assert.match(shown.html, /Approving needs a passkey\. <a href="\/approvals\/verify\?next=[^"]+">Add one<\/a>\. A new one works 24 hours after you add it/);
   assert.equal((await page("u2")).status, 404, "another account's");
   assert.equal((await page("u2", "decision=approve", true)).status, 404);
   const no = await page("u1", "decision=approve");

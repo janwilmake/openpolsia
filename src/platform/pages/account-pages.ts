@@ -35,6 +35,7 @@
 // nothing from the URL is shown. New terms the founder was notified of get
 // a line with OK. The site's look (public/pricing.html, the billing page).
 import { escapeHtml } from "../types";
+import type { PasskeyLine } from "../stepup";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
@@ -682,9 +683,16 @@ const addTo = (brand: Brand) =>
  *  never says whether another account exists. */
 const otherAccount = `<form class="other" method="post" action="${SIGN_OUT_PATH}"><input type="hidden" name="then" value="${SIGN_OUT_THEN_SIGN_IN}"><span class="muted">Signed up with another email?</span><button type="submit">Use another account</button></form>`;
 
+/** No passkey yet: add one early. One that still waits: the founder may not have added it (stepup.ts) */
+function passkeyNotice(p: PasskeyLine | undefined): string {
+  if (!p) return "";
+  if ("none" in p) return `<p class="notice"><a href="/approvals/verify?next=%2Fapprovals%2Fpasskeys">Add a passkey</a>, so you can approve things later. It works ${p.none} after you add it, so nobody else in your browser can add one and approve at once.</p>`;
+  return p.waiting.map((k) => `<form class="notice" method="post" action="/approvals/passkeys">Passkey added on ${escapeHtml(k.added)}. Not you? <button type="submit" name="remove" value="${escapeHtml(k.id)}">Remove it</button></form>`).join("");
+}
+
 /** /dashboard: every company of the founder's, one row each; none: the
  *  signed-in address, Get started and Use another account. */
-export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals?: number; /** They have no passkey yet (stepup.ts) */ noPasskey?: boolean }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; routines?: RoutinesButton; loose?: { domain: string; ends: string | null }[]; approvals?: number; passkey?: PasskeyLine }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   // Bought for a company that was deleted: nowhere else to see
@@ -693,11 +701,11 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
         .map((d) => `<li><span class="name">${escapeHtml(d.domain)}</span><span class="end">${d.ends ? `ends ${escapeHtml(d.ends)}` : ""}</span></li>`)
         .join("")}</ul><p class="hint">To keep one, ask your AI for its transfer code.</p></div>`
     : "";
-  const passkey = i.noPasskey ? `<p class="notice"><a href="/approvals/verify?next=%2Fapprovals%2Fpasskeys">Add a passkey</a>, so you can approve things later. It works 24 hours after you add it, so nobody else in your browser can add one and approve at once.</p>` : "";
+  const passkey = passkeyNotice(i.passkey);
   const body = n
     ? `${lines(i.notice, i.terms)}${passkey}<div class="head"><h1>Companies<small>${n}</small></h1><div class="acts">${i.routines ? routinesButton(i.routines, brand) : ""}${addTo(brand)}</div></div>
 ${ROUTINES_LINE}<div class="card" data-me="${escapeHtml(i.me?.id || "")}">${i.companies.some(depthOf) ? `<script>${TREE_SCRIPT}</script>` : ""}<ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>${loose}`
-    : `${lines(i.notice, i.terms)}<h1>Companies</h1>
+    : `${lines(i.notice, i.terms)}${i.passkey && "waiting" in i.passkey ? passkey : ""}<h1>Companies</h1>
 <div class="empty"><span class="muted">No companies for <strong>${escapeHtml(i.email)}</strong>.</span><a class="cta big" href="/start">Get started</a>${otherAccount}</div>${loose}`;
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", n ? ROUTINES_SCRIPT : ""], approvals: i.approvals });
 }

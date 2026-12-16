@@ -462,14 +462,15 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
    *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
    *  is made or emailed until then; the AI never gets the invite's link. */
   const waitForFounder = async (kind: "owner" | "admin" | "transfer" | "role"): Promise<McpCallAnswer> => {
+    const pays = billing === true ? ", who may pay for it" : billing === false && kind === "role" ? ", who may no longer pay for it" : "";
     const title =
       kind === "owner"
         ? `Hand ${c.name} over to ${email}: they become the owner`
         : kind === "transfer"
           ? `Hand ${c.name} over to ${email} (in the team): they become the owner`
           : kind === "admin"
-            ? `Invite ${email} to ${c.name} as an admin`
-            : `Make ${email} an admin of ${c.name}`;
+            ? `Invite ${email} to ${c.name} as an admin${pays}`
+            : `Make ${email} an admin of ${c.name}${pays}`;
     const payload = { action, email, ...(wantRole ? { role: wantRole } : {}), why: a.why ?? "", ...(a.task != null ? { task: a.task } : {}), ...(billing !== undefined ? { billing } : {}), origin: state.origin };
     const cf = await addConfirmation(db, { userId, companyId: c.id, kind: "team", key: `${action}:${email}:${wantRole ?? ""}`, title, askedBy: state.grant.client_name || null, grantId: state.grant.id, payload });
     if ("error" in cf) return fail(cf.error);

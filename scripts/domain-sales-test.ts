@@ -70,6 +70,9 @@ import { argsSummary } from "../src/mcp/mcp";
 import { offerConfirm, runConfirmTool } from "../src/mcp/confirm-in-chat";
 import { setConfirmInChat } from "../src/platform/confirm-switch";
 import { confirmedAct } from "../src/mcp/confirmed-act";
+import { handleApprovals } from "../src/platform/approvals";
+import { seenOf } from "../src/platform/confirmations";
+import { STEPUP_COOKIE, stepupValue } from "../src/platform/stepup";
 import { handleDomainsAdmin } from "../src/capabilities/domains/domain-admin";
 import { DOMAINS_TOOL, runDomainsTool } from "../src/mcp/mcp-domains";
 import { runMoveTool } from "../src/mcp/mcp-move";
@@ -421,6 +424,21 @@ async function route(env: any, method: string, path: string, form?: Record<strin
   const url = new URL(ORIGIN + path);
   const req = new Request(url, { method, ...(form ? { body: new URLSearchParams(form).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "203.0.113.7" } } : {}) });
   return handleDomainSalesRoutes(req, env, url, authAs(user));
+}
+/** The founder's confirm on /approvals of what this answer sent them to, with a passkey check */
+async function confirmOff(env: any, res: Response, stepped = true): Promise<{ ok: boolean; location: string | null }> {
+  const url = new URL(res.headers.get("location")!);
+  assert.match(url.pathname, /^\/approvals\/cf_/);
+  const id = url.pathname.split("/").pop()!;
+  const row = (await env.DB.prepare(`SELECT * FROM confirmation WHERE id = ?`).bind(id).first()) as any;
+  assert.deepEqual([row.kind, row.grant_id, row.asked_by], ["act", null, "you, on the domains page"]);
+  const pk = "pk_u1";
+  await env.DB.prepare(`INSERT OR IGNORE INTO account_passkey (id, user_id, rp_id, public_key, created_at, ready_at) VALUES (?, 'u1', 'openpolsia.com', 'x', '', 0)`).bind(pk).run();
+  const secret = (env.BETTER_AUTH_SECRET ||= "test-secret");
+  const headers: Record<string, string> = stepped ? { cookie: `${STEPUP_COOKIE}=${await stepupValue(secret, "u1", pk)}` } : {};
+  const r = await handleApprovals(new Request(url, { method: "POST", headers, body: `decision=approve&seen=${await seenOf(row)}` }), env, url, authAs("u1") as any, { waitUntil: () => {} } as any);
+  const location = r!.headers.get("location");
+  return { ok: location === `/approvals?done=${id}` && ((await env.DB.prepare(`SELECT status FROM confirmation WHERE id = ?`).bind(id).first()) as any).status === "approved", location };
 }
 const FORM = {
   domain: "mybakery.com",
@@ -1584,6 +1602,8 @@ await test("a failed renewal: no automatic retry in the last 7 days (the owner's
   // b.com: the owner lets it end (the auto-renew-off route): their choice, no more retries or reminders, no buttons
   const off = await route(v3, "POST", "/api/company/c1/registrations/b.com/auto-renew", { on: "0" });
   assert.equal(off!.status, 303);
+  assert.equal(reg(db, "b.com")!.auto_renew_off_at, null, "it stops the retries too: the founder confirms it first");
+  assert.equal((await confirmOff(v3, off!)).ok, true);
   assert.ok(reg(db, "b.com")!.auto_renew_off_at, "the owner's choice");
   const page = await (await route(v3, "GET", "/dashboard/c1/domains"))!.text();
   assert.doesNotMatch(page, /registrations\/b\.com\/renew/);
@@ -3373,9 +3393,17 @@ await test("domains tool: auto-renew off is the cancel (any time, not when this 
   assert.match(page, /Turn auto-renew off \(it ends \d{4}-\d{2}-\d{2}\)/);
   assert.match(page, /<span class="muted" title="keeps www\.mybakery\.com on its app">needed<\/span>/);
   const res = (await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "0" }))!;
+  // The session isn't enough (an AI can drive the founder's browser): their passkey, as over MCP
   assert.equal(res.status, 303);
-  assert.match(res.headers.get("location")!, /done=renew_off/);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 1, "nothing changed yet");
+  assert.match((await confirmOff(env, res, false)).location!, /^\/approvals\/verify\?next=/);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 1);
+  assert.equal((await confirmOff(env, res)).ok, true);
   assert.equal(reg(db, "mybakery.com")!.auto_renew, 0);
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, false);
+  // Off already: nothing to confirm; on again: the session is enough
+  assert.match((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "0" }))!.headers.get("location")!, /done=renew_off/);
+  assert.match((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "1" }))!.headers.get("location")!, /done=renew_on/);
   // Not the owner: nothing
   assert.equal((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "1" }, "u2"))!.status, 404);
 });

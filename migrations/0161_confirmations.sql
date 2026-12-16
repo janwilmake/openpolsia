@@ -13,8 +13,11 @@
 -- - account_passkey, account_passkey_challenge: the founder's passkeys
 --   (WebAuthn, user verification required) for the step-up that approving
 --   needs (stepup.ts), per host (rp_id). Not the admin's (admin_passkey).
---   ready_at: from when it can approve (a user's first one: 24 hours after
---   it was added). remove_hash: SHA-256 of the token in its email's link.
+--   ready_at: from when it can approve (24 hours after it was added).
+--   remove_hash: SHA-256 of the token in its email's link. A challenge of
+--   kind check: a passed check for one thing only, not used yet.
+-- - account_passkey_hold: a passkey was removed by its emailed link, and no
+--   check was passed since: the user's next first one waits 7 days.
 -- - "Confirm in the chat" (0133) now takes a passkey to turn on: every switch
 --   that is on goes off, with its unused codes; the founder turns it on again.
 CREATE TABLE IF NOT EXISTS confirmation (
@@ -54,9 +57,14 @@ CREATE TABLE IF NOT EXISTS account_passkey_challenge (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
   challenge TEXT NOT NULL,
-  kind TEXT NOT NULL,                -- register | authenticate
-  purpose TEXT,                      -- the confirmation a check was made for
+  kind TEXT NOT NULL,                -- register | authenticate | check
+  purpose TEXT,                      -- what a check is for: a handover's id, passkeys, chat
   expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_passkey_hold (
+  user_id TEXT PRIMARY KEY,
+  removed_at TEXT NOT NULL
 );
 
 UPDATE confirm_in_chat SET off_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE off_at IS NULL;

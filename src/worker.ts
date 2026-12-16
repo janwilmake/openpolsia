@@ -55,6 +55,7 @@ import { pruneDailyCaps } from "./platform/caps";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
+import { runDeleteRetries } from "./platform/delete-retry";
 import { moveDocFilesCron } from "./capabilities/files/doc-files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
@@ -105,7 +106,7 @@ import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
-import { needsPasskey } from "./platform/stepup";
+import { passkeyLine } from "./platform/stepup";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
@@ -467,6 +468,8 @@ const worker = {
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // ... and app databases and repos of deleted companies whose delete failed (delete-retry.ts)
+      ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
       // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
       ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
@@ -1072,9 +1075,9 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null)
       ]);
-      // An owner without a passkey: asked early, since the first one waits 24 hours (stepup.ts)
-      const noPasskey = companies.some((c) => c.role === "owner") && (await needsPasskey(env.DB, session.user.id));
-      return html(dashboardHTML({ ...page, companies, loose, noPasskey, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
+      const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

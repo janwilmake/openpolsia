@@ -55,6 +55,17 @@ export interface ConfirmationRow {
  *  page's click must not approve that. */
 export const seenOf = (r: Pick<ConfirmationRow, "title" | "payload">): Promise<string> => sha256Hex(`confirmation:${r.title}\n${r.payload}`);
 
+/** A handover: the company becomes someone else's */
+export function isHandover(r: Pick<ConfirmationRow, "kind" | "payload">): boolean {
+  if (r.kind !== "team") return false;
+  try {
+    const p = JSON.parse(r.payload);
+    return p.action === "transfer" || p.role === "owner";
+  } catch {
+    return true;
+  }
+}
+
 /** A new confirmation (kind team, delete or act), or why not. The same pending
  *  ask (same company, kind and key) is given back instead of a second one. */
 export async function addConfirmation(
@@ -68,7 +79,7 @@ export async function addConfirmation(
     .first<{ id: string }>();
   if (same) {
     // The newest wish counts (a why changed); still the same ask
-    await db.prepare(`UPDATE confirmation SET payload = ?, title = ?, grant_id = ? WHERE id = ? AND status = 'pending'`).bind(JSON.stringify({ ...o.payload, key: o.key }), o.title.slice(0, 200), o.grantId, same.id).run();
+    await db.prepare(`UPDATE confirmation SET payload = ?, title = ?, grant_id = ?, asked_by = ? WHERE id = ? AND status = 'pending'`).bind(JSON.stringify({ ...o.payload, key: o.key }), o.title.slice(0, 200), o.grantId, o.askedBy ? o.askedBy.slice(0, 200) : null, same.id).run();
     return { id: same.id, existing: true };
   }
   if (!(await reserveDailyLimit(db, `confirmations:${o.companyId}`, CONFIRMATIONS_PER_DAY))) return { error: `${CONFIRMATIONS_PER_DAY} confirmations were asked for this company today, the most a day (UTC).` };

@@ -41,6 +41,7 @@
 // changed on both sides, or when the base isn't known: after an import);
 // restoreFromRepo of a pushed commit joins them too.
 
+import { queueDeleteRetry } from "../../platform/delete-retry";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject } from "./git-pack";
@@ -2433,11 +2434,19 @@ export async function revokeAllRepoLinks(sql: any, artifacts?: Artifacts): Promi
   if (bad) throw (bad as PromiseRejectedResult).reason;
 }
 
-export async function deleteAllRepos(sql: any, artifacts?: Artifacts) {
+/** A deleted company's repos; one Artifacts doesn't delete now is kept in
+ *  D1 and tried until it is gone (delete-retry.ts) */
+export async function deleteAllRepos(sql: any, artifacts?: Artifacts, db?: D1Database, companyId?: string) {
   const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
   if (artifacts) {
     for (const r of rows) {
-      await artifacts.delete(r.artifact_name).catch((e) => console.log("repo delete failed", errText(e)));
+      try {
+        await artifacts.delete(r.artifact_name);
+      } catch (e) {
+        if ((e as any)?.code === "NOT_FOUND" || /not.?found/i.test(errText(e))) continue;
+        if (companyId) await queueDeleteRetry(db, companyId, "repo", r.artifact_name, e);
+        else console.log("repo delete failed", errText(e));
+      }
     }
   }
   sql.exec("DELETE FROM repo");

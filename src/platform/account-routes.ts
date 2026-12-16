@@ -9,7 +9,7 @@ import type { Env } from "./types";
 import { brandOfHost } from "./brand";
 import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDownload, liveDeleteLink, releaseDeleteLink, requestDeleteLink, requestExport, sameEmail, useDeleteLink } from "./account";
 import { setConfirmInChat } from "./confirm-switch";
-import { FOR_CHAT, STEPUP_CLEAR, hasStepup, verifyHref } from "./stepup";
+import { FOR_CHAT, STEPUP_CLEAR, useStepup, verifyHref } from "./stepup";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 
@@ -73,7 +73,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
 
   // "Confirm in the chat" (confirm-switch.ts): {on}. On: only from this
   // page, a browser that says so (isCrossSiteWrite lets a missing header by),
-  // after a passkey check made for this (stepup.ts): it lets the AI approve
+  // after a passkey check made for this, used once (stepup.ts): it lets the AI approve
   // without one from then on. Off: the session is enough
   if (p === ACCOUNT_CONFIRM_API) {
     if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
@@ -81,7 +81,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
     const on = (await request.json<{ on?: unknown }>().catch(() => null))?.on;
     if (typeof on !== "boolean" || (on && request.headers.get("origin") !== url.origin)) return Response.json({ ok: false, error: "Try again." }, { status: 400 });
-    if (on && !(await hasStepup(request, env, session.user.id, { purpose: FOR_CHAT }))) {
+    if (on && !(await useStepup(request, env, session.user.id, FOR_CHAT))) {
       return Response.json({ ok: false, error: "Turning it on needs your passkey.", verify: verifyHref("/account") }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
     await setConfirmInChat(env, session.user.id, on);
