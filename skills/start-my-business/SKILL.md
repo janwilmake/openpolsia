@@ -54,10 +54,6 @@ No testimonials, reviews, ratings, customer counts or results here either: the c
 
 Once the page is live (for a company that already existed: after step 0), `businessFit` without type lists the business types: pick the one that fits the founder's words and call it again with that type ("other" when none fits). Tell the founder in 2-3 lines what OpenPolsia covers for this business and, for the gaps they need soon, which other MCP server to add next to OpenPolsia (its name and link, and how to add it from the answer; a sign-up at that vendor, and say when it's beta). Recipe gaps you can build here later. Never say OpenPolsia covers a gap, or when it will. For something OpenPolsia can't do later on, `businessFit` with `hit` (the gap's id) names the companion to offer.
 
-## During the trial
-
-`whoami` trial shows when it ends and the three steps that make it worth keeping. Do the open ones on day 1, with the founder: their own domain on the website (`setupDomain`, `domainStatus steps`), a Stripe test payment on the website (the launch skill, test mode), and a first real sign-up (share the live link: the grow skill). Mention when the trial ends once, when under a day is left.
-
 ## 3. FIRM.md and the plan
 
 Now work it out with the founder (at most two questions at a time: who pays, and why they would pay now) and save it with `writeFile` as the document "FIRM.md" (top level, markdown):

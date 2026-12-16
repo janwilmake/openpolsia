@@ -93,7 +93,9 @@ export function documentTools(ctx: ToolContext) {
    *  made on, and whether the document was named by its path */
   const save = async ({ id, title, content }: { id?: string; title: string; content: string }, edit?: { read: string; byPath: boolean }) => {
     if (isBase64Title(title)) {
-      return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} are files, not text. writeFile takes one as base64 content (no id), or a public one with fromUrl (its address); else uploadFiles or uploadLink.` };
+      const kind = isImageTitle(title) ? "Images" : "Fonts, PDFs and audio";
+      // (base64 and fromUrl: a connected agent's, mcp-tools.ts saveFiles)
+      return { error: ctx.mcp?.saveFiles ? `${kind} are files, not text. writeFile takes one as base64 content (no id; up to about 700 KB), or a public one with fromUrl (its address); else uploadFiles or uploadLink.` : `${kind} are files, not text. Upload one with uploadFiles or uploadLink.` };
     }
     // A title is one line (it is listed in every run's prompt); an
     // outside agent's is also a valid path, as for uploads
@@ -334,7 +336,7 @@ export function documentTools(ctx: ToolContext) {
 
     writeFile: tool({
       description:
-        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. An image, font, PDF or audio file: its bytes as base64 content. " +
+        "Write a whole document: a new one, or all the text of one (a part: editFile). Without id: the document at that path, else a new one. Older copies at the path go to the trash. An image, font, PDF or audio file: its bytes as base64 content, up to about 700 KB (a request's 1 MB limit); larger: uploadLink. " +
         "fromUrl instead of content: we fetch a public file (an image, font, PDF, audio, .md/.txt/.csv) and save it at that path, no upload needed; for a file the founder asked for, and another company's logo only to show a link or \"works with\", never as the founder's own brand. Look at the image you get back before you use it; if it's not what the founder asked for, say so and find another. " +
         'screenshotOf instead of content: an app\'s live page (its name) or a public address, saved at title as a 1200 x 630 PNG, the link preview (og:image), e.g. title "apps/site/og.png", screenshotOf "site".',
       inputSchema: z.object({

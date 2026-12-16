@@ -7963,11 +7963,25 @@ await test("skills first: the rule in the instructions' first 350 characters, be
   assert.equal((await go("listApps")).json.whoami, undefined, "once");
   // A new chat (half an hour without calls) that starts with whoami: none
   const later = () => main.prepare(`UPDATE mcp_call SET at = ? WHERE grant_id = ?`).run(new Date(Date.now() - 31 * 60_000).toISOString(), g.grant);
+  // (a whoami in the second before a call counts as beside it)
+  const pause = () => new Promise((r) => setTimeout(r, 1100));
   later();
   assert.equal((await go("whoami")).json.whoami, undefined);
   assert.equal((await go("listApps")).json.whoami, undefined);
   later();
+  await pause();
   assert.equal((await go("listApps")).json.whoami, NUDGE, "a new chat without whoami again");
+  // A new chat that sends whoami and another call at once: no nudge beside it
+  later();
+  const [who, beside] = await Promise.all([go("whoami"), go("listApps")]);
+  assert.equal(who.isError, false);
+  assert.equal(beside.json.whoami, undefined, "whoami in flight beside it");
+  // A scheduled run (inRun): never
+  later();
+  await pause();
+  main.prepare(`UPDATE mcp_grant SET run_at = ? WHERE id = ?`).run(new Date().toISOString(), g.grant);
+  assert.equal((await go("listApps")).json.whoami, undefined, "in a scheduled run");
+  main.prepare(`UPDATE mcp_grant SET run_at = NULL WHERE id = ?`).run(g.grant);
   assert.equal((await go("listCompanies")).json.whoami, undefined, "an account tool: no company");
   // The company's first app live: launch and grow next; not the second time
   companies.w1.write("apps/site/index.html", "<h1>W</h1>");

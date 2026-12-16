@@ -267,7 +267,7 @@ export function mcpInstructions(
     `OpenPolsia: the founder's companies. ${SKILLS_FIRST_LINE} ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names" : "this session's company"}; each company tool's answer names its company: check it.`,
     ...(alwaysAllow ? [ALWAYS_ALLOW_LINE] : []),
     // The skills early: a client may cut the instructions short
-    `Skills: the know-how for the founder's work: ${SKILL_NAMES.join(", ")} (readSkill without skill says what each is for). Load the one that fits before you start that work; in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
+    `Skills: the know-how for the founder's work: ${SKILL_NAMES.join(", ")} (readSkill without skill says what each is for; run-ads is paid from the company's ad balance, each campaign confirmed by the founder; bookkeeping and compliance-pack are not tax or legal advice). Load the one that fits before you start that work; in Claude Code they are in the / menu as <this server's name>:<skill>. Where skills don't load, call readSkill {skill} (and readSkill {skill, file} for the files it names) and follow it. Which one fits: ${STAGE_RULES} ${
       stage ? `Now: ${stage.skill} (${stage.why.replace(/\.$/, "")}).` : "whoami says which one fits now (nextSkill)."
     }`,
     ...(trial || auto ? [] : [NEXT_STEP_LINE]),
@@ -277,7 +277,7 @@ export function mcpInstructions(
     ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt
       ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, appLogs webhooks). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideApproval only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded, with who made it, in the company's activity (team activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`
-      : `Access: full: upload, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days; restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), the company's own domain, its name, slug and description, and Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon) waits for the founder's approval: it answers with a card id and a confirm link: give the founder the link with one line on what it does; they open it signed in to OpenPolsia and confirm with their passkey, and it runs once. You can't approve it yourself (decideApproval only gives a fresh link). The same for a handover or an admin (manageTeam), a delete a restore doesn't undo (deleteCompany), releasing a number, closing the phone and turning a domain's renewal off: all on their approvals page (/approvals), across their companies. A passkey works 24 hours after they add it there: suggest it early. A post (requestApproval kind post, on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page, from accounts connected with connectSocial; a colleague's own, connectSocial invite, also needs that colleague's yes from their email) goes out only when the founder approves it (or at the scheduledAt they approved). Without a posting rule that covers it: first show the founder the text and where it goes; decideApproval approve then only gives them the post's confirm link (signed in, they click Post). With the owner's posting rule (listApprovals shows it; only the owner turns it on, by a confirm link with their passkey after decideApproval postingRule when they ask, never by a yes in the chat) you may approve your own posts on its networks and tell them what went out, only as the owner's own AI and for accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own yes. socialMedia posts shows what went out, with its numbers; TikTok needs the founder's own choices per post (socialMedia accounts: ask, never assume). Limits still apply (emails a day, live refunds a day). Each change you make is recorded in the company's activity (team activity), which the founder doesn't read: tell them yourself what you changed.`,
+      : `Access: full: upload, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days; restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or, for a new name, your shell sends it with curl; never ask for a value in the chat) and delete them (manageSecret delete), the company's own domain, its name, slug and description, and Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon) waits for the founder's approval: it answers with a card id and a confirm link: give the founder the link with one line on what it does; they open it signed in to OpenPolsia and confirm with their passkey, and it runs once. You can't approve it yourself (decideApproval only gives a fresh link). The same for a handover or an admin (manageTeam), a delete a restore doesn't undo (deleteCompany), releasing a number, closing the phone and turning a domain's renewal off: all on their approvals page (/approvals), across their companies. A passkey works 24 hours after they add it there: suggest it early. A post (requestApproval kind post, on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page, from accounts connected with connectSocial; a colleague's own, connectSocial invite, also needs that colleague's yes from their email) goes out only when the founder approves it (or at the scheduledAt they approved). Without a posting rule that covers it, ask the founder first: show the text and where it goes; decideApproval approve then only gives them the post's confirm link (signed in, they click Post). With the owner's posting rule (listApprovals shows it; only the owner turns it on, by a confirm link with their passkey after decideApproval postingRule when they ask, never by a yes in the chat) you may approve your own posts on its networks and tell them what went out, only as the owner's own AI and for accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own yes. socialMedia posts shows what went out, with its numbers; TikTok needs the founder's own choices per post (socialMedia accounts: ask, never assume). Limits still apply (emails a day, live refunds a day). Each change you make is recorded in the company's activity (team activity), which the founder doesn't read: tell them yourself what you changed.`,
     ...(auto ? [] : [ACCOUNT_LINE(chatgpt)]),
     MONEY_LINE(chatgpt),
     ...(chatgpt || trial || auto ? [] : [CONFIRM_LINE]),
@@ -791,6 +791,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial ? "" : payLifts(issuer, chatgpt)}` }], isError: true });
       }
       const started = Date.now();
+      // A whoami, as early as can be: a call sent beside it isn't nudged
+      const ref = String((calledArgs as Record<string, unknown>)[COMPANY_ARG] ?? state.company?.id ?? "");
+      if (name === "whoami") whoamiStarted(grant.id, ref, started);
       let answer: McpCallAnswer;
       // Our own exception, for the log's error text (never in the answer)
       let thrown: string | undefined;
@@ -843,7 +846,8 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         // their own account (auto-connect.ts ownerHere)
         const lowered = auto && companyTool && full?.role === "owner" && !ownerHere(name);
         const target = lowered ? { ...full!, role: "admin" as const } : full;
-        if (companyTool && target && name !== "whoami") firstCall = firstCallIn(env.DB, grant.id, target.id, started);
+        // (never in a scheduled run: inRun, as nextStep)
+        if (companyTool && target && name !== "whoami") firstCall = Promise.all([firstCallIn(env.DB, grant.id, target.id, started), inRun(env.DB, grant.id)]).then(([first, running]) => first && !running);
         // The action or its arguments are wrong (tool-surface.ts): nothing
         // runs (a tool this connection doesn't get says that instead, below)
         const closed = buildRefuses(grant, name, callArgs) || (!!trial && !TRIAL_TOOLS.includes(name)) || (auto && autoNot(name, callArgs));
@@ -1046,7 +1050,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // No whoami yet: the first company call of a chat that isn't whoami
       // (none on this company from this connection in WHOAMI_GAP_MS; most
       // clients have no MCP session to tell a chat by)
-      if (ok && firstCall && !files && !run && !fromView && (await firstCall)) {
+      if (ok && firstCall && !files && !run && !fromView && !whoamiBeside(grant.id, [ref, companyId], started) && (await firstCall)) {
         answer = withLine(answer, "whoami", "No whoami yet for this company: call it first (nextStep, nextSkill).");
       }
       const logged = logMcpCall(env.DB, {
@@ -1177,6 +1181,18 @@ export const newDomainCall = (name: string, args: Record<string, unknown>): bool
 
 /** A gap without calls that starts a new chat, about (whoami's nudge) */
 export const WHOAMI_GAP_MS = 30 * 60_000;
+/** whoami calls started in this isolate, by connection and company (as the
+ *  call named it, or the session's): a call
+ *  sent beside one (parallel calls of one chat) isn't nudged. Another
+ *  isolate's still may be: a harmless extra whoami */
+const whoamiStarts = new Map<string, number>();
+function whoamiStarted(grantId: string, ref: string, at: number): void {
+  if (whoamiStarts.size >= STAGE_CACHE_MAX) whoamiStarts.clear();
+  whoamiStarts.set(`${grantId}:${ref}`, at);
+}
+/** A whoami on this company started in the second before this call, or
+ *  since (in flight or done) */
+const whoamiBeside = (grantId: string, refs: string[], at: number): boolean => refs.some((r) => (whoamiStarts.get(`${grantId}:${r}`) ?? 0) >= at - 1000);
 /** No call on this company from this connection in WHOAMI_GAP_MS before
  *  `at` (mcp_call, by its grant index); false when it can't be read. */
 async function firstCallIn(db: D1Database, grantId: string, companyId: string, at: number): Promise<boolean> {
