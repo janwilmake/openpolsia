@@ -1059,6 +1059,59 @@ await test("the code: 24 hours, one each time; a resolver that answers no alone 
   }
 });
 
+await test("review round 3: only a TXT record at the very name counts: what a CNAME there leads to is someone else's word, at either resolver, at the confirm and at the daily look; case and a final dot don't matter", async () => {
+  uncap();
+  const real = globalThis.fetch;
+  /** What the resolvers answer for names in this domain (google: another answer there) */
+  const answers = (domain: string, cf: object[], google = cf) =>
+    void (globalThis.fetch = (async (u: any, i?: any) => {
+      const s = String(u?.url ?? u);
+      const at = /dns-query|dns\.google/.test(s) ? new URL(s).searchParams.get("name")! : "";
+      return at.endsWith("." + domain) ? Response.json({ Status: 0, Answer: s.includes("dns.google") ? google : cf }) : real(u, i);
+    }) as typeof fetch);
+  try {
+    // "*.wild.com" is a CNAME to a host whose DNS the asking company has
+    const rival = connect("u4");
+    const id = await askFor(rival.token, "wild.com", "c4");
+    const { name, value } = recordOf(id)!;
+    const txt = (at: string) => ({ name: at, type: 16, data: `"${value}"` });
+    const cname = { name, type: 5, data: "lapsed-saas.net." };
+    const bad: [string, object[], object[]?][] = [
+      ["a CNAME and the code at its target", [cname, txt("lapsed-saas.net")]],
+      ["without the CNAME in the answer", [txt("lapsed-saas.net")]],
+      ["a CNAME and the code under this name too", [cname, txt(name)]],
+      ["a CNAME, written another way", [{ ...cname, name: name.toUpperCase() + "." }, txt(name)]],
+      ["a CNAME at one resolver only", [txt(name)], [cname, txt("lapsed-saas.net")]],
+      ["the domain itself, a name under it, one that only ends like it", [txt("wild.com"), txt("x." + name), txt("x" + name), txt(name + ".evil.com")]],
+      ["no name at all", [{ type: 16, data: `"${value}"` }]]
+    ];
+    for (const [what, cf, google] of bad) {
+      answers("wild.com", cf, google);
+      assert.equal((await confirm(id, { userId: "u4", dns: false })).status, 409, what);
+      assert.equal(cfRow(id).status, "pending", what);
+    }
+    assert.deepEqual(holder("wild.com"), []);
+    assert.equal((await exchange(await assertion({ claims: { iss: VICTIM, email: "ceo@wild.com" } }))).body.error, "invalid_grant");
+    // At the very name, as resolvers may write it
+    answers("wild.com", [txt(name.toUpperCase())], [txt(name + ".")]);
+    await confirm(id, { userId: "u4", dns: false });
+    assert.deepEqual(holder("wild.com"), ["c4"], cfRow(id).result);
+    // The daily look reads it the same way
+    const late = () => run(`UPDATE claude_org_trust SET proof_checked_at = ? WHERE domain = 'wild.com' AND off_at IS NULL`, new Date(Date.now() - 21 * 3600_000).toISOString());
+    late();
+    assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+    answers("wild.com", [cname, txt("lapsed-saas.net")]);
+    late();
+    assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 1 });
+  } finally {
+    globalThis.fetch = real;
+    offNow("wild.com");
+  }
+  // One reader of the code for all of it
+  const readers = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && /firmkit-team=|\bcodeInDns\(/.test(readFileSync(join(ROOT, "src", f), "utf8")));
+  assert.deepEqual(readers.sort(), ["platform/claude-org.ts", "platform/domain-proof.ts"]);
+});
+
 await test("at most five for one company, the same one again not counted", async () => {
   uncap();
   const n = () => live().filter((t) => t.company_id === "c1").length;

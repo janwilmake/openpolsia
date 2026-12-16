@@ -30,14 +30,25 @@ export const codeRecord = (domain: string, c: DomainCode) => ({ type: "TXT", nam
  *  enough of them could say. */
 export type Proof = "yes" | "no" | "unknown";
 
-async function ask(resolver: string, name: string, value: string): Promise<Proof> {
+/** A name as DNS compares it: any case, with or without the final dot */
+const plainName = (s: unknown) => String(s ?? "").trim().toLowerCase().replace(/\.$/, "");
+
+/** The one place the code is read: the confirm, the daily look, and also where
+ *  we made the record ourselves. Only a TXT record at exactly this name
+ *  counts. A resolver follows a CNAME and gives what its target says (another
+ *  name), and that target can be someone else's: with "*.example.com" pointing
+ *  at a host of theirs, they would answer for example.com. So "alias": the name
+ *  is a CNAME, which proves nothing, whatever else is in the answer. */
+async function ask(resolver: string, name: string, value: string): Promise<Proof | "alias"> {
   try {
     const res = await fetch(`${resolver}?name=${encodeURIComponent(name)}&type=TXT`, { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(LOOKUP_MS) });
     if (!res.ok) return "unknown";
-    const j = (await res.json()) as { Status?: number; Answer?: { type?: number; data?: string }[] };
+    const j = (await res.json()) as { Status?: number; Answer?: { name?: string; type?: number; data?: string }[] };
     // (0: found, 3: no such name; anything else is no answer)
     if (j.Status !== 0 && j.Status !== 3) return "unknown";
-    return (j.Answer || []).some((a) => a.type === 16 && String(a.data).trim().replace(/"\s*"/g, "").replace(/^"|"$/g, "") === value) ? "yes" : "no";
+    const here = (j.Answer || []).filter((a) => plainName(a.name) === plainName(name));
+    if (here.some((a) => a.type === 5)) return "alias";
+    return here.some((a) => a.type === 16 && String(a.data).trim().replace(/"\s*"/g, "").replace(/^"|"$/g, "") === value) ? "yes" : "no";
   } catch {
     return "unknown";
   }
@@ -46,6 +57,7 @@ async function ask(resolver: string, name: string, value: string): Promise<Proof
 /** Is the code in the domain's DNS now? */
 export async function codeInDns(domain: string, c: Pick<DomainCode, "name" | "value">): Promise<Proof> {
   const said = await Promise.all(RESOLVERS.map((r) => ask(r, `${c.name}.${domain}`, c.value)));
+  if (said.includes("alias")) return "no";
   return said.includes("yes") ? "yes" : said.every((p) => p === "no") ? "no" : "unknown";
 }
 
