@@ -102,7 +102,7 @@
     </div>
 
     <h2>Privacy Policy</h2>
-    <p class="updated">Last updated: <!--if:w-->13 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
+    <p class="updated">Last updated: <!--if:w-->15 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3>1. Who we are</h3>
     <!--if:w--><p>
@@ -129,7 +129,7 @@
 
     <h3>2. What we store</h3>
     <ul>
-      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from. The country you signed up from, from your connection.</li>
+      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture; from Microsoft sign-in: your name, email address and whether Microsoft verified it. We don't keep their access tokens and don't use their APIs. Your sign-in sessions, with how you signed in (Google, Microsoft or an emailed link) and the IP address and browser they started from. The country you signed up from, from your connection. If you add a passkey: its public key and when and on which of our sites you added it, until you remove it; never your fingerprint or face.</li>
       <li><strong>About you.</strong> If you want, a few lines and links about who you are, so ideas fit you. We keep only what you give us for this, after you saw the text and said yes. We also note when your AI asked you, and a no, so it doesn't keep asking. Your connected AI can read it. You see, edit and delete it on your <a href="/account">account page</a>. The others in your companies don't see it, and it is masked in the log of your AI's tool calls. It is in your account export, and deleted with your account.</li>
       <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
@@ -203,13 +203,15 @@
     <!--if:bv--><p>
       <strong>Jan builds your first version.</strong> Only if you ask for it. Jan joins your company as a member, can
       see and change what is in it, and does the work with Claude, made by Anthropic. What Claude reads in your
-      company for this goes to Anthropic, under its terms and privacy policy for Jan's account. We do this to deliver
+      company for this goes to Anthropic, our sub-processor for it (Claude Team, under Anthropic's commercial terms and
+      data processing addendum; <a href="/security#subprocessors">security page</a>). We do this to deliver
       what you asked for (our contract with you). Jan's access ends when you remove Jan or hand the company over. What
       Claude read stays in Jan's chats with Claude until they are deleted; ask us, and Jan deletes them.
     </p>
     <!--/if:bv--><p>
       <strong>Your own accounts.</strong> When you connect a social account (such as LinkedIn or X) and approve a
-      post, we send that post to the network you chose, under its own terms.
+      post, we send that post to the network you chose, under its own terms. Social networks you connect are your own
+      providers; their terms apply; we exchange data with them under their developer terms.
     </p>
 
     <h3>6. What we don't do</h3>
@@ -217,7 +219,7 @@
       We don't sell your data, show ads or use third-party tracking. We don't train AI models on your data.
       We look at a company's data only to run the service, <!--if:bv-->build in your company when you ask for it,
       <!--/if:bv-->answer your support request, fix a fault or stop
-      abuse, and that access is logged.
+      abuse, and that access is logged; an admin call on one company also shows in that company's activity once it ran.
     </p>
 
     <h3>7. How long we keep it</h3>
@@ -229,15 +231,17 @@
       <li>How well a company's email arrives (per company, domain and day: how many were sent, arrived, bounced, were marked as spam or unsubscribed; no addresses): 90 days, also after a company is deleted.</li>
       <li>Hashed email addresses that bounced: 12 months. That were marked as spam or refused: until the owner asks us to remove it. That asked a founder's company not to email them: as long as that founder's account. A first email's hash: 31 days.</li>
       <li>Sign-ins to companies' apps: nothing about the customer; a sign-in's random id until it expires (2 minutes; 15 for an email link), and the day's counts.</li>
+      <li>A company's acceptance of the <a href="/dpa">DPA</a> (its legal name, registration number and address, the version, who accepted and when): 7 years after the company is deleted, as proof of the agreement; who accepted is removed when their account is deleted.</li>
       <li>Billing records: as long as Dutch tax law requires (7 years).</li>
       <li>Domains bought here: the registrant contact and the purchase records for at least two years after the domain ends (ICANN's rules for resellers), and as long as tax law requires.</li>
-      <li>Copies in our providers' backups disappear within about 30 days.</li>
+      <li>Deleted data can stay up to 30 days in our databases' point-in-time history (Cloudflare), used only to recover from a fault; files keep no copy. Resend, Stripe and Twilio keep what passed through them under their own retention rules.</li>
     </ul>
 
     <h3>8. Cookies</h3>
     <p>
       We use a session cookie to keep you signed in, and the op_src cookie described above. If you click Get started,
-      one cookie (op_start, at most 7 days) keeps your answer until you sign in. If you choose a language, op_lang remembers it for a year. No third-party or
+      one cookie (op_start, at most 7 days) keeps your answer until you sign in. If you choose a language, op_lang remembers it for a year. If you use a passkey,
+      one cookie (op_stepup, at most 10 minutes) remembers that you did. No third-party or
       advertising cookies. A customer signing in to an app with Google gets a cookie on our site for that sign-in
       only (at most 10 minutes). Apps you host may set their own cookies; that is up to the company that runs them.
     </p>

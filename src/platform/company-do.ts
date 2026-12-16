@@ -1,3 +1,4 @@
+import type { DryRunVersion } from "../capabilities/hosting/app-trust";
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
 import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
@@ -58,6 +59,7 @@ import type { RepoCtx } from "../capabilities/git/repos";
 import { indexedApps, indexedDocuments, indexedRepos, indexedSite, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
+import type { postSeenOf } from "../capabilities/social/post-approval";
 import type { ColleaguePost } from "../capabilities/social/social-team";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
@@ -371,7 +373,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Into the trash (after appWalletFinal): crons, objects and alarms stop,
-   *  the regions forget its apps, its repos' links end. Can run again. */
+   *  the regions forget its apps, its repos' links end, what was read from
+   *  its social accounts goes. Can run again. */
   async trashOn(): Promise<void> {
     await this.ensureInit(true);
     this.flushAnalytics();
@@ -379,7 +382,10 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS company_trashed (id INTEGER PRIMARY KEY)");
     this.trashed = true;
     this.apps.toTrash();
-    await (await late()).revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    const l = await late();
+    // What was read from its social accounts goes now (they are disconnected; social-retention.ts)
+    l.forgetAllSocialData(this.ctx.storage.sql);
+    await l.revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
   }
 
   /** Back, under this slug. Can run again. */
@@ -1053,9 +1059,18 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
   }
-  async socialInboxForget(key: string) {
+  /** key: one account's; "" with network: a whole network's (WhatsApp) */
+  async socialInboxForget(key: string, network?: string) {
     await this.ensureInit();
-    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key);
+    return (await late()).forgetInboxAccount(this.ctx.storage.sql, key, network);
+  }
+  /** The backfill (social-retention.ts backfillSocialData): only what the
+   *  connected accounts own stays, within 29 days; apply false: counted
+   *  only. null: a wiped or trashed object (nothing made again). */
+  async socialDataBackfill(live: { keys: string[]; channels: string[] }, apply = false) {
+    if (!this.hasApps()) return null;
+    await this.ensureInit();
+    return (await late()).keepOnlySocialData(this.ctx.storage.sql, live, apply === true);
   }
   async socialInboxPrune() {
     if (!this.hasApps()) return 0;
@@ -1098,18 +1113,39 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The founder's click on a confirm link (stripe-approval-link.ts), after
    *  the worker checked the link, the founder's session, the grant and the
-   *  owner: approving sends a live Stripe request once, or stores an app's
-   *  rule (stripeCardActions). Only cards of the link-only actions. */
-  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link"): Promise<FounderCardAnswer> {
-    const { LINK_ONLY_ACTIONS, companyRequest, founderCard } = await late();
+   *  owner (an admin too for a post): approving sends a live Stripe request
+   *  once, stores an app's rule (stripeCardActions) or the posting rule
+   *  (post-rule.ts), or posts a post card (markOnly: none of its channels
+   *  has an account, so it is marked as posted). Only cards of the
+   *  link-only actions, and post cards. seen: a post as its page showed it
+   *  (mcpPostSeen); cards.ts checks it next to the post's claim. */
+  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject", by?: string, via: "link" | "chat" = "link", seen?: string, markOnly?: boolean): Promise<FounderCardAnswer> {
+    const { companyRequest, linkCardDecision } = await late();
     await this.ensureInit();
-    const row = [...this.ctx.storage.sql.exec("SELECT payload FROM card WHERE id = ?", String(id))][0] as { payload?: string } | undefined;
-    if (!LINK_ONLY_ACTIONS.includes(cardActionOf(row))) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
-    const deps = await this.founderCardDeps(companyRequest(company));
-    const out = await founderCard(deps, String(id), "decide", { action: decision === "approve" ? "approve" : "reject" });
-    // Who decided it: the owner, on their confirm link or in the chat (cards.ts)
-    if (out.status === 200 && typeof by === "string") markDecidedBy(this.ctx.storage.sql, String(id), by, via);
+    const out = await linkCardDecision({ sql: this.ctx.storage.sql, deps: await this.founderCardDeps(companyRequest(company)), id: String(id), decision, by, via, seen, markOnly });
+    // A post just scheduled: the alarm comes for it
+    if (out.body.card?.status === "scheduled") await this.ensureAlarm();
+    this.onTaskData("card");
     return out;
+  }
+
+  /** A post card's confirm page (stripe-approval-link.ts): the post and
+   *  its hash, from one read of the card (post-approval.ts postSeenOf) */
+  async mcpPostSeen(company: McpAppCompany, id: string): ReturnType<typeof postSeenOf> {
+    const { companyRequest, postSeenOf } = await late();
+    await this.ensureInit();
+    return postSeenOf(this.ctx.storage.sql, (await this.founderCardDeps(companyRequest(company))).publisher, String(id));
+  }
+
+  /** postRule allow over MCP (mcp-apps.ts): a card asking the owner for the
+   *  posting rule, approved only by their confirm link (post-rule.ts). */
+  async mcpPostRuleCard(company: McpAppCompany, rule: { networks: string[]; maxPerDay: number | null }, by?: string): Promise<{ cardId: string } | { error: string }> {
+    const { postRuleCard, companyRequest } = await late();
+    await this.ensureInit();
+    const slug = await this.slug(companyRequest(company));
+    return withProposer(typeof by === "string" ? by : null, () =>
+      postRuleCard({ sql: this.ctx.storage.sql, slug }, { networks: Array.isArray(rule?.networks) ? rule.networks.map(String) : [], maxPerDay: typeof rule?.maxPerDay === "number" ? rule.maxPerDay : null })
+    );
   }
 
   /** stripeRule allow over MCP (mcp-apps.ts) for a kind the founder
@@ -1141,7 +1177,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  x-company-* headers (the worker's, after it checked the owner). Only
    *  the founder's decision passes the founder-only card actions. */
   private async founderCardDeps(request: Request): Promise<FounderCardDeps> {
-    const { adsCardActions, docImage, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
+    const { adsCardActions, docImage, postRuleCardActions, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
     return {
@@ -1167,7 +1203,9 @@ export class CompanyDO extends DurableObject<Env> {
         // Ads: the founder's confirmed campaign is approved and launched (ads.ts)
         ...adsCardActions({ env: this.env, sql, companyId }),
         // An answer to a comment, mention or DM goes out (social/inbox.ts)
-        ...socialReplyCardActions({ env: this.env, sql, companyId })
+        ...socialReplyCardActions({ env: this.env, sql, companyId }),
+        // The posting rule the owner allowed on its confirm link (post-rule.ts)
+        ...postRuleCardActions({ env: this.env, companyId })
       })
     };
   }
@@ -1359,6 +1397,27 @@ export class CompanyDO extends DurableObject<Env> {
   async teamNote(text: string): Promise<void> {
     await this.ensureInit();
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
+  }
+
+  /** The admin's dry run (admin.ts /admin/api/app-trust/dry-run): which
+   *  app versions from before roles were recorded, live or a rollback away,
+   *  would run without their secrets, live key or phone key once judged, or
+   *  match nothing in the history (app-trust.ts). Writes nothing. */
+  async appTrustDryRun(): Promise<DryRunVersion[]> {
+    await this.ensureInit();
+    return this.apps.trustDryRun();
+  }
+
+  /** Someone left the team, was removed or got a lower role
+   *  (team-shrank.ts teamLinksOff): every repo clone and push link stops,
+   *  and, for someone who left, every preview address gets a new token
+   *  (they knew the old ones). The repo links revoked; throws when a repo
+   *  couldn't be done. */
+  async teamLinksOff(previews: boolean): Promise<{ repoLinks: number; previews: number }> {
+    await this.ensureInit();
+    const rotated = previews ? this.apps.rotatePreviewTokens() : 0;
+    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    return { repoLinks, previews: rotated };
   }
 
   /** An ownership transfer (mcp-members.ts): open cards of these actions
@@ -1815,8 +1874,8 @@ export class CompanyDO extends DurableObject<Env> {
       clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
-      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS);
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
+      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has

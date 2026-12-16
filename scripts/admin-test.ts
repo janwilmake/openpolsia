@@ -100,6 +100,7 @@ function mainDb() {
     CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0138_start_device_ref.sql"), "utf8"));
   // The funnel per source: grants, the call log, brands, live charges
@@ -137,6 +138,8 @@ async function main() {
     COMPANY_DO: {
       idFromName: (n: string) => n,
       get: (id: string) => ({
+        // The dry run of judging old app versions (app-trust.ts)
+        appTrustDryRun: async () => (id === "co1" ? [{ app: "shop", version: "v1", where: "live", status: "member", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] : []),
         funnelFacts: async () => {
           const f = FACTS[id];
           if (f === "boom") throw new Error("DO unreachable");
@@ -165,6 +168,7 @@ async function main() {
     return { status: res.status, data: (await res.json().catch(() => null)) as any };
   };
   const NEW_ENDPOINTS: [string, string][] = [
+    ["GET", "/admin/api/app-trust/dry-run"],
     ["POST", "/admin/api/company/co1/usage/budget"],
     ["POST", "/admin/api/eval/company"],
     ["GET", "/admin/api/eval/companies"],
@@ -184,6 +188,14 @@ async function main() {
       const form = await call(m, p, { type: "text/plain" });
       ok(form.status === 415, `${m} ${p}: refused without a JSON body`);
     }
+  }
+  // The dry run of judging old app versions: per company, read-only, paged
+  {
+    const dry = await call("GET", "/admin/api/app-trust/dry-run?limit=10");
+    ok(dry.status === 200 && dry.data.judging === "off" && dry.data.scanned === 1 && dry.data.next === null, "app-trust dry run: a page of companies, judging off", dry.data);
+    ok(JSON.stringify(dry.data.companies) === JSON.stringify([{ id: "co1", slug: "acme", owner: "founder@example.com", versions: [{ app: "shop", version: "v1", where: "live", status: "member", created_at: "2026-12-08T10:00:00Z", withheld: ["KEY", "the live Stripe key"] }] }]), "app-trust dry run: which live versions would lose what", dry.data);
+    const page2 = await call("GET", "/admin/api/app-trust/dry-run?after=co1");
+    ok(page2.status === 200 && page2.data.scanned === 0 && page2.data.companies.length === 0, "app-trust dry run: after the last company, nothing");
   }
   // An admin page opened on firmkit.ai goes to openpolsia.com, where the passkey works
   {
@@ -248,12 +260,34 @@ async function main() {
 
   const logs = await call("GET", "/admin/api/company/acme/apps/site/logs?env=preview&limit=500");
   ok(logs.status === 200 && logs.data.app === "site" && logs.data.env === "preview" && logs.data.limit === "200", "app logs: the app's lines (env and limit passed on, limit capped)", logs.data);
+  // A platform admin's look at one company: in admin_audit with the company,
+  // and in the company's own activity (who, what, never the content)
+  {
+    const a = main.prepare(`SELECT actor, method, path, company_id FROM admin_audit ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(a.company_id === "co1" && a.method === "GET" && a.path.startsWith("/admin/api/company/acme/apps/site/logs") && a.actor === "token:tk1", "admin_audit: who, the company, what, for an app's logs", a);
+    const c = main.prepare(`SELECT actor_kind, actor_label, via, action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(c?.action === "admin.view" && c.via === "admin" && c.actor_kind === "system" && /admin \(admin@example\.com\)$/.test(c.actor_label) && c.detail === "app site: its logs", "company activity: the admin's look at the app's logs (the fact, not the lines)", c);
+    const full = await call("GET", "/admin/api/company/acme?full=1");
+    const v = main.prepare(`SELECT action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(full.status === 200 && v.action === "admin.view" && /^the company's data in full/.test(v.detail), "company activity: the admin's look at the company's data", v);
+    const n = (main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n;
+    ok((await call("GET", "/admin/api/company/acme/no-such-part")).status === 404, "an unknown part: 404");
+    ok((main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n === n, "... and nothing in the company's activity (it did nothing)");
+  }
   // A big-volume deal: the company's own rate (migration 0069), only through this route
   main.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
   const rate = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: 750 } });
+  {
+    const c = main.prepare(`SELECT action, detail FROM company_audit WHERE company_id = 'co1' ORDER BY id DESC LIMIT 1`).get() as any;
+    ok(c.action === "admin.change" && c.detail === "Stripe: its fee rate", "company activity: an admin's change, after it ran, without its body", c);
+  }
   ok(rate.status === 200 && rate.data.feeBps === 750 && /^7.5% of each payment/.test(rate.data.fee) && /Platform pricing/.test(rate.data.note), "fee rate: set, and says to set it in Stripe too", rate.data);
   ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");
-  for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
+  {
+    const before = (main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n;
+    for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
+    ok((main.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'co1'`).get() as any).n === before, "refused changes: nothing in the company's activity");
+  }
   const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
   ok(cleared.status === 200 && cleared.data.fee === "10% of each payment (at least €0.30), Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
 

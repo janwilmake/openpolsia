@@ -23,6 +23,7 @@ import { CARD_TABLE_SQL, formatCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL, seal } from "../src/platform/secrets";
 import { sha256Hex } from "../src/platform/encode";
 import { sqlShim } from "./app-fakes";
+import { stepupFor } from "./stepup-fake";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -187,7 +188,7 @@ async function world() {
   const deps = (id: string): any => ({ sender: { sql: doOf(id).sql }, site: async () => ({}), sql: doOf(id).sql, actions: () => stripeCardActions({ env, sql: doOf(id).sql, companyId: async () => id, stripe: { keyOf: async () => null } as any }) });
   const ctx = (id: string): any => ({
     sql: doOf(id).sql, env, companyId: id, slug: () => id, founderDriving: true, linkOrigin: "https://firmkit.cc",
-    apps: { stripe: { available: () => true, aiKey: async () => null, aiLiveKey: async () => null }, stripeApps: () => [] },
+    apps: { stripe: { available: () => true, aiKey: async () => null, aiLiveKey: async () => null }, stripeApps: () => [], settleTrust: async () => {}, liveWithheld: () => [] },
     approvalLink: (cardId: string) => makeApprovalLink(DB, { grantId: "g1", userId: "u1", origin: "https://firmkit.cc", companyId: id, cardId })
   });
   const run = (t: any, args: any): Promise<any> => t.execute(args, {});
@@ -198,7 +199,9 @@ async function world() {
   const page = async (url: string, post?: Record<string, string>, userId = "u1") => {
     const u = new URL(url);
     const auth: any = { api: { getSession: async () => ({ user: { id: userId, email: userId === "u1" ? "ada@owner.example" : "bob@other.example" } }) } };
-    const res = await handleApprovalLink(new Request(u, post ? { method: "POST", body: new URLSearchParams(post).toString() } : {}), env, u, auth);
+    // The founder passed a passkey check a moment ago (stepup.ts; its own checks: confirmations-test.ts)
+    const headers = { cookie: await stepupFor(main, SECRET, userId) };
+    const res = await handleApprovalLink(new Request(u, post ? { method: "POST", body: new URLSearchParams(post).toString(), headers } : { headers }), env, u, auth);
     return { status: res.status, html: (await res.text()).replace(/^[^]*<main>/, "").replace(/&#39;/g, "'") };
   };
   const members = async (id: string, args: any): Promise<any> => {

@@ -21,6 +21,8 @@ export const ACCOUNT_PAGES = [
   ["agents", "/mcp", "Agents"]
 ] as const;
 export const ACCOUNT_PATH = "/account";
+/** The approvals inbox (confirmations.ts INBOX_PATH) */
+export const APPROVALS_PATH = "/approvals";
 export type AccountPage = (typeof ACCOUNT_PAGES)[number][0] | "account";
 
 /** Log out: the menu's form POST, same origin only (worker.ts isCrossSiteWrite); no GET signs out */
@@ -60,6 +62,7 @@ export const ACCOUNT_NAV_CSS = `
 .opn-in a.opn-l{color:var(--opn-muted);padding:6px 10px;border-radius:999px;white-space:nowrap}
 .opn-in a.opn-l:hover{color:var(--opn-ink)}
 .opn-in a.opn-l[aria-current=page]{color:var(--opn-forest);font-weight:600;background:rgba(127,127,127,.1)}
+.opn-n{display:inline-block;min-width:18px;padding:0 5px;border-radius:999px;background:#b42318;color:#fff;font:600 11px/18px -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;text-align:center}
 .opn-me{grid-area:me;display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;color:var(--opn-muted)}
 .opn-me span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
 .opn-me a.opn-l{font-size:15px}
@@ -83,8 +86,10 @@ const link = (key: AccountPage, path: string, label: string, current: AccountPag
  *  name and picture, shown before the email (pages whose CSP allows
  *  Google's images only; none: no picture). brand: the host's; null shows
  *  the mark alone (a page that names no brand). */
-export function accountNav(o: { current?: AccountPage | null; email?: string | null; me?: { name?: string | null; image?: string | null } | null; brand: Brand | null }): string {
-  const links = ACCOUNT_PAGES.map(([key, path, label]) => link(key, path, label, o.current)).join("");
+export function accountNav(o: { current?: AccountPage | null; email?: string | null; me?: { name?: string | null; image?: string | null } | null; brand: Brand | null; approvals?: number }): string {
+  // The approvals inbox (approvals.ts), with what waits for the founder's passkey: on the pages that count it (the dashboard)
+  const approvals = o.approvals === undefined ? "" : `<a class="opn-l" href="${APPROVALS_PATH}">Approvals${o.approvals > 0 ? ` <span class="opn-n" aria-label="${o.approvals} waiting">${o.approvals > 99 ? "99+" : o.approvals}</span>` : ""}</a>`;
+  const links = ACCOUNT_PAGES.map(([key, path, label]) => link(key, path, label, o.current)).join("") + approvals;
   const name = o.brand ? `<span>${escapeHtml(brandText("Open Polsia", o.brand))}</span>` : "";
   const out = `<form method="post" action="${SIGN_OUT_PATH}"><button type="submit">Log out</button></form>`;
   const me = `<div class="opn-me">${o.email ? `${o.me ? avatar({ ...o.me, email: o.email }) : ""}<span title="${escapeHtml(o.email)}">${escapeHtml(o.email)}</span>${out}` : ""}${link("account", ACCOUNT_PATH, "Account", o.current)}</div>`;

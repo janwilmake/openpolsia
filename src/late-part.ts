@@ -6,14 +6,19 @@ export { adsCardActions } from "./capabilities/ads/ads-tools";
 export { removeAppDomain } from "./capabilities/domains/domains";
 // An app's users' own domains (app-user-domains.ts): AppGateway's answer to the app, and the purge of a deleted app
 export { handleAppDomainsApi, removeAppUserDomains } from "./capabilities/domains/app-user-domains";
-export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks } from "./capabilities/git/repos";
+export { queueDeleteRetry } from "./platform/delete-retry";
+export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks, revokeTeamRepoLinks } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
-export { LINK_ONLY_ACTIONS, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
+export { LINK_ONLY_ACTIONS, linkCardDecision, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
 export { socialPublisher } from "./capabilities/social/social";
 export { docImage } from "./capabilities/social/social-meta";
 export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/social/social-team";
+// The posting rule (post-rule.ts): its card and the owner's click on it
+export { postRuleCard, postRuleCardActions } from "./capabilities/social/post-rule";
+export { postSeenOf } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
+export { forgetAllSocialData, keepOnlySocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret } from "./mcp/mcp-secret";
 export { mcpContext, mcpRunTool, mcpToolList } from "./mcp/mcp-tools";
@@ -45,3 +50,5 @@ export { createOrGetCustomer, getStripe } from "./capabilities/payments/stripe";
 // Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
+// Old app versions judged by the company's history (apps.ts readTrust)
+export { judgeOldVersions, trustDryRun } from "./capabilities/hosting/app-trust";

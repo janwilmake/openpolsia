@@ -10,6 +10,11 @@
 //   here: approving gives the founder a confirm link, and only their click
 //   in the browser sends the request or allows the rule
 //   (stripe-approval-link.ts).
+// - A post card: approving it posts it, but the model's decideCard approve
+//   only under the founder's posting rule for its networks (post-rule.ts);
+//   otherwise it gives the founder the post's confirm link (their click, or
+//   their yes in the chat, posts it). postRule asks the owner for the rule
+//   (a card and a confirm link) or stops it at once.
 // - stripeRule: revoke a kind of live Stripe request for apps (changeAppRule,
 //   stripe-connect.ts); allow asks the founder again (a card and a confirm
 //   link), since an app the model wrote could otherwise move live money.
@@ -83,11 +88,13 @@ import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
+import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { linkSite } from "../platform/brand";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
+import { MAX_PER_DAY_LIMIT, POST_RULE_ACTION, RULE_NETWORKS, cleanRuleInput, ruleChannels, postRuleOf, postRuleUsedToday, revokePostRule, ruleGap, ruleText, usePostRule } from "../capabilities/social/post-rule";
 import { LOG_SHOWN, contextDocs, listEntries, type LogEntry } from "../platform/company-log";
 import { contextShown, readContexts, type Kpi } from "../platform/company-context";
 import approvalsHTML from "./mcp-apps/approvals.html";
@@ -256,7 +263,20 @@ const CARD_SCHEMA = obj(
   },
   ["id", "kind", "tag", "title", "body", "from", "status", "approve", "reject", "text", "answer", "confirm", "confirmReject", "money", "approver", "details", "links", "error"]
 );
-const APPROVALS_OUTPUT = obj({ company: obj({ name: STR }), cards: { type: "array", description: "Oldest first", items: CARD_SCHEMA } });
+const APPROVALS_OUTPUT = obj(
+  {
+    company: obj({ name: STR }),
+    cards: { type: "array", description: "Oldest first", items: CARD_SCHEMA },
+    postingRule: {
+      type: ["object", "null"],
+      description: "The founder's posting rule (null: none, every post waits for them)",
+      properties: { networks: { type: "array", items: STR, description: "Empty: every network but TikTok" }, maxPerDay: orNull("number"), usedToday: NUM, since: STR },
+      required: ["networks", "maxPerDay", "usedToday", "since"]
+    },
+    approvals: { ...obj({ pending: NUM, inbox: STR }), description: "Across the founder's companies: what waits for their passkey on the inbox page (they approve there; you can't)" }
+  },
+  ["company", "cards"]
+);
 const REVENUE_LINE = obj({ currency: STR, payments: NUM, gross: NUM, refunds: NUM, fee: NUM, net: NUM });
 const OVERVIEW_OUTPUT = obj({
   company: obj({ name: STR, slug: STR }),
@@ -334,10 +354,10 @@ const TOOLS: McpToolDef[] = [
     title: "Decide a card",
     description:
       "One card from the founder's approvals.\n" +
-      "[approve] Does what the card says, as the founder's own click would: sends the email, posts the post, restores the database. A live Stripe request or rule only gets a confirm link for the founder (one use, 15 minutes): only their click runs it.\n" +
+      "[approve] Does what the card says, as the founder's own click would: sends the email, restores the database. A post: posts it only when the founder's posting rule covers it (decideApproval postingRule); otherwise it gets the post's confirm link for the founder (one use, 15 minutes): their click posts it. A live Stripe request or rule, an ad campaign, a posting rule, and a handover, admin or delete waiting for the founder (an id cf_...) only get a confirm link for the founder: only their click, with their passkey, runs it.\n" +
       "[reject] Closes the card.\n" +
       "[edit] Saves text without deciding.\n" +
-      "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
+      "[rules] Approving can email customers, post publicly or move real money: only on the founder's clear word for this card. A post: show the founder the text and where it goes and ask first; approve it without asking only when their posting rule covers it. tiktok, youtube, reddit: the founder's own choices, asked, never assumed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -397,7 +417,7 @@ const TOOLS: McpToolDef[] = [
     description:
       "The kinds of live Stripe requests the founder allowed for apps, or refused.\n" +
       "[stopAllowing] Stop an app from charging or refunding customers on its own: that kind needs approval again, at once. Only on the founder's word.\n" +
-      "[allowAgain] A kind the founder refused: only a confirm link for the founder (one use, 15 minutes); only their click allows it. Only on the founder's word.",
+      "[allowAgain] A kind the founder refused: only a confirm link for the founder (one use, 15 minutes); only their click there with their passkey allows it, never a yes in the chat. Only on the founder's word.",
     inputSchema: {
       type: "object",
       properties: {
@@ -408,6 +428,25 @@ const TOOLS: McpToolDef[] = [
       additionalProperties: false
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: "postRule",
+    title: "Posting rule",
+    description:
+      "Whether you may approve your own post cards without asking the founder each time (listApprovals shows the rule).\n" +
+      "[postingRule] Asks the owner to let you approve your own post cards on the networks they name (none: every network but TikTok), optionally at most maxPerDay a day: only a confirm link for the owner (one use, 15 minutes); only their click there with their passkey turns it on, never a yes in the chat. Only when the founder asks for it. It is for the owner's own AI and the accounts the owner connected: TikTok and anyone else's account (a teammate's, a colleague's, one through Unipile) always wait for their own approval.\n" +
+      "[stopPostingRule] Stops it at once: every post waits for the founder again.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["allow", "revoke"] },
+        networks: { type: "array", items: { type: "string", enum: [...RULE_NETWORKS] }, maxItems: RULE_NETWORKS.length, description: "Only these networks, as the founder named them (none: every network but TikTok)" },
+        maxPerDay: { type: "integer", minimum: 1, maximum: MAX_PER_DAY_LIMIT, description: "At most this many posts a day under the rule, if the founder wants a limit" }
+      },
+      required: ["action"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
   },
   {
     name: "overview",
@@ -438,6 +477,7 @@ export interface McpAppStub {
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
   mcpAccountNote(what: string, actor?: string): Promise<void>;
   mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }>;
+  mcpPostRuleCard(company: McpAppCompany, rule: { networks: string[]; maxPerDay: number | null }, by?: string): Promise<{ cardId: string } | { error: string }>;
 }
 
 /** The headers the dashboard's requests carry (the worker sets them after
@@ -642,10 +682,11 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
 
 /** Card actions only the owner approves or edits (multiplayer step 3):
  *  money and the live Stripe account, which is the owner's identity (a live
- *  request, verification, an app's live rule, live branding) and an ad
- *  campaign (paid from the owner's ad balance). Admins up to a limit: not
+ *  request, verification, an app's live rule, live branding), an ad
+ *  campaign (paid from the owner's ad balance) and the posting rule (the
+ *  owner's consent for the company's accounts: post-rule.ts). Admins up to a limit: not
  *  yet (TODO.md, Jan). */
-export const OWNER_CARD_ACTIONS: readonly string[] = [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION];
+export const OWNER_CARD_ACTIONS: readonly string[] = [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION];
 
 /** Who may approve or edit a card: "owner" (OWNER_CARD_ACTIONS), else
  *  "admin" (an admin or the owner: posts, email replies, decisions, the
@@ -872,6 +913,8 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
           money: true,
           reject: { label: "Refuse", does: "Refused: not asked again for 7 days (decideApproval allowAgain can still allow it)." }
         });
+      case POST_RULE_ACTION:
+        return a("Posting rule", "Allow", `Opens a confirm page on ${linkSite(origin).host} (signed in): Allow there means ${ruleText({ networks: Array.isArray(p._networks) ? p._networks.map(String) : [], maxPerDay: Number(p._maxPerDay) || null })}. decideApproval stopPostingRule stops it.`);
       case STRIPE_BRANDING_ACTION:
         return a("Stripe branding", "Approve", "Applies this branding to the live Stripe pages and receipts.");
       case STRIPE_ONBOARD_ACTION:
@@ -967,7 +1010,8 @@ function checkArgs(name: string, a: Record<string, unknown>): string | null {
   if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(schema.properties || {}, k))) return argsHelp(name, schema, a);
   return checkProps(schema.properties as Record<string, any>, a, "");
 }
-/** Strings, booleans and objects of them (decideCard's tiktok), as the schema says. */
+/** Strings, booleans, whole numbers, lists of strings and objects of them
+ *  (decideCard's tiktok, postRule's networks), as the schema says. */
 function checkProps(props: Record<string, any>, a: Record<string, unknown>, at: string): string | null {
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call(props, k));
   if (extra.length) return `Invalid arguments: unknown ${extra.map((k) => noteValue(at + k, 40)).join(", ")}`;
@@ -976,6 +1020,21 @@ function checkProps(props: Record<string, any>, a: Record<string, unknown>, at: 
     if (v === undefined || v === null) continue;
     if (props[key].type === "boolean") {
       if (typeof v !== "boolean") return `Invalid arguments: ${k} must be true or false`;
+      continue;
+    }
+    if (props[key].type === "integer") {
+      const n = typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : v;
+      if (typeof n !== "number" || !Number.isInteger(n) || (props[key].minimum !== undefined && n < props[key].minimum) || (props[key].maximum !== undefined && n > props[key].maximum)) {
+        return `Invalid arguments: ${k} must be a whole number${props[key].maximum !== undefined ? ` from ${props[key].minimum ?? 0} to ${props[key].maximum}` : ""}`;
+      }
+      continue;
+    }
+    if (props[key].type === "array") {
+      const items = props[key].items || {};
+      if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) return `Invalid arguments: ${k} must be a list of strings`;
+      const bad = items.enum ? v.find((x: string) => !items.enum.includes(x)) : undefined;
+      if (bad !== undefined) return `Invalid arguments: ${k}: ${noteValue(bad, 40)} is not one of ${items.enum.join(", ")}`;
+      if (props[key].maxItems !== undefined && v.length > props[key].maxItems) return `Invalid arguments: ${k}: at most ${props[key].maxItems}`;
       continue;
     }
     if (props[key].type === "object") {
@@ -1036,15 +1095,28 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
           : role === "admin" && views.some((v) => v.approver === "owner")
             ? ' The founder works as an admin here: cards marked "Only the owner approves it" go to the owner (rejecting is fine).'
             : "";
+      // What only the founder's passkey approves, across their companies (confirmations.ts)
+      const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+      const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation with their passkey, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
+      // Whether their AI may approve its own posts (post-rule.ts)
+      const rule = await postRuleOf(x.env.DB, company.id);
+      const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;
+      const ruleLine = rule && !(x.company.role === "owner" && rule.userId === x.userId)
+        ? "Posting rule: on, for the owner's own AI only; for you a post waits for the founder's own yes (decideApproval approve gives them its confirm link)."
+        : rule
+        ? `Posting rule: on, ${ruleText(rule)}${rule.maxPerDay ? ` (${used} used today)` : ""}.`
+        : "Posting rule: none, so a post waits for the founder's own yes (decideApproval approve gives them its confirm link).";
       const text = views.length
-        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
-        : "Nothing waits for the founder.";
-      return answer(text, { company: { name: company.name }, cards: views }, editableMeta(cards));
+        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word (a post: also under their posting rule).${who}\n${ruleLine}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}${passkey}`
+        : `Nothing waits for the founder.\n${ruleLine}${passkey}`;
+      return answer(text, { company: { name: company.name }, cards: views, postingRule: rule ? { networks: rule.networks, maxPerDay: rule.maxPerDay, usedToday: used, since: rule.createdAt } : null, approvals: inbox }, editableMeta(cards));
     }
     case "decideCard":
       return decide(x, company, a);
     case "stripeRule":
       return stripeRule(x, company, a);
+    case "postRule":
+      return postRule(x, company, a);
     case "overview":
       return overview(x, company);
     case "uploadFiles":
@@ -1067,6 +1139,20 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const settings = Object.fromEntries(MORE_SETTING_KEYS.filter((k) => a[k] && typeof a[k] === "object" && !Array.isArray(a[k])).map((k) => [k, a[k] as Record<string, unknown>]));
   const hasSettings = !!tiktok || Object.keys(settings).length > 0;
   if (!id) return fail("id is required (listApprovals lists the cards).");
+  // A handover, an admin or a delete waiting for the founder's passkey
+  // (confirmations.ts): never approved here; rejecting is fine
+  if (CONFIRM_ID.test(id)) {
+    const row = await x.env.DB.prepare(`SELECT id, title, status, expires_at FROM confirmation WHERE id = ? AND user_id = ? AND kind != 'card'`).bind(id, x.userId).first<{ id: string; title: string; status: string; expires_at: number }>();
+    if (!row || row.status !== "pending" || row.expires_at <= Date.now()) return fail("Nothing with this id waits for the founder's confirmation (it was handled, expired, or isn't theirs).");
+    const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+    if (decision === "approve") {
+      return answer(`Not approved here: only the founder confirms this, in their browser with their passkey. Give them this link: ${confirmUrl(x.origin, id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It still waits: ${row.title}.`, { confirmationId: id, confirmUrl: confirmUrl(x.origin, id), approvals: inbox, waiting: true });
+    }
+    if (decision !== "reject") return fail("This can't be edited: approving does exactly what it says.");
+    if (!(await claimConfirmation(x.env.DB, id, x.userId, "declined"))) return fail("It was handled just now.");
+    await settleConfirmation(x.env.DB, id, `Declined by ${(await byOf(x)) || "the founder's agent"}.`);
+    return answer(`Declined: ${row.title}. Nothing was done.`, { confirmationId: id, declined: true, approvals: await inboxLine(x.env.DB, x.userId, x.origin) });
+  }
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
     return fail("text and answer can't contain the UNTRUSTED INPUT markers: give only the words themselves (the marker lines are for reading, not part of the text).");
@@ -1083,7 +1169,9 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     return fail(
       action === ADS_CAMPAIGN_ACTION
         ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideApproval). You can reject it."
-        : "This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideApproval). You can reject it."
+        : action === POST_RULE_ACTION
+          ? "A posting rule is the owner's consent for the company's accounts: only the owner allows it (their own confirm link). You can reject it."
+          : "This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideApproval). You can reject it."
     );
   }
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
@@ -1109,10 +1197,17 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
     if ("error" in link) return fail(link.error);
     const view = cardView(card, x.origin);
+    const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+    if (action === POST_RULE_ACTION) {
+      return answer(
+        `Not allowed here: only the owner turns on a posting rule, in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it allows and click Allow. Allowing needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+        { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
+      );
+    }
     if (action === ADS_CAMPAIGN_ACTION) {
       return answer(
-        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the ad balance and launches. The card still waits: ${view.title} (id ${id}).`,
-        { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the ad balance and launches. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+        { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
       );
     }
     const what =
@@ -1121,8 +1216,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
         : "a live Stripe request runs only after the founder confirms it in their browser";
     const after = action === STRIPE_APP_RULE_ACTION ? "read what it permits and click Allow" : "check what is sent and click Confirm; then it runs once";
     return answer(
-      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. The card still waits: ${view.title} (id ${id}).`,
-      { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. Confirming needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
+      { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
     );
   }
   // TikTok's choices: only what the founder changed, over what the card has
@@ -1145,7 +1240,45 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // As the card will be once this call's edits are in (a subreddit named
   // with the approval makes Reddit post from the account)
   const edited = card.kind === "post" && edits && "payload" in edits ? { ...card, payload: { ...((card.payload as Record<string, unknown>) || {}), ...edits.payload } } : card;
-  const posts = card.kind === "post" && ((cardView(edited, x.origin, connected, conn.labels).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
+  const editedView = card.kind === "post" ? cardView(edited, x.origin, connected, conn.labels) : null;
+  const postsTo = editedView?.postsTo || [];
+  const posts = card.kind === "post" && (postsTo.length > 0 || !!(card.payload as any)?._posted);
+  // A post the model approves (decision of 15 December 2026, post-rule.ts),
+  // also one only marked as posted: only under the owner's posting rule,
+  // for the owner's own AI, on accounts the owner connected. Otherwise its
+  // edits are saved and the founder gets the post's confirm link: their
+  // click (or their yes in the chat: confirmInChat) posts it, as it is then
+  let underRule = false;
+  if (decision === "approve" && card.kind === "post") {
+    const rule = await postRuleOf(x.env.DB, company.id);
+    const mine = rule && x.company.role === "owner" && rule.userId === x.userId ? rule : null;
+    const gap = mine ? ruleGap(mine, postsTo, await ruleChannels(x.env.DB, company.id, mine.userId)) : null;
+    if (mine && !gap && (!postsTo.length || (await usePostRule(x.env.DB, company.id, mine)))) underRule = true;
+    else {
+      const why = !rule
+        ? "a post goes out only on the founder's own yes, and they have no posting rule"
+        : !mine
+          ? "the posting rule is the owner's, for their own AI only"
+          : gap || `the founder's posting rule allows ${mine.maxPerDay} a day, and today's are used`;
+      if (edits) {
+        const saved = await x.stub.mcpFounderCard(company, id, "edit", { edits }, await byOf(x));
+        if (saved.status !== 200 || !saved.body.card) return fail(String(saved.body.error || "That didn't work. Try again in a minute."));
+      }
+      const view = editedView!;
+      // What keeps it from going out, said as approving would (TikTok's audience, YouTube's privacy, a time that passed)
+      if (view.post?.hold) {
+        const p = (edited.payload || {}) as Record<string, unknown>;
+        const held = (networksOf(postsTo).includes("tiktok") && tiktokMissing(p)) || moreHold(p, networksOf(postsTo)) || view.post.hold;
+        return fail(`Not posted: ${why}, and it can't go out yet. ${held} Fix that first (decideApproval edit), then ask the founder.`);
+      }
+      const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id, post: true });
+      if ("error" in link) return fail(`Not posted: ${why}. ${link.error} The founder can approve it in the approvals view meanwhile.`);
+      return answer(
+        `Not posted: ${why}. Ask the founder first: show them the text and where it goes${edits ? " (your changes are saved on the card)" : ""}. When they say yes, give them this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the post and click ${!postsTo.length ? "Mark as posted" : view.post?.schedule ? "Schedule" : "Post"}. ${rule ? "" : "For posts from now on, the founder can let you approve your own: decideApproval postingRule, when they ask for it. "}The card still waits: ${view.title} (id ${id}).`,
+        { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+      );
+    }
+  }
   const input: FounderCardInput =
     decision === "edit"
       ? { edits }
@@ -1156,9 +1289,11 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   }
   const view = cardView(out.body.card, x.origin, connected, conn.labels);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
+  // A link-only card rejected here: its inbox entry closes too
+  if (decision === "reject" && LINK_ONLY_ACTIONS.includes(action)) await closeCardConfirmation(x.env.DB, company.id, id, "declined");
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
-  x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}`, x.actor).catch(() => {}));
+  x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}${underRule ? " under your posting rule" : ""}`, x.actor).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
   const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;
   // A decision card: what follows is for this agent (founder-cards.ts)
@@ -1166,7 +1301,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     ? `Follow-up for you: the card asked ${JSON.stringify(followUp.asked)}; it was ${followUp.decision}${followUp.answer ? ` with the answer ${JSON.stringify(followUp.answer)}` : ""}.${followUp.said ? ` The card said: ${followUp.said}` : ""}${Object.keys(followUp.payload).length ? ` Payload: ${JSON.stringify(followUp.payload)}` : ""}\nDo what follows from it with your tools when the founder wants it done.`
     : "";
   const lines = [
-    decision === "edit" ? `Saved: ${view.title}. It still waits for the founder.` : `${verb[0].toUpperCase() + verb.slice(1)}: ${view.title}.`,
+    decision === "edit" ? `Saved: ${view.title}. It still waits for the founder.` : `${verb[0].toUpperCase() + verb.slice(1)}: ${view.title}.${underRule ? " Under the founder's posting rule: tell them what went out." : ""}`,
     out.body.card.result && decision !== "edit" ? `Result: ${out.body.card.result}` : "",
     typeof (extra as any).url === "string" ? `Open: ${(extra as any).url}` : "",
     (extra as any).link?.url ? `Clone link for ${(extra as any).link.customer}: ${(extra as any).link.url} (until ${String((extra as any).link.expiresAt || "").slice(0, 10)}; shown once)` : "",
@@ -1198,7 +1333,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
     if ("error" in link) return fail(link.error);
     x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`, x.actor).catch(() => {}));
     return answer(
-      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. The card waits in listApprovals (id ${card.cardId}).`,
+      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. Allowing needs their passkey, never only a yes in the chat; it also waits on ${link.approvals?.inbox ?? "their approvals page"} for 7 days. The card waits in listApprovals (id ${card.cardId}).`,
       { kind: id, action: act, app: rule.app, allows: rule.allows, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
     );
   }
@@ -1206,6 +1341,29 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
   if (!done) return fail(`It changed in the meantime. ${listed()}`);
   x.waitUntil(x.stub.mcpAccountNote(`revoked a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)}`, x.actor).catch(() => {}));
   return answer(`Revoked: ${rule.app} may no longer ${rule.allows}; the next such request asks the founder again (a card).`, { kind: id, action: act, app: rule.app, allows: rule.allows });
+}
+
+/** postRule: ask the owner for the posting rule (a card and a confirm link,
+ *  only their click with their passkey turns it on, never a yes in the chat: the model could otherwise set it and use
+ *  it), or stop it at once (post-rule.ts). */
+async function postRule(x: AppToolContext, company: McpAppCompany, a: Record<string, any>): Promise<McpCallAnswer> {
+  const before = await postRuleOf(x.env.DB, company.id);
+  if (a.action === "revoke") {
+    if (!before || !(await revokePostRule(x.env.DB, company.id))) return answer("There is no posting rule: every post already waits for the founder.", { action: "revoke", postingRule: null });
+    x.waitUntil(x.stub.mcpAccountNote("stopped your posting rule: every post waits for your approval again", x.actor).catch(() => {}));
+    return answer("Stopped: every post waits for the founder's own yes again.", { action: "revoke", postingRule: null });
+  }
+  const r = cleanRuleInput({ networks: a.networks, maxPerDay: a.maxPerDay });
+  if ("error" in r) return fail(r.error);
+  const card = await x.stub.mcpPostRuleCard(company, r, await byOf(x));
+  if ("error" in card) return fail(`No card can be added now: ${card.error}`);
+  const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: card.cardId });
+  if ("error" in link) return fail(link.error);
+  x.waitUntil(x.stub.mcpAccountNote("asked you for a posting rule (a card and a confirm link)", x.actor).catch(() => {}));
+  return answer(
+    `Not on yet: only the owner turns on a posting rule. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it allows (${ruleText(r)}) and click Allow (it needs their passkey, never only a yes in the chat, and also waits on ${link.approvals?.inbox ?? "their approvals page"} for 7 days).${before ? ` Until then the rule that is on stays: ${ruleText(before)}.` : " Until then every post waits for them."} The card waits in listApprovals (id ${card.cardId}).`,
+    { action: "allow", networks: r.networks, maxPerDay: r.maxPerDay, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+  );
 }
 
 /** The month so far (UTC), for revenue. */

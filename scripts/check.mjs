@@ -12,7 +12,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TESTS = {
-  admin: ["admin-test"],
+  admin: ["admin-test", "admin-audit-test"], // admin-audit-test: every admin route writes admin_audit, one company's data also its activity (a check on admin.ts's source)
+  "admin-audit": ["admin-audit-test"], // also in admin
   "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   gsc: ["gsc-test"], // Google Search Console for founders' domains (analytics/gsc.ts): the JWT with a test key, the pool and its 80% warning, the TXT record in our DNS or the founder's steps, sites.add and the sitemap, the daily pull, getAnalytics' search, never another company's data, move and removal, quotas (Google, Cloudflare and DNS faked)
@@ -70,9 +71,9 @@ const TESTS = {
   "mail-domain": ["mail-domain-test", "platform-mail-test"], // platform-mail-test: our own mail through Cloudflare, Resend as the fallback
   meetings: ["meetings-test"], // the add-meetings skill's app template, deployed and run
   meet: ["meet-test"], // calls in apps: env.MEET (a proxy to RealtimeKit, faked), its webhooks, metering, files, notes, delivery to apps
-  mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-link-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
+  mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-link-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test", "social-retention-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
-  "delete-company": ["delete-company-test"], // deleting a company with a bought domain or a phone number (delete-keeps.ts): the choice, the move before it (also the move tool's kind "phone"), failures, retries, calls during a move, money, two clicks (Twilio, Cloudflare and Resend faked)
+  "delete-company": ["delete-company-test"], // deleting a company with a bought domain or a phone number (delete-keeps.ts): the choice, the move before it (also the move tool's kind "phone"), failures, retries, calls during a move, money, two clicks, what a restore doesn't undo waits for the founder's passkey (/approvals) (Twilio, Cloudflare and Resend faked)
   "move-company": ["company-move-test"], // the move tool (mcp-move.ts): an app between two fake companies of one owner (data, full-text tables, KV, files, secrets, crons, the freeze, a failure), the domain kind in domain-sales, the repo kind in repos
   "start-build": ["start-build-test"], // "Jan builds it for me": the two buttons, the company and the member, the two emails, Jan's list, Remove Jan
   start: ["start-test"], // the landing page and the start flow (/start): the questions, the answer kept over sign-in, which AI, the install steps, connected, going on where someone stopped, the counts, the strings of every language
@@ -87,16 +88,18 @@ const TESTS = {
   sites: ["sites-domain-test"],
   "social-inbox": ["social-inbox-test"], // the social inbox (social/inbox.ts): ingest and dedup, Bluesky, Mastodon, Telegram (its webhook) and X read and answered (mocked), socialInbox and replySocial, DM windows, caps, the approval card, a colleague's approval, the cron; also in social and mcp
   "social-inbox-meta": ["social-meta-inbox-test"], // the social inbox on Instagram, Facebook and Threads (social-meta-inbox.ts): the webhook (verification, signature, mapping, dedup), DMs in the 24 hours, private replies once, replies, subscribe on connect, migration 0142 missing; also in social and mcp
+  "social-retention": ["social-retention-test"], // the one rule for data read from social networks (social-retention.ts): 30 days for messages, numbers and quotes; a disconnect's data gone within 24 hours (the forget kept and retried by the cron, the admins told), Unipile, WhatsApp, a replaced account, the trash; Meta's data deletion callback (signature, answer, status page); also in social and mcp
   unipile: ["unipile-test"], // the founder's own accounts through Unipile (unipile.ts): the warning and its tick, the hosted sign-in, the notify URL and webhooks (their secrets), the inbox's providers, caps, post cards, the monthly fee and its stop (Unipile mocked; also in social and mcp)
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
   "social-link": ["social-link-test"], // the social link (social-link.ts, signup-codes.ts): one page per founder where a contributor connects the businesses' accounts, the sign-up codes, the founder's emails; also in social and mcp
-  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-link-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram, Discord and Google Business Profile mocked (also in mcp)
+  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-gbp-test", "social-posts-test", "social-team-test", "social-link-test", "social-inbox-test", "social-meta-inbox-test", "unipile-test", "social-retention-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram, Discord and Google Business Profile mocked (also in mcp)
   "social-gbp": ["social-gbp-test"], // Google Business Profile: sign-in and the location, reviews in the inbox, replies, updates (also in social and mcp)
   stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
   "stripe-owner": ["stripe-owner-test"], // the founder's own Stripe account for all companies only they are in (stripe-owner.ts): every migration, the real tools, confirm link and webhook, Stripe faked
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   bash: ["bash-test", "bash-workerd-test"], // the bash tool: what a command does to documents and stored files (text, images, R2), one undo, conflicts, odd titles, limits, the same as real bash; in workerd: the isolate, time and CPU limits, the transaction
-  trash: ["trash-test"],
+  trash: ["trash-test", "delete-retry-test"], // delete-retry-test: failed deletes of a deleted company's app databases and repos kept and retried until done (delete-retry.ts)
+  "delete-retry": ["delete-retry-test"], // also in trash
   "tool-search": ["tool-search-test", "tool-surface-test"], // the MCP tools' descriptions: how they open, their length, and whether a search finds the right tool for what founders ask (research/tool-findability.md)
   usage: ["usage-test"],
   wallet: ["wallet-test", "pricing-v3-test", "monthly-topup-test", "finances-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links; the monthly top-up, the card bonus, credit lots and expiry; finances-test: /billing's money across companies (recurring, payments, wallet use, sales, the CSV)
@@ -122,8 +125,9 @@ const TESTS = {
   payer: ["payer-test"], // someone in the team pays for a company (payer.ts): the right, accepting, the switch in a month, the owner's 7 days, failures, leaks; the real worker and CompanyDO
   "founder-intro": ["founder-intro-test"], // who the founder is (founder-intro.ts): founderIntro, saveFounderIntro, /account, the question; the real worker, D1 on SQLite
   "confirm-in-chat": ["confirm-in-chat-test"], // "Confirm in the chat" (confirm-switch.ts, confirm-in-chat.ts): the switch, each action on and off, whose a code is, used, expired, changed, the database failing, ChatGPT, a secret's value in no log; the real worker, every migration
-  subprocessors: ["subprocessors-test"], // the sub-processor list (subprocessors.ts) and the switch "This company holds customer data" (customer-data.ts): /security from the list, requireDpa at every processor, the switch on the page and in updateCompany, the AI attestation (the link, the Allow page, 180 days); the real worker, D1 on SQLite
-  members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
+  subprocessors: ["subprocessors-test", "dpa-test"], // the sub-processor list (subprocessors.ts) and the switch "This company holds customer data" (customer-data.ts): /security from the list, requireDpa at every processor, the switch on the page and in updateCompany, the AI attestation (the link, the Allow page, 180 days); the real worker, D1 on SQLite
+  dpa: ["dpa-test"], // the DPA accepted per company (company-dpa.ts): the card, the row and the activity, the copy for the team, updateCompany's dpa, the version from /dpa; also in subprocessors
+  members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); a handover or an admin waits for the owner's confirm on /approvals with a passkey (confirmations.ts, approvals.ts, stepup.ts: WebAuthn with a software authenticator, the first passkey's 24 hours, a key made up on our other site, a stale page); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo
   trust: ["trust-test"], // security.txt, /security, /dpa, /status (live checks, incidents, 503), the footers' trust links; the real worker

@@ -28,7 +28,13 @@ import { fakeCompany } from "./app-fakes";
 import "../src/late-part";
 import { viewInChrome, viewInNode, type ViewPage } from "./mcp-app-view";
 import deletePanelHTML from "../src/mcp/mcp-apps/delete-company.html";
-import { DELETE_META } from "../src/mcp/delete-company";
+import { DELETE_META, confirmedDelete } from "../src/mcp/delete-company";
+import { handleApprovals } from "../src/platform/approvals";
+import { seenOf } from "../src/platform/confirmations";
+import { runAppTool } from "../src/mcp/mcp-apps";
+import { stepupFor } from "./stepup-fake";
+import { phoneTools } from "../src/capabilities/phone/phone-tools";
+import { confirmedAct } from "../src/mcp/confirmed-act";
 import { resolveCall } from "../src/mcp/tool-surface";
 import { accountTools, restoreCompanyCall, runAccountTool } from "../src/mcp/mcp-account";
 import { CompanyDO } from "../src/platform/company-do";
@@ -314,6 +320,8 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
   };
 
   const waits: Promise<unknown>[] = [];
+  /** The second calls' answers that waited for the founder's confirm */
+  const waited: any[] = [];
   const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p.catch(() => {})) };
   /** deleteCompany from a connection of theirs */
   const del = async (a: Record<string, unknown> = {}, o: { grant?: string; user?: string } = {}) => {
@@ -335,8 +343,26 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
     const first = await del({ company: co });
     if (first.error) return { status: 404, text: first.error, body: first.body };
     const r = await del({ company: co, code: first.body.code, ...(f.with !== undefined ? { boughtHere: f.with } : {}), ...(f.to !== undefined ? { moveTo: f.to } : {}) });
+    // What a restore doesn't undo waits for the founder's confirm with their
+    // passkey (confirmations.ts; its own checks below): here they confirm at
+    // once, as /approvals would (confirmedDelete)
+    if (r.body.waiting === true) {
+      waited.push(r.body);
+      const row = q(`SELECT * FROM confirmation WHERE id = ?`, r.body.confirmationId)[0];
+      run(`UPDATE confirmation SET status = 'approved' WHERE id = ?`, row.id);
+      const out = await confirmedDelete(env, ctx.waitUntil, row);
+      const status = out.ok ? 303 : /deleted already, or it isn't yours/.test(out.text) ? 404 : 409;
+      return { status, text: out.ok ? "" : out.text, body: { deleted: out.ok, confirmed: out.text } as any };
+    }
     const status = r.body.deleted ? 303 : r.error && /deleted already, or it isn't the founder's/.test(r.error) ? 404 : 409;
     return { status, text: String(r.error ?? r.body.why ?? ""), body: r.body };
+  };
+  /** The founder confirms a delete that waited for them (what /approvals runs after the passkey check) */
+  const confirm = async (body: any) => {
+    assert.equal(body.waiting, true, JSON.stringify(body));
+    const row = q(`SELECT * FROM confirmation WHERE id = ?`, body.confirmationId)[0];
+    run(`UPDATE confirmation SET status = 'approved' WHERE id = ?`, row.id);
+    return confirmedDelete(env, ctx.waitUntil, row);
   };
   /** The first call's answer: what goes, what was bought here (boughtHere) */
   const list = async (co = "c1") => (await del({ company: co })).body;
@@ -346,7 +372,7 @@ function world(names: Record<string, string> = { c1: "Acme", c2: "Beta", c3: "Ga
     return { error: !!r.isError, body: JSON.parse(r.content[0].text) };
   };
   const spent = () => q(`SELECT company_id, ref, amount_micros FROM wallet_ledger WHERE kind = 'phone' ORDER BY id`);
-  return { db, env, q, run, cos, dos, alarms, trashed, destroyed, steps, failing, before, domain, account, phoneApp, ticks, call, del, restore, click, list, there, tool, spent, waits, done: () => Object.values(cos).forEach((c) => c.cleanup()) };
+  return { db, env, q, run, cos, dos, alarms, trashed, destroyed, steps, failing, before, domain, account, phoneApp, ticks, call, del, restore, click, confirm, list, there, tool, spent, waits, waited, done: () => Object.values(cos).forEach((c) => c.cleanup()) };
 }
 type World = ReturnType<typeof world>;
 const using = (names: Record<string, string> | undefined, fn: (w: World) => Promise<void>) => async () => {
@@ -1319,7 +1345,14 @@ await test("the first call only lists: what goes, what can't come back, a code; 
   assert.deepEqual(w.q(`SELECT hostname FROM custom_domain`), [{ hostname: "own.example.org" }]);
   const done = await w.del({ code });
   assert.equal(done.error, null);
-  assert.deepEqual([done.body.deleted, done.body.trashId, w.there(), w.trashed], [true, "company:c1", false, ["c1"]]);
+  // Live payments end with it: the founder's own confirm, with their passkey (confirmations.ts)
+  assert.deepEqual([done.body.deleted, done.body.waiting, done.body.lasting, w.there(), w.trashed], [false, true, ["live payments end: the Stripe connection doesn't come back"], true, []]);
+  assert.equal(done.body.code, undefined);
+  assert.match(done.body.confirmUrl, /^https:\/\/openpolsia\.com\/approvals\/cf_/);
+  assert.match((await w.del({ code })).error!, /This code doesn't work/, "the code is used up");
+  const ok = await w.confirm(done.body);
+  assert.equal(ok.ok, true, ok.text);
+  assert.deepEqual([w.there(), w.trashed], [false, ["c1"]]);
 }));
 
 await test("a code: one use, 15 minutes, for this company and this connection; a wrong one deletes nothing", using(undefined, async (w) => {
@@ -1360,6 +1393,9 @@ await test("the company changed between the calls: refused with the new list and
   w.cos.c1.write("notes.md", "x");
   const done = await w.del({ code: r.body.code, boughtHere: "delete" });
   assert.equal(done.error, null, JSON.stringify(done.body));
+  // Its renewal turned off: the founder confirms it (new documents meanwhile don't count there either)
+  w.cos.c1.write("notes2.md", "y");
+  assert.equal((await w.confirm(done.body)).ok, true);
   assert.equal(w.there(), false);
 }));
 
@@ -1380,10 +1416,118 @@ await test("bought here: the second call needs the choice, and a missing one kee
   const two = (await w.del({ company: "c2" })).body;
   const gone = await w.del({ company: "c2", code: two.code, boughtHere: "delete" });
   assert.equal(gone.error, null, JSON.stringify(gone.body));
+  assert.equal(w.q(`SELECT status FROM phone_account`)[0].status, "active", "nothing closed before the founder's confirm");
+  assert.equal((await w.confirm(gone.body)).ok, true);
   assert.equal(w.q(`SELECT status FROM phone_account`)[0].status, "closed");
   const back = await w.restore("c2");
   assert.match(back.body.notBack.join(), /the phone number \+1 415 555 0100: gone for good/);
   assert.equal(w.q(`SELECT released_at IS NOT NULL AS r FROM phone_number`)[0].r, 1, "the number doesn't come back");
+}));
+
+await test("a delete a restore doesn't undo (a phone number) waits for the founder: decideApproval can't approve it; /approvals needs their passkey check; checked again then; without such parts it deletes at once as before", using(undefined, async (w) => {
+  w.run(`INSERT INTO mcp_grant (id, user_id, client_id, client_name, preset, created_at) VALUES ('g1', 'u1', 'cl', 'Claude Code', 'full', '')`);
+  await w.account("c1");
+  const first = (await w.del()).body;
+  const asked = (await w.del({ code: first.code, boughtHere: "delete" })).body;
+  assert.deepEqual([asked.deleted, asked.waiting, asked.lasting], [false, true, ["the phone number +1 415 555 0100 is released for good"]]);
+  assert.deepEqual(asked.approvals, { pending: 1, inbox: `${ORIGIN}/approvals` });
+  assert.match(asked.note, /You can't confirm it yourself/);
+  assert.deepEqual([w.there(), w.q(`SELECT status FROM phone_account`)[0].status], [true, "active"]);
+  // The AI: no approve, a decline is fine (below)
+  const x: any = { env: w.env, userId: "u1", grantId: "g1", origin: ORIGIN, waitUntil: () => {}, company: { id: "c1", slug: "acme", name: "Acme", role: "owner", owner_id: "u1", active: 1 }, stub: {} };
+  const ai = (await runAppTool(x, "decideCard", { id: asked.confirmationId, decision: "approve" }))!;
+  assert.match((ai as any).content[0].text, /^Not approved here: only the founder confirms this/);
+  assert.ok(w.there());
+  // The page: the founder's session; Confirm needs the passkey check
+  const auth: any = (user: string) => ({ api: { getSession: async () => ({ user: { id: user, email: user === "u1" ? "ada@acme.example" : "bob@other.example" } }) } });
+  const page = async (user: string, decision?: string, stepped = false) => {
+    // What the page it was opened from showed (its form's seen)
+    const row = w.q(`SELECT title, payload FROM confirmation WHERE id = ?`, asked.confirmationId)[0];
+    const post = decision && `${decision}&seen=${await seenOf(row)}`;
+    const u = new URL(`${ORIGIN}/approvals/${asked.confirmationId}`);
+    const headers: Record<string, string> = stepped ? { cookie: await stepupFor(w.db, SECRET, user) } : {};
+    const r = await handleApprovals(new Request(u, post ? { method: "POST", body: post, headers } : { headers }), w.env, u, auth(user), { waitUntil: (p: Promise<unknown>) => void w.waits.push(p.catch(() => {})) } as any);
+    return { status: r!.status, location: r!.headers.get("location"), html: await r!.text() };
+  };
+  const shown = await page("u1");
+  assert.equal(shown.status, 200);
+  assert.match(shown.html, /<h1>Delete Acme: the phone number \+1 415 555 0100 is released for good<\/h1>/);
+  assert.match(shown.html, /Approving needs a passkey\. <a href="\/approvals\/verify\?next=[^"]+">Add one<\/a>\. A new one works 24 hours after you add it/);
+  assert.equal((await page("u2")).status, 404, "another account's");
+  assert.equal((await page("u2", "decision=approve", true)).status, 404);
+  const no = await page("u1", "decision=approve");
+  assert.deepEqual([no.status, no.location], [303, `/approvals/verify?next=${encodeURIComponent(`/approvals/${asked.confirmationId}`)}`]);
+  assert.ok(w.there());
+  // Expired: refused
+  w.run(`UPDATE confirmation SET expires_at = ? WHERE id = ?`, Date.now() - 1, asked.confirmationId);
+  assert.equal((await page("u1", "decision=approve", true)).status, 410);
+  w.run(`UPDATE confirmation SET expires_at = ? WHERE id = ?`, Date.now() + 86_400_000, asked.confirmationId);
+  // The company changed since (a domain bought): refused, nothing closed
+  w.domain("late.example.com");
+  const changed = await page("u1", "decision=approve", true);
+  assert.equal(changed.status, 303);
+  assert.match(w.q(`SELECT result FROM confirmation WHERE id = ?`, asked.confirmationId)[0].result, /This changed meanwhile/);
+  assert.deepEqual([w.there(), w.q(`SELECT status FROM phone_account`)[0].status], [true, "active"]);
+  w.run(`DELETE FROM domain_registration`);
+  // Again, with the passkey check: deleted (the phone closed first)
+  const again = (await w.del({ code: (await w.del()).body.code, boughtHere: "delete" })).body;
+  const decline = await runAppTool(x, "decideCard", { id: again.confirmationId, decision: "reject" });
+  assert.match((decline as any).content[0].text, /^Declined:/);
+  const third = (await w.del({ code: (await w.del()).body.code, boughtHere: "delete" })).body;
+  asked.confirmationId = third.confirmationId;
+  const yes = await page("u1", "decision=approve", true);
+  assert.deepEqual([yes.status, yes.location], [303, `/approvals?done=${third.confirmationId}`]);
+  await Promise.all(w.waits);
+  assert.deepEqual([w.there(), w.q(`SELECT status FROM phone_account`)[0].status], [false, "closed"]);
+  assert.deepEqual(w.q(`SELECT ok FROM company_audit WHERE action = 'confirmation.approve' ORDER BY id`).map((r) => r.ok), [0, 1], "the changed one, then the delete");
+  assert.equal(w.q(`SELECT status FROM confirmation WHERE id = ?`, again.confirmationId)[0].status, "declined");
+  // Nothing a restore doesn't undo: at once, into the trash, as before
+  const plain = (await w.del({ company: "c2" })).body;
+  const out = (await w.del({ company: "c2", code: plain.code })).body;
+  assert.deepEqual([out.deleted, out.waiting, w.there("c2")], [true, undefined, false]);
+}));
+
+await test("no way around it: closing the phone, releasing a number and turning a renewal off each wait for the founder too; checked again then", using(undefined, async (w) => {
+  await w.account("c1");
+  w.domain("acme.example.com");
+  const ctx: any = { env: w.env, db: w.env.DB, companyId: "c1", companySlug: "acme", companyName: "Acme", mcp: { grantId: "g1", userId: "u1", origin: ORIGIN } };
+  const tools = phoneTools(ctx) as any;
+  const domains = async (on: boolean) => {
+    const r = (await runDomainsTool(w.env, { grant: { id: "g1", user_id: "u1", client_name: "Claude Code" }, sessionHash: null, company: null, origin: ORIGIN } as any, { action: "autoRenew", domain: "acme.example.com", on })) as any;
+    return JSON.parse(r.content[0].text);
+  };
+  const run = (body: any) => {
+    assert.equal(body.waiting, true, JSON.stringify(body));
+    assert.match(body.confirmUrl, /\/approvals\/cf_/);
+    return confirmedAct(w.env, w.q(`SELECT * FROM confirmation WHERE id = ?`, body.confirmationId)[0]);
+  };
+  const phoneIs = () => w.q(`SELECT a.status, n.released_at FROM phone_account a JOIN phone_number n ON n.company_id = a.company_id`)[0];
+  calls = [];
+  const release = await tools.phoneNumber.execute({ action: "release", number: NUMBER });
+  const close = await tools.phone.execute({ action: "close", confirm: true });
+  const off = await domains(false);
+  assert.deepEqual([calls.length, phoneIs().status, phoneIs().released_at, w.q(`SELECT auto_renew AS r FROM domain_registration`)[0].r], [0, "active", null, 1], "nothing changed yet");
+  assert.deepEqual(
+    w.q(`SELECT title FROM confirmation ORDER BY rowid`).map((r) => r.title.replace(/ends on \d{4}-\d\d-\d\d/, "ends on D")),
+    ["Release +1 415 555 0100 of Acme for good", "Close the phone of Acme: +1 415 555 0100 released for good", "Turn the renewal of acme.example.com off: it ends on D, with the website and email on it"]
+  );
+  assert.match((await tools.phoneNumber.execute({ action: "release", number: "+14155550199" })).error, /Not one of the company's/);
+  assert.match((await (phoneTools({ ...ctx, mcp: undefined }) as any).phoneNumber.execute({ action: "release", number: NUMBER })).error, /Only the founder's own AI/);
+  // The domain went to another company meanwhile: not this ask's any more
+  w.run(`UPDATE domain_registration SET company_id = 'c2'`);
+  assert.equal((await run(off)).ok, false);
+  w.run(`UPDATE domain_registration SET company_id = 'c1'`);
+  assert.equal((await run(off)).ok, true);
+  assert.equal(w.q(`SELECT auto_renew AS r FROM domain_registration`)[0].r, 0);
+  assert.equal((await domains(false)).waiting, undefined, "off already: nothing to confirm");
+  // Another number since the founder was asked: not closed
+  w.run(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PNx', 'c1', '+14155550177', 'US', 'local', 1, '2027-01-01', '', '')`);
+  assert.match((await run(close)).text, /^Nothing was changed: the phone has other numbers now/);
+  w.run(`DELETE FROM phone_number WHERE sid = 'PNx'`);
+  const closed = await run(close);
+  assert.equal(closed.ok, true, closed.text);
+  assert.equal(phoneIs().status, "closed");
+  assert.equal((await run(release)).ok, false, "gone with the phone");
 }));
 
 await test("two second calls at once: one deletes", using(undefined, async (w) => {
@@ -1651,7 +1795,8 @@ await test("a bought domain deleted with it: its renewal is off, and every answe
   const first = (await w.del()).body;
   assert.match(first.boughtHere.delete.means, /After an undo: turn auto-renew on again\./);
   const done = (await w.del({ code: first.code, boughtHere: "delete" })).body;
-  assert.deepEqual(done.notBack, [line]);
+  assert.deepEqual(done.lasting, ["the renewal of acme.example.com is turned off"]);
+  assert.match((await w.confirm(done)).text, /without: the renewal of acme\.example\.com: turn auto-renew on again\.$/);
   assert.deepEqual((await trashedCompanies(w.env.DB, "u1"))[0].notBack, [line]);
   const back = (await w.restore()).body;
   assert.deepEqual(back.notBack, [line]);
@@ -1867,11 +2012,14 @@ await test("panel: Keep it; a code that ran out or was used gets a new list by i
       assert.match(p.text(), /turn auto-renew on again/);
       await shows(p, "Move to…", "Delete too", "Keep it", "Delete Acme");
       p.click("Delete Acme");
-      await shows(p, "Undo");
+      // Its renewal goes off: only the founder's confirm in their browser, with their passkey
+      await shows(p, "Confirm…");
+      assert.match(p.text(), /^Waiting for you.*confirm it in your browser, with your passkey\.For goodthe renewal of acme\.example\.com is turned off/);
     }
   });
   assert.deepEqual(used.filter((u) => u.name === "deleteCompany").map((u) => u.args.boughtHere), [undefined, "delete"]);
-  assert.equal(w.there(), false);
+  assert.ok(w.there());
+  assert.equal(w.q(`SELECT COUNT(*) AS n FROM confirmation WHERE kind = 'delete' AND status = 'pending'`)[0].n, 1);
 }));
 
 await test("panel: one other company: Move to it, then Delete; after Undo what must be connected again", using({ c1: "Acme", c2: "Beta" }, async (w) => {

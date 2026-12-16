@@ -1258,6 +1258,19 @@ await test("emails that don't go out are sent later, once", async () => {
 
 // ---------- Invited, signs up, pays ----------
 
+await test("an admin who may pay: the confirm page and the list say so; without it they don't", async () => {
+  const w = await fresh();
+  const ask = async (billing?: boolean) => {
+    const r = await w.tool("olive", "members", { action: "invite", role: "admin", email: "nora@new.example", ...(billing === undefined ? {} : { billing }), company: "acme", why: "" });
+    assert.equal(r.data.waiting, true, r.text);
+    return new URL(r.data.confirmUrl).pathname;
+  };
+  const path = await ask(true);
+  for (const at of [path, "/approvals"]) assert.match((await w.get("olive", at)).html, /Invite nora@new\.example to Acme as an admin, who may pay for it</, at);
+  assert.equal(await ask(), path, "asked again without it");
+  assert.match((await w.get("olive", path)).html, /Invite nora@new\.example to Acme as an admin</);
+});
+
 await test("someone new: invited to pay by the owner's AI, joins, adds a card, accepts; without dead ends", async () => {
   const w = await fresh();
   await w.card("olive", 50, "visa OWNERCARD");

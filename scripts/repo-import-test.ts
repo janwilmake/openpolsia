@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, listRepos, refreshRepos, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -990,6 +990,23 @@ await test("Revoke all links (the repo page) revokes push links too", async () =
   const res = await revokeCloneLinks(ctx, { repo: "shop" });
   assert.ok(!isErr(res) && res.revoked === 1, JSON.stringify(res));
   assert.ok(ART.repos.get(`${companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
+});
+
+await test("someone leaves or is demoted (members, team-shrank.ts): every repo's clone and push links stop, the public clone proxy's tokens stay", async () => {
+  const { ctx, companyId } = company();
+  for (const name of ["shop", "blog"]) assert.ok(!isErr(await importRepo(ctx, { name, url: "https://git.example.com/acme/shop" })));
+  assert.ok(!isErr(await pushLink(ctx, { repo: "shop" })));
+  assert.ok(!isErr(await pushLink(ctx, { repo: "blog" })));
+  // A public repo's permanent address: its proxy token is kept
+  const blog = ART.repos.get(`${companyId}--blog`)!;
+  const proxy = blog.tokens.find((t) => t.state === "active")!;
+  ctx.sql.exec("INSERT INTO repo_proxy_token (id, artifact_name, exp, token_enc) VALUES (?, ?, ?, 'x')", proxy.id, `${companyId}--blog`, Date.now() + 86400_000);
+  assert.ok(!isErr(await pushLink(ctx, { repo: "blog" })));
+  const n = await revokeTeamRepoLinks(ctx.sql, ctx.artifacts);
+  assert.equal(n, 2, "shop's link and blog's second one");
+  assert.ok(ART.repos.get(`${companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
+  assert.deepEqual(blog.tokens.filter((t) => t.state === "active").map((t) => t.id), [proxy.id]);
+  assert.equal(await revokeTeamRepoLinks(ctx.sql, undefined), 0, "no binding: nothing to do");
 });
 
 await test("importRepo holds the repo's lock: a commit at the same time waits for it", async () => {

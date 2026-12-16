@@ -259,11 +259,11 @@ async function waitsForFounder(c: StripeToolsContext, card: { cardId: string; ex
   return {
     waitingForFounder: true,
     cardId: card.cardId,
-    ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
+    ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, ...(link.approvals ? { approvals: link.approvals } : {}) } : {}),
     request,
     note: `${card.existing ? "This was already waiting for the founder; nothing new was made. " : ""}Not done yet: it waits for the founder. ${
       "url" in link
-        ? `Give them this link (one use, ${link.expiresInMinutes} minutes) and say in one line what it does; they open it signed in to ${linkSite(link.url).brand.name} and click Confirm.`
+        ? `Give them this link (one use, ${link.expiresInMinutes} minutes) and say in one line what it does; they open it signed in to ${linkSite(link.url).brand.name} and click Confirm. Confirming needs their passkey; it also waits on their approvals page${link.approvals ? ` (${link.approvals.inbox})` : ""} for 7 days.`
         : `${link.error} decideApproval approve with this card id gives the founder a confirm link.`
     } listApprovals with decided: true shows the result.`
   };
@@ -611,7 +611,7 @@ export interface StripeToolsContext {
   founderDriving?: boolean;
   /** stripeWrite over MCP: a confirm link for a held live request's card
    *  (stripe-approval-link.ts makeApprovalLink), for the founder only */
-  approvalLink?: (cardId: string) => Promise<{ url: string; expiresInMinutes: number } | { error: string }>;
+  approvalLink?: (cardId: string) => Promise<{ url: string; expiresInMinutes: number; approvals?: { pending: number; inbox: string } } | { error: string }>;
   /** The origin approvalLink's links go to (the connection's issuer) */
   linkOrigin?: string;
 }
@@ -687,11 +687,11 @@ async function sendStripeRequest(
     return {
       waitingForFounder: true,
       cardId,
-      ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
+      ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, ...(link.approvals ? { approvals: link.approvals } : {}) } : {}),
       request: `${method} ${path.split("?")[0]}`,
       note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
         "url" in link
-          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once.`
+          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once. Confirming needs their passkey; it also waits on their approvals page${link.approvals ? ` (${link.approvals.inbox})` : ""} for 7 days.`
           : `${link.error} decideApproval approve with this card id gives the founder a confirm link.`
       } Say in one line what it does (amount and currency, who). Don't send it again; listApprovals with decided: true shows its result once the founder confirmed it.`
     };
@@ -813,6 +813,8 @@ export function stripeTools(c: StripeToolsContext) {
           const id = (await getAccount(env.DB, c.companyId, mode))?.account_id || (mode === "live" && shared?.sharing ? (await ownerAccountFor(env.DB, c.companyId))?.account_id : null);
           if (id && localMethodsOn(env, mode)) offMethods.push(...(await localMethodsNote(env.DB, id)).map((l) => `${mode}: ${l}`));
         }
+        await c.apps!.settleTrust();
+        const keyless = c.apps!.liveWithheld().filter((w) => w.withheld.includes("the live Stripe key"));
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: shared?.text && !s.live.chargesEnabled ? shared.text : liveModeText(s),
@@ -827,6 +829,8 @@ export function stripeTools(c: StripeToolsContext) {
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           ...(offMethods.length ? { localPaymentMethods: offMethods } : {}),
           apps: c.apps!.stripeApps(),
+          // Live versions put there by someone who isn't an admin or the owner: no live key (apps.ts trusted)
+          ...(keyless.length ? { liveKeyWithheld: keyless } : {}),
           revenue: s.revenue,
           feeNote: flat
             ? `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes and after the month (what Stripe took above the fee); net is what goes to the founder. OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}`

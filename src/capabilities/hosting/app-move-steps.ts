@@ -612,6 +612,9 @@ export class MoveInSteps {
       source.incarnation,
       Date.now()
     );
+    // Versions not judged yet: by the history of where they were made (app-trust.ts)
+    for (const v of [...this.p.sql.exec("SELECT id, created_at, made FROM app_version WHERE app = ? AND by_role IS NULL", name)] as any[])
+      this.p.sql.exec("UPDATE app_version SET made = ? WHERE id = ?", JSON.stringify({ at: v.created_at, in: source.company, app: source.app, ...JSON.parse(v.made || "{}") }), v.id);
     this.p.afterEnable(name);
     return { ok: true };
   }

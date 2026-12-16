@@ -14,8 +14,9 @@
 //   comments and shares; views only with each network's insights
 //   permission (social-meta.ts metaStats). LinkedIn (member post analytics
 //   need a permission LinkedIn reserves for partners) and TikTok (video.list
-//   isn't asked) give none. Read only when asked (listPosts), kept an hour
-//   in the company's own database (social_post_stats), STATS_FETCHES_PER_DAY
+//   isn't asked) give none. Read only when asked (listPosts), fresh for an
+//   hour in the company's own database (social_post_stats; deleted before
+//   30 days, and with the account: social-retention.ts), STATS_FETCHES_PER_DAY
 //   reads per company and day; X also counts each post read (caps.ts x_read).
 // - Clicks and sign-ups per network: the website's visits with ?ref=<network>
 //   (analytics.ts src) and its form posts from such a page (fsrc).

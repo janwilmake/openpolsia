@@ -1,5 +1,6 @@
 // Making a company, and deleting one for good: at the end of its days in the
 // trash (company-trash.ts: what deleteCompany does), and with the account.
+import { retireDpa } from "./company-dpa";
 import { endPayer } from "../capabilities/payments/payer";
 import { forgetCompanyParents } from "./company-tree";
 import { endCompanyAds } from "../capabilities/ads/ads";
@@ -171,6 +172,30 @@ export async function endMoney(env: Env, companyId: string, toTrash = false): Pr
   if (!toTrash) await closeCompanyWalletStatement(env.DB, companyId).run().catch((e: unknown) => console.log("wallet release on company delete failed", String(e).slice(0, 120)));
 }
 
+// What deleting really purges (the DPA §7 and /security say it so; checked
+// 15 Dec 2026):
+// - deleteCompany: the row moves to company_trash, out of use at once; money
+//   settled, its agents, triggers, ideas, social accounts, calls, domains,
+//   email domain and Stripe test account end (company-trash.ts). The data
+//   stays 7 days for restoreFromTrash, except what was read from its social
+//   accounts: that goes at once (company-do.ts trashOn, social-retention.ts).
+// - Day 7 (the 15-minute cron) or an account deleted (account.ts: own
+//   companies at once, no trash): deleteCompanyEverything below. The
+//   object's SQLite is emptied (documents, email, chat, cards, log, secrets,
+//   analytics) and deleteAll(); each app's database object is wiped by the
+//   object's alarm (5 tries, then kept in D1 and retried by the cron until
+//   done: delete-retry.ts); repos deleted at Artifacts (a failure: the same
+//   queue); the D1 rows (members,
+//   invites, activity, attestations, identity, tree, payer, social, meet,
+//   Stripe rows) and the row; R2's folder queued with the row's delete and
+//   finished by the 15-minute cron (files.ts).
+// - Kept on purpose: mcp_call 30 days, mail_record_* 90 days (counts), billing,
+//   ad and domain records (law), usage counts without personal data.
+// - Left at providers under their own rules: Twilio (recordings, texts, the
+//   closed subaccount), Resend (sent and received email), RealtimeKit
+//   (meetings, recordings 7 days), the founder's own live Stripe account.
+// - Then up to 30 days in Cloudflare's point-in-time history of D1 and the
+//   Durable Objects (not restored by us except after a fault).
 /**
  * Delete a company and everything of it for good (the owner was checked by
  * the caller): outside agents forget it first, then the DO's data, its
@@ -200,6 +225,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetCompanyParents(env.DB, companyId).catch((e) => console.log("company parents forget on company delete failed", String(e).slice(0, 120)));
   // ... and its activity (audit.ts)
   await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
+  // ... its DPA acceptances stay 7 years, proof of the contract (company-dpa.ts)
+  await retireDpa(env.DB, companyId).catch((e) => console.log("dpa retire on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   // Its slug stays its own for a year (slug-hold.ts): deleted at once (an
   // account's delete), not from the trash, where it was held already
@@ -207,10 +234,11 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await clearIdentity(env.DB, companyId);
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId),
-    env.DB.prepare(`DELETE FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId)
+    env.DB.prepare(`DELETE FROM company_trash WHERE company_id = ? AND user_id = ?`).bind(companyId, userId),
+    // Its files in R2 go too, only once the company row is gone: queued in
+    // the same batch as the row's delete, so a run cut off after it still
+    // leaves them to the cron (files.ts runFilesCleanup); started below
+    env.DB.prepare(`INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)`).bind(cleanupPrefix(companyId), companyId, now)
   ]);
-
-  // Its files in R2 go too, only now that the company row is gone: queued
-  // in D1 first, so the cron finishes what this doesn't (files.ts)
   waitUntil(cleanupFiles(env, cleanupPrefix(companyId)));
 }

@@ -20,6 +20,7 @@ import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
+import { pruneExpiredChoices, sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { handleIdeaLink, handleIdeasStop, IDEA_PATH, IDEAS_STOP_PATH } from "./platform/ideas/links";
 import { pruneIdeas, retryIdeas, sendTastes, settleIdeas } from "./platform/ideas/ideas";
@@ -55,6 +56,7 @@ import { pruneDailyCaps } from "./platform/caps";
 import { sweepCompanyTrash } from "./platform/company-trash";
 import { FILES_API_PATH, publicFilesResponse } from "./capabilities/files/files";
 import { sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files-cron";
+import { runDeleteRetries } from "./platform/delete-retry";
 import { moveDocFilesCron } from "./capabilities/files/doc-files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
@@ -97,12 +99,16 @@ import { connectedClients } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleAttest } from "./mcp/attest";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
+import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, pruneDpa } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink, sendHeldInvites } from "./mcp/mcp-members";
 import { REMOVE_BUILDER_PATH, companyPeople, companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { handleApprovals } from "./platform/approvals";
+import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
+import { passkeyLine } from "./platform/stepup";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
@@ -169,7 +175,9 @@ export type { Env } from "./platform/types";
  * Auth's cross-site step, the Google OAuth callback, is a GET.
  * Also the MCP consent form (/oauth/consent, mcp-oauth.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
- * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
+ * (/mcp/approve/, stripe-approval-link.ts), the founder's approvals inbox,
+ * its buttons and its passkey check (/approvals, approvals.ts, stepup.ts);
+ * and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
  * button of the billing page (/billing, mcp-account.ts); and the page where
@@ -190,7 +198,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === WHATSAPP_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -314,8 +322,10 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
-      // The social inbox's old messages (social/inbox.ts): also where nothing new came
+      // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
+      // ... and account choices (Pages, boards, locations) nobody made, past their time
+      ctx.waitUntil(pruneExpiredChoices(env.DB).catch((e) => console.log("social choice prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears
       // (site-pages.ts); none changed, nothing sent
       const get = selfFetch(env, ctx);
@@ -358,12 +368,15 @@ const worker = {
       ctx.waitUntil(settleIdeas(env.DB).then(() => pruneIdeas(env.DB)).catch((e) => console.log("ideas cron failed", String(e).slice(0, 120))));
       // The companies' activity older than a year (audit.ts)
       ctx.waitUntil(pruneAudit(env.DB).catch((e) => console.log("audit prune failed", String(e).slice(0, 120))));
+      // A deleted company's DPA acceptances after 7 years (company-dpa.ts)
+      ctx.waitUntil(pruneDpa(env.DB).catch((e) => console.log("dpa prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmCodes(env.DB).catch((e) => console.log("confirm code prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneConfirmations(env.DB).catch((e) => console.log("confirmations prune failed", String(e).slice(0, 120))));
       // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
@@ -461,6 +474,8 @@ const worker = {
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // ... and app databases and repos of deleted companies whose delete failed (delete-retry.ts)
+      ctx.waitUntil(runDeleteRetries(env).catch((e) => console.log("delete retries failed", String(e).slice(0, 120))));
       // ... and those sent for saveFile, once their call expired (mcp-file-transfer.ts)
       ctx.waitUntil(sweepFileTransfers(env).catch((e) => console.log("file transfer sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
@@ -480,6 +495,8 @@ const worker = {
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
+      // Disconnected social accounts whose data the company's object didn't delete yet: asked again (within 24 hours: social-retention.ts)
+      ctx.waitUntil(sweepSocialForgets(env).then((r) => (r.done || r.failed) && console.log("social forgets", JSON.stringify(r))).catch((e) => console.log("social forget sweep failed", String(e).slice(0, 120))));
       // The social inbox (social/inbox.ts): comments, mentions and DMs read from the networks that are polled
       ctx.waitUntil(pollSocialInboxes(env).then((r) => r.added && console.log("social inbox", r.polled, "polled", r.added, "new")).catch((e) => console.log("social inbox poll failed", String(e).slice(0, 120))));
       // ... and comments on the own posts of accounts through Unipile (inbox-unipile.ts; their DMs come by webhook)
@@ -725,6 +742,9 @@ const worker = {
     if (url.pathname.startsWith(PAYMENTS_SETUP_PATH)) return handlePaymentsSetupLink(request, env, url);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth, ctx);
+    // ... and the founder's approvals inbox, with its passkey check (approvals.ts, stepup.ts)
+    const approvalsRes = await handleApprovals(request, env, url, auth, ctx);
+    if (approvalsRes) return approvalsRes;
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
     if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 
@@ -815,6 +835,21 @@ const worker = {
       if ("error" in out) return Response.json(out, { status: 400 });
       // As updateCompany says it (tools/company.ts)
       return Response.json({ ok: true, ...out, ...(phone.error ? { phoneKeyNotReplaced: PHONE_KEY_NOT_REPLACED } : {}) });
+    }
+    // --- The company page's DPA card (company-dpa.ts): the owner and admins
+    // accept it for the business; in the company's activity. Same origin
+    // only (above) ---
+    const dpaMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/dpa$/);
+    if (dpaMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole(env.DB, dpaMatch[1], session.user.id, "admin", "c.id");
+      if (!company) return Response.json({ error: "Only the company's owner and admins accept this." }, { status: 404 });
+      const input = dpaInput((await request.json().catch(() => null)) as Record<string, unknown> | null);
+      if ("error" in input) return Response.json(input, { status: 400 });
+      const out = await acceptDpa(env, dpaMatch[1], input, { kind: "user", userId: session.user.id, label: session.user.email, via: "page" });
+      if ("error" in out) return Response.json(out, { status: 400 });
+      return Response.json({ ok: true, version: out.version, acceptedAt: out.acceptedAt, copy: dpaPath(dpaMatch[1]) });
     }
     // --- A company that holds customer data: a connection's person confirms
     // their AI account is covered by a DPA (attest.ts) ---
@@ -1006,7 +1041,7 @@ const worker = {
       return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
 
-    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?\/?$/);
+    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain|dpa))?)?\/?$/);
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) {
@@ -1018,10 +1053,24 @@ const worker = {
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         return domainPage(env, url, session.user, company);
       }
+      if (dashboardMatch[2] === "dpa") {
+        // The filled-in DPA (company-dpa.ts): anyone in the team
+        const company = await companyWithRole<{ id: string; name: string; owner_email: string | null; owner_created: string | null }>(
+          env.DB,
+          dashboardMatch[1] || "",
+          session.user.id,
+          "member",
+          `c.id, c.name, (SELECT email FROM "user" WHERE id = c.user_id) AS owner_email, (SELECT createdAt FROM "user" WHERE id = c.user_id) AS owner_created`
+        );
+        if (!company) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        const copy = await dpaCopyHTML(env, { company, ownerEmail: company.owner_email, ownerCreatedAt: String(company.owner_created || ""), accepted: await lastDpa(env.DB, company.id), brand: brandOfHost(hostname) });
+        return new Response(copy, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex" } });
+      }
       // New terms they were notified of and haven't OK'd (terms-versions.ts)
       const terms = await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
-      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms };
+      // What waits for their passkey, across their companies (confirmations.ts): the header's Approvals badge
+      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms, approvals: await pendingCount(env.DB, session.user.id) };
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {
@@ -1050,7 +1099,11 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
-        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
+        const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
+          .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
+          .catch(() => null);
+        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1062,7 +1115,9 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null)
       ]);
-      return html(dashboardHTML({ ...page, companies, loose, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
+      const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same

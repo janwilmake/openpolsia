@@ -824,12 +824,13 @@ interface AiCall {
 }
 
 /** Who gets what an app sends to this model (subprocessors.ts): the
- *  frontier models' makers, Deepgram's models on Workers AI; null: Cloudflare's own. */
+ *  frontier models' makers; null: a model Cloudflare hosts on Workers AI
+ *  (its own, and partners' such as Deepgram's: Cloudflare's DPA). */
 export function aiProcessor(model: string): SubprocessorId | null {
   const p = frontierModel(model)?.provider;
   if (p === "anthropic" || p === "openai") return p;
   if (p === "google") return "google-ai";
-  return /^@cf\/deepgram\//.test(model) ? "deepgram" : null;
+  return null;
 }
 
 /** A company that holds customer data: a model whose maker has no DPA with
@@ -963,11 +964,8 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   const call = await inAudioPlace(caller.companyId + ":up", AI_AUDIO_UPLOADS, `At most ${AI_AUDIO_UPLOADS} recordings are uploaded at once per company: wait for one to finish.`, (place) =>
     audioStep(place, AI_AUDIO_UPLOAD_MS, "Uploading the audio", (stop) => prepareCall(deps, caller, model, inputs, stop))
   );
-  // (Deepgram's maker checked once it has its place: the places go in the order the calls came)
-  return inAudioPlace(caller.companyId, AI_AUDIO_CONCURRENCY, full, async (place) => {
-    if (aiProcessor(model)) await aiDpaCheck(deps, caller.companyId, model);
-    return runChecked(deps, caller, call, model, place);
-  });
+  // (the audio models all run on Workers AI: no maker to check)
+  return inAudioPlace(caller.companyId, AI_AUDIO_CONCURRENCY, full, (place) => runChecked(deps, caller, call, model, place));
 }
 
 async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, call: AiCall, model: string, place?: AudioPlace): Promise<unknown> {

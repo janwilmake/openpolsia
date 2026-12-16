@@ -9,6 +9,14 @@
 // {company, code} does it. Something else in the company by then: refused,
 // with the new list and a new code. What other people wrote (mail, pages,
 // documents) is never in the answer, only counted.
+//
+// What a restore doesn't undo (lasting: a phone number released, a bought
+// domain's renewal turned off, live payments, ads) needs more than a yes in
+// the chat (decision of 15 December 2026, confirmations.ts): the second call
+// then deletes nothing and answers a confirm link; the founder confirms it in
+// their browser, with their passkey (/approvals), and the delete runs then
+// (confirmedDelete), checked again: still theirs, the same list. Everything
+// else goes the way above, into the trash.
 import type { Env } from "../platform/types";
 import { b64url, sha256Hex } from "../platform/encode";
 import { lockCompany, type LockFor } from "../platform/company-lock";
@@ -19,13 +27,14 @@ import { sendPlatformEmail } from "../capabilities/email/mail";
 import { brandOf } from "../platform/brand";
 import { clientLabel } from "../platform/connect-welcome";
 import { CHANGED, choiceProblem, choiceView, doChoice, keysOf, leftOver, readKeeps, renewalPaid, type Keeps } from "./delete-keeps";
+import { CONFIRM_TTL_MS, addConfirmation, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
 
 type WaitUntil = (p: Promise<unknown>) => void;
 
 // The panel in the chat (mcp-apps/delete-company.html, served by mcp-apps.ts)
 // for both calls' answers: its Delete is the second call with the same code,
 // its Undo restoreFromTrash. A new URI per change hosts must see
-export const DELETE_URI = "ui://openpolsia/delete-company-2.html";
+export const DELETE_URI = "ui://openpolsia/delete-company-3.html";
 /** The first answer's _meta key with codeUntil (ms), for the panel */
 export const DELETE_META = "com.openpolsia/delete";
 
@@ -209,6 +218,20 @@ async function ask(env: Env, who: DeleteCaller, c: Co, first?: string): Promise<
   };
 }
 
+/** What this delete does that a restore doesn't undo (empty: the trash
+ *  undoes it all). f: the founder's choice; again: notBack's list. */
+export function lasting(k: Keeps, f: URLSearchParams, again: string[]): string[] {
+  const gone = f.get("with") === "delete";
+  const numbers = gone ? k.numbers.map((n) => formatPhone(n.number, n.country)) : [];
+  const ending = gone ? k.domains.filter((d) => d.auto_renew && !renewalPaid(d)).map((d) => d.domain) : [];
+  return [
+    numbers.length ? `the phone number ${numbers.join(", ")} is released for good` : "",
+    ending.length ? `the renewal of ${ending.join(", ")} is turned off` : "",
+    k.stripe || again.some((a) => a.startsWith("the Stripe connection")) ? "live payments end: the Stripe connection doesn't come back" : "",
+    again.some((a) => a.startsWith("ads:")) ? "its ads end for good" : ""
+  ].filter(Boolean);
+}
+
 /** deleteCompany for a company the caller owns: {error}, or the answer. */
 export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: DeleteCaller, c: Co, a: { code?: unknown; boughtHere?: unknown; moveTo?: unknown }): Promise<Record<string, unknown>> {
   if (a.code === undefined || a.code === null || a.code === "") return ask(env, who, c);
@@ -221,6 +244,41 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
   if (!asked) return bad;
   const keeps = await readKeeps(env, c.id, who.userId);
   const f = new URLSearchParams({ with: String(a.boughtHere ?? ""), to: String(a.moveTo ?? ""), seen: keysOf(keeps).join(" ") });
+  // What a restore doesn't undo: the founder's confirm in their browser, not this call
+  const lasts = lasting(keeps, f, await notBack(db, c.id));
+  if (lasts.length) {
+    const problem = choiceProblem(keeps, f);
+    if (problem) return { error: `${problem} Nothing was deleted.` };
+    if ((await whatGoes(env, c, who.userId)).mark !== asked.shown) {
+      await db.prepare(`UPDATE company_delete_code SET used_at = ? WHERE code_hash = ?`).bind(Date.now(), hash).run();
+      return ask(env, who, c, "The company changed since the founder saw the list. Nothing was deleted: show this new one and ask again.");
+    }
+    if (!(await db.prepare(`UPDATE company_delete_code SET used_at = ?5 WHERE ${mine} RETURNING code_hash`).bind(...bound()).first())) return bad;
+    const cf = await addConfirmation(db, {
+      userId: who.userId,
+      companyId: c.id,
+      kind: "delete",
+      key: `delete:${c.id}`,
+      title: `Delete ${c.name}: ${lasts.join("; ")}`,
+      askedBy: who.client || null,
+      grantId: who.grantId,
+      payload: { with: f.get("with"), to: f.get("to"), seen: f.get("seen"), shown: asked.shown, client: who.client, origin: who.origin }
+    });
+    if ("error" in cf) return { error: `${cf.error} Nothing was deleted.` };
+    const inbox = await inboxLine(db, who.userId, who.origin);
+    const url = confirmUrl(who.origin, cf.id);
+    return {
+      deleted: false,
+      waiting: true,
+      company: { id: c.id, slug: c.slug, name: c.name },
+      lasting: lasts,
+      confirmationId: cf.id,
+      confirmUrl: url,
+      expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
+      approvals: inbox,
+      note: `Nothing is deleted yet: this delete does what a restore doesn't undo (${lasts.join("; ")}), so only the founder confirms it, in their browser with their passkey. Give them this link and say in one line what it does: ${url} (or all that waits: ${inbox.inbox}). It works ${CONFIRM_TTL_MS / 86400_000} days. You can't confirm it yourself; don't call deleteCompany for it again.`
+    };
+  }
   let changed = false;
   const out = await deleteForOwner(env, waitUntil, {
     companyId: c.id,
@@ -251,4 +309,31 @@ export async function deleteCompanyCall(env: Env, waitUntil: WaitUntil, who: Del
     ...(out.again.length ? { notBack: out.again } : {}),
     note: `Deleted: its apps, sites, email and team access stopped. Until ${out.until.slice(0, 10)} restoreFromTrash {id: "${id}"} brings it back. We emailed the founder too. Tell them.`
   };
+}
+
+/** The founder confirmed a delete on /approvals (approvals.ts, after their
+ *  session, the owner and the passkey check): it runs now, into the trash,
+ *  as long as it is still theirs and still the list they were shown. */
+export async function confirmedDelete(env: Env, waitUntil: WaitUntil, row: Pick<ConfirmationRow, "user_id" | "company_id" | "payload">): Promise<{ ok: boolean; text: string }> {
+  let p: Record<string, any> = {};
+  try {
+    p = JSON.parse(row.payload || "{}");
+  } catch {}
+  const c = await env.DB.prepare(`SELECT id, name, slug FROM "company" WHERE id = ? AND user_id = ?`).bind(row.company_id, row.user_id).first<Co>();
+  if (!c) return { ok: false, text: "This company was deleted already, or it isn't yours any more. Nothing was done." };
+  const f = new URLSearchParams({ with: String(p.with ?? ""), to: String(p.to ?? ""), seen: String(p.seen ?? "") });
+  const out = await deleteForOwner(env, waitUntil, {
+    companyId: c.id,
+    userId: row.user_id,
+    origin: String(p.origin || ""),
+    by: String(p.client || "you"),
+    via: "confirm link",
+    connection: p.client === undefined ? undefined : String(p.client),
+    f,
+    agreed: async () => ((await whatGoes(env, c, row.user_id)).mark !== p.shown ? `${CHANGED} Ask your AI for the list again.` : null)
+  });
+  if ("gone" in out) return { ok: false, text: "This company was deleted already, or it isn't yours any more." };
+  if ("busy" in out) return { ok: false, text: out.busy === "delete" ? "It is being deleted already." : "Something is moving in or out of this company. Nothing was deleted. Try again in a few minutes." };
+  if ("error" in out) return { ok: false, text: `${out.error} ${out.did ?? "Nothing was deleted."}` };
+  return { ok: true, text: `${c.name} was deleted. Until ${out.until.slice(0, 10)} your AI can bring it back (restoreFromTrash), without: ${out.again.join("; ") || "nothing"}.` };
 }

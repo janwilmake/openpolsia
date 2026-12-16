@@ -27,7 +27,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
-import { SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
+import { CONTROLLERS_HEADING, SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
 import { ATTEST_DAYS, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
 import { weeklyUpdateTool } from "../src/platform/weekly-review";
@@ -188,7 +188,7 @@ const jsonPost = (cookie: string, body: unknown) => ({ method: "POST", headers: 
 
 // ---------- The list ----------
 
-await test("the list: unique ids, each row's text and region once, Cloudflare the one DPA for now", () => {
+await test("the list: unique ids, each row's text and region once, Cloudflare and the AI makers behind its AI Gateway the DPAs for now", () => {
   const ids = SUBPROCESSORS.map((s) => s.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual([...ids].sort(), Object.keys(PROCESSORS).sort(), "subprocessor-list.ts has a row for each of subprocessors.ts, and only those");
@@ -203,27 +203,50 @@ await test("the list: unique ids, each row's text and region once, Cloudflare th
   // The rows of one row stand together (the page joins neighbours)
   const order = SUBPROCESSORS.map((s) => s.row).filter((r, i, a) => r !== a[i - 1]);
   assert.equal(new Set(order).size, order.length, "each row's processors are next to each other");
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare"], "flip dpa as DPAs are signed: then change this line");
+  // Anthropic, OpenAI and Google's models: reached through Cloudflare AI Gateway (Unified Billing), Cloudflare's sub-processors (Jan, 15 Dec 2026)
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai"], "flip dpa as DPAs are signed: then change this line");
 });
 
 await test("/security: every processor in its table, or waiting for its 30 days' notice; today exactly the rows of 13 December", async () => {
   const html = readFileSync(join(ROOT, "public/security.html"), "utf8");
   assert.ok(html.includes("{{SUBPROCESSORS}}"), "the table's rows come from subprocessors.ts");
   assert.doesNotMatch(html, /<td>(Twilio|Resend|Stripe)<\/td>/, "no row written by hand");
-  const page = await renderPricePage("/security", html, env);
+  // A fixed day: five rows come on the page by themselves on 16 January 2027
+  const day = Date.parse("2026-12-20T12:00:00Z");
+  const page = await renderPricePage("/security", html, env, day);
   assert.doesNotMatch(page, /\{\{SUBPROCESSORS\}\}/);
   const table = page.slice(page.indexOf('<table class="subs">'), page.indexOf("</table>", page.indexOf('<table class="subs">')));
   for (const s of SUBPROCESSORS) {
-    const on = !!s.listedFrom && Date.parse(s.listedFrom) <= Date.now();
+    const on = !!s.listedFrom && Date.parse(s.listedFrom) <= day;
     if (on) assert.ok(table.includes(s.name), `${s.id} on /security`);
-    else console.log(`     waiting for notice (listedFrom null): ${s.id}`);
+    else console.log(`     not on the page yet (${s.listedFrom ?? "no notice sent"}): ${s.id}`);
   }
-  // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026
+  // Changing the published list takes 30 days' notice by email (dpa.html §5): these are the rows of 13 December 2026,
+  // the separate controllers (Jan, 15 Dec 2026) apart under their own heading, after the sub-processors
   const rows = [...table.matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(rows, ["Cloudflare", "Cloudflare Registrar and the registry", "Stripe", "Resend", "Google", "Twilio", "Anthropic, OpenAI, Google", "Google Ads, Meta, Snap, Microsoft Advertising"]);
-  // A processor's day comes: its row appears then, and not before
-  const later = subprocessorRows(Date.parse("2099-01-01"));
-  assert.equal(later, subprocessorRows(), "nothing has a listedFrom in the future now");
+  assert.deepEqual(rows, ["Cloudflare", "Anthropic, OpenAI, Google", "Stripe", "Resend", "Twilio", "Cloudflare Registrar and the registry", "Google", "Google Ads, Meta, Snap, Microsoft Advertising"]);
+  const heading = table.indexOf(`<tr><th colspan="3">${CONTROLLERS_HEADING}</th></tr>`);
+  assert.ok(heading > table.indexOf("<td>Twilio") && heading < table.indexOf("Cloudflare Registrar"), "the controllers apart, under their heading");
+  for (const s of SUBPROCESSORS) if (s.controller && table.includes(`<td>${s.name}`)) assert.ok(table.indexOf(`<td>${s.name}`, heading) > heading, `${s.id}: under the controllers' heading`);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.controller).map((s) => s.id).sort(), ["cloudflare-registrar", "google-ads", "google-apis", "google-signin", "meta-ads", "microsoft-ads", "microsoft-signin", "snap-ads", "tiktok-ads"]);
+  assert.ok(!SUBPROCESSORS.some((s) => /deepgram/i.test(s.id + s.name)), "Deepgram: Cloudflare-hosted on Workers AI, under Cloudflare's DPA");
+  assert.match(table, /Workers AI[^<]*Deepgram/, "Cloudflare's row says it hosts Deepgram's models");
+  assert.match(table, /Separate controllers/);
+  // A processor's day comes: its row appears then, and not before. These are
+  // the ones the email of 16 December 2026 announced, 30 days ahead
+  // (notice move-subprocessors-2027-01): from 16 January 2027
+  const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), ["anthropic-claude", "unipile", "whatsapp", "microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"]));
+  assert.ok(!at("2027-01-15T23:59:59Z").includes("Anthropic (Claude)") && at("2027-01-16T00:00:00Z").includes("Anthropic (Claude)"), "Anthropic (Claude) from 16 January 2027");
+  const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
+  const firstController = today.indexOf("Cloudflare Registrar and the registry");
+  assert.deepEqual(at("2027-01-15T23:59:59Z"), today, "the list doesn't change before the day");
+  const later = [...today.slice(0, firstController), "Anthropic (Claude)", "Unipile", "Meta (WhatsApp)", ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
+  assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
+  assert.deepEqual(at("2099-01-01"), later, "nothing else has a day");
+  // Unipile: no DPA yet (requested 15 Dec 2026), and its proxies outside the EU said
+  const unipile = SUBPROCESSORS.find((s) => s.id === "unipile")!;
+  assert.ok(!unipile.dpa && !unipile.controller && /proxy providers, also outside the EU/.test(unipile.uses!));
 });
 
 await test("every requireDpa names a listed processor; every processor the switch turns off is checked somewhere", () => {
@@ -237,7 +260,7 @@ await test("every requireDpa names a listed processor; every processor the switc
     for (const m of src.matchAll(/subprocessor\("([a-z-]+)"\)\.dpa/g)) named.add(m[1]);
   }
   for (const id of Object.values(AD_PROCESSOR)) named.add(id);
-  for (const m of [...Object.keys(FRONTIER_MODELS), "@cf/deepgram/nova-3"]) {
+  for (const m of Object.keys(FRONTIER_MODELS)) {
     const id = aiProcessor(m);
     if (id) named.add(id);
   }
@@ -245,8 +268,9 @@ await test("every requireDpa names a listed processor; every processor the switc
   for (const s of SUBPROCESSORS) if (s.off && !s.dpa) assert.ok(named.has(s.id), `${s.id}: the company page says the switch turns it off, but nothing checks it`);
 });
 
-await test("the AI models' makers; Cloudflare's own models need none", () => {
-  assert.equal(aiProcessor("@cf/deepgram/aura-2-en"), "deepgram");
+await test("the AI models' makers; models Cloudflare hosts (its own, Deepgram's) need none", () => {
+  assert.equal(aiProcessor("@cf/deepgram/aura-2-en"), null, "Deepgram's models: hosted by Cloudflare");
+  assert.equal(aiProcessor("@cf/deepgram/nova-3"), null);
   assert.equal(aiProcessor("@cf/meta/llama-3.1-8b-instruct"), null);
   assert.equal(aiProcessor("@cf/openai/whisper"), null);
 });
@@ -327,7 +351,7 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   assert.match(dpaRefusal("unipile"), /only uses processors with a DPA; Unipile has none yet\. An admin can change this in the company's settings\./);
   assert.equal(await requireDpa(DB, "c1", "unipile"), null, "off by default");
   await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
-  for (const id of ["unipile", "twilio", "deepgram", "anthropic", "openai", "google-ai", "google-apis", "resend", "google-signin", "microsoft-signin", "whatsapp"] as SubprocessorId[]) {
+  for (const id of ["unipile", "twilio", "google-apis", "resend", "google-signin", "microsoft-signin", "whatsapp"] as SubprocessorId[]) {
     assert.equal(await requireDpa(DB, "c1", id), dpaRefusal(id), id);
   }
   assert.equal(await requireDpa(DB, "c1", "cloudflare"), null);
@@ -348,11 +372,21 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   forgetSwitch();
 });
 
-await test("at the call sites: app AI by the model's maker (Cloudflare's own models go on), company email, Places, app sign-in", async () => {
+await test("at the call sites: app AI by the model's maker (Cloudflare's own models and those behind its AI Gateway go on), company email, Places, app sign-in", async () => {
   await setCustomerData(DB, "c2", true, { kind: "user", userId: "u1" });
   const anthropic = Object.keys(FRONTIER_MODELS).find((m) => FRONTIER_MODELS[m].provider === "anthropic")!;
-  await assert.rejects(aiDpaCheck({ db: DB }, "c2", anthropic), /Anthropic has none yet/);
-  await assert.rejects(aiDpaCheck({ db: DB }, "c2", "@cf/deepgram/aura-2-en"), /Deepgram has none yet/);
+  // Claude, GPT and Gemini go on: through Cloudflare AI Gateway, Cloudflare's sub-processors (dpa: true)
+  for (const m of Object.keys(FRONTIER_MODELS)) await aiDpaCheck({ db: DB }, "c2", m);
+  // A maker without a DPA would still be refused at this call site
+  (subprocessor("anthropic") as { dpa: boolean }).dpa = false;
+  try {
+    await assert.rejects(aiDpaCheck({ db: DB }, "c2", anthropic), /Anthropic has none yet/);
+  } finally {
+    (subprocessor("anthropic") as { dpa: boolean }).dpa = true;
+  }
+  // Deepgram's models are Cloudflare-hosted on Workers AI (Cloudflare's DPA): no maker to ask
+  await aiDpaCheck({ db: DB }, "c2", "@cf/deepgram/aura-2-en");
+  await aiDpaCheck({ db: DB }, "c2", "@cf/deepgram/nova-3");
   await aiDpaCheck({ db: DB }, "c2", "@cf/meta/llama-3.1-8b-instruct");
   await aiDpaCheck({ db: DB }, "c1", anthropic);
   const sent = await sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "beta", companyName: "Beta", db: DB, companyId: "c2" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" });
@@ -603,7 +637,7 @@ await test("a switch that can't be read: work that is tried again is tried again
   const broken = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 DB is overloaded. Requests queued for too long."); } }) }) } as unknown as D1Database;
   forgetSwitch();
   forgetTrouble();
-  await assert.rejects(requireDpaStrict(broken, "c9", "deepgram"), SwitchUnreadable);
+  await assert.rejects(requireDpaStrict(broken, "c9", "unipile"), SwitchUnreadable);
   forgetTrouble();
   await assert.rejects(
     forwardInbound({ ...env, DB: broken }, { id: "c9", slug: "x" }, { from: "Ann <ann@example.com>", fromHeaders: [], envelopeFrom: "ann@example.com", to: "x@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1"),

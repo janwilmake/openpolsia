@@ -42,7 +42,7 @@
 //   match the network's pattern and names (cleaned, wrapped by social.ts for
 //   the agent) are kept; a failure says our own words and the HTTP status.
 import { open, seal } from "../../platform/secrets";
-import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
+import { b64url, fromB64url, timingSafeEqual, sha256Hex } from "../../platform/encode";
 import { FilesError, ScopedFiles, download, parseFilesTarget, type FilesTier } from "../files/files";
 import { isImagePath } from "../../platform/doc-store";
 import { MAX_POST_MEDIA } from "../../platform/cards";
@@ -500,6 +500,8 @@ export interface MediaItem {
   kind: "doc" | "file";
   contentType: string;
   size: number;
+  /** Its version, for its link: a file's etag, a document's "doc:<SHA-256>" */
+  etag?: string;
 }
 /** An image document's type, size and bytes (base64), read in the company DO. */
 export type DocLookup = (path: string) => { contentType: string; size: number; base64: string } | null;
@@ -536,7 +538,7 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
     const path = String(raw).replace(/^\/+/, "");
     const doc = docs && isImagePath(path) ? docs(path) : null;
     if (doc) {
-      out.push({ path, kind: "doc", contentType: doc.contentType, size: doc.size });
+      out.push({ path, kind: "doc", contentType: doc.contentType, size: doc.size, etag: `doc:${await sha256Hex(doc.base64)}` });
       continue;
     }
     const t = parseFilesTarget(apiPath(path));
@@ -547,7 +549,7 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
     const f = await files.head(t.path).catch((e) => (e instanceof FilesError ? { error: e.message } : null));
     if (f && "error" in f) return { error: `payload.media: ${f.error}` };
     if (!f) return { error: `payload.media: there is no ${path} (listFiles, or an image uploaded with uploadLink).` };
-    out.push({ path, kind: "file", contentType: f.contentType.split(";")[0].trim().toLowerCase(), size: f.size });
+    out.push({ path, kind: "file", contentType: f.contentType.split(";")[0].trim().toLowerCase(), size: f.size, ...(f.etag ? { etag: f.etag } : {}) });
   }
   return out;
 }
@@ -588,7 +590,7 @@ interface MediaLinkData {
   k: "doc" | "file" | "any";
   /** expires (ms) */
   e: number;
-  /** Only this version of the file (its etag), when set: a file replaced since isn't served */
+  /** Only this version, when set (a file's etag, a document's "doc:<SHA-256>"): one replaced since isn't served */
   t?: string;
 }
 const mediaOrigin = (env: Partial<Env>) => {
@@ -655,7 +657,8 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
     if (d.k === "doc" || (d.k === "any" && isImagePath(d.p))) {
       const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(d.c)) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
       const doc = await stub.socialMedia(d.p);
-      if (doc && media(doc.contentType)) {
+      // A link for one version: a document only when it is that one (else the file below, checked the same way)
+      if (doc && media(doc.contentType) && (!d.t || `doc:${await sha256Hex(doc.base64)}` === d.t)) {
         const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
         return new Response(request.method === "HEAD" ? null : bytes, { headers: headers(doc.contentType, bytes.byteLength) });
       }
@@ -1003,9 +1006,14 @@ export async function metaStats(env: Env, row: AccountRow, ref: string): Promise
 
 // ---------- Meta's deauthorize and data deletion callbacks ----------
 
+/** How old a signed_request's issued_at may be (a replayed old one is refused) */
+export const SIGNED_REQUEST_MAX_AGE_S = 86400;
+
 /** A signed_request (base64url signature "." base64url JSON payload)
- *  checked with an app secret: its user id, or null. */
-export async function verifySignedRequest(secret: string, signed: string): Promise<{ userId: string; issuedAt?: number } | null> {
+ *  checked with an app secret: its user id, or null. One whose issued_at
+ *  (seconds) is more than a day old, or a day ahead, is refused; Meta
+ *  doesn't always send it, so one without it passes on the signature. */
+export async function verifySignedRequest(secret: string, signed: string, nowMs = Date.now()): Promise<{ userId: string; issuedAt?: number } | null> {
   const dot = signed.indexOf(".");
   if (dot < 1 || signed.length > 8192) return null;
   const sig = signed.slice(0, dot).replace(/=+$/, "");
@@ -1017,6 +1025,10 @@ export async function verifySignedRequest(secret: string, signed: string): Promi
     if (String(d?.algorithm || "").toUpperCase() !== "HMAC-SHA256") return null;
     const userId = idOf(d.user_id);
     if (!ID.test(userId)) return null;
+    if (d.issued_at !== undefined && d.issued_at !== null) {
+      const at = Number(d.issued_at);
+      if (!Number.isFinite(at) || Math.abs(nowMs / 1000 - at) > SIGNED_REQUEST_MAX_AGE_S) return null;
+    }
     return { userId, issuedAt: typeof d.issued_at === "number" ? d.issued_at : undefined };
   } catch {
     return null;

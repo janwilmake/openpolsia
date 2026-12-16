@@ -60,7 +60,12 @@
       margin: 0 0 16px 24px;
     }
     li { margin-bottom: 8px; }
-    p a, li a { color: inherit; text-underline-offset: 2px; }
+    p a, li a, td a { color: inherit; text-underline-offset: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 16px; line-height: 1.5; margin: 0 0 16px; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-top: 1px solid #e4e4e4; }
+    th { font-weight: 600; color: #666; font-size: 13px; border-top: none; }
+    td:first-child { width: 24%; font-weight: 600; }
+    table.subs td:last-child { width: 18%; color: #555; }
     .updated { color: #666; }
     .divider {
       border: none;
@@ -87,7 +92,8 @@
       .header h1 { color: #e0e0e0; }
       .header a { color: #e0e0e0; }
       h2, h3 { color: #e0e0e0; }
-      p, ul { color: #ccc; }
+      p, ul, table { color: #ccc; }
+      th, td { border-top-color: #333; }
       .updated { color: #999; }
       .divider { border-top-color: #333; }
       .footer { color: #999; }
@@ -103,11 +109,11 @@
     </div>
 
     <h2>Data Processing Agreement</h2>
-    <p class="updated">Last updated: <!--if:w-->13 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
+    <p class="updated">Last updated: <!--if:w-->15 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3>1. Who</h3>
     <p>
-      <strong>You</strong>, the customer who uses the service for your companies, are the <strong>controller</strong> of
+      <strong>You</strong>, the business that uses the service for your companies, are the <strong>controller</strong> of
       your companies' end-user data. <strong>We</strong> are the <strong>processor</strong><!--if:w-->: W, a sole proprietorship in
       Groningen, the Netherlands (KvK 64843769, VAT NL002291615B66), which makes and runs &#79;penPolsia and Firmkit.
     </p><!--/if:w--><!--if:bv-->, the one your contract is with:
@@ -121,76 +127,142 @@
     </ul><!--/if:bv-->
     <p>
       This agreement is part of our <a href="/terms">terms</a> and applies when you accept them; no signature is needed.
-      Where it and the terms differ about personal data, this agreement wins. Your own account data is not covered here:
-      for that we are the controller (<a href="/privacy">privacy policy</a>).
+      A company's owner or an admin can also accept it for the company on the dashboard, with the company's legal name,
+      registration number and address, and download a filled-in copy. The version is the date at the top.
+      Where this agreement and the terms differ about personal data, this agreement wins. Your own account data is not
+      covered here: for that we are the controller (<a href="/privacy">privacy policy</a>).
     </p>
 
     <h3>2. What we process</h3>
     <ul>
       <li><strong>Whose data:</strong> your companies' visitors, customers, subscribers, contacts and team members.</li>
-      <li><strong>What data:</strong> whatever your companies and their apps collect and send through the service, such as names, email addresses, phone numbers, messages and email, orders and payments (no card numbers), sign-ins, and visit statistics.</li>
+      <li><strong>What data:</strong> whatever your companies and their apps collect and send through the service, such as names, email addresses, phone numbers, messages and email, orders and payments (no card numbers), sign-ins, and visit statistics. Per feature: <a href="#annex-1">Annex 1</a>.</li>
+      <li><strong>Not allowed for now:</strong> special categories of personal data (health, religion, ethnicity, sexual life, biometrics and the like, GDPR art. 9), data about criminal convictions (art. 10), and data of children under 16. Don't put them in the service.</li>
       <li><strong>Why and how:</strong> only to run the service for you: hosting, storing, sending and receiving email, calls and texts, payments, and the other features you use.</li>
-      <li><strong>How long:</strong> as long as you use the service, then until it is deleted (section 7).</li>
+      <li><strong>How long:</strong> as long as we process personal data for you, also after the service ends, until it is deleted or returned (section 7).</li>
     </ul>
 
-    <h3>3. Your instructions</h3>
+    <h3>3. Instructions</h3>
     <p>
-      We process the data only on your instructions: these terms, this agreement, your settings, and what you and your AI
-      do in the service. We tell you if we think an instruction breaks data protection law. If the law makes us process
+      We process the data only on your documented instructions: these terms, this agreement, your settings, and what
+      you, your team and your AI apps do in the service. Instructions come from the company's owner and admins; members
+      work within them. We tell you if we think an instruction breaks data protection law. If the law makes us process
       data in another way, we tell you first, unless the law forbids it.
+    </p>
+    <p>
+      We don't use your end-user data for our own purposes, don't sell it, and don't train AI models on it.
+    </p>
+    <p>
+      <strong>Your part.</strong> You make sure you have a lawful basis for the data you put in the service, that the
+      people concerned are informed, and that your instructions comply with data protection law.
     </p>
 
     <h3>4. Confidentiality and security</h3>
     <p>
-      Everyone who can reach the data is bound to keep it confidential. We keep the security measures on our
-      <a href="/security">security page</a> in place, and only make them stronger or equal when we change them
-      (GDPR art. 32).
+      Everyone who can reach the data is bound to keep it confidential. We keep the measures in
+      <a href="#tom">Annex 2</a> in place (GDPR art. 32), and change them only to make them stronger or equal. The
+      <a href="/security">security page</a> shows them too.
+    </p>
+    <p>
+      Only one person has platform-admin access: the director of Wilmake B.V. We look at a company's data only to run
+      the service, build in your company when you ask for it (with Claude, section 5), answer your support request, fix
+      a fault or stop abuse. Every admin call is logged. An admin call on one company (its data, apps, ads, domains or
+      files) also shows in that company's own activity once it ran, which its owner and admins can read; reports across
+      all companies are in our admin log only. Direct access to our Cloudflare account (its dashboard and tools) is not
+      in these logs.
     </p>
 
     <h3>5. Sub-processors</h3>
     <p>
-      You allow us to use the sub-processors listed on the <a href="/security#subprocessors">security page</a>. We
+      You allow us to use the sub-processors in <a href="#annex-3">Annex 3</a>, the list on the
+      <a href="/security#subprocessors">security page</a>. We
       email you at least 30 days before we add or replace one. If you object on reasonable data protection grounds and we
       can't solve it, you can end the service before the change and we refund what you paid in advance for the time
       after it. Each sub-processor is bound to data protection duties like these; we stay responsible for them to you.
     </p>
     <p>
-      Not our sub-processors: services you choose to connect and send data to, such as social networks and your own AI
-      app. They work under their own terms.
+      <strong>Customer data switch.</strong> With "This company holds customer data" on, only sub-processors we have a
+      signed data processing agreement with receive the company's data, and an AI works on the company only after the
+      person whose AI it is confirms that their AI account is covered by a data processing agreement with the company.
+      Turning it on or off, and each confirmation, is in the company's activity. Anthropic's, OpenAI's and Google's
+      models in apps stay on with it: apps reach them only through Cloudflare AI Gateway, where they are Cloudflare's
+      sub-processors under Cloudflare's data processing agreement.
+    </p>
+    <p>
+      When you ask us to build in your company, or for support, we work with Claude (Anthropic) on a Claude Team
+      account under Anthropic's commercial terms and data processing addendum: Anthropic is then our sub-processor
+      for what Claude reads there (in Annex 3 once the 30 days' notice above has run). Not our sub-processors: services you choose to connect and send data to, such as
+      your own AI app. They work under their own terms. Social networks you connect are your own providers; their terms
+      apply; we exchange data with them under their developer terms.
+    </p>
+    <p>
+      <strong>Separate controllers.</strong> Some providers decide on the data they receive under their own terms, as
+      controllers, not as our sub-processors: sign-in providers, Google's maps and site tools, the ad networks, and the
+      domain registrar and registry. Annex 3 lists them apart. The customer data switch still turns off their features
+      (buying a domain aside).
     </p>
 
     <h3>6. Help with your duties</h3>
     <ul>
       <li><strong>People's requests</strong> (access, correction, deletion, a copy): the tools let you find, export and delete the data; where they can't, we help when you ask.</li>
-      <li><strong>Breaches:</strong> we tell you without undue delay, and within 48 hours after we become aware of a breach of your end-user data, with what we know (what happened, what data and roughly how many people, the likely effects, what we did about it), and we keep you updated.</li>
+      <li><strong>Breaches:</strong> we tell you without undue delay, and within 48 hours after we become aware of a breach of your end-user data, with what we know (what happened, what data and roughly how many people, the likely effects, what we did about it), and we keep you updated. We email the company's owner and admins. We don't report it to a supervisory authority or tell the people concerned on your behalf, unless you ask us to and the law allows it.</li>
       <li><strong>Assessments:</strong> we give you the information you need for a data protection impact assessment or a consultation with a supervisory authority.</li>
     </ul>
 
     <h3>7. At the end</h3>
     <p>
-      Before you leave, export or download what you need: account export, repo clones, files. When you delete a company,
+      At your choice, you take the data out (account export, repo clones, files) or we delete it. When you delete a company,
       we stop using its end-user data at once, keep it for 7 days so you can restore the company, and then delete it.
-      When you delete your account, we delete it at once. Copies in our providers' backups disappear within about 30
-      days. We keep only what the law requires us to keep, such as billing records.
+      When you delete your account, the companies you own are deleted at once, without the trash, and you leave the
+      other companies you are in.
+    </p>
+    <p>
+      Deleted data can stay up to 30 days in our databases' point-in-time history (Cloudflare D1 Time Travel and
+      Durable Objects), which we use only to recover from a fault; files keep no copy. So a deleted company is gone
+      from our systems within 37 days; a delete that fails is retried until it is done. What passed through a sub-processor (email at Resend, calls and texts at
+      Twilio, payments at Stripe) is kept there under its own rules. We keep only what the law requires us to keep, such as billing records (7 years), and
+      counts without personal data (<a href="/privacy">privacy policy</a> §7). A company's acceptance of this agreement
+      (its legal name, the version, who accepted and when) is kept 7 years after the company is deleted, as proof of
+      the agreement. On request we confirm the deletion in writing.
+    </p>
+    <p>
+      Comments, messages, reviews and post numbers we read from the social networks you connect are kept less than 30
+      days, and deleted within 24 hours when you disconnect the account.
     </p>
 
     <h3>8. Audits</h3>
     <p>
-      We show that we keep this agreement through documentation: this page, the <a href="/security">security page</a>,
-      the public source code, and written answers to your questions within 30 days. If that isn't enough, or a
+      We give you the information you need to show that we keep this agreement and GDPR art. 28, through documentation:
+      this page, the <a href="/security">security page</a>, the public source code, our record of processing (the parts
+      that concern you), and written answers to your questions within 30 days. If that isn't enough, or a
       supervisory authority asks, an auditor you choose who is bound to confidentiality may check further, once a year at
-      most, with 30 days' notice and at your cost.
+      most, with 30 days' notice. You pay for it, unless it is needed because of a breach of ours or a supervisory
+      authority orders it: then we do.
     </p>
 
-    <h3>9. Outside the EU</h3>
+    <h3>9. Location and transfers</h3>
     <p>
-      Some sub-processors process data outside the EU. Those transfers are covered by the EU Standard Contractual Clauses,
-      or the EU-US Data Privacy Framework where the provider is certified under it.
+      The platform database and files are stored in Cloudflare's Western Europe region (D1 and R2: a location, not an
+      EU-only guarantee). Each company's own database is placed by Cloudflare where it is first used; for founders in
+      Europe, the Middle East and Africa we ask Cloudflare to place it near the founder (a request, not a guarantee). Copies of apps' code and static files are kept near visitors worldwide, and
+      Cloudflare may process data elsewhere to deliver and protect the service. We don't offer EU-only storage yet.
+    </p>
+    <p>
+      Where a sub-processor outside the EEA receives personal data, the transfer is covered by the EU Standard
+      Contractual Clauses (2021/914), Module 3 (processor to processor), or by the EU-US Data Privacy Framework where
+      the provider is certified under it.
+    </p>
+    <p>
+      <strong>Government requests.</strong> If a public authority asks us for your data, we tell you first, unless the
+      law forbids it. We challenge the request where there are grounds, and give no more than the law requires.
     </p>
 
     <h3>10. Liability, law and changes</h3>
     <p>
-      The terms' sections on liability, changes and law apply to this agreement too.
+      For all claims under this agreement together, our liability is limited to the greater of what you paid us in
+      the 12 months before the claim and €1,000. This doesn't limit liability towards the people concerned (GDPR art.
+      82), or liability the law doesn't allow us to limit. Dutch law applies; disputes go to the Rechtbank Amsterdam.
+      The terms' section on changes applies to this agreement too.
     </p>
 
     <h3>11. Contact</h3>
@@ -200,6 +272,47 @@
       <!--if:bv-->Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam, the Netherlands. KvK 42216559, VAT NL870221140B01.<br />
       <!--/if:bv-->W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
     </p>
+
+    <h3 id="annex-1">Annex 1. Details of processing</h3>
+    <p>For each feature a company uses: the data, whose, and who processes it for us. How long: section 7 and the
+      <a href="/privacy">privacy policy</a> §7.</p>
+    <table>
+      <tr><th>Feature</th><th>Data</th><th>Whose</th><th>Sub-processors</th></tr>
+      <tr><td>Hosting and storage</td><td>Documents, files, repos, app databases, everything stored</td><td>Customers, contacts, team</td><td>Cloudflare</td></tr>
+      <tr><td>Apps' sign-in</td><td>Name, email address, the sign-in</td><td>Apps' customers</td><td>Cloudflare (Google's sign-in: a separate controller, Annex 3)</td></tr>
+      <tr><td>Email</td><td>Addresses, messages, attachments</td><td>Contacts, customers, subscribers</td><td>Resend, Cloudflare</td></tr>
+      <tr><td>Phone</td><td>Numbers, calls, voicemail, texts</td><td>Callers, customers</td><td>Twilio</td></tr>
+      <tr><td>Payments</td><td>Orders, amounts, buyer's name and email (no card numbers)</td><td>Customers</td><td>Stripe</td></tr>
+      <tr><td>Social networks</td><td>The accounts you connect (name, access token) and your posts; the comments, messages and reviews they receive, with the writer's name and handle; post numbers</td><td>The company, people who comment, write or review</td><td>Cloudflare; Unipile and Meta (WhatsApp) once Annex 3 lists them, only where a company uses them (the networks: your own providers, section 5)</td></tr>
+      <tr><td>Ads</td><td>The approved ads, audience settings, the advertiser's name</td><td>The company</td><td>None: the ad networks are separate controllers (Annex 3)</td></tr>
+      <tr><td>AI models in apps</td><td>What an app sends to a model, and its answer</td><td>Whoever the app's data is about</td><td>Cloudflare; through its AI Gateway, Anthropic, OpenAI or Google (Cloudflare's sub-processors)</td></tr>
+      <tr><td>Visitor statistics</td><td>Pages, referrers, country, device type; no cookies</td><td>Visitors</td><td>Cloudflare</td></tr>
+      <tr><td>Building and support, when you ask</td><td>What Claude reads in the company for that work</td><td>Whoever the company's data is about</td><td>Anthropic (Claude)</td></tr>
+      <tr><td>Calls in apps</td><td>Audio, video, recordings and notes the app keeps</td><td>Participants</td><td>Cloudflare</td></tr>
+    </table>
+
+    <h3 id="tom">Annex 2. Technical and organisational measures</h3>
+    <p>Version: the date at the top. We change them only to make them stronger or equal.</p>
+    <table>
+      <tr><td>Where</td><td>Platform database (accounts, companies, billing, logs): Cloudflare D1, Western Europe, no read copies. Files: Cloudflare R2, Western Europe. Each company's data (documents, app databases, email, activity): its own Cloudflare Durable Object (SQLite), placed where first used, no region pin. Git repos: Cloudflare Artifacts. Apps with code: each in its own Cloudflare Workers sandbox. Copies of apps' code and static files: near visitors worldwide, the code encrypted with our own key, gone within 7 days after last use</td></tr>
+      <tr><td>Encryption</td><td>HTTPS (TLS) to our sites, apps and MCP endpoint and to every provider we call. Cloudflare encrypts D1, Durable Objects, R2 and KV at rest. Secrets and tokens also AES-256-GCM with our own key, bound to the company, never shown back. Card numbers only at Stripe</td></tr>
+      <tr><td>Customers' access</td><td>Google sign-in or an emailed link (Microsoft sign-in once Microsoft is in Annex 3, after its notice). Each connected AI app has its own grant, revocable on the dashboard. Roles per company: owner, admin, member; only the owner moves live money, buys domains, deletes the company or hands it over; a tool with no role set needs the owner</td></tr>
+      <tr><td>Our access</td><td>One admin: the director of Wilmake B.V. Web: Google sign-in plus a passkey, 12 hours. API: a device code approved with the passkey, a token for 30 days that stops at once when the person is no longer an admin. Every admin call logged (who, what, the company, when); a call on one company (its data, apps, ads, domains, files) also in that company's activity once it ran; reports across all companies in the admin log only. Direct access to our Cloudflare account is not in these logs</td></tr>
+      <tr><td>Logs</td><td>Company activity (each change, who, from which app): 1 year. Tool calls (secrets masked): 30 days. App logs: 7 days. Admin calls: no end date yet</td></tr>
+      <tr><td>Backups and restore</td><td>Trash: 7 days. Point-in-time history of the platform database (D1 Time Travel) and of each company's database (Durable Objects): 30 days. App databases: a restore point before each live script run, the last 2, up to 7 days. Git repos: every committed version. Files: no copy beyond the trash</td></tr>
+      <tr><td>Deletion</td><td>Section 7. A delete that fails (an app's database, a repo) is kept and retried until done; the admin hears of one that keeps failing</td></tr>
+      <tr><td>Sub-processors</td><td>One list in the code feeds Annex 3, /security and the customer data switch; a new one only after 30 days' notice</td></tr>
+      <tr><td>Customer data switch</td><td>Section 5. Off by default. If it can't be read, a call is refused, never treated as off. An AI confirmation lasts 180 days</td></tr>
+      <tr><td>Incidents</td><td>Breach notice within 48 hours (section 6). Live checks and incident history on /status. Vulnerabilities: support@firmkit.ai, /.well-known/security.txt</td></tr>
+      <tr><td>Testing and review</td><td>Every change runs the typecheck and the automated checks (the real code with its databases, providers faked) before it reaches the main branch. Changes to data, money or security are reviewed before merge. Public source code (AGPL-3.0). No external penetration test or certification of our own yet; Cloudflare's certifications cover the infrastructure</td></tr>
+      <tr><td>People</td><td>One person has access to customer data. Anyone given access later is bound to confidentiality in writing first</td></tr>
+    </table>
+
+    <h3 id="annex-3">Annex 3. Sub-processors</h3>
+    <table class="subs">
+      <tr><th>Provider</th><th>What for, and what it receives</th><th>Where</th></tr>
+      {{SUBPROCESSORS}}
+    </table>
 
     <hr class="divider" />
     <div class="footer">

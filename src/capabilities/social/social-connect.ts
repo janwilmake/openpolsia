@@ -144,6 +144,7 @@ import {
   type MetaPage
 } from "./social-meta";
 import { META_WEBHOOK_PATH, handleMetaWebhook, metaSubscribe } from "./social-meta-inbox";
+import { queueSocialForget } from "./social-retention";
 import {
   BLUESKY_APP_PASSWORD,
   LINKEDIN,
@@ -664,7 +665,7 @@ async function storeAccount(
   }
   let saved: Awaited<ReturnType<typeof saveAccount>>;
   try {
-    saved = await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id });
+    saved = await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account, noReplace: !!link.social_link_id, ...(as.kind === "founder" && !link.social_link_id ? { connectedBy: still.ownerId } : {}) });
   } catch (e) {
     console.error("social account save failed", network, String((e as Error)?.name || "error").slice(0, 60));
     await env.DB.prepare(`UPDATE social_connect_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(link.token_hash, now).run().catch(() => {});
@@ -1046,7 +1047,7 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
     const at = new Date(d.at).toISOString().slice(0, 16).replace("T", " ");
     return plain(
       "Deleted",
-      `Confirmation code ${code}: on ${at} UTC we deleted the ${names} connections of that account (their tokens, ids and names), the comments and messages they received in our inbox, and any Page choice in progress. Posts already published, and the companies' records of them, aren't part of this.`,
+      `Confirmation code ${code}: on ${at} UTC we deleted the ${names} connections of that account (their tokens, ids and names) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them (within 24 hours at the latest). Posts already published, and the companies' records of them, aren't part of this.`,
       200
     );
   }
@@ -1062,8 +1063,10 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
   console.log("meta user removed", what, gone.networks.join(","), gone.companies.length);
   for (const c of gone.companies) {
     const label = META_LABEL[c.network];
-    // Its inbox too: the social_inbox row and the messages in the company's
-    // DO (a Meta account: only its key and network are read)
+    // Its inbox too: the social_inbox row and what the company's DO keeps
+    // of it (a Meta account: only its key and network are read), written
+    // down before we answer, so it goes within 24 hours (social-retention.ts)
+    await queueSocialForget(env.DB, c.company_id, { accountKey: c.account_key, network: c.network });
     ctx.waitUntil(forgetInbox(env, c.company_id, [c as unknown as AccountRow]).catch(() => {}));
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
     ctx.waitUntil(

@@ -117,17 +117,17 @@
     </div>
 
     <h2>Security</h2>
-    <p class="updated">Last updated: <!--if:w-->13 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
+    <p class="updated">Last updated: <!--if:w-->15 December 2026<!--/if:w--><!--if:bv-->{{BV_FROM}}<!--/if:bv--></p>
 
     <h3 id="data">Where data lives</h3>
     <table>
-      <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe</td></tr>
-      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; for new companies of founders in Europe, the Middle East and Africa we ask for a place near the founder; no region pin</td></tr>
+      <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe, no read copies elsewhere</td></tr>
+      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; for new companies of founders in Europe, the Middle East and Africa we ask for a place near the founder (a request, not a guarantee); no region pin</td></tr>
       <tr><td>Files</td><td>Cloudflare R2, Western Europe</td></tr>
       <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
       <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
       <tr><td>Copies of apps' files and code</td><td>Cloudflare Workers KV and Durable Objects near the apps' visitors, worldwide. The code is encrypted with our own key. Gone within 7 days after their last use. App databases, sign-ups, email and uploads are not copied</td></tr>
-      <tr><td>EU-only storage</td><td>Not yet. On the roadmap</td></tr>
+      <tr><td>EU-only storage</td><td>Not yet. On the roadmap. Western Europe is a location, not an EU-only guarantee: Cloudflare may process data elsewhere to deliver and protect the service</td></tr>
     </table>
 
     <h3 id="encryption">Encryption</h3>
@@ -144,16 +144,16 @@
       <tr><td>App databases</td><td>A restore point before each live script run; the last 2, up to 7 days (<code>changeAppData undoScript</code>, the founder approves)</td></tr>
       <tr><td>Git repos</td><td>Every committed version (<code>listRepos history</code>, <code>manageRepo restoreFiles</code>)</td></tr>
       <tr><td>Platform database</td><td>Cloudflare D1 Time Travel: any minute of the last 30 days (by us)</td></tr>
-      <tr><td>Company databases</td><td>Cloudflare keeps 30 days of point-in-time history. No restore tool of ours yet</td></tr>
+      <tr><td>Company databases</td><td>Cloudflare Durable Objects: 30 days of point-in-time history. No restore tool of ours yet</td></tr>
       <tr><td>Files</td><td>No copy beyond the trash</td></tr>
-      <tr><td>Deleted company</td><td>Stops at once, can be restored for 7 days, then deleted. Providers' backups clear within about 30 days</td></tr>
+      <tr><td>Deleted data</td><td>A company stops at once, can be restored for 7 days, then is deleted. Deleted data can stay up to 30 days in the databases' history above, used only to recover from a fault; files keep no copy. A delete that fails is retried until done (<a href="/dpa">DPA</a> §7)</td></tr>
     </table>
 
     <h3 id="access">Access</h3>
     <table>
       <tr><td>You</td><td>Google or Microsoft sign-in, or an emailed link. Each connected AI app has its own grant; revoke it on the dashboard</td></tr>
-      <tr><td>Your team</td><td>Owner, admins and members, per company. Only the owner moves live money</td></tr>
-      <tr><td>Us</td><td>One admin, the owner: Google sign-in plus a passkey. Admin API tokens are approved with the passkey and expire after 30 days. Every admin call is logged</td></tr>
+      <tr><td>Your team</td><td>Owner, admins and members, per company. Members work on previews, which run without your secrets; only an admin or the owner puts apps live. Only the owner moves live money. A new admin or owner (a handover) only after the owner confirms it with a passkey. Removing someone stops every repo link</td></tr>
+      <tr><td>Us</td><td>One admin, the director of Wilmake B.V.: Google sign-in plus a passkey. Admin API tokens are approved with the passkey and expire after 30 days. Every admin call is logged</td></tr>
       <tr><td>When we look</td><td>Only to run the service, answer your support request, fix a fault or stop abuse</td></tr>
     </table>
 
@@ -168,17 +168,18 @@
     <table>
       <tr><td>Company activity</td><td>Every change: who, from which app, what. Owner and admins see all of it. Kept a year (<code>team</code> activity)</td></tr>
       <tr><td>Tool calls</td><td>Every call your AI makes, secrets masked. Kept 30 days</td></tr>
-      <tr><td>Admin</td><td>Every admin call, by whom</td></tr>
+      <tr><td>Admin</td><td>Every admin call: who, what, the company, when. A call on your company (its data, apps, ads, domains, files) also shows in its activity once it ran, as a platform admin; reports across all companies only in the admin log. Direct access to our Cloudflare account isn't in these logs</td></tr>
     </table>
 
     <h3 id="money">Money safeguards</h3>
     <table>
-      <tr><td>Live Stripe writes</td><td>Payments, refunds, prices, coupons: wait for the founder's click on a confirm card, or their yes with Confirm in the chat on</td></tr>
+      <tr><td>Live Stripe writes</td><td>Payments, refunds, prices, coupons: wait for the founder's click with their passkey (on the confirm link or the approvals page), or their yes with Confirm in the chat on. A rule that lets an app send them on its own always takes the passkey</td></tr>
       <tr><td>Live refunds</td><td>At most 3 a day per company and about €500 a day per currency</td></tr>
       <tr><td>Usage wallet</td><td>A monthly cap per company. Raising it takes the founder's confirm link, or their yes with Confirm in the chat on</td></tr>
       <tr><td>Ads</td><td>Each campaign approved on a card; caps and a kill switch</td></tr>
-      <tr><td>Confirm in the chat</td><td>Off by default; only you turn it on, signed in, at your own risk (an AI can get it wrong or be tricked). Your yes in the chat then replaces the click: one action per code, 15 minutes, the same checks and limits, an email each time. Never in ChatGPT</td></tr>
-      <tr><td>Deleting a company</td><td>The AI must ask the founder first, or the founder types its name on the dashboard. We email the owner each time; 7 days to undo</td></tr>
+      <tr><td>Confirm in the chat</td><td>Off by default; only you turn it on, with your passkey, at your own risk (an AI can get it wrong or be tricked). Your yes in the chat then replaces the click: one action per code, 15 minutes, the same checks and limits, an email each time. Never in ChatGPT</td></tr>
+      <tr><td>Deleting a company</td><td>The AI must ask the founder first. What a restore can't undo (a phone number, a domain's renewal, live payments, ads) needs the founder's confirm with their passkey. We email the owner each time; 7 days to undo</td></tr>
+      <tr><td>Approvals</td><td>Everything waiting for your passkey, across your companies, on one page; each waits 7 days. An AI driving your browser can't pass the passkey prompt. A passkey works 24 hours after you add it; we email you about each one, with a link to remove it (then the next first one waits 7 days)</td></tr>
     </table>
 
     <h3 id="source">Open source</h3>
@@ -198,15 +199,13 @@
     <h3 id="subprocessors">Sub-processors</h3>
     <table class="subs">
       <tr><th>Provider</th><th>What for, and what it receives</th><th>Where</th></tr>
-      <!--if:bv--><tr><td>W (KvK 64843769)</td><td>Only for accounts made on or after {{BV_FROM}}, up to and including {{W_UNTIL}}: runs the systems for Wilmake B.V. (<a href="/dpa">DPA</a>). Everything stored on the service</td><td>Netherlands</td></tr>
-      <tr><td>Wilmake B.V. (KvK 42216559)</td><td>Only for accounts made before {{BV_FROM}}, up to and including {{W_UNTIL}}: holds our accounts at Stripe, Twilio and the ad networks for W. What those three rows say</td><td>Netherlands</td></tr>
-      <!--/if:bv-->{{SUBPROCESSORS}}
+      {{SUBPROCESSORS}}
     </table>
     <p style="margin-top:16px">
-      Sent only at your request, under the other side's own terms (not our sub-processors): posts you approve to the
+      Sent only at your request, under the other side's own terms (not our sub-processors): posts you approve (or let your AI approve) to the
       accounts you connected (LinkedIn, X, Bluesky, Mastodon, Facebook, Instagram, Threads, TikTok, YouTube, Reddit,
       Pinterest, Telegram, Discord), and what our tools return to your own AI app. <!--if:bv-->If you ask Jan to build in your company, Jan does it
-      with Claude, made by Anthropic, which gets what it reads there (<a href="/privacy">privacy policy</a>). <!--/if:bv-->Transfers outside the EU: EU Standard
+      with Claude, made by Anthropic: our sub-processor for that, in the table above once its 30 days' notice has run. <!--/if:bv-->Transfers outside the EU: EU Standard
       Contractual Clauses or the EU-US Data Privacy Framework. Changes: by email 30 days ahead
       (<a href="/dpa">DPA</a>).
     </p>

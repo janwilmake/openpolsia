@@ -48,7 +48,7 @@
 // payments two days later, newest first (refundClosedWallets: one try, a
 // failure alerts the owner); the ad balance by the ads' own rule once the
 // company's ads ended (ads-balance.ts refundEnded).
-import { teamShrank } from "./team-shrank";
+import { teamLinksOff, teamShrank } from "./team-shrank";
 import { reserveDailyLimit } from "./caps";
 import { fileIndex } from "../capabilities/files/file-index";
 import { b64url, sha256Hex } from "./encode";
@@ -358,7 +358,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       stripe: await by("stripe_account", "", ["created_for_email", "onboarding_for_email", "onboarded_by_email"]),
       stripeRules: await by("stripe_app_rule"),
       stripeOnYourAccount: { company: await by("stripe_shared_company"), links: await by("stripe_shared_link"), payments: await by("stripe_shared_charge") },
-      social: await by("social_account", "", ["owner_email", "owner_id"]),
+      social: await by("social_account", "", ["owner_email", "owner_id", "connected_by"]),
       socialInbox: await by("social_inbox", "", ["hook_id", "hook_secret_hash"]),
       routines: await by("routine_trigger"),
       weeklyReview: await by("weekly_review"),
@@ -383,6 +383,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
         whatsappContacts: await by("whatsapp_window", "ORDER BY last_inbound_at")
       },
       activity: await by("company_audit", "ORDER BY id"),
+      // The DPA accepted for it (company-dpa.ts)
+      dpa: await by("company_dpa", "ORDER BY id"),
       ...data
     });
   }
@@ -684,6 +686,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     await endPayer(env, t.id, "account", { userId });
     await deleteMember(db, t.id, userId);
     await teamShrank(env, t.id);
+    // Their repo links and the preview addresses they knew (best effort: the account is gone)
+    await teamLinksOff(env, t.id, true);
     await teamNote(env, t.id, "Someone left the company: they deleted their account.");
   }
   await tryRun(db, `DELETE FROM company_invite WHERE email = ? AND accepted_at IS NULL`, u.email.toLowerCase());
@@ -738,6 +742,10 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM stripe_approval_link WHERE user_id = ?`,
     `DELETE FROM confirm_chat_code WHERE user_id = ?`,
     `DELETE FROM confirm_in_chat WHERE user_id = ?`,
+    `DELETE FROM confirmation WHERE user_id = ?`,
+    `DELETE FROM account_passkey WHERE user_id = ?`,
+    `DELETE FROM account_passkey_challenge WHERE user_id = ?`,
+    `DELETE FROM account_passkey_hold WHERE user_id = ?`,
     // (files on their way: expired, so the cron deletes their bytes, then the rows)
     `UPDATE mcp_file_upload SET expires_at = 0 WHERE state_hash IN (SELECT state_hash FROM mcp_file_call WHERE user_id = ?)`,
     `UPDATE mcp_file_call SET expires_at = 0 WHERE user_id = ?`,
@@ -772,6 +780,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `UPDATE company_payer SET user_id = '' WHERE user_id = ?`,
     // Their word that their AI account had a DPA with a company (customer-data.ts) stays with it, not who
     `UPDATE ai_attestation SET user_id = '' WHERE user_id = ?`,
+    // A DPA they accepted for a company stays with it (company-dpa.ts), not who
+    `UPDATE company_dpa SET accepted_by = '', accepted_by_email = NULL WHERE accepted_by = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is
     `UPDATE notice_send SET email = 'deleted account' WHERE user_id = ?`

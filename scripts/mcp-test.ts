@@ -164,6 +164,10 @@ import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
+import { saveAccount, socialPublisher } from "../src/capabilities/social/social";
+import { docImage } from "../src/capabilities/social/social-meta";
+import { cleanRuleInput, postRuleCard, postRuleCardActions, ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
+import { postSeen, postSeenOf } from "../src/capabilities/social/post-approval";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
@@ -180,6 +184,7 @@ import { withToolMeta } from "../src/mcp/mcp-tool-meta";
 import { applyEdits } from "../src/mcp/tools/text-edit";
 import { hunksOf } from "../src/mcp/tools/text-view";
 import { wrapDocument } from "../src/platform/cards";
+import { stepupFor } from "./stepup-fake";
 import { ScopedFiles } from "../src/capabilities/files/files";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
@@ -188,7 +193,7 @@ import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRo
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/capabilities/payments/stripe-tools";
-import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
+import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, linkCardDecision } from "../src/capabilities/payments/stripe-approval-link";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
 import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
@@ -305,8 +310,11 @@ for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+// The founder's posting rule (post-rule.ts)
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0133_confirm_in_chat.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0161_confirmations.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
@@ -451,11 +459,19 @@ function founderDeps(id: string, company: { id: string; slug: string; name: stri
   return {
     sender: { sql: d.sql, resendApiKey: "", companySlug: company.slug, companyName: company.name, mailDryRun: true, db: DB, companyId: company.id },
     site: async () => company.slug,
-    actions: () => ({ ...d.apps!.cardActions(), ...stripeCardActions({ env: d.env, sql: d.sql, companyId: async () => company.id, stripe: (d.apps as any).stripe }) }),
+    actions: () => ({
+      ...d.apps!.cardActions(),
+      ...stripeCardActions({ env: d.env, sql: d.sql, companyId: async () => company.id, stripe: (d.apps as any).stripe }),
+      ...postRuleCardActions({ env: d.env, companyId: async () => company.id })
+    }),
+    // Approving a post posts it from the company's connected accounts
+    publisher: socialPublisher(d.env, async () => company.id, (path) => docImage(d.sql, path))
   };
 }
 /** Every get() of a company's object: whose, and with which options */
 const doGets: { id: string; opts: unknown }[] = [];
+/** What happens to a card between the page's two calls to its object */
+let beforePostSeen: ((cardId: string) => void) | null = null;
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string, opts?: unknown) => (doGets.push({ id, opts }), {
@@ -481,9 +497,10 @@ const COMPANY_DO = {
       doCalls.push({ company: id, caller, name: "(upload begin)" });
       return beginDropZone(depsOf(id), caller, folder);
     },
-    mcpSecret: async (name: string, value: string) => {
+    mcpSecret: async (name: string, value: string, onlyNew?: boolean, level?: string, userId?: string) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(secret)" });
-      const out = await receiveSecret(depsOf(id), name, value);
+      // (as company-do.ts mcpSecret)
+      const out = await receiveSecret(depsOf(id), name, value, onlyNew === true, level, userId);
       if (secretSaveThrows) throw new Error("connection lost after the save");
       return out;
     },
@@ -497,12 +514,14 @@ const COMPANY_DO = {
     // As company-do.ts: no company AI task from a decision over MCP
     mcpFounderCard: async (company: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(mcpFounderDeps(founderDeps(id, company)), cardId, op, input),
     // The founder's click on a confirm link (company-do.ts)
-    mcpLinkCardDecision: async (company: any, cardId: string, decision: "approve" | "reject") => {
+    mcpLinkCardDecision: async (company: any, cardId: string, decision: "approve" | "reject", by?: string, via = "link", seen?: string, markOnly?: boolean) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(link decision)" });
-      const row = ([...depsOf(id).sql.exec("SELECT payload FROM card WHERE id = ?", cardId)] as any[])[0];
-      if (!LINK_ONLY_ACTIONS.includes(JSON.parse(row?.payload || "{}")._action)) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
-      return founderCard(founderDeps(id, company), cardId, "decide", { action: decision });
+      return linkCardDecision({ sql: depsOf(id).sql, deps: founderDeps(id, company), id: cardId, decision, by, via, seen, markOnly });
     },
+    // A post's confirm page (company-do.ts)
+    mcpPostSeen: async (company: any, cardId: string) => (beforePostSeen?.(cardId), postSeenOf(depsOf(id).sql, founderDeps(id, company).publisher, cardId)),
+    // postRule allow (company-do.ts)
+    mcpPostRuleCard: async (company: any, rule: { networks: string[]; maxPerDay: number | null }) => postRuleCard({ sql: depsOf(id).sql, slug: company.slug }, rule),
     // stripeRule allow (company-do.ts)
     mcpAppRuleCard: async (company: any, rule: { app: string; kind: string; allows: string }) =>
       appRuleCard({ sql: depsOf(id).sql, slug: company.slug }, { ...rule, via: "mcp" }),
@@ -823,7 +842,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="btn full">Allow<\/button>/);
-  assert.match(html, /By allowing, you agree to the <a href="\/terms"[^>]*>Terms<\/a> and the <a href="\/privacy"[^>]*>Privacy policy<\/a>, and confirm you are 18 or older\./, "the terms, privacy and age under the buttons");
+  assert.match(html, /By allowing, you agree to the <a href="\/terms"[^>]*>Terms<\/a>, the <a href="\/privacy"[^>]*>Privacy policy<\/a> and the <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you are 18 or older\./, "the terms, privacy, DPA and age under the buttons");
   assert.match(html, /For all your companies, it can:<\/p><ul class="can">(<li>[^<]+<\/li>){4}<\/ul>/);
   assert.match(html, /<details><summary>Everything it can do<\/summary><ul class="can"><li>Start companies and switch between them<\/li>/);
   assert.doesNotMatch(html, /<script|name="step"|name="page"/, "nothing but Allow and Cancel");
@@ -2870,11 +2889,11 @@ await test("the page: GET shows name and company and spends nothing, with strict
   assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE, "unchanged");
 });
 
-await test("curl: PUT with the value from stdin replaces it and answers {ok:true}; a bad value doesn't spend the link; POST without a form type works too", async () => {
+await test("curl: PUT with the value from stdin adds a new name and answers {ok:true}; a bad value doesn't spend the link; POST without a form type works too", async () => {
   freshMinute();
-  const link = await secretLink(build.access_token, "RESEND_KEY");
-  assert.equal(link.replaces, true);
-  assert.match(await answerText(await openPage(link.url)), /Saving replaces its current value/);
+  const link = await secretLink(build.access_token, "CURL_NEW_KEY");
+  assert.equal(link.replaces, false);
+  assert.equal(link.curl, `curl -sS -X PUT --data-binary @- '${link.url}'`);
   for (const [value, status, why] of [
     ["abc", 400, /too short/],
     [SECRET_VALUE + "\nmore", 400, /printable ASCII/],
@@ -2891,14 +2910,14 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   assert.match(typoHtml, /too short/);
   assert.match(typoHtml, /<input type="password" name="value"/, "the form again, empty");
   assert.doesNotMatch(typoHtml, /value="/, "the value isn't put back");
-  assert.equal(linkRows().find((r) => r.name === "RESEND_KEY" && r.used_at === null) !== undefined, true, "not spent");
+  assert.equal(linkRows().find((r) => r.name === "CURL_NEW_KEY" && r.used_at === null) !== undefined, true, "not spent");
   // As `printf '%s\n' "$KEY" | curl -sS -X PUT --data-binary @- '<url>'` sends it
   const ok = await putValue(link.url, SECRET_VALUE + "2\n");
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await ok.json(), { ok: true, name: "RESEND_KEY" });
-  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE + "2");
-  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `RESEND_KEY` through a one-time link.)");
+  assert.deepEqual(await ok.json(), { ok: true, name: "CURL_NEW_KEY" });
+  assert.equal(await c1Secret("CURL_NEW_KEY"), SECRET_VALUE + "2");
+  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `CURL_NEW_KEY` through a one-time link.)");
   assert.equal((await putValue(link.url, SECRET_VALUE + "3")).status, 410, "once");
   // POST with another content type is the raw value too; multipart isn't taken
   const other = await secretLink(build.access_token, "OTHER_KEY");
@@ -2907,7 +2926,37 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   const raw = await call(other.url, { method: "POST", headers: { "content-type": "text/plain" }, body: SECRET_VALUE + "3" });
   assert.equal(raw.status, 200);
   assert.equal(await c1Secret("OTHER_KEY"), SECRET_VALUE + "3");
+  await callTool(build.access_token, "deleteSecret", { name: "CURL_NEW_KEY" });
   assert.deepEqual(toolJson(await callTool(build.access_token, "listSecrets")).secrets.map((x: any) => x.name), ["OTHER_KEY", "RESEND_KEY"]);
+});
+
+await test("a link that replaces a value takes it only on the page, signed in: curl's PUT (or a raw POST) is refused and the link stays unused; a name made meanwhile isn't overwritten by a PUT (M2)", async () => {
+  freshMinute();
+  const link = await secretLink(build.access_token, "RESEND_KEY");
+  assert.equal(link.replaces, true);
+  assert.equal(link.curl, undefined, "no curl for a replacement");
+  assert.match(link.note, /RESEND_KEY exists already, so only the page saves it/);
+  assert.match(await answerText(await openPage(link.url)), /Saving replaces its current value/);
+  const before = await c1Secret("RESEND_KEY");
+  for (const r of [await putValue(link.url, SECRET_VALUE + "9"), await call(link.url, { method: "POST", headers: { "content-type": "text/plain" }, body: SECRET_VALUE + "9" })]) {
+    assert.equal(r.status, 403);
+    assert.match(((await r.json()) as any).error, /replaces a secret that exists, or sets the owner's account secret: open it in a browser, signed in/);
+  }
+  assert.equal(await c1Secret("RESEND_KEY"), before, "unchanged");
+  assert.equal(linkRows().find((r) => r.name === "RESEND_KEY" && r.used_at === null) !== undefined, true, "not spent");
+  // The page, signed in: it replaces
+  assert.equal((await postForm(link.url, SECRET_VALUE + "2")).status, 200);
+  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE + "2");
+  // A link made for a new name, and the name made meanwhile: a PUT doesn't overwrite it
+  const fresh = await secretLink(build.access_token, "RACE_KEY");
+  assert.ok(fresh.curl);
+  const first = await secretLink(build.access_token, "RACE_KEY");
+  assert.equal((await postForm(first.url, SECRET_VALUE + "A")).status, 200);
+  const race = await putValue(fresh.url, SECRET_VALUE + "B");
+  assert.equal(race.status, 400);
+  assert.match(((await race.json()) as any).error, /exists now/);
+  assert.equal(await c1Secret("RACE_KEY"), SECRET_VALUE + "A");
+  await callTool(build.access_token, "deleteSecret", { name: "RACE_KEY" });
 });
 
 await test("uploadSecretLink names: one link per name, each counted; the move kit (the firmkit-move package; this origin is one of its own) sends an old worker's own values straight to them, server to server", async () => {
@@ -3144,7 +3193,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const saves = callArgs("secretLink");
   assert.ok(saves.length >= 5);
   assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"page"}' && r.ok === 1));
-  assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"curl"}' && r.ok === 1));
+  assert.ok(saves.some((r) => r.args === '{"name":"CURL_NEW_KEY","via":"curl"}' && r.ok === 1), "a PUT's save");
   assert.ok(saves.some((r) => r.args === '{"name":"ROOM_KEY","via":"curl"}' && r.ok === 0), "a save that failed");
   assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"***","value":"***"}' && r.ok === 0), "masked in the log");
   const everything = [
@@ -5886,7 +5935,11 @@ const tool = async (name: string, args: Record<string, unknown> = {}) => {
 const c1Card = (id: string) => ([...companies.c1.sql.exec("SELECT * FROM card WHERE id = ?", id)] as any[])[0];
 const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: any) => c.id);
 /** Close every open card of c1 (so each check starts from a known queue) */
-const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+const clearCards = () => {
+  companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+  // Their entries in the founder's approvals inbox (confirmations.ts) close with them
+  main.prepare(`UPDATE confirmation SET status = 'done' WHERE status = 'pending'`).run();
+};
 
 const tick = () => new Promise((r) => setTimeout(r, 30));
 /** A view's script against a fake host: what it posts to the parent, and
@@ -6001,7 +6054,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.deepEqual(byName.listApprovals.outputSchema.required, ["company", "cards"]);
   assert.ok(byName.companyOverview.outputSchema.required.includes("apps") && byName.companyOverview.outputSchema.required.includes("revenue"));
   assert.equal(byName.decideApproval.annotations.destructiveHint, true);
-  assert.deepEqual(byName.decideApproval.inputSchema.properties.decision.enum, ["approve", "reject", "edit", "stopAllowing", "allowAgain"]);
+  assert.deepEqual(byName.decideApproval.inputSchema.properties.decision.enum, ["approve", "reject", "edit", "stopAllowing", "allowAgain", "postingRule", "stopPostingRule"]);
   assert.deepEqual(byName.decideApproval.inputSchema.required, ["decision"]);
   assert.equal(byName.decideApproval.annotations.openWorldHint, true);
   // Without a session: still c1 (the founder's one company)
@@ -6012,7 +6065,8 @@ await test("pendingApprovals: the open cards, oldest first, with what approving 
   clearCards();
   const empty = await tool("pendingApprovals");
   assert.equal(empty.isError, false);
-  assert.equal(empty.text, "Nothing waits for the founder.");
+  assert.equal(empty.text, "Nothing waits for the founder.\nPosting rule: none, so a post waits for the founder's own yes (decideApproval approve gives them its confirm link).");
+  assert.equal(empty.data.postingRule, null);
   assert.deepEqual(empty.data.cards, []);
   companies.c1.sql.exec(
     "INSERT INTO email (id, subject, body, from_addr, to_addr, created_at, needs_reply, origin) VALUES ('em-apps', 'Order question', 'Where is my order?', 'jane@example.com', 'hi@acme.openpolsia.app', ?, 1, 'inbound')",
@@ -6040,7 +6094,7 @@ await test("pendingApprovals: the open cards, oldest first, with what approving 
   assert.equal(p.text.value, "We launched! acme.openpolsia.app");
   assert.deepEqual(p.links.map((l: any) => l.label), ["Post on X", "LinkedIn"]);
   // The text version: the same cards, what each does, the reply wrapped
-  assert.match(r.text, /^2 cards wait for the founder, oldest first\. Decide one with decideApproval only on the founder's word\./);
+  assert.match(r.text, /^2 cards wait for the founder, oldest first\. Decide one with decideApproval only on the founder's word \(a post: also under their posting rule\)\.\nPosting rule: none/);
   assert.match(r.text, /1\. \[Email reply\] <<<UNTRUSTED INPUT/);
   assert.match(r.text, /Send: Sends this email to jane@example\.com/);
   assert.match(r.text, /2\. \[Post\] Launch post \(id [0-9a-f-]+\) from connected agent/);
@@ -6083,7 +6137,14 @@ await test("decideCard: a post edited (its links follow), then marked as posted;
   assert.match((await tool("decideCard", { id: p.id, decision: "maybe" })).text, /decision must be approve, reject, edit/);
   assert.match((await tool("decideCard", { id: p.id, decision: "approve", force: "yes" })).text, /\\"force\\" is not one of its arguments/);
   assert.match((await tool("decideCard", { id: p.id, decision: "approve", answer: "ok" })).text, /answer is for decision and other cards/);
+  // No posting rule: even a post with no connected account only gets its confirm link
+  const asked = await tool("decideCard", { id: p.id, decision: "approve" });
+  assert.match(asked.text, /^Not posted: a post goes out only on the founder's own yes, and they have no posting rule\..*click Mark as posted/s);
+  assert.equal(c1Card(p.id).status, "pending");
+  // Under the owner's rule the owner's AI marks it
+  main.prepare(`INSERT OR REPLACE INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
   const done = await tool("decideCard", { id: p.id, decision: "approve" });
+  main.prepare(`DELETE FROM post_rule`).run();
   assert.equal(done.isError, false, done.text);
   assert.equal(c1Card(p.id).status, "done", "a post approved is a post the founder posted");
   assert.match(done.text, /^Marked as posted: Launch post\./);
@@ -6217,9 +6278,29 @@ companies.c1.db.exec(STRIPE_LOCAL_SQL);
 const liveKey = "opsk_live_" + "A".repeat(42) + "L";
 
 /** A live Stripe request's confirm link, opened or clicked in a browser */
-const openLink = (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie } } : {});
-const clickLink = (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
-  call(url, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+/** A rule outlasts a batch's 10 minutes: refused with a batch's check and one
+ *  made for something else, the link still unused (entry: its inbox entry) */
+async function ownCheck(url: string, entry: string) {
+  for (const purpose of [undefined, "passkeys", "cf_AAAAAAAAAAAAAAAA"]) {
+    const r = await call(url, { method: "POST", headers: sameSite(await stepped(founder, purpose), { "content-type": "application/x-www-form-urlencoded" }), body: "decision=approve" });
+    assert.equal(r.status, 303, String(purpose));
+    assert.equal(new URL(r.headers.get("location")!, ORIGIN).searchParams.get("for"), entry);
+  }
+}
+/** The founder's session with a passkey check a moment ago (stepup.ts: approving needs one; its own checks: confirmations-test.ts) */
+const stepped = async (cookie: string, purpose?: string) => {
+  const user = /sess_([A-Za-z0-9]+)_/.exec(decodeURIComponent(cookie))?.[1];
+  return user ? `${cookie}; ${await stepupFor(main, SECRET, user, { purpose })}` : cookie;
+};
+const openLink = async (url: string, cookie?: string) => call(url, cookie ? { headers: { cookie: await stepped(cookie) } } : {});
+const clickLink = async (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) => {
+  const click = async (purpose?: string) =>
+    call(url, { method: "POST", headers: sameSite(await stepped(cookie, purpose), { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
+  const r = await click();
+  // A rule: sent to a check for it alone, then clicked again
+  const only = r.status === 303 && new URL(r.headers.get("location")!, ORIGIN).searchParams.get("for");
+  return only ? click(only) : r;
+};
 
 await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
@@ -6475,6 +6556,7 @@ await test("decideCard and stripeRule: allowing an app's kind of live request is
     assert.equal((await clickLink(byModel.data.approvalUrl, three)).status, 404);
     assert.equal(rules().length, 0);
     // The founder's click allows it
+    await ownCheck(byModel.data.approvalUrl, q(`SELECT id FROM confirmation WHERE card_id = ?`, byModel.data.card.id)[0].id);
     const allowed = await clickLink(byModel.data.approvalUrl, founder);
     assert.equal(allowed.status, 200);
     assert.match(await allowed.text(), /Allowed.*shop can send this kind of live request now/s);
@@ -6547,6 +6629,221 @@ await test("decideCard and stripeRule: allowing an app's kind of live request is
     assert.equal((await tool("stripeRule", { kind: "rule-c2", action: "revoke" })).isError, true);
     assert.equal(q(`SELECT revoked_at FROM stripe_app_rule WHERE id = 'rule-c2'`)[0].revoked_at, null);
   });
+});
+
+await test("posts (finding M4): the agent's decideCard approve on a post only gives the founder its confirm link, unless the owner's posting rule covers it; the rule only by the owner's click; stopped at once; the page shows the post and won't post one changed since", async () => {
+  clearCards();
+  // One X account of the founder's, and X answering
+  const keys = { X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret" };
+  Object.assign(env, keys);
+  Object.assign(doEnvExtra, keys);
+  const tweets: string[] = [];
+  cimdDocs.set("https://api.x.com/2/tweets", () => {
+    tweets.push("t");
+    return Response.json({ data: { id: String(7000 + tweets.length), text: "" } }, { status: 201 });
+  });
+  main.prepare("DELETE FROM post_rule").run();
+  main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'post_rule:%' OR kind LIKE 'social_posts:%' OR kind LIKE 'x_post%'").run();
+  try {
+    // Connected by the owner's own connection (the rule can cover it), and a second X account by an admin's (never)
+    main.prepare(`INSERT OR IGNORE INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-owner-x', 'u1', 'c1', 'full', 'x', 'x', ?), ('g-admin-x', 'u2', 'c1', 'full', 'x', 'x', ?)`).run(now, now);
+    assert.ok("key" in (await saveAccount(env, "c1", "x", { profile: { id: "333", handle: "acme_co" }, tokens: { access: "xat", refresh: "xrt", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x", connectedBy: "u1" })));
+    const adminX = await saveAccount(env, "c1", "x", { profile: { id: "444", handle: "admin_own" }, tokens: { access: "xat2", refresh: "xrt2", expiresAt: Date.now() + 3600_000 }, grantId: "g-admin-x", add: true, connectedBy: "u2" });
+    assert.ok("key" in adminX);
+    // A freelancer's, through the owner's social link: the owner's grant, but not the owner's sign-in
+    const linkX = await saveAccount(env, "c1", "x", { profile: { id: "555", handle: "freelancer" }, tokens: { access: "xat3", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x", add: true });
+    assert.ok("key" in linkX);
+    const covered = await ruleChannels(DB, "c1", "u1");
+    assert.ok(covered.includes("x"), JSON.stringify(covered));
+    assert.ok(!covered.includes(`x:${(adminX as any).key}`), "not the admin's own account");
+    assert.ok(!covered.includes(`x:${(linkX as any).key}`), "not one a social link's contributor connected");
+    const propose = async (text: string) => toolJson(await callTool(T, "proposeCard", { kind: "post", title: text, payload: { text, channels: ["x"] } })).card.id as string;
+    const id = await propose("We launched");
+    const listed = await tool("pendingApprovals");
+    assert.match(listed.text, /Posting rule: none, so a post waits for the founder's own yes/);
+    assert.equal(listed.data.postingRule, null);
+    assert.match(listed.data.cards.find((c: any) => c.id === id).approve.does, /^Posts it now on X/);
+
+    // No rule: no post, the post's confirm link; the edit is kept
+    const byModel = await tool("decideCard", { id, decision: "approve", text: "We launched today" });
+    assert.equal(byModel.isError, false, byModel.text);
+    assert.match(byModel.text, /^Not posted: a post goes out only on the founder's own yes, and they have no posting rule\. Ask the founder first: show them the text and where it goes \(your changes are saved on the card\)\. When they say yes, give them this link/);
+    assert.match(byModel.text, /decideApproval postingRule, when they ask for it/);
+    assert.equal(byModel.data.waiting, true);
+    const link: string = byModel.data.approvalUrl;
+    assert.match(link, /^https:\/\/openpolsia\.com\/mcp\/approve\/opap_/);
+    assert.equal(tweets.length, 0, "nothing posted");
+    assert.equal(c1Card(id).status, "pending");
+    assert.equal(JSON.parse(c1Card(id).payload).text, "We launched today");
+    // The company DO's MCP path posts nothing either way for the model: only this link's click does
+
+    // The page: the post as it goes out, for the signed-in founder only
+    assert.equal((await openLink(link)).status, 302);
+    assert.equal((await openLink(link, three)).status, 404);
+    const page = await openLink(link, founder);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /Post this post for Acme\?/);
+    assert.match(html, /<strong>Posts on:<\/strong> X</);
+    assert.match(html, /<strong>When:<\/strong> at once</);
+    assert.match(html, /We launched today/);
+    const seenOf = (h: string) => h.match(/name="seen" value="([0-9a-f]{32})"/)![1];
+    const clickPost = (url: string, seen: string, decision = "approve") => call(url, { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body: form({ decision, seen }) });
+    // Changed after the page was read: not posted, the link stays
+    assert.equal((await tool("decideCard", { id, decision: "edit", text: "We launched today!!" })).isError, false);
+    const changed = await clickPost(link, seenOf(html));
+    assert.equal(changed.status, 409);
+    assert.match(await changed.text(), /changed since you opened this page/);
+    assert.equal(tweets.length, 0);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link WHERE card_id = ? AND used_at IS NOT NULL`, id)[0].n, 0, "the link still works");
+    // The object's own check, next to the post's claim (cards.ts approvePost): an old page's hash posts nothing
+    const stale = await COMPANY_DO.get("c1").mcpLinkCardDecision({ id: "c1", slug: "acme", name: "Acme" }, id, "approve", "founder@example.com", "link", seenOf(html));
+    assert.equal(stale.status, 400);
+    assert.match(String(stale.body.error), /changed since this page was opened/);
+    assert.equal(tweets.length, 0);
+    assert.equal(c1Card(id).status, "pending");
+    // An edit while the page is being made: it shows the text its hash is of, never the older one
+    beforePostSeen = (cardId) => companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$.text', 'Edited in between') WHERE id = ?", cardId);
+    const between = await (await openLink(link, founder)).text();
+    beforePostSeen = null;
+    assert.match(between, /Edited in between/);
+    assert.doesNotMatch(between, /We launched today/);
+    const read = (await COMPANY_DO.get("c1").mcpPostSeen({ id: "c1", slug: "acme", name: "Acme" }, id)) as any;
+    assert.equal(seenOf(between), read.shown.seen);
+    companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$.text', 'We launched today!!') WHERE id = ?", id);
+    // Read again, Post: posted once, decided by the founder on the link
+    const again = await (await openLink(link, founder)).text();
+    assert.match(again, /We launched today!!/);
+    // One post needs no passkey and isn't in the passkey inbox
+    const bare = (path: string, body?: string) => call(path, body === undefined ? { headers: { cookie: founder } } : { method: "POST", headers: sameSite(founder, { "content-type": "application/x-www-form-urlencoded" }), body });
+    assert.doesNotMatch(await (await bare(link)).text(), /passkey/);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ?`, id)[0].n, 0);
+    const done = await clickPost(link, seenOf(again));
+    const doneText = await done.text();
+    assert.equal(done.status, 200, doneText.match(/<main>([^]*)<\/main>/)?.[1]);
+    assert.match(doneText, /Posted.*Posted on X: https:\/\/x\.com\/acme_co\/status\/7001/s);
+    assert.equal(tweets.length, 1);
+    assert.equal(c1Card(id).status, "done");
+    assert.equal(c1Card(id).decided_via, "link");
+    assert.equal((await clickPost(link, seenOf(again))).status, 410, "once");
+
+    // The rule: only the owner's click turns it on (the model can't approve its card)
+    assert.match((await tool("postRule", { action: "allow", networks: ["tiktok"] })).text, /networks: `tiktok` is not one of x, linkedin/);
+    assert.match((await tool("postRule", { action: "allow", maxPerDay: 0 })).text, /maxPerDay/);
+    const ask = await tool("postRule", { action: "allow", networks: ["linkedin"] });
+    assert.equal(ask.isError, false, ask.text);
+    assert.match(ask.text, /^Not on yet: only the owner turns on a posting rule\. Give the founder this link/);
+    assert.match(ask.text, /the owner's own AI may approve its own post cards on LinkedIn, from the accounts the owner connected, until the owner stops it/);
+    assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0, "nothing on yet");
+    const ruleCard = (await tool("pendingApprovals")).data.cards.find((c: any) => c.id === ask.data.cardId);
+    assert.equal(ruleCard.tag, "Posting rule");
+    assert.equal(ruleCard.approver, "owner");
+    const viaModel = await tool("decideCard", { id: ask.data.cardId, decision: "approve" });
+    assert.match(viaModel.text, /^Not allowed here: only the owner turns on a posting rule, in their browser/);
+    assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0);
+    const direct = await COMPANY_DO.get("c1").mcpFounderCard({ id: "c1", slug: "acme", name: "Acme" }, ask.data.cardId, "decide", { action: "approve" });
+    assert.equal(direct.status, 400, "the DO's MCP path can't run it, whoever calls");
+    const rulePage = await (await openLink(ask.data.approvalUrl, founder)).text();
+    assert.match(rulePage, /Let your AI approve its own posts\?/);
+    assert.match(rulePage, /Allow means the owner(?:'|&#0?39;|&#x27;|&apos;)s own AI may approve its own post cards on LinkedIn/);
+    // ... which lets the AI post from then on: the owner's passkey, and it waits in their inbox
+    const noKey = await bare(ask.data.approvalUrl, "decision=approve");
+    assert.equal(noKey.status, 303);
+    const entry = q(`SELECT id FROM confirmation WHERE card_id = ?`, ask.data.cardId)[0].id;
+    assert.equal(new URL(noKey.headers.get("location")!, ORIGIN).searchParams.get("for"), entry);
+    await ownCheck(ask.data.approvalUrl, entry);
+    assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM confirmation WHERE card_id = ? AND status = 'pending'`, ask.data.cardId)[0].n, 1);
+    const allowed = await clickLink(ask.data.approvalUrl, founder);
+    const allowedText = await allowed.text();
+    assert.equal(allowed.status, 200, allowedText);
+    assert.match(allowedText, /Allowed/);
+    assert.deepEqual(q("SELECT networks, max_per_day, user_id FROM post_rule WHERE company_id = 'c1'"), [{ networks: '["linkedin"]', max_per_day: null, user_id: "u1" }]);
+    // It doesn't cover X: still the link
+    const id2 = await propose("Second post");
+    const notX = await tool("decideCard", { id: id2, decision: "approve" });
+    assert.match(notX.text, /^Not posted: the founder's posting rule doesn't cover X\./);
+    assert.doesNotMatch(notX.text, /decideApproval postingRule, when/);
+    assert.equal(tweets.length, 1);
+
+    // A rule for every network, at most 1 a day: the agent posts once, then the link again
+    const all = await tool("postRule", { action: "allow", maxPerDay: 1 });
+    assert.match(all.text, /Until then the rule that is on stays: the owner's own AI may approve its own post cards on LinkedIn/);
+    assert.equal(c1Card(ask.data.cardId).status, "approved");
+    assert.equal((await clickLink(all.data.approvalUrl, founder)).status, 200);
+    assert.deepEqual(q("SELECT networks, max_per_day FROM post_rule WHERE company_id = 'c1'"), [{ networks: "[]", max_per_day: 1 }]);
+    const shown = await tool("pendingApprovals");
+    assert.match(shown.text, /Posting rule: on, the owner's own AI may approve its own post cards on every network but TikTok, at most 1 a day, from the accounts the owner connected, until the owner stops it .* \(0 used today\)\./);
+    assert.deepEqual({ ...shown.data.postingRule, since: "" }, { networks: [], maxPerDay: 1, usedToday: 0, since: "" });
+    const notes = accountNotes.length;
+    const posted = await tool("decideCard", { id: id2, decision: "approve" });
+    assert.equal(posted.isError, false, posted.text);
+    assert.match(posted.text, /^Posted: Second post\. Under the founder's posting rule: tell them what went out\./);
+    assert.equal(tweets.length, 2);
+    assert.equal(c1Card(id2).status, "done");
+    assert.ok(accountNotes.slice(notes).some((n) => / under your posting rule$/.test(n.what)), "the founder's activity says so");
+    // The admin's own X account (connected by their connection): never under the rule
+    const theirs = toolJson(await callTool(T, "proposeCard", { kind: "post", title: "On the admin's X", payload: { text: "Hi", channels: [`x:${(adminX as any).key}`] } })).card.id as string;
+    const notTheirs = await tool("decideCard", { id: theirs, decision: "approve" });
+    assert.match(notTheirs.text, /^Not posted: it posts on an account the owner didn't connect themselves/);
+    assert.equal(tweets.length, 2);
+    assert.equal(c1Card(theirs).status, "pending");
+    const id3 = await propose("Third post");
+    const capped = await tool("decideCard", { id: id3, decision: "approve" });
+    assert.match(capped.text, /^Not posted: the founder's posting rule allows 1 a day, and today's are used\./);
+    assert.equal(tweets.length, 2);
+    main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'post_rule:%'").run();
+    // The company changed hands: the old owner's rule counts no more
+    main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
+    const handed = await tool("decideCard", { id: id3, decision: "approve" }).catch((e) => ({ isError: true, text: String(e) }));
+    main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`).run();
+    assert.equal(tweets.length, 2, "not under a rule of someone who no longer owns it");
+    assert.doesNotMatch(handed.text, /^Posted/);
+    // Stopped at once (no link): every post waits again
+    const stop = await tool("postRule", { action: "revoke" });
+    assert.match(stop.text, /^Stopped: every post waits for the founder's own yes again\./);
+    assert.equal(q("SELECT COUNT(*) AS n FROM post_rule")[0].n, 0);
+    assert.match((await tool("postRule", { action: "revoke" })).text, /There is no posting rule/);
+    assert.match((await tool("decideCard", { id: id3, decision: "approve" })).text, /^Not posted: a post goes out only on the founder's own yes/);
+    assert.equal(tweets.length, 2);
+    // Rejecting stays direct
+    assert.equal((await tool("decideCard", { id: id3, decision: "reject" })).isError, false);
+    assert.equal(c1Card(id3).status, "rejected");
+  } finally {
+    for (const k of Object.keys(keys)) delete env[k], delete doEnvExtra[k];
+    cimdDocs.delete("https://api.x.com/2/tweets");
+    main.prepare("DELETE FROM social_account WHERE company_id = 'c1'").run();
+    main.prepare("DELETE FROM post_rule").run();
+    clearCards();
+  }
+});
+
+await test("the posting rule's limits: TikTok and a colleague's own account are never covered; networks named only from the list", () => {
+  const rule = { networks: [] as string[], maxPerDay: null, userId: "u1", createdAt: now };
+  const mine = ["x", "x:own1", "linkedin", "linkedin:own2"];
+  assert.equal(ruleGap(rule, ["x", "linkedin"], mine), null);
+  assert.equal(ruleGap(rule, [], []), null, "nothing posts (marked as posted)");
+  assert.match(String(ruleGap(rule, ["x", "tiktok"], [...mine, "tiktok"])), /TikTok always needs the founder's own approval/);
+  // Anyone else's: an admin's own, a colleague's, one through Unipile (ruleChannels never lists those)
+  assert.match(String(ruleGap(rule, ["linkedin:unipile9"], mine)), /an account the owner didn't connect themselves/);
+  assert.match(String(ruleGap(rule, ["x", "linkedin:colleague"], mine)), /an account the owner didn't connect themselves/);
+  assert.equal(ruleGap(rule, ["linkedin:own2"], mine), null, "another account of the owner's own");
+  assert.match(String(ruleGap({ ...rule, networks: ["linkedin"] }, ["x", "linkedin"], mine)), /doesn't cover X$/);
+  assert.deepEqual(cleanRuleInput({}), { networks: [], maxPerDay: null });
+  assert.deepEqual(cleanRuleInput({ networks: ["X", "linkedin", "x"], maxPerDay: 3 }), { networks: ["x", "linkedin"], maxPerDay: 3 });
+  assert.match((cleanRuleInput({ networks: ["tiktok"] }) as any).error, /TikTok/);
+  assert.match((cleanRuleInput({ networks: ["myspace"] }) as any).error, /unknown myspace/);
+  assert.match((cleanRuleInput({ maxPerDay: 51 }) as any).error, /1 to 50/);
+});
+
+await test("a post's confirm page hash (postSeen): its words and its media's own fingerprints, never a link; media that can't be read give no hash", async () => {
+  const payload = { text: "Hi", channels: ["x"], media: ["images/a.png"] };
+  const fp = (etag: string) => ({ mediaFingerprint: async () => ({ "images/a.png": etag }) });
+  const hash = async (p: Record<string, unknown>, etag: string) => ((await postSeen(p, fp(etag))) as any).seen;
+  assert.equal(await hash(payload, "etag:1"), await hash({ ...payload }, "etag:1"));
+  assert.notEqual(await hash(payload, "etag:1"), await hash(payload, "etag:2"), "the same path, another image");
+  assert.notEqual(await hash(payload, "etag:1"), await hash({ ...payload, text: "Hi!" }, "etag:1"));
+  assert.deepEqual(await postSeen(payload, { mediaFingerprint: async () => ({ error: "There is no file images/a.png" }) }), { error: "There is no file images/a.png" });
 });
 
 await test("overview: the seeded company's apps, visitors, errors, sign-ups, revenue this month, waiting cards and mail, domains, usage and plan (text too)", async () => {
@@ -7127,7 +7424,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
     // launch holds several recipes (its shop and downloads with their code), each file read only when needed; add-booking
     // and grow carry app templates (their code: grow's waitlist, short links, survey, customer list and sales pipeline with its JSON routes)
     // start-my-business, grow and launch also hold the tools' details (apps.md, domains-and-email.md, social.md, payments.md; env.COMPANY in customer-login.md)
-    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_000 : 50_000), `${name}: ${total} bytes`);
+    assert.ok(total <= (name === "add-booking" ? 60_000 : name === "grow" ? 160_000 : name === "launch" ? 95_000 : name === "start-my-business" ? 116_500 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);

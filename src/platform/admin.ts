@@ -6,10 +6,20 @@
 // /admin/access with the passkey, and the client gets a bearer token that
 // expires after 30 days. It stops working at once when its user's email
 // leaves ADMIN_EMAILS, and DELETE /admin/api/token revokes it (opadmin.sh
-// logout). Every admin call is written to admin_audit.
+// logout). Every admin call is written to admin_audit (who, the path, the
+// company when there is one, when; scripts/admin-audit-test.ts checks each
+// route). A call on one company (its data, apps, app logs, settings, ads,
+// domains, files) is also written, after it ran, to that company's own
+// activity (company_audit, kind "system", via "admin": "Firmkit admin
+// (<email>)", admin.view or admin.change, what, never the content; a dry
+// run is a view; nothing for a refusal that did nothing), which its owner
+// and admins read with the members tool's "activity" (companyAdminAudit,
+// companyOfCall). Reports across all companies (lists, funnels, the context
+// list, backfills) are in admin_audit only. Access to the Cloudflare
+// account itself (its dashboard, wrangler) is not seen here.
 
 import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
-import { forgetAudit } from "./audit";
+import { forgetAudit, recordAudit } from "./audit";
 import { fileTotalsBackfill, fileTotalsCheck } from "../capabilities/files/file-index-cold";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
@@ -47,7 +57,7 @@ import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../ca
 import { planMove } from "../capabilities/payments/plan-move";
 import { sampleReminders, sendOnboardingReminders } from "../capabilities/payments/stripe-onboarding-reminder";
 import { sendPlatformEmail } from "../capabilities/email/mail";
-import { BRANDS } from "./brand";
+import { BRANDS, brandOf } from "./brand";
 import { adminPageElsewhere, adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { newCompanyObject } from "./company-place";
@@ -59,6 +69,7 @@ import { buildPreview, builderScript, markReady, putLive, startBuilds } from "./
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
+import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { waitlistForAdmin } from "./waitlist";
@@ -157,6 +168,46 @@ async function audit(env: Env, actor: Actor, request: Request, companyId?: strin
   await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
     .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
     .run();
+}
+
+/** A platform admin's look at or change to one company, in that company's
+ *  own activity: who (the admin's email), what (`what`: the part looked at
+ *  or changed, never the content or a body), when. Never throws. */
+async function companyAdminAudit(env: Env, actor: Actor, company: { id: string; brand?: string | null }, request: Request, what: string, dryRun = false) {
+  const email = actor.label.startsWith("web:")
+    ? actor.label.slice(4)
+    : (await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(actor.userId).first<{ email: string | null }>().catch(() => null))?.email;
+  const read = request.method === "GET" || request.method === "HEAD" || dryRun;
+  await recordAudit(env.DB, {
+    companyId: company.id,
+    kind: "system",
+    label: `${brandOf(company.brand).name} admin (${email || actor.label})`,
+    via: "admin",
+    action: read ? "admin.view" : "admin.change",
+    detail: dryRun ? `${what} (dry run)` : what
+  });
+}
+
+/** Whether a call's answer means it ran (or partly ran: a 5xx after some
+ *  of it), so it goes in the company's activity; a refusal (4xx) did nothing */
+const ran = (res: Response) => res.status < 400 || res.status >= 500;
+
+/** The company a call names: ?company= or a JSON body's company (id or
+ *  slug), else what its campaign id (ads) or hostname (an app user's
+ *  domain) belongs to. The body is read from a copy, up to 1 MB. */
+async function companyOfCall(env: Env, request: Request, url: URL): Promise<{ id: string; brand: string | null; body: Record<string, any> | null } | null> {
+  let body: Record<string, any> | null = null;
+  if (request.method !== "GET" && request.method !== "HEAD" && Number(request.headers.get("content-length") || 0) <= 1_000_000) {
+    body = jsonObject(await request.clone().text().catch(() => ""));
+  }
+  const one = (sql: string, v: string) => env.DB.prepare(sql).bind(v).first<{ id: string; brand: string | null }>().catch(() => null);
+  const ref = url.searchParams.get("company") || (typeof body?.company === "string" ? body.company : "");
+  let c = ref ? await one(`SELECT id, brand FROM "company" WHERE id = ?1 OR slug = lower(?1)`, ref.trim()) : null;
+  if (!c && typeof body?.id === "string" && url.pathname.startsWith("/admin/api/ads/"))
+    c = await one(`SELECT c.id, c.brand FROM ad_campaign a JOIN "company" c ON c.id = a.company_id WHERE a.id = ?`, body.id);
+  if (!c && typeof body?.hostname === "string" && url.pathname === "/admin/api/app-user-domains/off")
+    c = await one(`SELECT c.id, c.brand FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE d.hostname = ?`, body.hostname.trim().toLowerCase());
+  return c ? { ...c, body } : null;
 }
 
 /** A JSON body as an object, or null. */
@@ -444,24 +495,36 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
 
   // Ads (ads-admin.ts): campaigns, the tick, test actions, Snap's sign-in
+  // (a call on one company: also in its activity, after it ran)
   if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {
-    await audit(env, actor, request);
-    return (await handleAdsAdmin(request, env, url, actor)) || json({ error: "Not found" }, 404);
+    const target = await companyOfCall(env, request, url);
+    await audit(env, actor, request, target?.id ?? null);
+    const res = (await handleAdsAdmin(request, env, url, actor)) || json({ error: "Not found" }, 404);
+    const action = String(target?.body?.action || "").slice(0, 40);
+    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `ads: ${action || path.slice("/admin/api/ads/".length)}`, ["read", "validate", "network-state"].includes(action));
+    return res;
   }
 
   // An app's users' own domains (app-user-domains.ts): list, and switch off
   // one hostname or all of an app's
   if (path === "/admin/api/app-user-domains" || path === "/admin/api/app-user-domains/off") {
-    await audit(env, actor, request);
-    return (await handleAppUserDomainsAdmin(request, env, url)) || json({ error: "Not found" }, 404);
+    const target = await companyOfCall(env, request, url);
+    await audit(env, actor, request, target?.id ?? null);
+    const res = (await handleAppUserDomainsAdmin(request, env, url)) || json({ error: "Not found" }, 404);
+    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, method === "GET" ? "its apps' users' own domains" : "an app's users' own domains switched off");
+    return res;
   }
 
   // Domains moved into the registrar account (domain-admin.ts): unclaimed,
   // the DNS copy before a move (the source token is in the body only: the
   // audit keeps the path), the import
   if (path.startsWith("/admin/api/domains/")) {
-    await audit(env, actor, request);
-    return (await handleDomainsAdmin(request, env, url)) || json({ error: "Not found" }, 404);
+    const target = await companyOfCall(env, request, url);
+    await audit(env, actor, request, target?.id ?? null);
+    const res = (await handleDomainsAdmin(request, env, url)) || json({ error: "Not found" }, 404);
+    const domain = typeof target?.body?.domain === "string" ? ` ${target.body.domain.slice(0, 100)}` : typeof target?.body?.zone === "string" ? ` ${target.body.zone.slice(0, 100)}` : "";
+    if (target && ran(res)) await companyAdminAudit(env, actor, target, request, `domains: ${path.slice("/admin/api/domains/".length)}${domain}`, target.body?.apply === false);
+    return res;
   }
 
   // Notices to every account (notices.ts): drafts, the dry run, batches, the log
@@ -516,6 +579,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const stub = found.stub as unknown as PassStub;
     const c = found.company;
     if (method === "GET") {
+      // (the POST writes its own entry: context-pass.ts runPass)
+      await companyAdminAudit(env, actor, c, request, "the context pass's material: documents, website pages, apps, team, numbers");
       const [material, numbers, team, parent] = await Promise.all([
         stub.passMaterial(),
         last30(env.DB, c.id),
@@ -566,25 +631,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   const buildReady = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/ready$/);
   if (buildReady && method === "POST") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildReady[1]);
     const r = await markReady(env, buildReady[1]);
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildSeen = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/preview$/);
   if (buildSeen && method === "GET") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildSeen[1]);
     const r = await buildPreview(env, buildSeen[1]);
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildLive = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/live$/);
   if (buildLive && method === "POST") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildLive[1]);
     const r = await putLive(env, buildLive[1], String(jsonObject(await request.text())?.version || ""));
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
   const buildClaude = path.match(/^\/admin\/api\/start-builds\/([0-9a-f-]{36})\/claude$/);
   if (buildClaude && method === "POST") {
-    await audit(env, actor, request);
+    await audit(env, actor, request, buildClaude[1]);
     const r = await builderScript(env, buildClaude[1], issuerOf(env, url));
     return "error" in r ? json({ error: r.error }, 409) : json(r);
   }
@@ -694,6 +759,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     }
     return json({ companies: ids.length, repos, apps, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
   }
+  // POST {apply?, after?, limit?}: data read from social networks, once
+  // after the deploy of the one rule (social-retention.ts): in each live
+  // company's object only what its connected accounts own stays (messages,
+  // numbers, quotes in answer cards), within 29 days. A dry run unless
+  // {"apply": true}: the same selection, counted per company, nothing
+  // changed. The daily cron reaches only companies with an account or inbox
+  // row; this reaches the rest. Idempotent. By id; "next" for the next page.
+  if (path === "/admin/api/social-retention/backfill" && method === "POST") {
+    const b = jsonObject(await request.text());
+    if (b?.apply !== undefined && typeof b.apply !== "boolean") return json({ error: "apply: true or false." }, 400);
+    if (b?.apply === true && b.dryRun !== undefined && b.dryRun !== false) return json({ error: "Either dryRun or apply, not both." }, 400);
+    const apply = b?.apply === true;
+    const after = typeof b?.after === "string" ? b.after : "";
+    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
+    await audit(env, actor, request, null, { apply, after, limit });
+    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string; slug: string | null }>();
+    const page = results || [];
+    return json({ dryRun: !apply, companies: page.length, ...(await backfillSocialData(env, page, apply)), next: page.length === limit ? page[page.length - 1].id : null });
+  }
   // POST {after?, limit?}: each company's document "Business Profile"
   // becomes FIRM.md (firm-md.ts), as its object does once on its own; for
   // the companies nobody opened since. Idempotent. By id; "next" for the
@@ -748,12 +832,46 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // size: pages of 1000 keys (at most 50 a call), "next" to go on; when
   // done (next null), its kept total is counted again ("off": how far).
   if (path === "/admin/api/file-total/reconcile" && method === "POST") {
-    await audit(env, actor, request);
     const b = jsonObject(await request.text());
     const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
     if (!company) return json({ error: "company: a company id" }, 400);
+    await audit(env, actor, request, company);
     const pages = Math.min(Math.max(Math.floor(Number(b?.pages)) || 20, 1), 50);
-    return json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
+    const res = json({ company, ...(await reconcileFilesPages(env, company, { after: typeof b?.after === "string" ? b.after : null, pages })) });
+    const row = await env.DB.prepare(`SELECT id, brand FROM "company" WHERE id = ?`).bind(company).first<{ id: string; brand: string | null }>().catch(() => null);
+    if (row) await companyAdminAudit(env, actor, row, request, "its file index checked against storage and fixed");
+    return res;
+  }
+  // GET ?after=&limit=: a page of companies (by id; "next" for the next
+  // page) and, per company, the app versions from before roles were
+  // recorded, live or a rollback away, that judging by the company's
+  // history (app-trust.ts) would leave without their secrets, live Stripe
+  // key or phone key ("member"), or that match nothing in it since members
+  // exist ("unmatched": they keep them; check by hand). moved: the app came
+  // from another company. Read-only: run it before APP_TRUST_FROM is set
+  // (judging: "on" once it is).
+  if (path === "/admin/api/app-trust/dry-run" && method === "GET") {
+    await audit(env, actor, request);
+    const after = url.searchParams.get("after") || "";
+    const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 50, 1), 200);
+    const { results } = await env.DB.prepare(`SELECT c.id, c.slug, u.email AS owner FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id > ? ORDER BY c.id LIMIT ?`)
+      .bind(after, limit)
+      .all<{ id: string; slug: string | null; owner: string | null }>();
+    const rows = results || [];
+    const companies: { id: string; slug: string | null; owner: string | null; versions: unknown[] }[] = [];
+    const failed: string[] = [];
+    for (const c of rows) {
+      try {
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { appTrustDryRun(): Promise<unknown[]> };
+        const versions = await stub.appTrustDryRun();
+        if (versions.length) companies.push({ ...c, versions });
+      } catch (e) {
+        failed.push(c.id);
+        console.error("app trust dry run failed", c.id, String(e).slice(0, 200));
+      }
+    }
+    const from = Date.parse(String(env.APP_TRUST_FROM || ""));
+    return json({ judging: Number.isFinite(from) && from <= Date.now() ? "on" : "off", scanned: rows.length, companies, failed, next: rows.length === limit ? rows[rows.length - 1].id : null });
   }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one
@@ -1057,160 +1175,186 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const bodyText = method === "POST" ? await request.text() : "";
     const body = method === "POST" ? jsonObject(bodyText) : null;
     await audit(env, actor, request, company.id);
-    const doGet = async (p: string) => {
-      const r = await stub.fetch(new Request("https://do" + p));
-      return r.ok ? r.json() : null;
-    };
+    // In the company's activity after it ran: a dry run as a view, nothing for a refusal
+    const dryRun = (sub === "/stripe/fee-returns" || sub === "/stripe/fee-rebate") && body?.apply !== true;
+    const res = await (async (): Promise<Response> => {
+      const doGet = async (p: string) => {
+        const r = await stub.fetch(new Request("https://do" + p));
+        return r.ok ? r.json() : null;
+      };
 
-    // POST /admin/api/company/:id/phone/meter: charge this company's phone
-    // usage now (the last days and today), as the daily run does; for
-    // support and checks (phone.ts)
-    if (sub === "/phone/meter" && method === "POST") {
-      return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
-    }
-    // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
-    // monthly budget (founders have no field for it). Lower than the plan's
-    // default, or up to $500 for a paid company while raising is allowed
-    // (RECONCILE_OK and a recent reconciliation, usage.ts raiseAllowed);
-    // force: true sets it up to $500 whatever the gate says (an override)
-    if (sub === "/usage/budget" && method === "POST") {
-      const out = await (stub as unknown as { appSetBudget(v: unknown, force: boolean): Promise<{ usage: unknown } | { error: string }> }).appSetBudget(body?.usd, body?.force === true);
-      return json(out, "error" in out ? 400 : 200);
-    }
-    // POST /admin/api/company/:id/usage/cloud {month: "YYYY-MM", ignore?: true|false}:
-    // set a month's Cloudflare numbers aside for this company (deleted and
-    // not taken again, e.g. after a wrong stop), or take them again
-    if (sub === "/usage/cloud" && method === "POST") {
-      const out = await (stub as unknown as { appIgnoreCloud(m: string, ignore: boolean): Promise<{ usage: unknown } | { error: string }> }).appIgnoreCloud(String(body?.month || ""), body?.ignore !== false);
-      return json(out, "error" in out ? 400 : 200);
-    }
-
-    // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true, after?, limit?, includeDisputes?: 1}:
-    // OpenPolsia's fee on the company's refunds that didn't go back (refunds
-    // from before fees went back by themselves); lost disputes only with
-    // includeDisputes (1 or true), and only those lost from the start of
-    // that rule (older ones keep the fee), one page of up to 100
-    // charges (newest first; pass the answer's `next` as `after` for the
-    // next page). A dry run by default: the charges and how much of each fee
-    // would go back; apply: true returns it (what went back is read from
-    // Stripe first, so never twice). A failure stops the page: the answer
-    // has what went back before it and the error (502). Nothing else
-    // touches past refunds.
-    if (sub === "/stripe/fee-returns" && method === "POST") {
-      const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
-      if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
-      const after = typeof body?.after === "string" ? body.after : undefined;
-      const limit = typeof body?.limit === "number" ? body.limit : undefined;
-      try {
-        const includeDisputes = body?.includeDisputes === true || body?.includeDisputes === 1 || body?.includeDisputes === "1";
-        const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true, after, limit, includeDisputes });
-        return json(out, "charges" in out ? (out.error ? 502 : 200) : 400);
-      } catch (e) {
-        return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
+      // POST /admin/api/company/:id/phone/meter: charge this company's phone
+      // usage now (the last days and today), as the daily run does; for
+      // support and checks (phone.ts)
+      if (sub === "/phone/meter" && method === "POST") {
+        return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
       }
-    }
-
-    // POST /admin/api/company/:id/stripe/fee-rate {bps: 750 | null}: the
-    // company's own rate on its sales for a big-volume deal (fee.ts), in
-    // basis points from 0 to the standard 1000 (10%); null back to the
-    // standard. Only what the founder and the AI are told and what the
-    // estimate uses: Stripe takes what its Platform pricing rule for the
-    // account says, so set the deal there too (/admin/metrics lists
-    // payments where Stripe took more than the rate).
-    if (sub === "/stripe/fee-rate" && method === "POST") {
-      const bps = body?.bps;
-      if (bps !== null && !validFeeBps(bps)) return json({ error: `bps is a whole number from 0 to ${FEE_BPS} (${percentText(FEE_BPS)}), or null for the standard fee` }, 400);
-      try {
-        await env.DB.prepare(`UPDATE "company" SET fee_bps = ? WHERE id = ?`).bind(bps, company.id).run();
-      } catch (e) {
-        return json({ error: `not saved (migration 0069 applied?): ${String((e as Error)?.message || e).slice(0, 200)}` }, 500);
+      // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
+      // monthly budget (founders have no field for it). Lower than the plan's
+      // default, or up to $500 for a paid company while raising is allowed
+      // (RECONCILE_OK and a recent reconciliation, usage.ts raiseAllowed);
+      // force: true sets it up to $500 whatever the gate says (an override)
+      if (sub === "/usage/budget" && method === "POST") {
+        const out = await (stub as unknown as { appSetBudget(v: unknown, force: boolean): Promise<{ usage: unknown } | { error: string }> }).appSetBudget(body?.usd, body?.force === true);
+        return json(out, "error" in out ? 400 : 200);
       }
-      const now = await companyFeeBps(env.DB, company.id);
-      return json({ company: company.id, feeBps: bps, fee: feeText(now), note: "Set the same rate for this company's Stripe account in Stripe's Platform pricing (live and test); Stripe takes what that rule says." });
-    }
+      // POST /admin/api/company/:id/usage/cloud {month: "YYYY-MM", ignore?: true|false}:
+      // set a month's Cloudflare numbers aside for this company (deleted and
+      // not taken again, e.g. after a wrong stop), or take them again
+      if (sub === "/usage/cloud" && method === "POST") {
+        const out = await (stub as unknown as { appIgnoreCloud(m: string, ignore: boolean): Promise<{ usage: unknown } | { error: string }> }).appIgnoreCloud(String(body?.month || ""), body?.ignore !== false);
+        return json(out, "error" in out ? 400 : 200);
+      }
 
-    // POST /admin/api/company/:id/stripe/fee-rebate {month: "2026-12", mode?: "live"|"test", apply?: true, calls?}:
-    // the monthly refund of OpenPolsia's fee above the brackets for one
-    // month that is over (stripe-fee-rebates.ts): the month in euros, per
-    // currency the revenue, what OpenPolsia kept, the bracket fee's part
-    // and the refunds. A dry run by default; apply: true makes them with
-    // the month's lease (409 while the cron checks it) and brings its row
-    // up to date, which also clears a failed one. At most `calls` Stripe
-    // calls (default 200, at most 900); what is owed is read from Stripe
-    // first, so the cron and this never refund twice.
-    if (sub === "/stripe/fee-rebate" && method === "POST") {
-      const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
-      if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
-      try {
-        const out = await adminRebateMonth(env, company.id, mode, String(body?.month || ""), {
-          apply: body?.apply === true,
-          calls: typeof body?.calls === "number" ? body.calls : undefined
+      // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true, after?, limit?, includeDisputes?: 1}:
+      // OpenPolsia's fee on the company's refunds that didn't go back (refunds
+      // from before fees went back by themselves); lost disputes only with
+      // includeDisputes (1 or true), and only those lost from the start of
+      // that rule (older ones keep the fee), one page of up to 100
+      // charges (newest first; pass the answer's `next` as `after` for the
+      // next page). A dry run by default: the charges and how much of each fee
+      // would go back; apply: true returns it (what went back is read from
+      // Stripe first, so never twice). A failure stops the page: the answer
+      // has what went back before it and the error (502). Nothing else
+      // touches past refunds.
+      if (sub === "/stripe/fee-returns" && method === "POST") {
+        const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
+        if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
+        const after = typeof body?.after === "string" ? body.after : undefined;
+        const limit = typeof body?.limit === "number" ? body.limit : undefined;
+        try {
+          const includeDisputes = body?.includeDisputes === true || body?.includeDisputes === 1 || body?.includeDisputes === "1";
+          const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true, after, limit, includeDisputes });
+          return json(out, "charges" in out ? (out.error ? 502 : 200) : 400);
+        } catch (e) {
+          return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
+        }
+      }
+
+      // POST /admin/api/company/:id/stripe/fee-rate {bps: 750 | null}: the
+      // company's own rate on its sales for a big-volume deal (fee.ts), in
+      // basis points from 0 to the standard 1000 (10%); null back to the
+      // standard. Only what the founder and the AI are told and what the
+      // estimate uses: Stripe takes what its Platform pricing rule for the
+      // account says, so set the deal there too (/admin/metrics lists
+      // payments where Stripe took more than the rate).
+      if (sub === "/stripe/fee-rate" && method === "POST") {
+        const bps = body?.bps;
+        if (bps !== null && !validFeeBps(bps)) return json({ error: `bps is a whole number from 0 to ${FEE_BPS} (${percentText(FEE_BPS)}), or null for the standard fee` }, 400);
+        try {
+          await env.DB.prepare(`UPDATE "company" SET fee_bps = ? WHERE id = ?`).bind(bps, company.id).run();
+        } catch (e) {
+          return json({ error: `not saved (migration 0069 applied?): ${String((e as Error)?.message || e).slice(0, 200)}` }, 500);
+        }
+        const now = await companyFeeBps(env.DB, company.id);
+        return json({ company: company.id, feeBps: bps, fee: feeText(now), note: "Set the same rate for this company's Stripe account in Stripe's Platform pricing (live and test); Stripe takes what that rule says." });
+      }
+
+      // POST /admin/api/company/:id/stripe/fee-rebate {month: "2026-12", mode?: "live"|"test", apply?: true, calls?}:
+      // the monthly refund of OpenPolsia's fee above the brackets for one
+      // month that is over (stripe-fee-rebates.ts): the month in euros, per
+      // currency the revenue, what OpenPolsia kept, the bracket fee's part
+      // and the refunds. A dry run by default; apply: true makes them with
+      // the month's lease (409 while the cron checks it) and brings its row
+      // up to date, which also clears a failed one. At most `calls` Stripe
+      // calls (default 200, at most 900); what is owed is read from Stripe
+      // first, so the cron and this never refund twice.
+      if (sub === "/stripe/fee-rebate" && method === "POST") {
+        const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
+        if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
+        try {
+          const out = await adminRebateMonth(env, company.id, mode, String(body?.month || ""), {
+            apply: body?.apply === true,
+            calls: typeof body?.calls === "number" ? body.calls : undefined
+          });
+          return json(out, out.outcome === "locked" ? 409 : out.error ? 502 : 200);
+        } catch (e) {
+          return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
+        }
+      }
+
+      // GET /admin/api/company/:id/apps/:name/logs?env=production|preview&limit=50:
+      // an app's last log lines (as the dashboard's Logs fold has them)
+      const appLogs = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/logs$/);
+      if (appLogs && method === "GET") {
+        const q = new URLSearchParams({
+          app: appLogs[1],
+          env: url.searchParams.get("env") === "preview" ? "preview" : "production",
+          limit: String(Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50)))
         });
-        return json(out, out.outcome === "locked" ? 409 : out.error ? 502 : 200);
-      } catch (e) {
-        return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
+        const r = await stub.fetch(new Request(`https://do/app-logs?${q}`));
+        return json(await r.json().catch(() => ({ error: `company returned ${r.status}` })), r.status);
       }
-    }
 
-    // GET /admin/api/company/:id/apps/:name/logs?env=production|preview&limit=50:
-    // an app's last log lines (as the dashboard's Logs fold has them)
-    const appLogs = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/logs$/);
-    if (appLogs && method === "GET") {
-      const q = new URLSearchParams({
-        app: appLogs[1],
-        env: url.searchParams.get("env") === "preview" ? "preview" : "production",
-        limit: String(Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50)))
-      });
-      const r = await stub.fetch(new Request(`https://do/app-logs?${q}`));
-      return json(await r.json().catch(() => ({ error: `company returned ${r.status}` })), r.status);
-    }
-
-    if (sub === "" && method === "GET") {
-      // Bounded and side-effect free (see /admin-data in company-do.ts)
-      const full = url.searchParams.get("full") === "1" ? "?full=1" : "";
-      const [data, analytics] = await Promise.all([doGet("/admin-data" + full), doGet("/analytics/totals")]);
-      return json({ company, ...(data as object), analytics });
-    }
-    // App kill switch: POST /admin/api/company/:id/apps/:name/disable {reason?} (or /enable)
-    const appToggle = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(disable|enable)$/);
-    if (appToggle && method === "POST") {
-      return stub.fetch(
-        new Request(`https://do/apps/${appToggle[1]}/${appToggle[2]}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: bodyText || "{}"
-        })
-      );
-    }
-    // POST /admin/api/company/:id/apps/:name/runtime {force?, paths?}: the
-    // app to the current runtime after its check (apps.ts upgradeRuntime)
-    const appRuntime = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/runtime$/);
-    if (appRuntime && method === "POST") {
-      const paths = Array.isArray(body?.paths) ? body.paths.filter((p: unknown): p is string => typeof p === "string") : undefined;
-      const out = await (stub as unknown as { appUpgradeRuntime(app: string, o: { force?: boolean; paths?: string[] }): Promise<Record<string, unknown>> }).appUpgradeRuntime(appRuntime[1], { force: body?.force === true, paths });
-      return json(out, "error" in out ? 409 : 200);
-    }
-    if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
-    // GET /admin/api/company/:id/app-mail: its app email (paused, today's
-    // numbers, last 7 days); POST {paused: false} turns it back on (the
-    // counted bounces and complaints are forgiven), {paused: true, reason}
-    // pauses it
-    const mailStub = stub as unknown as { appMailStatus(): Promise<unknown>; appMailSetPaused(p: boolean, r?: string): Promise<unknown> };
-    if (sub === "/app-mail" && method === "GET") return json(await mailStub.appMailStatus());
-    if (sub === "/app-mail" && method === "POST") {
-      if (typeof body?.paused !== "boolean") return json({ error: "paused is true or false" }, 400);
-      return json(await mailStub.appMailSetPaused(body.paused, typeof body.reason === "string" ? body.reason : undefined));
-    }
-    return json({ error: "Not found" }, 404);
+      if (sub === "" && method === "GET") {
+        // Bounded and side-effect free (see /admin-data in company-do.ts)
+        const full = url.searchParams.get("full") === "1" ? "?full=1" : "";
+        const [data, analytics] = await Promise.all([doGet("/admin-data" + full), doGet("/analytics/totals")]);
+        return json({ company, ...(data as object), analytics });
+      }
+      // App kill switch: POST /admin/api/company/:id/apps/:name/disable {reason?} (or /enable)
+      const appToggle = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(disable|enable)$/);
+      if (appToggle && method === "POST") {
+        return stub.fetch(
+          new Request(`https://do/apps/${appToggle[1]}/${appToggle[2]}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: bodyText || "{}"
+          })
+        );
+      }
+      // POST /admin/api/company/:id/apps/:name/runtime {force?, paths?}: the
+      // app to the current runtime after its check (apps.ts upgradeRuntime)
+      const appRuntime = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/runtime$/);
+      if (appRuntime && method === "POST") {
+        const paths = Array.isArray(body?.paths) ? body.paths.filter((p: unknown): p is string => typeof p === "string") : undefined;
+        const out = await (stub as unknown as { appUpgradeRuntime(app: string, o: { force?: boolean; paths?: string[] }): Promise<Record<string, unknown>> }).appUpgradeRuntime(appRuntime[1], { force: body?.force === true, paths });
+        return json(out, "error" in out ? 409 : 200);
+      }
+      if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
+      // GET /admin/api/company/:id/app-mail: its app email (paused, today's
+      // numbers, last 7 days); POST {paused: false} turns it back on (the
+      // counted bounces and complaints are forgiven), {paused: true, reason}
+      // pauses it
+      const mailStub = stub as unknown as { appMailStatus(): Promise<unknown>; appMailSetPaused(p: boolean, r?: string): Promise<unknown> };
+      if (sub === "/app-mail" && method === "GET") return json(await mailStub.appMailStatus());
+      if (sub === "/app-mail" && method === "POST") {
+        if (typeof body?.paused !== "boolean") return json({ error: "paused is true or false" }, 400);
+        return json(await mailStub.appMailSetPaused(body.paused, typeof body.reason === "string" ? body.reason : undefined));
+      }
+      return json({ error: "Not found" }, 404);
+    })();
+    if (ran(res)) await companyAdminAudit(env, actor, company, request, companyPart(sub, url), dryRun);
+    return res;
   }
 
   if (path === "/admin/api/audit" && method === "GET") {
+    await audit(env, actor, request);
     const limit = Math.min(Number(url.searchParams.get("limit") || 100), 1000);
     const { results } = await env.DB.prepare(`SELECT * FROM admin_audit ORDER BY id DESC LIMIT ?`).bind(limit).all();
     return json({ audit: results ?? [] });
   }
 
   return path.startsWith("/admin/api/") ? json({ error: "Not found" }, 404) : notFound();
+}
+
+/** What a call on /admin/api/company/<id><sub> looks at or changes, for
+ *  the company's activity: the part, never a body or the content */
+function companyPart(sub: string, url: URL): string {
+  if (sub === "") return url.searchParams.get("full") === "1" ? "the company's data in full: documents, tasks, chat, email, tool logs, apps, secret names (not values)" : "the company's data: documents, tasks, chat, email, tool logs, apps, secret names (not values)";
+  const app = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(logs|disable|enable|runtime)$/);
+  if (app) return app[2] === "logs" ? `app ${app[1]}: its logs` : app[2] === "runtime" ? `app ${app[1]}: its runtime` : `app ${app[1]}: ${app[2]}d`;
+  const known: Record<string, string> = {
+    "/apps": "the list of apps",
+    "/app-mail": "app email: paused or not, its numbers",
+    "/phone/meter": "phone usage charged",
+    "/usage/budget": "the apps' monthly budget",
+    "/usage/cloud": "a month's Cloudflare usage numbers",
+    "/stripe/fee-returns": "Stripe: fees on refunds",
+    "/stripe/fee-rate": "Stripe: its fee rate",
+    "/stripe/fee-rebate": "Stripe: a month's fee rebate"
+  };
+  return known[sub] || sub.slice(0, 100);
 }
 
 // ---------- The access page ----------

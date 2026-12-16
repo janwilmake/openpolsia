@@ -32,6 +32,7 @@
 //   (signature, algorithm), the user's accounts deleted, the status URL and
 //   code; disconnect revokes Facebook only when no company keeps that user.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,6 +49,8 @@ import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -93,6 +96,10 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
 }
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
+// The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
+// approval would (TikTok and a colleague's own account aside: the founder's confirm link only)
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
@@ -113,7 +120,7 @@ async function sessionCookie(userId: string): Promise<string> {
 class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
-    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } };
   }
   async head(key: string) {
     const o = this.objects.get(key);
@@ -185,7 +192,7 @@ const founderDeps = (): FounderCardDeps => ({
   actions: () => ({}),
   publisher: socialPublisher(env, async () => "c1", (p) => docImage(co.sql, p))
 });
-const company = { id: "c1", slug: "acme", name: "Acme", active: 1 };
+const company = { id: "c1", slug: "acme", name: "Acme", active: 1, role: "owner" as const };
 const stub: any = {
   mcpAppData: async (_c: unknown, what: "cards" | "overview") => appDataInDo({ sql: co.sql, apps: co.apps, slug: "acme", site }, what),
   mcpFounderCard: (_c: unknown, id: string, op: "decide" | "edit", input: any) => founderCard(founderDeps(), id, op, input),
@@ -664,6 +671,16 @@ await test("Instagram: an image document (an uploaded image) is fetched from the
   const got = await call(igCreated.at(-1)!.image_url);
   assert.equal(got.status, 200);
   assert.deepEqual(new Uint8Array(await got.arrayBuffer()), JPEG);
+  // Instagram fetches it later: a link is for the approved version only, also of a document
+  const row = [...co.sql.exec("SELECT id, content FROM document WHERE title = 'brand/hero.jpg'")][0] as any;
+  co.sql.exec("UPDATE document SET content = ? WHERE id = ?", Buffer.from(new Uint8Array([...JPEG, 1, 2, 3])).toString("base64"), row.id);
+  assert.equal((await call(igCreated.at(-1)!.image_url)).status, 404, "swapped since: not served");
+  co.sql.exec("UPDATE document SET content = ? WHERE id = ?", row.content, row.id);
+  // A link for a file's version never gives a document that has its path now
+  for (const kind of ["any", "doc"] as const) {
+    assert.equal((await call(await mediaLink(env, "c1", { path: "brand/hero.jpg", kind, etag: '"the-file"' }))).status, 404, kind);
+    assert.equal((await call(await mediaLink(env, "c1", { path: "brand/hero.jpg", kind }))).status, 200, `${kind}, no version named`);
+  }
   const png = (await tool("proposeCard", { kind: "post", title: "PNG", payload: { text: "Logo", media: ["images/logo.png"], channels: ["instagram", "threads"] } })).json.card.id;
   const before = seen.filter((s) => s.method === "POST").length;
   const r = await app("decideCard", { id: png, decision: "approve" });
@@ -835,8 +852,14 @@ const metaPost = (path: string, sr: string, headers: Record<string, string> = {}
   call(`${ORIGIN}/connect/meta/${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: `signed_request=${encodeURIComponent(sr)}` });
 
 await test("signed_request: the app's secret and HMAC-SHA256 only", async () => {
-  const good = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: 1 });
-  assert.deepEqual(await verifySignedRequest("fb-secret", good), { userId: FB_USER, issuedAt: 1 });
+  const at = Math.floor(Date.now() / 1000) - 60;
+  const good = signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: at });
+  assert.deepEqual(await verifySignedRequest("fb-secret", good), { userId: FB_USER, issuedAt: at });
+  // A replayed old one (or one from the future) is refused; one without issued_at passes on the signature
+  assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: at - 2 * 86400 })), null);
+  assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: at + 2 * 86400 })), null);
+  assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: "soon" })), null);
+  assert.deepEqual(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER })), { userId: FB_USER, issuedAt: undefined });
   assert.equal(await verifySignedRequest("other", good), null);
   assert.equal(await verifySignedRequest("fb-secret", signed("fb-secret", { algorithm: "none", user_id: FB_USER })), null);
   assert.equal(await verifySignedRequest("fb-secret", good.replace(".", ".x")), null);
@@ -850,7 +873,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const forged = await metaPost("data-deletion", signed("not-our-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER }));
   assert.equal(forged.status, 400);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'facebook'")[0].n, 2);
-  const r = await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: 1 }), { origin: "https://www.facebook.com" });
+  const r = await metaPost("data-deletion", signed("fb-secret", { algorithm: "HMAC-SHA256", user_id: FB_USER, issued_at: Math.floor(Date.now() / 1000) }), { origin: "https://www.facebook.com" });
   assert.equal(r.status, 200);
   const body = (await r.json()) as { url: string; confirmation_code: string };
   assert.match(body.confirmation_code, /^[0-9a-z]+$/);
@@ -863,7 +886,7 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   const status = await call(body.url);
   assert.equal(status.status, 200);
   const said = await status.text();
-  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\), the comments and messages they received in our inbox, and any Page choice in progress\\.`));
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress; the comments and messages they received in our inbox, and the numbers read for their posts, are deleted with them \\(within 24 hours at the latest\\)\\.`));
   assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
   assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");

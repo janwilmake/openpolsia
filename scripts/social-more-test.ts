@@ -32,6 +32,7 @@
 //   for another host), checked with Discord; posts with ?wait=true and no
 //   mentions; a deleted webhook asks to connect again.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -40,7 +41,7 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
-import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
+import { forgetSocialAccounts, saveAccount as storeAccount, socialPublisher } from "../src/capabilities/social/social";
 import { docImage } from "../src/capabilities/social/social-meta";
 import { mp4Info, YOUTUBE_CHUNK_BYTES } from "../src/capabilities/social/social-youtube";
 import { discordWebhook } from "../src/capabilities/social/social-discord";
@@ -50,6 +51,8 @@ import { cleanName } from "../src/capabilities/social/social-http";
 import { open } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+/** An R2 object's etag: its bytes' own (real R2 always has one) */
+const etagOf = (b: ArrayBuffer | Uint8Array) => `"${createHash("md5").update(new Uint8Array(b as any)).digest("hex")}"`;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -95,6 +98,12 @@ for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
 }
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?)`).run(now);
+// The founder's posting rule (post-rule.ts): the agent's decideCard approve posts here, as the founder's own
+// approval would (TikTok and a colleague's own account aside: the founder's confirm link only)
+main.exec(readFileSync(join(ROOT, "migrations/0160_post_rule.sql"), "utf8"));
+main.prepare(`INSERT INTO post_rule (company_id, networks, user_id, created_at) VALUES ('c1', '[]', 'u1', ?)`).run(now);
+/** An account stored without its sign-in page: the founder's own were connected by u1 (post-rule.ts ruleChannels) */
+const saveAccount: typeof storeAccount = (e, c, n, a) => storeAccount(e, c, n, { ...(a.owner ? {} : { connectedBy: "u1" }), ...a });
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?)`).run(now);
 main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl1', 'Claude', ?)`).run(now);
 
@@ -117,7 +126,7 @@ const r2Ranges: { key: string; length?: number }[] = [];
 const r2 = {
   head: async (key: string) => {
     const o = r2Objects.get(key);
-    return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } } : null;
+    return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType } } : null;
   },
   get: async (key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) => {
     const o = r2Objects.get(key);
@@ -126,7 +135,7 @@ const r2 = {
     if (r) r2Ranges.push({ key, length: r.length });
     const from = r?.suffix !== undefined ? o.bytes.byteLength - r.suffix : r?.offset || 0;
     const bytes = r ? o.bytes.slice(from, r.length !== undefined ? from + r.length : undefined) : o.bytes;
-    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
+    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpEtag: etagOf(o.bytes), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
   }
 };
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6]);
@@ -217,7 +226,7 @@ const founderDeps = (): FounderCardDeps => ({
   actions: () => ({}),
   publisher: socialPublisher(env, async () => "c1", (p) => docImage(co.sql, p))
 });
-const company = { id: "c1", slug: "acme", name: "Acme", active: 1 };
+const company = { id: "c1", slug: "acme", name: "Acme", active: 1, role: "owner" as const };
 const stub: any = {
   mcpAppData: async (_c: unknown, what: "cards" | "overview") => appDataInDo({ sql: co.sql, apps: co.apps, slug: "acme", site }, what),
   mcpFounderCard: (_c: unknown, id: string, op: "decide" | "edit", input: any) => founderCard(founderDeps(), id, op, input),

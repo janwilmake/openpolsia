@@ -98,9 +98,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   editFile: "member",
   bash: "member",
   bashWrite: "member",
+  // A preview only (deployApp with goLive: admin, toolRole)
   deployApp: "member",
-  promoteApp: "member",
-  rollbackApp: "member",
   runAppScript: "member",
   runAppCron: "member",
   importAppData: "member",
@@ -122,6 +121,12 @@ export const TOOL_ROLES: Record<string, Need> = {
   draftNewsletter: "member",
   sendToList: "member",
   uploadSecretLink: "member",
+  // Going live: the live code of an app (its secrets and live Stripe key
+  // reach only versions an admin or the owner put live: apps.ts trusted).
+  // A member deploys previews; deployApp goLive, production script runs
+  // and production imports by toolRole
+  promoteApp: "admin",
+  rollbackApp: "admin",
   // The company's settings, its name in public, who is in it
   decideCard: "admin",
   deleteSecret: "admin",
@@ -162,6 +167,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   setupPayments: "owner",
   stripeWrite: "owner",
   stripeRule: "owner",
+  // The posting rule (post-rule.ts): asking for it is the owner's; stopping it an admin's (toolRole)
+  postRule: "owner",
   // Phone (phone-tools.ts): the wallet pays, and the paperwork holds the
   // business's and its representative's details; reads by toolRole
   phone: "owner",
@@ -182,6 +189,14 @@ const CONTEXT_ARGS = ["oneLiner", "stage", "kpis", "source"];
 export function toolRole(name: string, args: Record<string, unknown> = {}): Need {
   if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
   if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
+  if (name === "postRule") return args.action === "revoke" ? "admin" : "owner";
+  // Live code and live data: admins and the owner (members.ts). A member's
+  // deploy is a preview; the live database changes by a script or an
+  // import only by an admin's or the owner's hand (a production cron run is
+  // the live code an admin put live, so a member may run it)
+  if (name === "deployApp" && args.goLive !== undefined && args.goLive !== false) return "admin";
+  if (name === "runAppScript" && (args.env ?? "production") !== "preview") return "admin";
+  if (name === "importAppData" && args.env === "production") return "admin";
   // Phone: looking is for members; buying, turning on, caps and paperwork the owner's
   if (name === "phone") return args.action === undefined || args.action === "status" || args.action === "whatsapp" || args.action === "templates" ? "member" : "owner";
   if (name === "phoneNumber") return args.action === "search" ? "member" : "owner";

@@ -55,6 +55,7 @@ import { rechargeNow } from "../payments/wallet-stripe";
 import { connectLinkHash, postTooLong, type Posted } from "./social";
 
 import { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, UNIPILE_NETWORKS, UNIPILE_PRICE, type UnipileNetwork } from "./unipile-price";
+import { forgetSocialAccountData } from "./social-retention";
 export { UNIPILE_LABEL, UNIPILE_MONTH_MICROS, UNIPILE_NETWORKS, type UnipileNetwork };
 export const isUnipileNetwork = (v: unknown): v is UnipileNetwork => UNIPILE_NETWORKS.includes(v as UnipileNetwork);
 /** Unipile's name for each (its account type and hosted sign-in provider) */
@@ -562,10 +563,9 @@ export async function disconnectUnipile(env: Env, row: Pick<UnipileRow, "account
     .first<UnipileRow>()
     .catch(() => null);
   if (!gone) return false;
-  // Its messages leave the inbox, as an official account's do (social.ts)
-  try {
-    await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(gone.company_id)) as unknown as { socialInboxForget(key: string): Promise<number> }).socialInboxForget(gone.account_key);
-  } catch {}
+  // Its messages leave the inbox, as an official account's do: within 24
+  // hours, the cron finishing it when the company's DO doesn't answer (social-retention.ts)
+  await forgetSocialAccountData(env, gone.company_id, { accountKey: gone.account_key, network: `unipile_${gone.network}` });
   if (gone.unipile_id && !(await deleteAtUnipile(env, gone.unipile_id))) {
     await env.DB.prepare(`UPDATE unipile_account SET last_error = 'delete' WHERE account_key = ?`).bind(gone.account_key).run();
   }

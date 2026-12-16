@@ -19,7 +19,7 @@
 //   (POST /admin/api/terms); nothing publishes by itself.
 // - user_terms, per user and version:
 //   - accepted, how "consent": Allow on the MCP consent page, under "By
-//     allowing, you agree to the Terms and the Privacy policy" (mcp-oauth.ts):
+//     allowing, you agree to the Terms, the Privacy policy and the DPA" (mcp-oauth.ts):
 //     the version in force at that moment. Signing in to the dashboard
 //     alone records nothing: no agreement is shown there.
 //   - accepted, how "start": the button of the start flow, above the same
