@@ -14,6 +14,7 @@
 // no table of its own: who waits is in company_member and company_audit
 // (WAITING).
 import { teamLinksOff, teamShrank } from "./team-shrank";
+import { wordsFor } from "./email-layout";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { actingAs, companyAccess } from "../mcp/mcp-account";
 import type { McpCallAnswer, McpCaller } from "../mcp/mcp-tools";
@@ -30,7 +31,7 @@ import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";
 import type { StartDraftHooks, StartOffer } from "./start-hooks";
-import { DEFAULT_LANG, agreeHTML, fill, isLang, rich, stringsOf, type Lang, type Strings } from "./strings";
+import { DEFAULT_LANG, agreeHTML, fill, isLang, langTag, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import { escapeHtml, type Env } from "./types";
 
@@ -89,15 +90,24 @@ const hi = (lang: Lang, brand: Brand, name: string | null) => {
   return first ? text(lang, brand, "hiName", { name: first }) : text(lang, brand, "hi");
 };
 
+/** The words before {site}/start and {site}/dashboard in a text, in its language */
+const pageLinks = (brand: Brand, lang: Lang, key: "received" | "ready") =>
+  ["/start", "/dashboard"].map((p) => ({ url: `https://${brand.siteDomain}${p}`, words: wordsFor(stringsOf(lang).build[key], `{site}${p}`) }));
+
 export const receivedEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string }) => ({
   subject: text(lang, brand, "receivedSubject"),
-  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "received", { company: o.company })}\n`
+  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "received", { company: o.company })}\n`,
+  look: { links: pageLinks(brand, lang, "received"), lang: langTag(lang) }
 });
 
-export const readyEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string; id: string }) => ({
-  subject: text(lang, brand, "readySubject"),
-  text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "ready", { company: o.company, preview: `https://${brand.siteDomain}${appPreviewPath(o.id, "site")}` })}\n`
-});
+export const readyEmail = (brand: Brand, lang: Lang, o: { name: string | null; company: string; id: string }) => {
+  const preview = `https://${brand.siteDomain}${appPreviewPath(o.id, "site")}`;
+  return {
+    subject: text(lang, brand, "readySubject"),
+    text: `${hi(lang, brand, o.name)}\n\n${text(lang, brand, "ready", { company: o.company, preview })}\n`,
+    look: { links: [{ url: preview, button: text(lang, brand, "see") }, ...pageLinks(brand, lang, "ready")], lang: langTag(lang) }
+  };
+};
 
 /** What the visitor typed, without characters Jan can't see (they can spell
  *  a hidden message) */

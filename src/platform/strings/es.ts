@@ -294,6 +294,7 @@ export const es: Strings = {
 
 ¿Has cambiado de idea? Haz clic en "Remove Jan": {site}/dashboard`,
     readySubject: "Tu primera versión está lista",
+    see: "Ver la web",
     ready: `La primera versión de "{company}" está lista. Mírala aquí (inicia sesión primero):
 {preview}
 

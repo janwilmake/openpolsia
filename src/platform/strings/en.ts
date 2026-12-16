@@ -310,6 +310,7 @@ Something it must have? Reply to this email: Jan reads it.
 
 Changed your mind? Click "Remove Jan": {site}/dashboard`,
     readySubject: "Your first version is ready",
+    see: "See it",
     ready: `The first version of "{company}" is ready. See it here (sign in first):
 {preview}
 

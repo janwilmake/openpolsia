@@ -3087,5 +3087,11 @@ function pageUrl(env: Env, row: Pick<RegRow, "company_id">, origin?: string): st
 async function emailFounder(env: Env, row: RegRow, subject: string, lines: string[], key: string): Promise<boolean> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(row.user_id).first<{ email: string | null; brand: string | null }>();
   if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return false;
-  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: brandOf(u.brand) }, key);
+  const page = pageUrl(env, row), renew = `${page}?renew=${encodeURIComponent(row.domain)}`;
+  const links = [
+    { url: billingUrl(env), button: "Open billing", words: "raise your limits on your billing page" },
+    { url: renew, button: "Open the domain page", words: "pay on the domain page" },
+    { url: page, button: "The domain page" }
+  ];
+  return sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), look: { links }, brand: brandOf(u.brand) }, key);
 }

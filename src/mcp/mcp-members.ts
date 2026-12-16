@@ -322,7 +322,13 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
       "Don't know them? Ignore this email.",
       "",
       "OpenPolsia"
-    ].join("\n")
+    ].join("\n"),
+    look: {
+      links: [
+        { url: v.url, button: "Review and accept", full: true },
+        { url: billingUrl(v.origin), words: "your card with auto-recharge" }
+      ]
+    }
   };
 }
 
@@ -923,7 +929,7 @@ async function handoverNotice(env: Env, send: typeof sendMail, o: { to: string; 
     "",
     brand.name
   ];
-  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n"), look: { button: { label: "Review it", url: o.url }, fullLink: true } }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
+  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n"), look: { links: [{ url: o.url, button: "Review it", full: true }] } }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
 }
 
 /** The founder confirmed a team confirmation on /approvals (approvals.ts,
@@ -1269,8 +1275,9 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
   const what = `${row.role === "owner" ? "take over" : "join"} ${row.name} on OpenPolsia`;
   // The links on the brand's own site (authBaseURL: a fixed host, never the request's)
   const base = authBaseURL(env, url).baseURL;
-  let text: string[];
+  let text: string[], label = "Sign in";
   if (await signsInWithGoogle(env.DB, row.email)) {
+    label = "Open the invite";
     const words = (await providerWords(env.DB, row.email)) || "Google";
     text = [`${row.email} signs in with ${words} here. To ${what}, open the invite and choose ${words}:`, base + INVITE_PATH + token];
   } else {
@@ -1285,6 +1292,7 @@ async function emailSignInLink(env: Env, url: URL, token: string, row: { id: str
     to: row.email,
     subject: `Sign in to ${row.name}`,
     text: ["Hi,", "", ...text, "", "Didn't ask for it? Ignore this email.", "", "OpenPolsia"].join("\n"),
+    look: { links: [{ url: text[1], button: label, full: true }] },
     brand: await companyBrand(env.DB, row.company_id)
   }).catch(() => false);
   if (!sent) return pageOf("Not sent", "The email didn't go out. Try again in a minute, or sign in with Google.", 503, { button: google });

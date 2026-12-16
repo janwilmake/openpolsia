@@ -643,15 +643,15 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  that brand (a Firmkit founder reads Firmkit and firmkit.ai). Refused
  *  because that domain isn't verified at Resend: sent once more from
  *  noreply@openpolsia.com.
- *  html: also an HTML part, from emailLayout (email-layout.ts: the one
- *  look; nothing else passes the typecheck); or look: made here from the
- *  text. headers: e.g.
+ *  Every one has our look (email-layout.ts): html from emailLayout (nothing
+ *  else passes the typecheck), else made from the text as it is sent (look:
+ *  its links: the words are the link, never an address); personal: a letter from Jan, plain. headers: e.g.
  *  List-Unsubscribe. textIsData: the subject and body are sent as given
  *  (text the model wrote: never rewritten into the brand). from: another
  *  address of ours (brandMail); then no other one is tried. */
 export const sendPlatformEmail = async (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<boolean> => (await platformEmailOutcome(resendApiKey, mail, idempotencyKey)) === "sent";
 
-export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** The HTML made from the text (letterLayout), with this button */ look?: Look; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
+export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** Without html: the links of the HTML made from the text (EmailLink) */ look?: Look; /** A letter from a person (jan@...): no logo, button or footer. The check email-layout lists them */ personal?: true; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
 
 /** sendPlatformEmail, and what is known when it isn't sent: "refused", or
  *  "unknown" (no answer, or the mail provider's own trouble: it may have

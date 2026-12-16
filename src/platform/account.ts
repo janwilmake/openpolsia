@@ -498,6 +498,12 @@ export async function requestExport(env: Env, userId: string, origin: string, no
     to: u.email,
     subject: `Your ${brand.name} data export`,
     text: `Here is the copy of your ${brand.name} account's data you asked for (one JSON file):\n\n${origin}${EXPORT_PATH}${token}\n\nThe link works ${days} days, opened signed in as ${u.email}.\n\nDidn't ask for it? Check the agents connected to your account (${origin}/mcp).`,
+    look: {
+      links: [
+        { url: `${origin}${EXPORT_PATH}${token}`, button: "Download your data" },
+        { url: `${origin}/mcp`, words: "Check the agents connected to your account" }
+      ]
+    },
     brand,
     textIsData: true
   });
@@ -567,6 +573,7 @@ export async function requestDeleteLink(env: Env, userId: string, origin: string
     to: u.email,
     subject: `Confirm: delete your ${brand.name} account`,
     text: `You (or your AI) asked to delete your ${brand.name} account, ${u.email}, with every company you own.\n\nTo go on, open this link within ${minutes} minutes, type your email address and click Delete:\n\n${origin}${DELETE_PATH}${token}\n\nDidn't ask for it? Ignore this email: nothing changes.`,
+    look: { links: [{ url: `${origin}${DELETE_PATH}${token}`, button: "Open the delete page", full: true }] },
     brand,
     textIsData: true
   });

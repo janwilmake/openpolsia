@@ -2,7 +2,7 @@
 
 8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
-**Nothing has been sent.** The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 16 January 2027 01:00 Dutch time (`BV_ALL_FROM` 2027-01-16T00:00:00Z). The move goes out in its own notice, `move-subprocessors-2027-01` (below, with the new sub-processors and separate controllers), on **16 December 2026 (UTC)**: the send is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days). The pricing notice `terms-2027-02` (below) is not sent either; it must go out by 2 January 2027 (30 days before 1 February), and its own line on the move then repeats this one: drop it or merge the two first. The send waits for Jan's go.
+**Sent: `move-subprocessors-2027-01`**, on 16 December 2026 (below: the move, the new sub-processors and separate controllers). **Not sent: `terms-2027-02`** (below, the prices); it must go out by 2 January 2027 (30 days before 1 February), and its own line on the move repeats the notice that is sent: drop it first. The send waits for Jan's go. The sale W → Wilmake B.V. was signed on 15 December 2026: new accounts are the BV's from 16 December 2026 01:00 Dutch time (`BV_FROM` 2026-12-16T00:00:00Z), older ones move on 16 January 2027 01:00 Dutch time (`BV_ALL_FROM` 2027-01-16T00:00:00Z). A notice of the move is refused before `BV_FROM` and, for accounts that move, from 17 December 00:00 UTC (fewer than 30 days).
 
 ## Terms versions
 
@@ -104,7 +104,7 @@ Jan
 This email is about your contract, so it also goes to you if you turned off our reminders.
 ```
 
-## The notice: move-subprocessors-2027-01 (15 December 2026, for Jan's OK)
+## The notice: move-subprocessors-2027-01 (sent 16 December 2026)
 
 One email to every account (as above: not deleted, not an eval or trial user, a valid address, not suppressed). Two changes on the same date, 16 January 2027: the contract moves to Wilmake B.V. (only accounts made before `BV_FROM`: the `moves` block; the sale contract art. 9.1: cancel and get unused paid credit back), and the new providers: two new sub-processors with the right to object (DPA §5; the list from #658 as corrected in the DPA-in-terms PR: Deepgram dropped, as Cloudflare hosts its models on Workers AI under Cloudflare's DPA), and three separate controllers named for openness (no objection right needed: not sub-processors). No price change in it: that is `terms-2027-02`. Terms version `2026-12-16` (the live text that names both parties), so the send records the users as notified of it.
 
