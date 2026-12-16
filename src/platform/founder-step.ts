@@ -197,6 +197,9 @@ const HELP_SAID: Record<string, string> = { connect: "can't connect it", nothing
 /** The one step: online first, then get seen (the accounts, the first
  *  posts), the form, then get paid when they began it; then daily ideas,
  *  then payments. Pure: the checks and the callers share it. */
+/** How long the first posts are the step once an account is connected; then the next one */
+export const POST_DAYS = 7;
+
 export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boolean } = {}): Place {
   const now = o.now ?? Date.now();
   const paying = !!(n.paying || m.payForm || m.payReady || m.offer);
@@ -213,16 +216,18 @@ export function placeOf(m: Milestones, n: Now, o: { now?: number; waitlist?: boo
     if (!n.company) return n.member ? [null] : ["company", m.used];
     if (!n.live) return ["live", m.company];
     if (n.paywall && !n.card && now - Date.parse(n.paywall) < 30 * DAY) return ["card", n.paywall];
-    // Get seen first (Jan, 16 Dec 2026): connect or make the accounts, then
-    // the first posts; then the form and payments
-    if (!m.social) return ["social", m.live, m.socialAsked];
-    if (!m.posted) return ["post", m.social, m.postProposed];
-    if (!m.form) return ["form", m.posted];
+    // Halfway through Stripe's form: that first
     if (paying && !m.payDone && !m.payReady) return ["payForm", m.payForm, m.payAsked];
+    // Get seen first (Jan, 16 Dec 2026): connect or make the accounts, then
+    // the first posts (POST_DAYS at most: the rest never waits for one);
+    // then the form and payments
+    if (!m.social) return ["social", m.live, m.socialAsked];
+    if (!m.posted && now - Date.parse(m.social) < POST_DAYS * DAY) return ["post", m.social, m.postProposed];
+    if (!m.form) return ["form", m.posted ?? m.social];
     if (m.payReady && !m.offer) return ["offer", m.payReady];
     // (after what they began: never in the middle of Stripe's form)
     if (talks && now - Date.parse(m.form) < VOICE_OFFER_DAYS * DAY) return allowed ? ["voiceConfirm", m.form, allowed] : ["voice", m.form];
-    if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.posted, m.offer];
+    if (!m.ideasOn && !n.ideasStopped) return ["ideas", m.form, m.posted, m.offer];
     if (!paying) return ["pay", m.ideasOn, m.posted];
     return [null];
   };

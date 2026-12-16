@@ -31,7 +31,6 @@ Copy it to apps/site/index.html. Set the direction in :root (colours, fonts, rad
 <title>[Name]: [what it is, for whom]</title>
 <meta name="description" content="[One sentence: what they get]">
 <meta property="og:title" content="[Name]: [what it is, for whom]">
-<meta property="og:image" content="https://[brand app]/og.png"><!-- brand-kit.md -->
 <style>
 :root {
   --bg: #fbf8f3; --ink: #1d1a16; --muted: #5f574d; --band: #f1e7da;

@@ -22,8 +22,8 @@
 import type { Env } from "../../platform/types";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
 import { companyBrand } from "../../platform/brand";
-import { NETWORK_LABEL, accountProfile, companyAccounts, type AccountRow, type SocialNetwork } from "./social";
-import { linkConnectable } from "./social-link";
+import { NETWORK_LABEL, companyAccounts, type AccountRow, type SocialNetwork } from "./social";
+import { linkConnectable, ownAccount, whoOf } from "./social-link";
 import { signupAddress } from "./signup-codes";
 import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConfigured, unipileMonthly } from "./unipile";
 import { SIMPLE_ICONS } from "../../platform/pages/brand-icons";
@@ -67,20 +67,16 @@ export interface SocialRow {
   signUp?: string;
 }
 
-/** The company's own account on a network (the founder's first), as the social link reads it */
-const own = (rows: AccountRow[], n: AppNetwork) => rows.find((r) => r.network === n && r.owner_kind === "founder") || rows.find((r) => r.network === n) || null;
-
 /** The rows, pure: the checks use it */
 export function socialRows(env: Partial<Env> | undefined, rows: AccountRow[]): SocialRow[] {
   return SOCIAL_APP_NETWORKS.map((network) => {
     const label = LABEL[network];
-    const acct = own(rows, network);
-    if (acct && acct.last_error !== "reconnect") {
-      const { handle } = accountProfile(acct);
-      return { network, label, state: "connected", who: handle ? (handle.startsWith("@") ? handle : `@${handle}`) : "connected" };
-    }
+    // As the social link's page reads them: the company's own (a colleague's doesn't count)
+    const acct = ownAccount(rows, network);
+    if (acct) return { network, label, state: "connected", who: whoOf(acct) };
     if (!linkConnectable(env, network)) return { network, label, state: "coming", signUp: SIGN_UP[network] };
-    return { network, label, state: "connect", ...(acct ? { again: true } : {}), signUp: SIGN_UP[network] };
+    const again = rows.some((r) => r.network === network && r.owner_kind === "founder" && r.last_error === "reconnect");
+    return { network, label, state: "connect", ...(again ? { again: true } : {}), signUp: SIGN_UP[network] };
   });
 }
 

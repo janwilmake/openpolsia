@@ -146,9 +146,9 @@ interface CompanyRow {
 
 /** The company's own account on a network that works (the founder's
  *  first: what a post's bare network uses), or null. */
-const ownAccount = (rows: AccountRow[], network: SocialNetwork) => rows.find((r) => r.network === network && r.owner_kind === "founder" && r.last_error !== "reconnect") || null;
+export const ownAccount = (rows: AccountRow[], network: SocialNetwork) => rows.find((r) => r.network === network && r.owner_kind === "founder" && r.last_error !== "reconnect") || null;
 /** How a connected account reads on the page: its handle, else its name (the network's words) */
-function whoOf(row: AccountRow): string {
+export function whoOf(row: AccountRow): string {
   const { handle } = accountProfile(row);
   if (handle) return handle.startsWith("@") ? handle : `@${handle}`;
   return cleanName(row.name) || "connected";
@@ -494,6 +494,17 @@ export function socialLinkTools(ctx: ToolContext) {
         const id = await socialLinkId(token);
         const now = Date.now();
         const expires = now + (days ?? SOCIAL_LINK_DAYS) * 86400_000;
+        // One business: this founder's open link for it alone is replaced (the
+        // panel's button makes one each time it is shown: social-app.ts)
+        const replaced = chosen.length === 1
+          ? ((
+              await db
+                .prepare(`UPDATE social_link SET revoked_at = ? WHERE user_id = ? AND companies = ? AND revoked_at IS NULL AND expires_at > ? RETURNING id`)
+                .bind(now, userId, JSON.stringify([chosen[0].id]), now)
+                .all<{ id: string }>()
+                .catch(() => ({ results: [] as { id: string }[] }))
+            ).results ?? [])
+          : [];
         // Within the open links' limit, in the one statement that adds it
         const added = await db
           .prepare(
@@ -516,7 +527,8 @@ export function socialLinkTools(ctx: ToolContext) {
           networks: wanted,
           ...(comingNow.length ? { coming: comingNow, comingNote: "Not open to everyone yet (each network's app review): the page shows them as coming, and they can be connected once it is." } : {}),
           expiresAt: new Date(expires).toISOString(),
-          note: `Give this link to the person who sets up the accounts (the founder sends it; it's a key: anyone with it can connect accounts to these businesses). They need no account here. Each business shows its sign-up email (new accounts sign up with it, so password resets come to the company) and the networks' codes sent there. They can only connect: never post, disconnect or read the inbox. Each connect is in the business's activity; the founder gets an email once all are connected, and a daily digest meanwhile. Stop it: connectSocial link with revoke "${id}".`
+          ...(replaced.length ? { replaced: replaced.map((r) => r.id) } : {}),
+          note: `${replaced.length ? "It replaces the earlier open link for this business (that one stopped). " : ""}Give this link to the person who sets up the accounts (the founder sends it; it's a key: anyone with it can connect accounts to these businesses). They need no account here. Each business shows its sign-up email (new accounts sign up with it, so password resets come to the company) and the networks' codes sent there. They can only connect: never post, disconnect or read the inbox. Each connect is in the business's activity; the founder gets an email once all are connected, and a daily digest meanwhile. Stop it: connectSocial link with revoke "${id}".`
         };
       }
     })

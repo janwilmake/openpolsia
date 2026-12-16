@@ -75,12 +75,17 @@ await test("the one step: online first, then get seen (the accounts, the first p
   // Live: the social accounts first (Jan, 16 Dec 2026), before the form and payments
   assert.equal(go({ form: undefined }), "social");
   assert.equal(go({}), "social");
-  assert.equal(go({}, { paying: true }), "social");
-  assert.equal(go({ payForm: at(5) }), "social");
   assert.equal(go({ socialAsked: at(5) }), "social");
-  // Connected: the first posts
+  // Halfway through Stripe's form: that first
+  assert.equal(go({}, { paying: true }), "payForm");
+  assert.equal(go({ payForm: at(5) }), "payForm");
+  assert.equal(go({ payForm: at(5), payDone: at(4) }), "social");
+  // Connected: the first posts, for a week at most; the rest never waits for one
   assert.equal(go({ socialAsked: at(5), social: at(4) }), "post");
   assert.equal(go({ social: at(4), postProposed: at(4) }), "post");
+  assert.equal(go({ social: at(8), form: undefined }), "form");
+  assert.equal(go({ social: at(8) }), "ideas");
+  assert.equal(go({ social: at(8), ideasOn: at(1) }), "pay");
   const seen: Milestones = { social: at(16), posted: at(15) };
   assert.equal(go({ ...seen, form: undefined }), "form");
   assert.equal(go(seen), "ideas");
@@ -97,6 +102,7 @@ await test("the one step: online first, then get seen (the accounts, the first p
   assert.equal(go({ ...seen, payAsked: at(5) }), "ideas");
   assert.equal(go({}, { paywall: at(2) }), "card");
   assert.equal(go({}, { paywall: at(2), card: true }), "social");
+  assert.equal(go({ payForm: at(5) }, { paywall: at(2) }), "card", "the card gate before Stripe's form");
   assert.equal(go({}, { paywall: at(40) }), "social");
   // An open invite and nothing of their own: accept it first
   assert.equal(go({}, { connected: false, company: false, live: false, invited: at(1) }), "invite");
@@ -123,7 +129,7 @@ await test("voice: after a tested form, for a week, in Claude or Grok Bot; at on
 
 await test("stuck: longer on it than it should take, and nothing done in three days; why", () => {
   // Connected, no post yet (post), or the first post out (form): since then
-  const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(19), form: undefined, ...m }, { ...none, ...n }, { now: NOW });
+  const p = (m: Milestones, n: Partial<Now> = {}) => placeOf({ ...all, social: at(5), form: undefined, ...m }, { ...none, ...n }, { now: NOW });
   assert.deepEqual([p({ posted: at(2) }).step, p({ posted: at(2) }).stuck, p({ posted: at(2) }).since], ["form", false, at(2)]);
   assert.equal(p({ posted: at(9) }).stuck, true);
   assert.equal(p({ posted: at(9) }, { did: at(1) }).stuck, false);
@@ -157,8 +163,8 @@ await test("from the tables: each milestone on the day it first happened, the co
   const day = (d: number) => at(d).slice(0, 10) + "T00:00:00.000Z";
   assert.deepEqual(a.milestones, { signedUp: at(10), connected: at(9), used: at(9), company: at(8), live: at(7), form: day(5), visitor: day(5), payAsked: at(6), payForm: at(4.5), offerTest: at(4) });
   // Her last call was 3 days ago: since then, and not stuck yet
-  // Live, no social account yet: that first, also with payments begun
-  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["social", at(3), false]);
+  // Halfway through Stripe's form: that before the social accounts
+  assert.deepEqual([a.place.step, a.place.since, a.place.stuck], ["payForm", at(3), false]);
   assert.deepEqual([a.now.ai, a.now.seen, a.now.visitors, a.now.paying], ["Claude", at(1), 5, true]);
   const b = await step("ben");
   assert.deepEqual([b.place.step, b.milestones.company, b.milestones.socialAsked], [null, undefined, undefined]);

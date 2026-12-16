@@ -84,8 +84,6 @@ export interface MailSender {
   /** The founder's address (mail to it always goes); else read from D1
    *  when needed */
   userEmail?: string;
-  /** The caller, when an AI sends (sendMail): their own verified address goes (outreach.ts) */
-  mcp?: { userId?: string };
   /** outreach.ts: the opt-out link's secret, the lists' hash key */
   env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY">>;
 }

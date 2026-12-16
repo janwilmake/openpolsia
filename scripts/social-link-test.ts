@@ -255,11 +255,21 @@ await test("connectSocial link: named businesses (an admin's too, never a member
   assert.equal((await tool("socialLink", { list: true })).json.links.length, 1);
   // Open links at once: 5
   const made: string[] = [];
-  for (let i = 0; i < 4; i++) made.push((await tool("socialLink", { companies: ["acme"], networks: ["x"] })).json.link);
-  const sixth = await tool("socialLink", { companies: ["acme"], networks: ["x"] });
+  for (let i = 0; i < 4; i++) made.push((await tool("socialLink", { companies: ["acme", "delta"], networks: ["x"] })).json.link);
+  const sixth = await tool("socialLink", { companies: ["acme", "delta"], networks: ["x"] });
   assert.equal(sixth.isError, true);
   assert.match(sixth.text, /5 social links are open/);
   for (const l of made) await tool("socialLink", { revoke: l });
+  // One business: a new link replaces this founder's open one for it alone (the panel's button), never a link with others on it
+  const one = await tool("socialLink", { companies: ["acme"], networks: ["x"] });
+  const again = await tool("socialLink", { companies: ["acme"], networks: ["x", "linkedin"] });
+  assert.deepEqual(again.json.replaced, [one.json.link]);
+  assert.match(again.json.note, /^It replaces the earlier open link/);
+  assert.equal(main.prepare("SELECT revoked_at FROM social_link WHERE id = ?").get(one.json.link)?.revoked_at != null, true);
+  assert.deepEqual((await tool("socialLink", { list: true })).json.links.map((l: any) => l.link).sort(), [again.json.link, linkId].sort());
+  await tool("socialLink", { revoke: again.json.link });
+  // (Those two off today's 10, for the tests below)
+  main.prepare("UPDATE daily_cap SET n = n - 2 WHERE kind LIKE 'social_links:%'").run();
   // Every business the founder owns has the networks asked for: nothing to make
   main.prepare(`INSERT INTO social_account (company_id, network, account_id, token_enc, grant_id, connected_at, updated_at, owner_kind) VALUES ('c1', 'mastodon', 'm1', 't', 'g1', ?, ?, 'founder'), ('c3', 'mastodon', 'm2', 't', 'g1', ?, ?, 'founder')`).run(now, now, now, now);
   const none = await tool("socialLink", { networks: ["mastodon"] });

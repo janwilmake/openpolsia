@@ -427,7 +427,7 @@ export const AUTO_ACCOUNT_TOOLS: readonly string[] = ["listCompanies", "switchCo
 export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   // Reading
   "whoami", "readFile", "listApps", "appLogs", "appEmailLog", "appUsage", "appScriptRuns", "queryAppDb", "testApp", "screenshotPage", "getAnalytics", "shareLinks", "listTasks", "listCards", "repoHistory", "repoCloneLink", "stripeStatus", "stripeEvents", "stripeRead", "listSecrets", "listTrash", "listRepos",
-  "domainSteps", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "socialAccountsApp", "companyLog", "pendingApprovals",
+  "domainSteps", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
   // The work
   "testAppWrite", "callApp", "uploadLink", "uploadFiles", "saveFile", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
   "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "sendWeeklyUpdate", "draftNewsletter", "sendToList", "uploadSecretLink",
@@ -438,10 +438,10 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   "stripeWrite", "stripeRule", "postRule", "phone", "phoneNumber", "phoneCompliance", "ads", "adCampaign"
 ]);
 /** ... and the ones it doesn't get, decided: they reach the person's other
- *  companies (socialLink), leave something that works on without the
+ *  companies (socialLink, and connectSocial's panel that makes one), leave something that works on without the
  *  connection (a repo's push link, a routine's trigger), or are the owner's
  *  money. */
-export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "repoPushLink", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", "setupPayments", "adBalance"]);
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", "setupPayments", "adBalance"]);
 /** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
   // (the person's own list of companies; their account's secrets)
