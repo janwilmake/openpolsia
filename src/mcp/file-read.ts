@@ -3,7 +3,8 @@
 // they are; PDF, Word, Excel, OpenDocument, Numbers and HTML through
 // Workers AI's toMarkdown (free for these; images embedded in them are not
 // described); an image is described by toMarkdown's vision model (that
-// costs: a daily cap of its own and a usage_event).
+// costs: a daily cap of its own and a usage_event). An agent gets an image
+// of up to SHOW_IMAGE_BYTES itself, as an MCP image block, instead.
 //
 // This runs in the company DO (128 MB, shared by the isolate), so nothing
 // large is held: a text file is read one page at a time (an R2 range read
@@ -24,6 +25,7 @@ import { MB, parseFilesTarget } from "../capabilities/files/files";
 import { reserveDailyLimit } from "../platform/caps";
 import { wrapDocument } from "../platform/cards";
 import { apiPath, filesApi } from "./mcp-files";
+import { IMAGE_UNTRUSTED, SHOW_IMAGE_BYTES, shownImage } from "../capabilities/hosting/app-browser-tool";
 import { oneLine, type ToolContext } from "./tools/context";
 
 /** Characters of converted text in one answer (about 10,000 tokens) */
@@ -49,7 +51,7 @@ const DESCRIBE_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const TEXT_EXT = /\.(txt|text|md|markdown|csv|tsv|json|jsonl|ndjson|xml|ya?ml|log|ics|vcf|svg|css|[cm]?js|tsx?|jsx|toml|ini|sql|srt|vtt|rtf)$/i;
 const CONVERT_EXT = /\.(pdf|docx|xlsx|xlsm|xlsb|xls|et|ods|odt|numbers|html?)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
-const READS = "PDF, Word (.docx), Excel, OpenDocument, Numbers, HTML, CSV and other text, and images (described)";
+const READS = "PDF, Word (.docx), Excel, OpenDocument, Numbers, HTML, CSV and other text, and images (shown; a large one described)";
 const LINK = "listFiles with path gives a download link";
 
 type Kind = "text" | "convert" | "image";
@@ -236,6 +238,13 @@ export async function readCompanyFile(ctx: ToolContext, path: string, offset = 0
   const about = { path: p, kind: "file", contentType, bytes: size };
   if (!kind) return { ...about, error: `${p} can't be read as text (${oneLine(contentType, 80)}): ${READS} can; ${LINK}.` };
   if (kind === "text") return textPage(ctx, p, size, offset, about);
+  // An image an agent can look at: shown, not described (an app's
+  // env.COMPANY gets the description)
+  if (kind === "image" && ctx.mcp && !ctx.mcp.app && size <= SHOW_IMAGE_BYTES) {
+    const res = await filesApi(ctx, "GET", apiPath(p));
+    const image = res.ok ? shownImage(new Uint8Array(await res.arrayBuffer())) : (res.body?.cancel().catch(() => {}), null);
+    if (image && image !== "large") return { ...about, ...image, note: `The image is in this answer. ${IMAGE_UNTRUSTED}` };
+  }
   if (size > MAX_CONVERT_BYTES) return { ...about, error: `${p} is larger than ${MAX_CONVERT_BYTES / MB} MB, the most converted to text: ${LINK}.` };
   // Its version: the same path, size and time as a text kept
   const key = `${ctx.companyId}:file:${p}:${size}:${head.headers.get("last-modified") || ""}`;

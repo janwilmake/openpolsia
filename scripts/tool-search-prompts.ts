@@ -225,5 +225,8 @@ export const PROMPTS: Prompt[] = [
   p("write down what we did today", "companyLog"),
   p("we have our first paying customer now", ["updateCompany", "companyLog"]),
   // The social link (social-link.ts)
-  p("a freelancer sets up and connects the Instagram and TikTok of all my businesses", "connectSocial link")
+  p("a freelancer sets up and connects the Instagram and TikTok of all my businesses", "connectSocial link"),
+  // writeFile fromUrl: a public file saved by its address
+  p("get the Grok Bot logo from the web for my works-with section", "writeFile"),
+  p("save this image from its link into my files", "writeFile")
 ];

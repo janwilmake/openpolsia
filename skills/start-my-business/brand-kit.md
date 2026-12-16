@@ -12,7 +12,7 @@ Rules:
 
 ## 1. Ask, then draw
 
-Ask in one message: the name as it should be written, a tagline (or none), the feeling (calm, bold, warm, technical, playful; or the landing page's design direction, landing-page.md), colors they already use, and whether they have a logo already (then upload it, `uploadFiles`, and only make what is missing). Propose two directions in one line each (shapes, colors); draw the one they pick.
+Ask in one message: the name as it should be written, a tagline (or none), the feeling (calm, bold, warm, technical, playful; or the landing page's design direction, landing-page.md), colors they already use, and whether they have a logo already (then save it: on their site, `writeFile` with fromUrl and its address; else `uploadFiles`; and only make what is missing). Propose two directions in one line each (shapes, colors); draw the one they pick.
 
 Colors: `ink` (text), `paper` (background), `primary` (buttons, the icon), `accent` (one highlight). `paper` on `primary` is button text, so it needs the contrast too.
 

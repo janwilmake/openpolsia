@@ -734,7 +734,8 @@ export function buildRefuses(grant: { client_id: string }, name: string, args: R
   if (!BUILD_TOOLS.includes(name)) return true;
   if ([args.folder, args.title, args.id, args.path].some(hasDots)) return true;
   // Another site's page could carry what Claude read away in its address
-  if (args.url !== undefined) return true;
+  // (writeFile's fromUrl too)
+  if (args.url !== undefined || args.fromUrl !== undefined) return true;
   // (a missing argument: the tool's own error)
   if (name === "deployApp" && (args.goLive || !["apps/site", "apps/site/"].includes(String(args.folder ?? "apps/site")))) return true;
   if (name === "readFile") return args.id !== undefined && !isBuildDocument(args.id);
