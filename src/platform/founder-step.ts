@@ -14,7 +14,8 @@
 // company starts at its own first one. The founder's own milestones (an AI
 // connected, daily ideas, voice, their shared Stripe) count in each; a
 // company's (live, form, payments, socials) only in that one. The founder's
-// step is the one of the company their AI used last.
+// step is the one of the company used last (company.last_used_at: set by
+// any member's tool call or a dashboard visit too).
 //
 // What can't be known: a tool question nobody answered in Claude, an admin's
 // block, whether a visitor is the founder (a day with two or more counts),
@@ -91,6 +92,8 @@ export type Track = keyof typeof TRACKS;
 export type Milestone = { [T in Track]: keyof (typeof TRACKS)[T]["steps"] }[Track];
 export const MILESTONES = Object.values(TRACKS).flatMap((t) => Object.keys(t.steps)) as Milestone[];
 export type Milestones = Partial<Record<Milestone, string>>;
+/** The founder's own, not a company's: in each company of theirs, kept once (founder_step.milestones) */
+const OWN = ["signedUp", "connected", "used", "ideasOffered", "ideasTried", "ideasOn", "allowSaid", "allowSeen", "confirmOn"] as const satisfies readonly Milestone[];
 
 // ---------- The steps ----------
 
@@ -352,7 +355,7 @@ export interface Founder {
   /** All their companies together: the first time anywhere */
   milestones: Milestones;
   now: Now;
-  /** The step of the company their AI used last (company), else the founder's own (connect, make a company) */
+  /** The step of the company used last (company; company.last_used_at), else the founder's own (connect, make a company) */
   place: Place;
   company: string | null;
   /** Each company of their own, by id */
@@ -469,9 +472,11 @@ export async function founders(env: Pick<Env, "DB" | "WAITLIST">, o: { user?: st
   };
   const out = new Map<string, Founder>();
   for (const [id, p] of people) {
+    // The founder's own, also what only the kept row still has (mcp_call forgets after 30 days)
+    for (const c of p.cos.values()) for (const k of OWN) first(c.m, k, p.m[k]);
     const companies = new Map<string, CompanyPlace>([...p.cos].map(([co, c]) => [co, { milestones: c.m, now: c.n, place: place(c, [o.posts?.get(co)]) }]));
     const founderPlace = place(p, [...p.cos.keys()].map((co) => o.posts?.get(co)));
-    // The company they work on: their AI's last
+    // The company they work on: the one used last (company.last_used_at, which any member's call or a dashboard visit sets too)
     const company = [...p.cos].sort(([, a], [, b]) => (b.used ?? "").localeCompare(a.used ?? ""))[0]?.[0] ?? null;
     out.set(id, { id, milestones: p.m, now: p.n, place: company ? companies.get(company)!.place : founderPlace, company, companies });
   }
@@ -573,9 +578,9 @@ export async function refreshStep(env: Pick<Env, "DB" | "WAITLIST">, userId: str
 }
 
 /** Milestones as kept: in MILESTONES' order, only what happened */
-const keptJson = (m: Milestones) => Object.fromEntries(MILESTONES.filter((k) => m[k]).map((k) => [k, m[k]]));
-/** founder_step.companies: each company's step and milestones */
-const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones) }])));
+const keptJson = (m: Milestones, leaveOut: readonly Milestone[] = []) => Object.fromEntries(MILESTONES.filter((k) => m[k] && !leaveOut.includes(k)).map((k) => [k, m[k]]));
+/** founder_step.companies: each company's step and its own milestones (the founder's: milestones) */
+const companiesJson = (f: Founder) => JSON.stringify(Object.fromEntries([...f.companies].map(([id, c]) => [id, { step: c.place.step, m: keptJson(c.milestones, OWN) }])));
 
 /** One person, now: their step and milestones; null: it can't be read */
 export const founderNow = async (env: Pick<Env, "DB" | "WAITLIST">, userId: string): Promise<Founder | null> =>

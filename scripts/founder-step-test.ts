@@ -281,7 +281,7 @@ await test("/admin/stuck: totals per milestone, the last 30 days apart, stuck fi
   assert.ok(adminStuckHTML(null).includes("0164"));
 });
 
-await test("steps per company: a second company starts at its own first step; nothing of it in the first; the founder's is the company their AI used last", async () => {
+await test("steps per company: a second company starts at its own first step; nothing of it in the first; the founder's is the company used last", async () => {
   // Max: company A live, its form tested, a month ago; today company B, nothing live yet
   user("max", 30), grant("max", 29), company("max", 28), live("max", 27), call("max", "testAppWrite", 26);
   put("company", { id: "c-max2", user_id: "max", name: "Grokmake", method: "describe", slug: "grokmake", created_at: at(1), last_used_at: at(0.5) });
@@ -295,7 +295,7 @@ await test("steps per company: a second company starts at its own first step; no
   assert.deepEqual([a.milestones.connected, b.milestones.connected], [at(29), at(29)]);
   assert.deepEqual([a.milestones.form, b.milestones.form, b.milestones.live, a.milestones.social, b.milestones.social], [at(26), undefined, undefined, undefined, at(0.8)]);
   assert.deepEqual([a.now.live, b.now.live, a.now.company, b.now.company], [true, false, true, true]);
-  // The founder's step: the company their AI used last (B); the milestones of all together
+  // The founder's step: the company used last (B); the milestones of all together
   assert.deepEqual([f.company, f.place.step, f.milestones.form, f.milestones.social], ["c-max2", "live", at(26), at(0.8)]);
   // The dashboard and their AI: each company its own; another's company none
   assert.deepEqual([await dashboardStep(env, "max", NOW, "c-max"), await dashboardStep(env, "max", NOW, "c-max2"), await dashboardStep(env, "max", NOW, "c-ann")], ["choose", "live", null]);
@@ -325,6 +325,35 @@ await test("steps per company: a second company starts at its own first step; no
   assert.ok(page.includes("<b>Next:</b> Your website") && page.includes("for%20Grokmake%2C%20show%20me") && page.includes('id="copied"'));
   assert.ok(!companyPageHTML({ email: "max@example.com", company: co("c-max2", "Grokmake"), approvals: 0, step: null, routines }).includes('class="next"'));
   main.exec(`DELETE FROM founder_step WHERE user_id = 'max'; DELETE FROM social_account WHERE company_id = 'c-max2'; DELETE FROM funnel_event WHERE user_id = 'max'; DELETE FROM company_app WHERE company_id IN ('c-max', 'c-max2'); DELETE FROM mcp_grant WHERE user_id = 'max'; DELETE FROM "company" WHERE user_id = 'max'; DELETE FROM "user" WHERE id = 'max'`);
+});
+
+await test("the founder's own milestones reach every company, also the kept ones the tables forgot: voice set up once, a first message sent once", async () => {
+  // Kim set up voice 50 days ago in A (Always allow seen: 3 calls in 10 s; Confirm in the chat on); kept by the hourly run
+  user("kim", 60), grant("kim", 59), company("kim", 58), live("kim", 57), call("kim", "testAppWrite", 56);
+  for (let i = 0; i < 3; i++) call("kim", "deployApp", 0, { at: new Date(Date.parse(at(50)) + i * 3000).toISOString() });
+  main.prepare(`INSERT INTO confirm_in_chat (user_id, agreed, on_at) VALUES ('kim', 'x', ?)`).run(at(50));
+  await founderStepTick(env, NOW - 31 * D);
+  // Their calls forgotten (30 days); today company B, live, a sign-up on its form: not asked about voice again
+  main.exec(`DELETE FROM mcp_call WHERE grant_id = 'g-kim'`);
+  put("company", { id: "c-kim2", user_id: "kim", name: "B", method: "describe", slug: "kim2", created_at: at(2), last_used_at: at(0.1) });
+  put("company_app", { company_id: "c-kim2", name: "site", live: 1 });
+  put("company_traffic_day", { company_id: "c-kim2", day: at(1).slice(0, 10), visitors: 3, signups: 1, updated_at: at(1) });
+  const k = await step("kim");
+  const b = k.companies.get("c-kim2")!;
+  assert.deepEqual([b.milestones.allowSeen, b.milestones.voice, b.place.step, k.place.step], [k.milestones.allowSeen, k.milestones.voice, "choose", "choose"]);
+  assert.ok(b.milestones.voice);
+  // Kept once: a company's entry has only its own milestones
+  await founderStepTick(env, NOW);
+  const kept = JSON.parse(main.prepare(`SELECT companies FROM founder_step WHERE user_id = 'kim'`).get()!.companies as string);
+  assert.deepEqual([kept["c-kim2"].m.allowSeen, kept["c-kim2"].m.signedUp, kept["c-kim2"].m.form], [undefined, undefined, at(1).slice(0, 10) + "T00:00:00.000Z"]);
+  // Dot: a row from before 0170, no call in 30+ days, the second company used last: not "send your first message"
+  user("dot", 120), grant("dot", 119, { last_used_at: at(40) }), company("dot", 118), live("dot", 117);
+  put("company", { id: "c-dot2", user_id: "dot", name: "Dot two", method: "describe", slug: "dot2", created_at: at(100), last_used_at: at(40) });
+  put("company_app", { company_id: "c-dot2", name: "site", live: 1 });
+  main.prepare(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('dot', 'choose', ?, ?)`).run(JSON.stringify({ signedUp: at(120), connected: at(119), used: at(118), company: at(118), live: at(117), form: at(116) }), at(1));
+  const d = await step("dot");
+  assert.deepEqual([d.company, d.companies.get("c-dot2")!.milestones.used, d.place.step, d.companies.get("c-dot")!.place.step], ["c-dot2", at(118), "form", "choose"]);
+  main.exec(`DELETE FROM founder_step WHERE user_id IN ('kim', 'dot'); DELETE FROM confirm_in_chat WHERE user_id = 'kim'; DELETE FROM company_traffic_day WHERE company_id = 'c-kim2'; DELETE FROM funnel_event WHERE user_id IN ('kim', 'dot'); DELETE FROM company_app WHERE company_id IN ('c-kim', 'c-kim2', 'c-dot', 'c-dot2'); DELETE FROM mcp_call WHERE grant_id IN ('g-kim', 'g-dot'); DELETE FROM mcp_grant WHERE user_id IN ('kim', 'dot'); DELETE FROM "company" WHERE user_id IN ('kim', 'dot'); DELETE FROM "user" WHERE id IN ('kim', 'dot')`);
 });
 
 await test("posts: from the company's own cards; only one that went out counts as out", () => {
