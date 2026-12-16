@@ -5376,8 +5376,8 @@ await test("email on the company's domain: set up (records), change the address,
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) removed email on `acme-shop.com`.)");
       assert.deepEqual(q(`SELECT company_id FROM mail_domain`).map((r) => r.company_id), ["c2"], "c2's stays");
       assert.match((await s7("removeMailDomain")).json.error, /no email domain/);
-      // A domain that isn't the website's doesn't become the default
-      main.prepare(`DELETE FROM custom_domain WHERE hostname = 'www.acme-shop.com'`).run();
+      // Only another app's domain doesn't become the default
+      main.prepare(`UPDATE custom_domain SET app_name = 'shop' WHERE hostname = 'www.acme-shop.com'`).run();
       assert.equal((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.default, false);
       assert.equal(q(`SELECT is_default FROM mail_domain WHERE domain = 'acme-shop.com'`)[0].is_default, 0);
       main.prepare(`DELETE FROM mail_domain WHERE domain = 'acme-shop.com'`).run();
@@ -5533,10 +5533,9 @@ await test("several email domains: any address on a verified one (sendMail from)
       assert.match((await s7("removeMailDomain")).json.error, /Say which domain/);
       const rm = await s7("removeMailDomain", { domain: "acme-two.com" });
       assert.equal(rm.json.removed, "acme-two.com");
-      // acme-shop.com isn't the website's domain: no default, the shared address
-      assert.equal(rm.json.sendsFrom, `${q(`SELECT slug FROM company WHERE id = 'c1'`)[0].slug}@openpolsia.app`, "never another domain by itself");
-      assert.equal(q(`SELECT is_default FROM mail_domain WHERE domain = 'acme-shop.com'`)[0].is_default, 0);
-      assert.equal((await s7("mailDomainStatus")).json.sendsFrom, rm.json.sendsFrom);
+      // acme-shop.com has no app of its own on it (crm.acme-shop.com is a user's): the default now
+      assert.equal(rm.json.sendsFrom, "hello@acme-shop.com", "the other one is the default now");
+      assert.equal(q(`SELECT is_default FROM mail_domain WHERE domain = 'acme-shop.com'`)[0].is_default, 1);
       assert.equal(q(`SELECT COUNT(*) AS n FROM mail_route WHERE domain = 'acme-shop.com'`)[0].n, 1, "acme-shop.com's rule stays");
     });
   });

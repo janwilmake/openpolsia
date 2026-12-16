@@ -2133,7 +2133,7 @@ export class CompanyApps {
       ...(fromDomains.length ? { fromDomains } : {}),
       preview: `sent to the recipient too, at most ${APP_MAIL_LIMITS.previewDaily} a day; to an example.com address logged, not sent. env.APP_ENV is "preview" there`,
       production: "sent to the recipient",
-      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); without one (or with any other) it goes out from the app\'s default address (from: on the domain the live app is served from when that is set up for mail, else the company\'s default domain).',
+      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); without one (or with any other) it goes out from the app\'s default address (from: on the domain the live app is served from when that is set up for mail, else the company\'s default domain, or its shared address).',
       check: "appLogs emails shows what was sent (preview: with the body)."
     };
   }

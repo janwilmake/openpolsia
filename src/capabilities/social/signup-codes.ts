@@ -136,14 +136,13 @@ export async function signupAddress(db: D1Database, company: { id: string; slug:
   return own ? `${SIGNUP_LOCAL_PART}@${own.domain.toLowerCase()}` : companyAddress(company.slug + SIGNUP_TAG, brand);
 }
 
-/** The addresses a code may come in on: the sign-up address (the
- *  platform's: on every brand's mail domain), and social@ on each of its
- *  receiving domains (an account made with one before keeps getting its
- *  codes). */
+/** The addresses a code may come in on: <slug>+social@ on every brand's
+ *  mail domain, and social@ on each of its receiving domains (an account
+ *  made with either before keeps getting its codes). */
 async function signupAddresses(db: D1Database, company: { id: string; slug: string }): Promise<string[]> {
   const rows = await verifiedMailDomains(db, company.id).catch(() => []);
   const own = rows.filter((r) => Number(r.receiving) === 1 && r.domain).map((r) => `${SIGNUP_LOCAL_PART}@${r.domain.toLowerCase()}`);
-  return signupRow(rows) ? own : [...own, ...companyAddresses(company.slug + SIGNUP_TAG).map((a) => a.toLowerCase())];
+  return [...own, ...companyAddresses(company.slug + SIGNUP_TAG).map((a) => a.toLowerCase())];
 }
 
 /** An address on the platform's mail domain without its sign-up tag

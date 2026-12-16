@@ -522,6 +522,8 @@ await test("codes reach the link's page: an authenticated account sender, the de
   const tt = (to: string, code: string) => inbound(to, "noreply@account.tiktok.com", `${code} is your verification code`, `Thanks for signing up for TikTok! Your verification code is ${code}.`);
   assert.equal(await kept(tt("hello@gamma.example", "666666"), { id: "c3", slug: "gamma" }), false);
   assert.equal(await kept(tt("social@gamma.example", "777777"), { id: "c3", slug: "gamma" }), true);
+  // An account made with the shared sign-up address before keeps getting its codes
+  assert.equal(await kept(tt("gamma+social@openpolsia.app", "797979"), { id: "c3", slug: "gamma" }), true);
   // A sender whose networks the link doesn't ask for (Pinterest), and Beta with no open link: nothing kept
   assert.equal(await kept(inbound("gamma@openpolsia.app", "confirm@pinterest.com", "Confirm your email", "Your confirmation code is 818181"), { id: "c3", slug: "gamma" }), false);
   assert.equal(await kept(IG("beta+social@openpolsia.app", "888888"), { id: "c2", slug: "beta" }), false);

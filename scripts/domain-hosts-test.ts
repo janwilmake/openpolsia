@@ -854,6 +854,39 @@ await test("to_twin: never a loop when the address it marks stands in as main (t
   }
 });
 
+await test("email: the website put on a domain the company has verified email on, with no default email domain, makes that one the default; another app's address, or a company with a default, changes nothing", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    for (const app of ["site", "voice"]) {
+      c.write(`apps/${app}/index.js`, ECHO);
+      assert.equal((await c.apps.deploy({ name: app, goLive: true }, "acme")).error, undefined);
+    }
+    const env = envOf(d1, { LOADER: c.workerEnv.LOADER, APP_HOST: c.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), ...edgeControlOf(c.apps) }) } });
+    const now = new Date().toISOString();
+    const mail = db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at) VALUES (?, ?, 'hello', ?, ?, 1, ?)`);
+    mail.run("c1", "grok.example.com", 0, "verified", now);
+    mail.run("c1", "mail.grok.example.com", 0, "verified", now);
+    mail.run("c1", "wait.example.com", 0, "pending", now);
+    const defaults = () => q(db, `SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).map((r) => r.domain);
+    // Another app's address: nothing
+    const v = await connect(env, "c1", "voice.grok.example.com", { app: "voice", env: "production" });
+    assert.equal(v.ok, true, JSON.stringify(v));
+    assert.deepEqual(defaults(), []);
+    // A domain still waiting for its records: nothing
+    assert.equal((await connect(env, "c1", "www.wait.example.com", { app: "site", env: "production" })).ok, true);
+    assert.deepEqual(defaults(), []);
+    // The website on www.mail.grok.example.com: the most specific verified one
+    assert.equal((await connect(env, "c1", "www.mail.grok.example.com", { app: "site", env: "production" })).ok, true);
+    assert.deepEqual(defaults(), ["mail.grok.example.com"]);
+    // With a default already: the next address of the website changes nothing
+    assert.equal((await connect(env, "c1", "shop.grok.example.com", { app: "site", env: "production" })).ok, true);
+    assert.deepEqual(defaults(), ["mail.grok.example.com"]);
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("migration 0110 on rows from before it: each one is main; the old index is gone (several per app); the new one allows one main per app environment", async () => {
   const { db } = freshDb("0110");
   const now = new Date().toISOString();

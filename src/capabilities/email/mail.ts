@@ -5,11 +5,12 @@
 //
 // The address (mailIdentity, resolveFrom): with no `from` asked for, the
 // default: <local>@<default domain> once the company's default email domain
-// (is_default: its site's domain, or the one the founder made the default;
-// mail-domain.ts) is verified at Resend, else the address on its brand's
-// mail domain (brand.ts brandMail): <slug>@openpolsia.app, or
-// <slug>@firmkit.cloud for a Firmkit company. Never another verified domain
-// by itself: a domain set up for one app doesn't become everyone's sender.
+// (is_default: its first, unless that is only another app's domain, or the
+// one the founder made the default; mail-domain.ts) is verified at Resend,
+// else the address on its brand's mail domain (brand.ts brandMail):
+// <slug>@openpolsia.app, or <slug>@firmkit.cloud for a Firmkit company.
+// Never another verified domain by itself: a domain set up for one app
+// doesn't become everyone's sender.
 // An app's default is on the domain it is served from when that is one of
 // the verified domains (appMailRows). A `from` may be any address on one of the company's
 // verified own domains (checkLocalPart: a plain ASCII subset, no reserved

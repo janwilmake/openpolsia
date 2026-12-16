@@ -45,6 +45,7 @@ import {
 } from "../src/capabilities/email/mail-domain";
 import { verifiedMailDomains, mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, ownDomainAddress, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
 import { signupAddress } from "../src/capabilities/social/signup-codes";
+import { promoteSiteMailDomain } from "../src/capabilities/domains/domains";
 import { BRANDS, brandMail } from "../src/platform/brand";
 import { companyAddress } from "../src/platform/hosts";
 import worker from "../src/worker";
@@ -409,8 +410,7 @@ await test("check: pending -> verified emails the founder once; 72 h without -> 
   assert.equal(live.length, 1);
   assert.equal(live[0].body.to[0], "u1@founder.example");
   assert.match(live[0].body.subject, /hello@acme\.com is ready/);
-  // Not the website's domain, so not the default: the email says who keeps the shared address
-  assert.match(JSON.stringify(live[0].body), /Apps on acme\.com send from it; the rest keeps sending from acme@openpolsia\.app until you ask your AI to make acme\.com the default/);
+  assert.doesNotMatch(JSON.stringify(live[0].body), /keeps sending/, "the default: nothing to add");
   // Checked again: no second email
   calls = [];
   await checkMailDomain(env, (await getMailDomain(env.DB, "c1"))!);
@@ -1660,19 +1660,18 @@ await test("several domains: up to the cap (failed ones don't count, the var cha
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE domain = 'delta.org'`).get() as any).n, 1);
 });
 
-await test("the default: only the website's domain becomes it by itself; another domain (set up for one app) never; without one the company sends from its shared address", async () => {
+await test("the default: the first domain, unless only another app is on it (then the shared address, everywhere); removing or failing the default promotes the website's, never another app's; the website added later makes its domain the default", async () => {
   reset();
-  for (const z of ["grokmake.com", "acme.com", "shop.io"]) zone(z);
+  for (const z of ["grokmake.com", "acme.com", "shop.io", "later.io"]) zone(z);
   const db = setupDb();
   const { env } = envFor(db);
   const verify = (d: string) => db.prepare(`UPDATE mail_domain SET status = 'verified', receiving = 1, verified_at = created_at WHERE domain = ?`).run(d);
   const defaults = () => (db.prepare(`SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).all() as any[]).map((r) => r.domain);
   const dom = db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status, added_by) VALUES (?, 'c1', ?, ?, ?, 'active', ?)`);
-  // An app's domain, a preview of the website and a hostname the website's users added: none is the website's
+  // grokmake.com carries the app grokmake (a website's users' own hostname on shop.io doesn't count as an app there)
   dom.run("www.grokmake.com", "grokmake.com", "grokmake", "production", null);
-  dom.run("test.grokmake.com", "grokmake.com", "site", "preview", null);
-  dom.run("shop.grokmake.com", "grokmake.com", "site", "production", "user-1");
-  // The company's first domain, set up for the grokmake app: not the default
+  dom.run("crm.shop.io", "shop.io", "crm", "production", "user-1");
+  // Set up for that app: not the default, and nothing sends from it but the app
   assert.ok((await createMailDomain(env, "c1", { domain: "grokmake.com" })).ok);
   verify("grokmake.com");
   assert.deepEqual(defaults(), []);
@@ -1681,33 +1680,86 @@ await test("the default: only the website's domain becomes it by itself; another
   assert.deepEqual(resolveFrom("acme", await verifiedMailDomains(env.DB, "c1")), { address: "acme@openpolsia.app", replyTo: null, custom: false }, "sendMail: the shared address");
   assert.equal(await signupAddress(env.DB, { id: "c1", slug: "acme" }, BRANDS.openpolsia), "acme+social@openpolsia.app", "connectSocial: the shared sign-up address");
   assert.equal(await defaultMailDomain(env.DB, "c1"), null);
-  // The website moves to www.acme.com: its domain is the default once set up
-  dom.run("www.acme.com", "acme.com", "site", "production", null);
+  // A domain with no app on it (the founder's website lives elsewhere): the default
   assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
   assert.deepEqual(defaults(), ["acme.com"]);
-  assert.equal(await verifiedMailDomain(env.DB, "c1"), null, "the default isn't verified yet: still the shared address");
+  assert.equal(await verifiedMailDomain(env.DB, "c1"), null, "not verified yet: still the shared address");
   verify("acme.com");
   assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "acme.com");
   assert.equal(await signupAddress(env.DB, { id: "c1", slug: "acme" }, BRANDS.openpolsia), "social@acme.com");
-  // makeDefault picks another; removing it gives the website's domain back
+  // With a default: the next one isn't
+  assert.ok((await createMailDomain(env, "c1", { domain: "shop.io" })).ok);
+  verify("shop.io");
+  assert.deepEqual(defaults(), ["acme.com"]);
+  // makeDefault can still pick another app's domain
   assert.ok((await setDefaultMailDomain(env.DB, "c1", "grokmake.com")).ok);
   assert.equal(await ownDomainAddress(env.DB, "c1"), "hello@grokmake.com");
+  // Removed: the website's domain first (shop.io: the website is on www.shop.io now), not the older acme.com
+  dom.run("www.shop.io", "shop.io", "site", "production", null);
   assert.ok((await removeMailDomain(env, "c1", false, { domain: "grokmake.com" })).ok);
+  assert.deepEqual(defaults(), ["shop.io"]);
+  // Removed again: the oldest left (acme.com, no app on it)
+  assert.ok((await removeMailDomain(env, "c1", false, { domain: "shop.io" })).ok);
   assert.deepEqual(defaults(), ["acme.com"]);
-  // The website's domain set up while another one is the default: that one stays
+  // Only another app's domain left: none
   assert.ok((await createMailDomain(env, "c1", { domain: "grokmake.com" })).ok);
   verify("grokmake.com");
-  assert.ok((await setDefaultMailDomain(env.DB, "c1", "grokmake.com")).ok);
-  assert.ok((await removeMailDomain(env, "c1", false, { domain: "acme.com" })).ok);
-  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
-  assert.deepEqual(defaults(), ["grokmake.com"], "the founder's choice stays");
-  // The default removed and no other domain is the website's: none
-  verify("acme.com");
-  assert.ok((await setDefaultMailDomain(env.DB, "c1", "acme.com")).ok);
-  db.prepare(`DELETE FROM custom_domain WHERE hostname = 'www.acme.com'`).run();
   assert.ok((await removeMailDomain(env, "c1", false, { domain: "acme.com" })).ok);
   assert.deepEqual(defaults(), [], "grokmake.com doesn't become the default by itself");
   assert.equal(await ownDomainAddress(env.DB, "c1"), null);
+  // The website put on grokmake.com later (domains.ts calls this on connect): its domain is the default
+  await promoteSiteMailDomain(env.DB, "c1", "grokmake.com");
+  assert.deepEqual(defaults(), ["grokmake.com"]);
+});
+
+await test("the 'is ready' email of a domain that isn't the default says who keeps which address; 'Apps on' only when an app is on it", async () => {
+  const ready = async (db: ReturnType<typeof setupDb>) => {
+    const { env } = envFor(db);
+    assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
+    assert.equal((await getMailDomain(env.DB, "c1", "acme.com"))!.is_default, 0);
+    resendDomain = { id: "rd-acme.com", name: "acme.com", status: "verified", capabilities: { receiving: "enabled" }, records: resendRecords(true, "verified") };
+    calls = [];
+    await checkMailDomains(env);
+    const live = sent("/emails").filter((c) => c.method === "POST");
+    assert.equal(live.length, 1);
+    return String(live[0].body.text);
+  };
+  // The app shop runs on www.acme.com
+  reset();
+  let db = setupDb();
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('www.acme.com', 'c1', 'acme.com', 'shop', 'production', 'active')`).run();
+  assert.match(await ready(db), /Apps on acme\.com send from it; the rest keeps sending from acme@openpolsia\.app until you ask your AI to make acme\.com the default\./);
+  // No app on it, but the company has a default already
+  reset();
+  db = setupDb();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'other.com', 'rd-o', 'hello', 1, 'verified', 1, '2026-11-01')`).run();
+  const text = await ready(db);
+  assert.match(text, /Company c1 keeps sending from hello@other\.com until you ask your AI to make acme\.com the default\./);
+  assert.doesNotMatch(text, /Apps on/);
+});
+
+await test("a default that fails (72 hours without its records) isn't the default any more: another takes over as on removal; none left that may be: none", async () => {
+  reset();
+  zone("later.io");
+  const db = setupDb();
+  const { env } = envFor(db);
+  const defaults = () => (db.prepare(`SELECT domain FROM mail_domain WHERE company_id = 'c1' AND is_default = 1`).all() as any[]).map((r) => r.domain);
+  const old = new Date(Date.now() - VERIFY_WINDOW_MS - 60_000).toISOString();
+  const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, is_default, status, receiving, created_at) VALUES ('c1', ?, ?, 'hello', ?, ?, ?, ?)`);
+  ins.run("acme.com", "rd-acme.com", 1, "pending", 0, old);
+  ins.run("later.io", "rd-later", 0, "verified", 1, "2026-11-01");
+  resendDomain = { id: "rd-acme.com", name: "acme.com", status: "pending", capabilities: { receiving: "enabled" }, records: resendRecords(true, "pending") };
+  await checkMailDomain(env, (await getMailDomain(env.DB, "c1", "acme.com"))!);
+  assert.equal((await getMailDomain(env.DB, "c1", "acme.com"))!.status, "failed");
+  assert.deepEqual(defaults(), ["later.io"]);
+  assert.equal(await ownDomainAddress(env.DB, "c1"), "hello@later.io");
+  // Only another app's domain left: none
+  db.prepare(`DELETE FROM mail_domain`).run();
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, app_name, env, status) VALUES ('www.later.io', 'c1', 'later.io', 'shop', 'production', 'active')`).run();
+  ins.run("acme.com", "rd-acme.com", 1, "pending", 0, old);
+  ins.run("later.io", "rd-later", 0, "verified", 1, "2026-11-01");
+  await checkMailDomain(env, (await getMailDomain(env.DB, "c1", "acme.com"))!);
+  assert.deepEqual(defaults(), []);
 });
 
 await test("Resend's domain limit: counted here (companies, queued deletes, the brands' 5); 80% alerts the owner; at the limit Resend isn't asked", async () => {

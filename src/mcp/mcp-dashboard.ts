@@ -488,7 +488,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Once the founder adds the records at their provider (emailSetupStatus checks), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The site's domain is the default; without one the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
+        "Once the founder adds the records at their provider (emailSetupStatus checks), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),
@@ -571,7 +571,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     removeMailDomain: tool({
       description:
-        "Stops email on one domain with its rules, at once; when it was the default, the site's domain takes over if set up, else the shared address.",
+        "Stops email on one domain with its rules, at once; when it was the default, another takes over (the site's first), else the shared address.",
       inputSchema: z.object({ domain: z.string().optional().describe("e.g. example.com; needed when the company has more than one") }),
       execute: async ({ domain }) => {
         if (!ctx.env) return noEnv;

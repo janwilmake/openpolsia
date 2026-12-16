@@ -804,7 +804,24 @@ export async function connectDomain(
   if (verifiedAt && (await needsOwnershipProof(env, hostname, companyId))) await env.DB.prepare(`UPDATE custom_domain SET verified_at = NULL WHERE hostname = ? AND company_id = ?`).bind(hostname, companyId).run();
   const row = await getDomainByHostname(env, hostname);
   if (row?.company_id !== companyId) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  // The website on a domain the company already has email on, and no
+  // default email domain: that one is the default now (mail-domain.ts)
+  if (target.app === MAIN_APP && target.env === "production") await promoteSiteMailDomain(env.DB, companyId, hostname).catch(() => null);
   return { ok: true, row: await refreshDomain(env, row, true) };
+}
+
+/** Make the company's verified email domain `hostname` is on (the most
+ *  specific) its default sending domain, when it has none (mail-domain.ts:
+ *  the website's domain may always be the default). */
+export async function promoteSiteMailDomain(db: D1Database, companyId: string, hostname: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE mail_domain SET is_default = 1 WHERE company_id = ?1
+       AND domain = (SELECT domain FROM mail_domain WHERE company_id = ?1 AND status = 'verified' AND (?2 = domain OR ?2 LIKE '%.' || domain) ORDER BY length(domain) DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND is_default = 1 AND status != 'failed')`
+    )
+    .bind(companyId, hostname)
+    .run();
 }
 
 /** Daily: release domains of deleted companies (an own domain needs no
