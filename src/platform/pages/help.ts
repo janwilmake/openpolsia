@@ -16,6 +16,7 @@
 import { CLAUDE_CONNECTORS_URL } from "./clients";
 import { CONFIRM_STILL } from "./account-pages";
 import { BY_NAME, LINKS } from "./routines-button";
+import { GET_PAID_PATH } from "../founder-step";
 import { MCP_URL, SITE, appLd, claudeAddUrl, esc, faqLd, icon, page, plain, urlFor, type FooterLinks } from "./site-kit";
 
 export const HELP_PATH = "/help";
@@ -185,8 +186,8 @@ export const HELP_STOPS: HelpStop[] = [
     steps: all((ai) => [
       `${button("/billing", "Add your card")}<span>Choose a monthly top-up or auto-recharge.</span>`,
       "Ask your AI again.",
-      // ChatGPT has no payment tools (mcp-chatgpt.ts)
-      `Want to get paid yourself? ${ai === "chatgpt" ? "Not in ChatGPT: use Claude or Grok Bot." : say(ai, "Use OpenPolsia: help me take payments on my website, and finish what Stripe still needs.", "Set it up")}`
+      // Straight to Stripe's form, or back into it, from any AI (ChatGPT has no payment tools): get-paid.ts
+      `Want to get paid yourself? ${button(GET_PAID_PATH, "Get paid")}`
     ])
   }
 ];

@@ -43,8 +43,8 @@ Physical goods the founder makes or stocks themselves (a shop with several produ
 ## 3. Real payments
 
 - Before the first real sale: the legal pages (legal.md).
-- `stripeStatus` says whether live payments are ready. If not, `setupPayments` (ask the founder for the country of their business first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do.
-- `stripeStatus` liveMode "not finished": the founder started Stripe's form and stopped, so nobody can pay yet. Say in one line what Stripe still needs, and call `setupPayments` again (the same country): its card opens the form where they left off. Bring it up at the start of each session until it's done.
+- `stripeStatus` says whether live payments are ready. If not, `setupPayments` (no country: it uses where the founder signed up from; say its `say` line in the same message as the link, not as a question first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do.
+- `stripeStatus` liveMode "not finished": the founder started Stripe's form and stopped, so nobody can pay yet. Say in one line what Stripe still needs, and call `setupPayments` again: its card opens the form where they left off. Bring it up at the start of each session until it's done.
 - Once live is ready: make the same product, price and payment link with mode "live" (each waits for the founder's click on its confirm link; `listApprovals` with decided: true shows its result once confirmed), swap the link on the website, `deployApp`, `testApp`, `screenshotPage` desktop and phone, and `promoteApp` with the founder's yes. Give them the live link.
 
 ## 4. Tell people

@@ -136,8 +136,9 @@ function opener(c: NamedClient, b: RoutinesButton, message: string, cls: string,
 /** The dashboard's one next step (founder-step.ts): what it is, and the
  *  button: the AI they used last opened with the message, or a page. None
  *  for a step with its own button here (daily ideas) or nothing to do.
- *  later: the step's id, for a quiet "later" that hides it a while. */
-export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand: Brand, later?: string | null): string {
+ *  later: the step's id, for a quiet "later" that hides it a while.
+ *  note: a sentence after it (Get paid: a country Stripe doesn't take). */
+export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand: Brand, later?: string | null, note?: string | null): string {
   if (!step?.next || !step.button) return "";
   const { label } = step.button;
   const client = b?.clients[0] ?? YOUR_AI;
@@ -151,7 +152,7 @@ export function nextLine(step: Step | null, b: RoutinesButton | undefined, brand
   const hide = later ? `<form method="post" action="${STEP_LATER_PATH}" class="later"><input type="hidden" name="step" value="${escapeHtml(later)}"><button type="submit">later</button></form>` : "";
   // A quiet answer that is theirs to give (founder-step.ts Step.said)
   const said = step.said ? `<form method="post" action="${STEP_SAID_PATH}" class="later"><input type="hidden" name="what" value="${escapeHtml(step.said.what)}"><button type="submit">${escapeHtml(step.said.label)}</button></form>` : "";
-  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}</span><span class="acts">${hide}${said}${button}</span></div>` : "";
+  return button ? `<div class="next"><span><b>Next:</b> ${escapeHtml(step.next)}${note ? ` ${escapeHtml(note)}` : ""}</span><span class="acts">${hide}${said}${button}</span></div>` : "";
 }
 
 export function routinesButton(b: RoutinesButton, brand: Brand, now = Date.now()): string {

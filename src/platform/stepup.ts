@@ -122,14 +122,16 @@ export async function useStepup(request: Request, env: Pick<Env, "BETTER_AUTH_SE
 /** Checks for one thing only: the founder's passkeys, the chat switch */
 export const FOR_PASSKEYS = "passkeys";
 export const FOR_CHAT = "chat";
-const PURPOSE_TITLE: Record<string, string> = { [FOR_PASSKEYS]: "Add or remove a passkey", [FOR_CHAT]: 'Turn on "Confirm in the chat"' };
+/** Get paid: one Stripe account for all the companies a founder runs alone (get-paid.ts) */
+export const FOR_OWNER_ACCOUNT = "owner-account";
+const PURPOSE_TITLE: Record<string, string> = { [FOR_PASSKEYS]: "Add or remove a passkey", [FOR_CHAT]: 'Turn on "Confirm in the chat"', [FOR_OWNER_ACCOUNT]: "Use one Stripe account for all companies you run alone" };
 /** The cookie of a used check, out of the browser */
 export const STEPUP_CLEAR = `${STEPUP_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 
 /** Where the check goes back to: the inbox, a confirm link, the account page */
 export function stepupNext(raw: string | null | undefined): string {
   const s = String(raw || "");
-  return /^\/(account|approvals(\/[A-Za-z0-9_-]{1,80})?|mcp\/approve\/opap_[A-Za-z0-9_-]{43})$/.test(s) ? s : "/approvals";
+  return /^\/(account|approvals(\/[A-Za-z0-9_-]{1,80})?|mcp\/approve\/opap_[A-Za-z0-9_-]{43}|get-paid(\?company=[A-Za-z0-9_-]{1,80})?)$/.test(s) ? s : "/approvals";
 }
 
 /** The page's address for a check that goes back to next. only: a check for
@@ -240,7 +242,7 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const next = stepupNext(url.searchParams.get("next"));
     const add = url.searchParams.get("add") === "1" && keys.length > 0 && (await hasStepup(request, env, user.id, { purpose: FOR_PASSKEYS }));
     // What this check is for: a confirmation of theirs by its title, their passkeys, the chat switch
-    const only = next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : "";
+    const only = next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : "";
     const id = url.searchParams.get("for") || "";
     const row = CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
     return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)) });

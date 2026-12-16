@@ -1017,6 +1017,14 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** Only its owner is or was ever in it (stripe-owner.ts onlyItsOwner, the
+   *  account secrets' rule): Get paid's "Stripe once per founder" (get-paid.ts) */
+  async onlyItsOwner(): Promise<boolean> {
+    await this.ensureInit();
+    const account = await this.apps.accountSecrets(true);
+    return !!account.ownerId && !account.failed && !account.shared;
+  }
+
   private async companyIdNow(): Promise<string> {
     return ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
   }

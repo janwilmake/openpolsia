@@ -69,7 +69,7 @@ import { handlePaymentsSetupLink } from "../src/capabilities/payments/stripe-cli
 import { mailboxKey, sameMailbox } from "../src/platform/client-email";
 import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/capabilities/payments/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
-import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
+import { ensureLiveAccount, paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
 import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, disputeFeeReturnsFrom, forgetDisputeFeeStart, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
 import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/platform/pages/admin-metrics";
 import { askApproval, liveModeText, monthText, pastMonthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
@@ -1553,6 +1553,15 @@ await test("setupPayments: a founder-only card that opens Stripe with only what 
   assert.equal(cardsOf(STRIPE_ONBOARD_ACTION).length, 0);
   d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
   assert.match(String((await run(tools().setupPayments, { country: "Netherlands" })).error), /two letters/);
+  // A country Stripe doesn't take: said before any card, with the source (stripe-countries.ts)
+  const calls0 = calls.length;
+  assert.match(String((await run(tools().setupPayments, { country: "cm" })).error), /Stripe doesn't take businesses in Cameroon yet \(stripe\.com\/global, 16 Dec 2026\)/);
+  assert.match(String((await run(tools().setupPayments, { country: "GH" })).error), /In Ghana, Stripe works through Paystack/);
+  assert.equal(cardsOf(STRIPE_ONBOARD_ACTION).length, 0);
+  // ... and when the account would be made (the dashboard's Get paid, a card from before): no call to Stripe
+  const made = await ensureLiveAccount(env, "c-none", { country: "CM" });
+  assert.ok("error" in made && /Cameroon/.test(made.error) && made.status === 400);
+  assert.equal(calls.length, calls0);
   const out = await run(tools().setupPayments, { country: "nl" });
   assert.ok(out.cardId, JSON.stringify(out));
   const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;
@@ -1571,6 +1580,36 @@ await test("setupPayments: a founder-only card that opens Stripe with only what 
   // Without a company id the card actions refuse (never another DO's id)
   const blind = stripeCardActions({ env, sql: c1.sql, companyId: async () => null, stripe: c1.apps.stripe });
   await assert.rejects(Promise.resolve(blind[STRIPE_ONBOARD_ACTION]({ country: "NL" })), /isn't known/);
+});
+
+await test("setupPayments without a country: where the owner signed up from, else NL, said with the link (no question first); a guess Stripe doesn't take: ask, never refused; a client's: required", async () => {
+  const charges = (d1db.prepare("SELECT charges_enabled AS c FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").get() as any)?.c;
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
+  d1db.exec(`ALTER TABLE "user" ADD COLUMN country TEXT`);
+  const fresh = async (country: string | null) => {
+    c1.sql.exec("UPDATE card SET status = 'rejected' WHERE status IN ('pending', 'sending')");
+    d1db.prepare(`UPDATE "user" SET country = ? WHERE id = 'u1'`).run(country);
+    return run(tools().setupPayments, {});
+  };
+  const be = await fresh("BE");
+  assert.ok(be.cardId, JSON.stringify(be));
+  assert.equal(be.say, "Your Stripe account will be in Belgium (where you live or your business is registered). Say so if that's wrong.");
+  assert.match(be.note, /in the same message as the link, not as a question before it \(the country is where they signed up from\)\. Wrong country: decideApproval reject/);
+  const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", be.cardId)][0] as any;
+  assert.equal(JSON.parse(card.payload).country, "BE");
+  assert.match(card.body, /Your Stripe account will be in Belgium \(where you live or your business is registered\)\. OpenPolsia's fee/);
+  assert.match(String((await run(tools().setupPayments, {})).error), /to change the country, decideApproval reject it first/);
+  assert.equal(JSON.parse(([...c1.sql.exec("SELECT payload FROM card WHERE id = ?", (await fresh(null)).cardId)][0] as any).payload).country, "NL", "nothing known: NL");
+  // Signed up from Ghana: a question this once, no refusal
+  const gh = await fresh("GH");
+  assert.match(String(gh.error), /^Ask where the founder lives or where the business is registered \(they signed up from Ghana/);
+  // Said by the founder: theirs, and checked
+  const said = await fresh("GH");
+  assert.ok(said.error);
+  c1.sql.exec("UPDATE card SET status = 'rejected' WHERE status IN ('pending', 'sending')");
+  assert.equal((await run(tools().setupPayments, { country: "fr" })).say, "Your Stripe account will be in France (where you live or your business is registered). Say so if that's wrong.");
+  c1.sql.exec("UPDATE card SET status = 'rejected' WHERE status IN ('pending', 'sending')");
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = ? WHERE company_id = 'c1' AND mode = 'live'").run(charges ?? 1);
 });
 
 // ---------- Live payments in the client's name (setupPayments for) ----------
@@ -1597,6 +1636,8 @@ await test("setupPayments for: only someone invited or in the team, at a mailbox
   assert.ok(sameMailbox("ada.lovelace@gmail.com", "adalovelace@gmail.com"));
   assert.ok(!sameMailbox("ada.lovelace@example.com", "adalovelace@example.com"), "dots count outside Gmail");
   assert.match(String((await run(clientTools().setupPayments, { country: "NL", for: { email: "not-an-email" } })).error), /for\.email/);
+  // A client's country can't be guessed: asked
+  assert.match(String((await run(clientTools().setupPayments, { for: { email: "klant@example.com" } })).error), /^country: the client's, two letters/);
   assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "klant@example.com" } })).error), /Invite them first \(manageTeam invite with klant@example\.com; role owner hands the company over when they accept\)/);
   assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "Founder@Acme.example" } })).error), /is your own address/);
   // Mail that comes into OpenPolsia: the companies' addresses, any company's email domain, domains bought here

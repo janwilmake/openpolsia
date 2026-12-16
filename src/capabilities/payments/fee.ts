@@ -113,6 +113,8 @@ export async function feeFlatFrom(env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FR
 }
 /** The flat fee is what founders are told now: its start is set and has come. */
 export const flatFeeOn = (env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FROM">, nowMs = Date.now()) => flatStartOf(env) * 1000 <= nowMs;
+/** The fee in words now: the flat fee, or the tiers before it (setupPayments' cards, the client's email, Get paid) */
+export const feeTextNow = (env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FROM">) => (flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)");
 
 /** A company's own rate (basis points) when the owner set one, else null. */
 export async function companyFeeOverride(db: D1Database, companyId: string): Promise<number | null> {

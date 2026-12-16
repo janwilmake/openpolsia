@@ -53,6 +53,7 @@ import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountS
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
+import { stripeCountryRefusal } from "./stripe-countries";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -575,6 +576,8 @@ export async function ensureLiveAccount(
     const forTag = input.forEmail ? (await sha256Hex("openpolsia-for:" + input.forEmail)).slice(0, 24) : null;
     const country = String(input.country || "").toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) return { error: "Choose the country of your business first.", status: 400 };
+    const noStripe = stripeCountryRefusal(country);
+    if (noStripe) return { error: noStripe, status: 400 };
     const c = await companyInfo(env.DB, companyId);
     // The account it had became the founder's own (stripe-owner.ts): another key, or Stripe answers with that one
     const replaces = input.replaces || (await env.DB.prepare(`SELECT account_id FROM stripe_owner_account WHERE first_company_id = ?`).bind(companyId).first<{ account_id: string }>().catch(() => null))?.account_id;

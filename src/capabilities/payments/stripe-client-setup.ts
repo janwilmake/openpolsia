@@ -35,7 +35,7 @@ import { companyBrand } from "../../platform/brand";
 import { inTeamOrInvited, inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { sendPlatformEmail } from "../email/mail";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
-import { FEE_TEXT, flatFeeOn } from "./fee";
+import { feeTextNow } from "./fee";
 import { clientColumnsMissing, ensureLiveAccount, getAccount, onboardingLink, refreshAccount, retireAccount, type StripeAccountRow } from "./stripe-connect";
 
 export const PAYMENTS_SETUP_PATH = "/payments-setup/";
@@ -245,7 +245,7 @@ export async function startClientSetup(
   const base = o.origin.replace(/\/$/, "");
   const url = base + PAYMENTS_SETUP_PATH + token;
   const first = (o.name || "").split(/\s+/)[0];
-  const fee = flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)";
+  const fee = feeTextNow(env);
   const emailed = await sendPlatformEmail(
     env.RESEND_API_KEY,
     {
