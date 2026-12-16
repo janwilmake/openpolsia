@@ -141,10 +141,13 @@ async function sessionCookie(userId: string): Promise<string> {
 
 /** What reached the fake company DO: [company, path] */
 const doFetches: [string, string][] = [];
+const notAlone = new Set<string>();
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
     // An app's preview address (CompanyDO.appPreviewUrl): c1's draft only
+    // (Get paid: only its owner ever in it, unless a test says otherwise)
+    onlyItsOwner: async () => !notAlone.has(id),
     appPreviewUrl: async (name: string) => (doFetches.push([id, "appPreviewUrl:" + name]), id === "c1" && name === "draft" ? "https://draft--preview-tok123--acme.openpolsia.app" : null),
     fetch: async (req: Request) => {
       const path = new URL(req.url).pathname;
@@ -730,6 +733,11 @@ await test("Get paid's POST to Stripe's form: a country Stripe doesn't take is r
   // One account for all companies they run alone: only the owner, only with their passkey (then back to Get paid)
   const owner = (company: string) => call("/api/get-paid/owner", { method: "POST", headers: { ...sameSite, "content-type": "application/json" }, body: JSON.stringify({ company, seller: "Ada Founder" }) });
   assert.equal((await owner("c2")).status, 404);
+  // Someone else is or was in it: no account for all from it (the MCP's rule)
+  notAlone.add("c1");
+  const others = await owner("c1");
+  assert.deepEqual([others.status, ((await others.json()) as any).error], [409, "Somebody else is or was in this company: use the account of one only you are in."]);
+  notAlone.delete("c1");
   const ask = await owner("c1");
   assert.equal(ask.status, 403);
   assert.equal(((await ask.json()) as any).verify, "/approvals/verify?next=%2Fget-paid%3Fcompany%3Dc1");

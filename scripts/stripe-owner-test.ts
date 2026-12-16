@@ -425,6 +425,15 @@ await test("setupPayments and stripeStatus say where it stands: nothing to set u
   assert.ok((await w.setup("c1", { own: true })).cardId);
 });
 
+await test("setupPayments with Stripe's form for the company's own account started and not finished: that form again, never \"nothing to set up\"", async () => {
+  const w = await world();
+  await w.owner();
+  w.main.exec(`INSERT INTO stripe_account (company_id, mode, account_id, created_at, updated_at) VALUES ('c1', 'live', 'acct_started', '2026-12-10', '2026-12-10')`);
+  const r = await w.setup("c1", {});
+  assert.ok(r.cardId, JSON.stringify(r));
+  assert.doesNotMatch(String(r.note), /nothing to set up/);
+});
+
 // ---------- Nobody joins ----------
 
 await test("invite and sharing at the same moment: one of them wins, either way; the database refuses a member or a new owner while it shares", async () => {

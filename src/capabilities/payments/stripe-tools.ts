@@ -911,7 +911,9 @@ export function stripeTools(c: StripeToolsContext) {
         const refusal = setupRefusal(row, who?.email ?? null);
         if (refusal) return { error: refusal };
         if (who && (await isSharing(env.DB, c.companyId))) return { error: await sharingBlocker(env.DB, c.companyId) };
-        if (!who && !own && !row?.charges_enabled && sharedOn(env, c.companyId)) {
+        // (not over Stripe's form they started for this company: that one opens again, below)
+        const started = !!row && !row.details_submitted && !row.created_for_email && !row.onboarding_for_email && !row.onboarded_by_email;
+        if (!who && !own && !row?.charges_enabled && !started && sharedOn(env, c.companyId)) {
           const shared = await sharedView(env, c.sql, c.companyId);
           if (shared?.text) return { done: true, note: `Payments are ${shared.text}.` };
         }

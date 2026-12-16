@@ -10,6 +10,7 @@ import { getPaid } from "../src/platform/get-paid";
 import { STRIPE_COUNTRIES, stripeCountryRefusal, stripeTakes } from "../src/capabilities/payments/stripe-countries";
 import { dashboardHTML, signedInPage } from "../src/platform/pages/account-pages";
 import { BRANDS } from "../src/platform/brand";
+import { accountSecretsFor } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -35,7 +36,10 @@ const stmt = (q: string, args: any[] = []): any => ({
 });
 const DB = { prepare: (q: string) => stmt(q), batch: async (s: any[]) => Promise.all(s.map((x) => x.all())) } as unknown as D1Database;
 for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
-const env = { DB, FEE_FLAT_FROM: "2026-01-01T00:00:00Z" } as any;
+// The company's own object answers onlyItsOwner by the account secrets' rule (D1's part; a previous owner: by hand)
+const previousOwner = new Set<string>();
+const COMPANY_DO = { idFromName: (id: string) => id, get: (id: string) => ({ onlyItsOwner: async () => !previousOwner.has(id) && (await accountSecretsFor(DB, undefined, id)).ownerId !== null && !(await accountSecretsFor(DB, undefined, id)).shared }) };
+const env = { DB, COMPANY_DO, FEE_FLAT_FROM: "2026-01-01T00:00:00Z" } as any;
 const brand = BRANDS.firmkit;
 const claude = { clients: [{ ref: "claude", name: "Claude", host: "" }], lang: "en", phone: false } as any;
 const user = (id: string, country: string | null = null) => main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, country) VALUES (?, ?, ?, 1, '2026-12-01', '2026-12-01', ?)`).run(id, id, `${id}@example.com`, country);
@@ -68,7 +72,7 @@ await test("no company of their own: make one first, in their AI", async () => {
   assert.match(await body("ann"), /Tell your AI what you want to make\./);
 });
 
-await test("one company, nothing set up: straight on to Stripe's form, for where they signed up from, with \"change\"; the list only on that click", async () => {
+await test("one company, nothing set up: a country of theirs we keep: straight on to Stripe's form; a guess (this visit's, or NL): the same line, waiting for their click", async () => {
   user("bo", "NL"), company("c-bo", "bo", "Bo's <Bakery>");
   const html = await body("bo");
   assert.ok(html.includes("Bo&#39;s &lt;Bakery&gt;") || html.includes("Bo's &lt;Bakery&gt;"), "escaped");
@@ -82,9 +86,20 @@ await test("one company, nothing set up: straight on to Stripe's form, for where
   assert.doesNotMatch(pick, /data-go/);
   assert.match(pick, /<option value="other" data-no="Stripe takes businesses only in the countries in this list/);
   shots("get-paid-form.html", pick);
-  // Nothing known: the Netherlands
+  // None kept: this visit's country, said, and the form waits for the click
   user("dee"), company("c-dee", "dee", "Dee");
-  assert.match(await body("dee"), /data-go="1"><input type="hidden" name="country" id="gpc" value="NL">/);
+  const de = await getPaid(env, { userId: "dee", url: new URL("https://firmkit.ai/get-paid"), brand, routines: claude, requestCountry: "DE" });
+  assert.ok("body" in de);
+  if ("body" in de) {
+    assert.match(de.body, /data-to="\/api\/company\/c-dee\/stripe\/onboard"><input type="hidden" name="country" id="gpc" value="DE"><span class="gpc">Stripe account in Germany · <a href="\/get-paid\?company=c-dee&amp;pick=1">change<\/a><\/span>/);
+    assert.match(de.body, /<button class="cta" type="submit" id="gpb">Open Stripe(&#39;|')s form<\/button>/);
+    assert.doesNotMatch(de.body, /data-go/);
+    shots("get-paid-guess.html", de.body);
+  }
+  // Nothing at all: the Netherlands, also waiting
+  const nl = await body("dee");
+  assert.match(nl, /data-to="\/api\/company\/c-dee\/stripe\/onboard"><input type="hidden" name="country" id="gpc" value="NL">/);
+  assert.doesNotMatch(nl, /data-go/);
 });
 
 await test("a guess Stripe doesn't take (Ghana): never refused; the list with nothing chosen, the button waiting; refused once they pick it", async () => {
@@ -136,6 +151,12 @@ await test("Stripe once per founder, on for everyone: alone and no account for a
   company("c-gus3", "gus", "Gus Three");
   main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-gus3', 'bo', 'member', '2026-12-10')`).run();
   assert.match(await at("gus", "?company=c-gus3"), /<b>This form is for Gus Three only \(more people work in it\)\.<\/b>[\s\S]*Opening Stripe/);
+  // The MCP's rule (onlyItsOwner): a previous owner counts as someone else, and so does an open invite
+  company("c-gus5", "gus", "Gus Five"), previousOwner.add("c-gus5");
+  assert.match(await at("gus", "?company=c-gus5"), /This form is for Gus Five only/);
+  company("c-gus6", "gus", "Gus Six");
+  main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv6', 'h6', 'c-gus6', 'x@example.org', 'member', 'gus', '2026-12-10', ?)`).run(Date.now() + 86400_000);
+  assert.match(await at("gus", "?company=c-gus6"), /This form is for Gus Six only/);
   // An account of its own stays its own: back into its form, or taking payments, never offered as the one for all
   company("c-gus4", "gus", "Gus Four"), account("c-gus4");
   assert.deepEqual(await getPaid(on, { userId: "gus", url: new URL("https://firmkit.ai/get-paid?company=c-gus4"), brand, routines: claude }), { redirect: "/api/company/c-gus4/stripe/onboard" });

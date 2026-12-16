@@ -56,19 +56,26 @@ export function stripeCountryRefusal(cc: string | null | undefined): string | nu
 export interface PayCountry {
   country: string;
   taken: boolean;
+  /** stored: theirs, kept from a sign-in (Stripe's form may open by itself);
+   *  request: this visit's (Cloudflare's), default: the Netherlands: a
+   *  guess, so Stripe's form waits for their click */
+  source: "stored" | "request" | "default";
 }
 export const DEFAULT_PAY_COUNTRY = "NL";
 
 /** Where the founder signed up from (founder-country.ts: Cloudflare's guess;
- *  we ask nobody for a country), else the Netherlands: Get paid and
+ *  we ask nobody for a country), else where this visit comes from
+ *  (requestCountry: countryOf, the caller), else the Netherlands: Get paid and
  *  setupPayments without a country. Never a page or a question just for it:
  *  "change" opens the list, and what they pick is the Stripe account's
  *  country (Jan, 16 Dec 2026: Stripe's own form only confirms the country,
  *  docs.stripe.com/connect/express-accounts, so a wrong one means starting
  *  over). A guess Stripe doesn't take is never refused: they pick first. */
-export async function stripeCountryFor(db: D1Database, userId: string): Promise<PayCountry> {
+export async function stripeCountryFor(db: D1Database, userId: string, requestCountry?: string | null): Promise<PayCountry> {
   const r = await db.prepare(`SELECT country FROM "user" WHERE id = ?`).bind(userId).first<{ country: string | null }>().catch(() => null);
-  const v = String(r?.country ?? "").trim().toUpperCase();
-  const country = /^[A-Z]{2}$/.test(v) ? v : DEFAULT_PAY_COUNTRY;
-  return { country, taken: stripeTakes(country) };
+  const two = (v: unknown) => (/^[A-Z]{2}$/.test(String(v ?? "").trim().toUpperCase()) ? String(v).trim().toUpperCase() : null);
+  const stored = two(r?.country);
+  const asked = stored ? null : two(requestCountry);
+  const country = stored ?? asked ?? DEFAULT_PAY_COUNTRY;
+  return { country, taken: stripeTakes(country), source: stored ? "stored" : asked ? "request" : "default" };
 }

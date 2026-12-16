@@ -1,8 +1,9 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { STEP_LATER_PATH, STEP_SAID_PATH } from "./platform/pages/routines-button";
 import { recordFunnel } from "./platform/paywall";
-import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
+import { GET_PAID_OWNER_API, OWNER_ACCOUNT_REFUSAL, aloneIn, getPaid, GET_PAID_PATH, sellsThroughOwner, stripeCountryFor } from "./platform/get-paid";
 import { makeOwnerAccount } from "./capabilities/payments/stripe-owner";
 import { FOR_OWNER_ACCOUNT, STEPUP_CLEAR, useStepup, verifyHref } from "./platform/stepup";
 import { stripeCountryRefusal } from "./capabilities/payments/stripe-countries";
@@ -1091,7 +1092,9 @@ const worker = {
       if (!session) return signInRedirect(request, url.pathname + url.search);
       const brand = brandOfHost(hostname);
       const clients = await connectedClients(env.DB, session.user.id).catch(() => []);
-      const out = await getPaid(env, { userId: session.user.id, name: session.user.name, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) } });
+      // Where this visit comes from: the country Stripe's form opens for when none is kept, and kept from now on (founder-country.ts)
+      ctx.waitUntil(recordCountry(env.DB, session.user.id, request));
+      const out = await getPaid(env, { userId: session.user.id, name: session.user.name, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) }, requestCountry: countryOf(request) });
       if ("redirect" in out) return new Response(null, { status: 302, headers: { Location: out.redirect, "Cache-Control": "no-store" } });
       const body = signedInPage({ title: "Get paid", brand, email: session.user.email, me: session.user, body: out.body, scripts: out.scripts, approvals: await pendingCount(env.DB, session.user.id) });
       return new Response(body, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
@@ -1107,6 +1110,8 @@ const worker = {
       const companyId = typeof body?.company === "string" ? body.company : "";
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<{ id: string }>();
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      // The MCP's rule (stripe-tools.ts setupPayments seller): only a company nobody else is or was in
+      if (!(await aloneIn(env, company.id))) return Response.json({ ok: false, error: "Somebody else is or was in this company: use the account of one only you are in." }, { status: 409 });
       if (!(await useStepup(request, env, session.user.id, FOR_OWNER_ACCOUNT))) return Response.json({ ok: false, error: "This needs your passkey.", verify: verifyHref(`${GET_PAID_PATH}?company=${company.id}`) }, { status: 403, headers: { "Cache-Control": "no-store" } });
       const r = await makeOwnerAccount(env, { companyId: company.id, userId: session.user.id, seller: String(body?.seller ?? ""), supportEmail: session.user.email });
       return "error" in r ? Response.json({ ok: false, error: r.error }, { status: 400 }) : Response.json({ ok: true }, { headers: { "Set-Cookie": STEPUP_CLEAR } });
@@ -1191,7 +1196,7 @@ const worker = {
         ideasStatus(env.DB, session.user.id).catch(() => null),
         lastIdeas(env.DB, session.user.id).catch(() => null),
         dashboardPlace(env, session.user.id),
-        stripeCountryFor(env.DB, session.user.id)
+        stripeCountryFor(env.DB, session.user.id, countryOf(request))
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;

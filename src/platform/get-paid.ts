@@ -41,25 +41,28 @@ interface Owned {
 
 /** Only its owner was ever in it (no member, no accepted invite): what
  *  "Stripe once per founder" needs (stripe-owner.ts; unreadable: not alone) */
-export async function aloneIn(db: D1Database, companyId: string): Promise<boolean> {
-  const others = await db
-    .prepare(`SELECT 1 AS x FROM company_member WHERE company_id = ?1 UNION ALL SELECT 1 FROM company_invite WHERE company_id = ?1 AND accepted_at IS NOT NULL LIMIT 1`)
-    .bind(companyId)
-    .first()
-    .catch(() => ({ x: 1 }));
-  return !others;
+export async function aloneIn(env: Pick<Env, "DB" | "COMPANY_DO">, companyId: string, now = Date.now()): Promise<boolean> {
+  // The MCP's rule (onlyItsOwner: members, accepted invites, an agent's
+  // trial, a previous owner), from the company's own object; and nobody
+  // invited now (they'd join a company selling through someone's account)
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { onlyItsOwner(): Promise<boolean> };
+  const [only, open] = await Promise.all([
+    stub.onlyItsOwner().catch(() => false),
+    env.DB.prepare(`SELECT 1 AS x FROM company_invite WHERE company_id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? LIMIT 1`).bind(companyId, now).first().catch(() => ({ x: 1 }))
+  ]);
+  return only && !open;
 }
 
 /** "Stripe once per founder" (stripe-owner.ts): the company sells through
  *  its owner's own Stripe account, or can, with nothing to set up (shared,
  *  only its owner ever in it, no account of its own). Then no second
  *  account by accident: it would take the payment links over. */
-export async function sellsThroughOwner(env: Pick<Env, "DB" | "SHARED_STRIPE">, companyId: string): Promise<OwnerAccountRow | null> {
+export async function sellsThroughOwner(env: Pick<Env, "DB" | "SHARED_STRIPE" | "COMPANY_DO">, companyId: string): Promise<OwnerAccountRow | null> {
   const acct = await ownerAccountFor(env.DB, companyId);
   if (!acct) return null;
   if (await isSharing(env.DB, companyId)) return acct;
   if (!sharedOn(env, companyId) || (await getAccount(env.DB, companyId, "live"))) return null;
-  return (await aloneIn(env.DB, companyId)) ? acct : null;
+  return (await aloneIn(env, companyId)) ? acct : null;
 }
 export const OWNER_ACCOUNT_REFUSAL = "This company takes payments through your own Stripe account. For an account of its own, ask your AI (setupPayments with own).";
 /** POST {company, seller}: this company's verified account becomes the founder's for all their solo companies (worker.ts) */
@@ -73,7 +76,7 @@ export type GetPaid =
   | { body: string; scripts: string[] };
 
 /** What /get-paid shows (or where it sends them) */
-export async function getPaid(env: Env, o: { userId: string; name?: string | null; url: URL; brand: Brand; routines: RoutinesButton }): Promise<GetPaid> {
+export async function getPaid(env: Env, o: { userId: string; name?: string | null; url: URL; brand: Brand; routines: RoutinesButton; /** This visit's country (countryOf) */ requestCountry?: string | null }): Promise<GetPaid> {
   const { results } = await env.DB.prepare(`SELECT c.id, c.name, c.slug FROM "company" c WHERE c.user_id = ? ORDER BY c.created_at`).bind(o.userId).all<Owned>();
   const owned = results ?? [];
   const head = `<h1>Get paid</h1>${ROUTINES_LINE}`;
@@ -108,7 +111,7 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
   }
   // Which form this is: the founder's Stripe for every company they run alone, or this company's own
   const shares = sharedOn(env, pick.id);
-  const alone = await aloneIn(env.DB, pick.id);
+  const alone = await aloneIn(env, pick.id);
   const hasOwner = shares && alone ? !!(await ownerAccountFor(env.DB, pick.id)) : true;
   const whose = !shares ? "" : alone && !hasOwner ? "This is your Stripe for all companies you run alone." : alone ? `This form is for ${name} only (it has an account of its own).` : `This form is for ${name} only (more people work in it).`;
   if (a?.charges_enabled) {
@@ -126,8 +129,9 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
   // Stripe's form" and sends the click it would have), for the country of
   // stripeCountryFor; "change" (?pick=1), or a guess Stripe doesn't take,
   // shows the list, and only their own pick is refused
-  const pc = await stripeCountryFor(env.DB, o.userId);
+  const pc = await stripeCountryFor(env.DB, o.userId, o.requestCountry);
   const picking = o.url.searchParams.get("pick") === "1" || !pc.taken;
+  // By itself only for a country of theirs we keep; a guess waits for their click
   const options = stripeCountryOptions();
   const opt = (cc: string, label: string, sel: boolean, no?: string | null) => `<option value="${cc}"${sel ? " selected" : ""}${no ? ` data-no="${escapeHtml(no)}"` : ""}>${escapeHtml(label)}</option>`;
   const other = `Stripe takes businesses only in the countries in this list (${STRIPE_SOURCE}).`;
@@ -140,7 +144,7 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
   const country = picking
     ? `<label>Where you live, or where your business is registered<select name="country" id="gpc">${select}</select><small>Payouts go to a bank account in that country.</small></label>`
     : `<input type="hidden" name="country" id="gpc" value="${pc.country}">${countryLine(pc, pickHref)}`;
-  const go = !picking;
+  const go = !picking && pc.source === "stored";
   const body = `${head}<p><b>${name}</b>: Stripe needs a few details once, about ${ONBOARDING_MINUTES} minutes: your name, date of birth, address, phone, bank account and what you sell. Our fee is ${escapeHtml(fee)}; the rest goes to your bank.${whose ? ` <b>${whose}</b>` : ""}</p>
 <form class="gpf" id="gpf" data-to="${onboard}"${go ? ' data-go="1"' : ""}>${country}
 <p class="no" id="gpn" hidden></p><button class="cta" type="submit" id="gpb"${pc.taken ? "" : " disabled"}>${go ? "Opening Stripe's form…" : "Open Stripe's form"}</button></form>`;
