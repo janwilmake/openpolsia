@@ -1092,9 +1092,10 @@ const worker = {
       if (!session) return signInRedirect(request, url.pathname + url.search);
       const brand = brandOfHost(hostname);
       const clients = await connectedClients(env.DB, session.user.id).catch(() => []);
-      // Where this visit comes from: the country Stripe's form opens for when none is kept, and kept from now on (founder-country.ts)
-      ctx.waitUntil(recordCountry(env.DB, session.user.id, request));
+      // Where this visit comes from: the country Stripe's form opens for when none is kept (a guess: it waits for their click),
+      // and kept only after the page is made, so this visit never counts as a kept country (founder-country.ts)
       const out = await getPaid(env, { userId: session.user.id, name: session.user.name, url, brand, routines: { clients, lang: langOf(request), phone: isPhone(request) }, requestCountry: countryOf(request) });
+      ctx.waitUntil(recordCountry(env.DB, session.user.id, request));
       if ("redirect" in out) return new Response(null, { status: 302, headers: { Location: out.redirect, "Cache-Control": "no-store" } });
       const body = signedInPage({ title: "Get paid", brand, email: session.user.email, me: session.user, body: out.body, scripts: out.scripts, approvals: await pendingCount(env.DB, session.user.id) });
       return new Response(body, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });

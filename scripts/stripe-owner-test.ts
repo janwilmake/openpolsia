@@ -429,9 +429,12 @@ await test("setupPayments with Stripe's form for the company's own account start
   const w = await world();
   await w.owner();
   w.main.exec(`INSERT INTO stripe_account (company_id, mode, account_id, created_at, updated_at) VALUES ('c1', 'live', 'acct_started', '2026-12-10', '2026-12-10')`);
-  const r = await w.setup("c1", {});
+  // Its country is the one Stripe has, not the guess
+  w.stripe.fail = (c) => (c.path === "/v1/accounts/acct_started" && c.method === "GET" ? Response.json({ id: "acct_started", object: "account", country: "DE" }) : null);
+  const r = await w.setup("c1", { country: undefined });
   assert.ok(r.cardId, JSON.stringify(r));
-  assert.doesNotMatch(String(r.note), /nothing to set up/);
+  assert.doesNotMatch(String(r.note), /nothing to set up|where they signed up from/);
+  assert.equal(r.say, "Your Stripe account is in Germany: Stripe's form opens where you left off.");
 });
 
 // ---------- Nobody joins ----------

@@ -111,7 +111,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0070_company_identity"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0146_app_user_domains", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo", "0106_company_app", "0107_dashboard_links", "0110_domain_hostnames", "0112_company_traffic", "0113_mcp_call_company", "0120_file_total", "0150_company_documents", "0072_members", "0073_client_name", "0115_stripe_owner_account", "0070_company_identity", "0068_user_country"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -171,8 +171,10 @@ const env: any = {
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
-async function call(path: string, init: RequestInit = {}): Promise<Response> {
+async function call(path: string, init: RequestInit & { cf?: { country?: string } } = {}): Promise<Response> {
   const req = new Request(path.startsWith("http") ? path : ORIGIN + path, { redirect: "manual", ...init });
+  // Cloudflare's country of the visit (request.cf: founder-country.ts)
+  if (init.cf) Object.defineProperty(req, "cf", { value: init.cf });
   if (!req.headers.has("cf-connecting-ip")) req.headers.set("cf-connecting-ip", "203.0.113.1");
   const res = await worker.fetch(req, env, ctx);
   await Promise.all(pending.splice(0));
@@ -730,6 +732,16 @@ await test("Get paid's POST to Stripe's form: a country Stripe doesn't take is r
   assert.match(((await shared.json()) as any).error, /takes payments through your own Stripe account/);
   assert.equal(q("SELECT * FROM stripe_account").length, 0);
   main.exec("DELETE FROM stripe_shared_company; DELETE FROM stripe_owner_account");
+  // Get paid, a first visit with no country kept: this visit's country is said, and Stripe's form waits for the click; kept after
+  main.exec(`UPDATE "user" SET country = NULL WHERE id = 'u1'`);
+  const first = await call("/get-paid?company=c1", { headers: { cookie: founder }, cf: { country: "DE" } });
+  const html = await first.text();
+  assert.equal(first.status, 200);
+  assert.match(html, /id="gpc" value="DE"><span class="gpc">Stripe account in Germany · /);
+  assert.doesNotMatch(html, /data-go="1"/);
+  assert.equal(q(`SELECT country FROM "user" WHERE id = 'u1'`)[0].country, "DE", "kept after the page");
+  // The next visit: a kept country, so straight on
+  assert.match(await (await call("/get-paid?company=c1", { headers: { cookie: founder }, cf: { country: "FR" } })).text(), /data-go="1"><input type="hidden" name="country" id="gpc" value="DE">/);
   // One account for all companies they run alone: only the owner, only with their passkey (then back to Get paid)
   const owner = (company: string) => call("/api/get-paid/owner", { method: "POST", headers: { ...sameSite, "content-type": "application/json" }, body: JSON.stringify({ company, seller: "Ada Founder" }) });
   assert.equal((await owner("c2")).status, 404);

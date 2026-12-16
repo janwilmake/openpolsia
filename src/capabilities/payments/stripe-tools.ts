@@ -917,11 +917,13 @@ export function stripeTools(c: StripeToolsContext) {
           const shared = await sharedView(env, c.sql, c.companyId);
           if (shared?.text) return { done: true, note: `Payments are ${shared.text}.` };
         }
-        const owned = said ? null : await stripeCountryFor(env.DB, (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(c.companyId).first<{ user_id: string }>().catch(() => null))?.user_id ?? "");
+        // Stripe's form started already: its account's country, as Stripe has it (it can't change)
+        const had = started && !said ? await platformCall(env, "live", "GET", `/v1/accounts/${row!.account_id}`).then((x: any) => (/^[A-Z]{2}$/.test(String(x?.country || "")) ? String(x.country) : null)).catch(() => null) : null;
+        const owned = said || had ? null : await stripeCountryFor(env.DB, (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(c.companyId).first<{ user_id: string }>().catch(() => null))?.user_id ?? "");
         // Where they signed up from, and Stripe doesn't take it: no refusal for a guess, but a question this once
         if (owned && !owned.taken) return { error: `Ask where the founder lives or where the business is registered (they signed up from ${countryName(owned.country)}, where Stripe doesn't take businesses yet), then setupPayments with that country.` };
-        const cc = said || owned!.country;
-        const say = `Your Stripe account will be in ${countryName(cc)} (where you live or your business is registered). Say so if that's wrong.`;
+        const cc = said || had || owned!.country;
+        const say = had ? `Your Stripe account is in ${countryName(had)}: Stripe's form opens where you left off.` : `Your Stripe account will be in ${countryName(cc)} (where you live or your business is registered). Say so if that's wrong.`;
         if (who) {
           // Someone in the team or invited, at a mailbox outside OpenPolsia, not the founder's own
           const owner = await env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`).bind(c.companyId).first<{ email: string | null }>().catch(() => null);
@@ -959,7 +961,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. ${say.replace(/ Say so if that's wrong\.$/, "")} OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
+            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. ${say.replace(/ Say so if that's wrong\.$/, "").replace(/: Stripe's form opens where you left off\.$/, ".")} OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",
@@ -970,7 +972,7 @@ export function stripeTools(c: StripeToolsContext) {
         return {
           cardId: out.card.id,
           say,
-          note: `The founder opens Stripe from the card. Say the say line in the same message as the link, not as a question before it${said ? "" : " (the country is where they signed up from)"}. Wrong country: decideApproval reject, then setupPayments with theirs. stripeStatus shows when it's done.`
+          note: `The founder opens Stripe from the card. Say the say line in the same message as the link, not as a question before it${said || had ? "" : " (the country is where they signed up from)"}. Wrong country: decideApproval reject, then setupPayments with theirs. stripeStatus shows when it's done.`
         };
       }
     }),
