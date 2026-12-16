@@ -438,10 +438,10 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   "stripeWrite", "stripeRule", "postRule", "phone", "phoneNumber", "phoneCompliance", "ads", "adCampaign"
 ]);
 /** ... and the ones it doesn't get, decided: they reach the person's other
- *  companies (socialLink), leave something that works on without the
+ *  companies (socialLink, and connectSocial's panel that makes one), leave something that works on without the
  *  connection (a repo's push link, a routine's trigger), or are the owner's
  *  money. */
-export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "repoPushLink", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", "setupPayments", "adBalance"]);
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", "setupPayments", "adBalance"]);
 /** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
   // (the person's own list of companies; their account's secrets)

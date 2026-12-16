@@ -9,6 +9,7 @@ Rules:
 - Text colors need a contrast of at least 4.5 to 1 (WCAG AA): the brand page shows each pair. Fix a "too low" pair before you show the founder.
 - Only the founder's facts in the tagline and on the preview image: no claims, numbers or reviews they didn't give.
 - Worker app: the trial or the Company plan (`deployApp`'s paywall answer says how).
+- A site just live, with a card: offer only the link preview (colors and font from the page, a one-shape icon, steps 2, 4, 5).
 
 ## 1. Ask, then draw
 

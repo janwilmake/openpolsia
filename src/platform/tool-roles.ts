@@ -87,6 +87,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   businessFit: "member",
   readSkill: "member",
   overview: "member",
+  // connectSocial alone (social-app.ts): its button makes the social link (socialLink's role)
+  socialAccountsApp: "admin",
   // The company log (log.ts): what the team meant, did and how it went
   companyLog: "member",
   pendingApprovals: "member",

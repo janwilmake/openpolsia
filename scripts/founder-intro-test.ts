@@ -528,11 +528,11 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   run(`INSERT INTO founder_step (user_id, step, milestones, company_id, companies, updated_at) VALUES ('u1', 'live', '{}', 'c1', '{"c1":{"step":"live","m":{}}}', ?)`, new Date().toISOString());
   live("c1");
   assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "live", "at most an hour behind");
-  // A page put live makes it again: the answer and the dashboard move on at once
+  // A page put live makes it again: the answer and the dashboard move on at once (the social accounts first)
   const p = (await tool(ada.token, "promoteApp", { app: "site" })).data;
-  assert.equal(p.nextStep?.id, "form", JSON.stringify(p));
-  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "form");
-  assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "form");
+  assert.equal(p.nextStep?.id, "social", JSON.stringify(p));
+  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "social");
+  assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "social");
   assert.equal((await tool(ada.token, "listApps", {})).data.nextStep, undefined, "only answers that say where they stand");
   assert.equal((await tool(ada.token, "companyOverview", {}, { [VIEW_CALL]: true })).data.nextStep, undefined);
   // Bo is an admin of Ada's company: none there; on his own, his own
@@ -545,17 +545,17 @@ await test("nextStep (founder-step.ts): the owner's own AI gets the one next ste
   // A second company of her own starts at its own first step; the first one stays where it is
   addCompany("c9", "u1", "Second", "second");
   assert.equal((await tool(ada.token, "whoami", { company: "second" })).data.nextStep?.id, "live", "the new company's own step");
-  assert.equal((await tool(ada.token, "companyOverview", { company: "acme" })).data.nextStep?.id, "form", "the first one's");
+  assert.equal((await tool(ada.token, "companyOverview", { company: "acme" })).data.nextStep?.id, "social", "the first one's");
   // A page put live in the second: its step moves on, nothing of it in the first
   live("c9");
   const s2 = (await tool(ada.token, "promoteApp", { company: "second", app: "site" })).data;
-  assert.equal(s2.nextStep?.id, "form", JSON.stringify(s2));
+  assert.equal(s2.nextStep?.id, "social", JSON.stringify(s2));
   const kept = JSON.parse(q(`SELECT companies FROM founder_step WHERE user_id = 'u1'`)[0].companies);
-  assert.deepEqual([kept.c1.step, kept.c9.step], ["form", "form"]);
-  assert.equal((await tool(ada.token, "whoami", { company: "acme" })).data.nextStep?.id, "form");
+  assert.deepEqual([kept.c1.step, kept.c9.step], ["social", "social"]);
+  assert.equal((await tool(ada.token, "whoami", { company: "acme" })).data.nextStep?.id, "social");
   // "later" on a company's page: back to that page; from elsewhere: the dashboard
   const cookie = await sessionCookie("u1");
-  const later = (referer: string) => call(ORIGIN + "/api/step/later", { ...form(cookie, "step=form"), headers: { ...form(cookie, "").headers, referer } }).then((r) => r.headers.get("location"));
+  const later = (referer: string) => call(ORIGIN + "/api/step/later", { ...form(cookie, "step=social"), headers: { ...form(cookie, "").headers, referer } }).then((r) => r.headers.get("location"));
   assert.deepEqual([await later(ORIGIN + "/dashboard/c9"), await later("https://evil.example.org/dashboard/c9"), await later(ORIGIN + "/billing")], ["/dashboard/c9", "/dashboard", "/dashboard"]);
   run(`DELETE FROM "company" WHERE id = 'c9'`);
   // The intro's hint goes out: no second question beside it

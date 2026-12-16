@@ -62,6 +62,8 @@ interface Listed {
   by?: string;
   /** The action without one */
   first?: string;
+  /** The action for a call with no argument but company (connectSocial: its panel) */
+  bare?: string;
   /** No such argument: the action follows from the others */
   pick?: (a: Args) => string;
   acts: Record<string, Act>;
@@ -361,9 +363,11 @@ export const SURFACE: readonly Listed[] = [
   {
     name: "connectSocial",
     title: "Connect Social Accounts",
-    intro: "Connect a social media account (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, give a freelancer one link to set up and connect the accounts of the founder's businesses, or disconnect one.",
+    intro: "Show the founder which social media accounts to connect or create, connect one (LinkedIn, Instagram, Facebook, X, TikTok and more), let a colleague connect theirs, give a freelancer one link to set up and connect the accounts of the founder's businesses, or disconnect one.",
     first: "connect",
-    acts: { connect: { tool: "connectSocial" }, pick: { tool: "pickSocialAccount" }, invite: { tool: "inviteSocial" }, link: { tool: "socialLink" }, disconnect: { tool: "disconnectSocial" } },
+    bare: "show",
+    // show first: its view (MCP app) is the listed tool's; it counts as a change, as its button makes the social link
+    acts: { show: { tool: "socialAccountsApp", changes: true }, connect: { tool: "connectSocial" }, pick: { tool: "pickSocialAccount" }, invite: { tool: "inviteSocial" }, link: { tool: "socialLink" }, disconnect: { tool: "disconnectSocial" } },
     args: {
       network: "linkedin: the founder's profile; linkedin_page: a company page; instagram: a professional account; facebook: a Page. disconnect: the founder's own account there"
     }
@@ -594,7 +598,7 @@ function listed(l: Listed, acts: [string, Act][], defs: Map<string, McpToolDef>)
   const company = uses.get("company");
   uses.delete("company");
   const properties: Record<string, Prop> = {};
-  if (by) properties[by] = { type: "string", enum: acts.map(([k]) => k), ...(l.first && acts.some(([k]) => k === l.first) ? { description: `Default ${l.first}` } : {}) };
+  if (by) properties[by] = { type: "string", enum: acts.map(([k]) => k), ...(l.first && acts.some(([k]) => k === l.first) ? { description: `Default ${l.first}${l.bare && acts.some(([k]) => k === l.bare) ? `; ${l.bare} when nothing else is given` : ""}` } : {}) };
   for (const [k, u] of uses) {
     try {
       properties[k] = joined(u, l.args?.[k]);
@@ -671,7 +675,8 @@ export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): R
   if (!l) return asIs;
   const old = working.some((t) => t.name === asked);
   const by = byOf(l);
-  const key = by ? (given(sent[by]) ? String(sent[by]) : (l.first ?? "")) : l.pick!(sent);
+  const bare = !!l.bare && working.some((t) => t.name === l.acts[l.bare!]?.tool) && Object.entries(sent).every(([k, v]) => k === "company" || !given(v));
+  const key = by ? (given(sent[by]) ? String(sent[by]) : bare ? l.bare! : (l.first ?? "")) : l.pick!(sent);
   if (!has(l.acts, key) || (working.some((t) => t.name === l.acts[key].tool) && !offers(l.acts[key], working.find((t) => t.name === l.acts[key].tool)))) {
     // adBalance status, billing portal: the old form of a tool with that name
     if (old) return asIs;

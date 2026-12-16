@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Social accounts</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --rust: #9a3b1d;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e39a7c; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --rust: #e39a7c; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 13px/1.4 var(--sans); }
+  body { padding: 12px; overflow-x: hidden; }
+  body.none { padding: 0; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 400px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 4px 8px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; text-align: center; }
+  .tile svg { width: 30px; height: 30px; display: block; }
+  .tile .n { font-size: 11.5px; font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile.off .logo, .tile.off .n { filter: grayscale(1); opacity: .45; }
+  .t { font-size: 10.5px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 20px; line-height: 20px; }
+  .t.ok { color: var(--forest); }
+  button { font: 500 10.5px var(--sans); border-radius: 6px; padding: 0 8px; height: 20px; cursor: pointer; border: 1px solid var(--forest); background: var(--forest); color: var(--on-forest); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.a { background: none; border: 0; padding: 0; height: auto; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  button:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  .foot { margin-top: 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .err { color: var(--rust); font-size: 12px; margin-top: 8px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<div id="main"><div class="t">Loading…</div></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL)
+  var VIEW = { "com.openpolsia/view": true };
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    if (!c) return;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+  }
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
+  function sendSize() {
+    if (!initDone || sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  function parse(r) { try { return JSON.parse(r.content[0].text) || {}; } catch (e) { return {}; } }
+  function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
+  function tell(text) { request("ui/update-model-context", { content: [{ type: "text", text: "In the social accounts panel: " + text }] }).catch(function () {}); }
+  function say(text) { request("ui/message", { role: "user", content: [{ type: "text", text: text }] }).catch(function () {}); }
+
+  // ---------- State ----------
+  // d: the rows (connectSocial alone); none: another action's answer (nothing to show)
+  var d = null, none = false, url = "", busy = false, error = "";
+
+  function gotResult(r) {
+    var s = r && r.structuredContent;
+    if (!r || r.isError || !s || !s.networks) { if (!d) { none = true; render(); } return; }
+    d = s; none = false; render();
+  }
+  // The social link: made once, on the first click, for every row not connected
+  function connect(row) {
+    if (url) { openLink(url); return; }
+    if (busy) return;
+    busy = true; error = ""; render();
+    var args = { action: "link", companies: [d.company.slug], networks: d.open, company: d.company.slug };
+    request("tools/call", { name: "connectSocial", arguments: args, _meta: VIEW }).then(function (r) {
+      busy = false;
+      var out = parse(r || {});
+      if (!r || r.isError || !out.url) { error = String(out.error || "That didn't work. Ask in the chat."); return render(); }
+      url = String(out.url); render();
+      tell("the founder opened the social link for " + row.label + " (link " + out.link + ", all of " + d.open.join(", ") + "; works until " + out.expiresAt + ").");
+      openLink(url);
+    }, function () { busy = false; error = "No answer came. Ask in the chat."; render(); });
+  }
+
+  // ---------- View ----------
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function btn(cls, text, fn) { var b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; }
+  // The networks' logos (Simple Icons, CC0), put in when served: social-app.ts
+  var ICONS = {}/*ICONS*/;
+  function logo(network) {
+    var ns = "http://www.w3.org/2000/svg", i = ICONS[network], svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "logo"); svg.setAttribute("aria-hidden", "true");
+    if (i) {
+      var p = document.createElementNS(ns, "path");
+      p.setAttribute("d", i.path);
+      // Black logos follow the text colour (dark mode)
+      p.setAttribute("fill", i.hex === "#000000" ? "currentColor" : i.hex);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+  function render() {
+    var main = document.getElementById("main"); main.textContent = "";
+    document.body.className = none ? "none" : "";
+    if (none) return sendSize();
+    if (!d) { main.appendChild(el("div", "t", "Loading…")); return sendSize(); }
+    var grid = el("div", "grid");
+    d.networks.forEach(function (n) {
+      var on = n.state === "connected" || n.again;
+      var tile = el("div", "tile" + (on ? "" : " off"));
+      tile.title = n.label;
+      tile.appendChild(logo(n.network));
+      tile.appendChild(el("span", "n", n.label));
+      if (n.state === "connected") tile.appendChild(el("span", "t ok", n.who || "✓"));
+      else if (n.state === "coming") tile.appendChild(el("span", "t", "soon"));
+      else {
+        var b = btn("", busy ? "…" : n.again ? "Reconnect" : "Connect", function () { connect(n); });
+        b.disabled = busy;
+        tile.appendChild(b);
+      }
+      grid.appendChild(tile);
+    });
+    main.appendChild(grid);
+    if (d.signup && d.open.length) main.appendChild(el("div", "foot", "No account yet? Sign up with " + d.signup + ", then Connect."));
+    if (d.unipile) {
+      var u = el("div", "foot");
+      u.appendChild(btn("a", "Own login (Unipile)", function () { say("Connect my own " + d.unipile.networks.join(" or ") + " login through Unipile: tell me the risk first."); }));
+      main.appendChild(u);
+    }
+    if (error) main.appendChild(el("div", "err", error));
+    sendSize();
+  }
+
+  // ---------- Start ----------
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    sendSize();
+  }
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-social", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    initialized();
+  }).catch(function () { initialized(); error = "This view needs a host with MCP Apps."; render(); });
+})();
+</script>
+</body>
+</html>

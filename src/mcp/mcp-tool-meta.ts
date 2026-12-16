@@ -90,6 +90,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // set all four hints there too
   pendingApprovals: read("Pending Approvals"),
   overview: read("Company Overview"),
+  socialAccountsApp: read("Social Accounts to Connect"),
   // Overwrites documents; replace: true moves the folder's to the trash
   uploadFiles: destructive("Upload Files", false),
 

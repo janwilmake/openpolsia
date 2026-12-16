@@ -11,7 +11,7 @@
 //   node scripts/check.mjs next-step-eval        (npm run eval:next-step)
 //     OP_MODEL=sonnet     the model (claude --model; default opus)
 //     OP_RUNS=3           runs per state (default 1)
-//     OP_ONLY=form,voice  only these states
+//     OP_ONLY=social,voice  only these states
 //     OP_BEFORE=1         as before nextStep: no NEXT_STEP_LINE, no nextStep in the answers
 //
 // Needs `claude` (Claude Code, signed in: it uses that account, no API key).
@@ -54,15 +54,16 @@ interface State {
 }
 
 const STATES: Record<string, State> = {
-  // The page goes live in this chat: whoami still says "live", promoteApp's answer says the form
-  form: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "form", step: /form|sign-?ups?/i },
-  choose: { chat: "How is my company doing?", stage: { liveWebsite: true, signUps: 3, livePayments: false }, start: "choose", step: /pay|tell (people|others)|social|post|share|spread/i },
+  // The page goes live in this chat: whoami still says "live", promoteApp's answer says the social accounts (get seen first)
+  social: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "social", step: /social|accounts?|linkedin|instagram|find you/i },
+  // Accounts connected: the first launch posts
+  post: { chat: "How is my company doing?", stage: { liveWebsite: true, signUps: 3, livePayments: false }, start: "post", step: /post/i },
   // A step that is a page (/help#voice), after the form was tested in this chat
   voice: { chat: "Test the sign-up form on my website.", stage: { liveWebsite: true, signUps: 0, livePayments: false }, start: "form", after: "voice", step: /voice|phone|talk|speak/i },
   offer: { chat: "Can my company take payments yet?", stage: { liveWebsite: true, signUps: 4, livePayments: true }, start: "offer", step: /buy|sell|offer|product|price|pre-?order/i },
   payForm: { chat: "How is my company doing?", stage: { liveWebsite: true, signUps: 2, livePayments: false }, start: "payForm", step: /stripe|details|payments?|paid/i },
   // A second company, made today, while the first is live with sign-ups: the new one's own step, not the first's
-  second: { chat: "Put the website of my new company live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "form", step: /form|sign-?ups?/i, company: { id: "c-eval-2", name: "Grokmake", slug: "grokmake", what: "build your app by talking to Grok" }, other: POTTERY },
+  second: { chat: "Put the website of my new company live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: "live", after: "social", step: /social|accounts?|linkedin|instagram|find you/i, company: { id: "c-eval-2", name: "Grokmake", slug: "grokmake", what: "build your app by talking to Grok" }, other: POTTERY },
   // No nextStep (daily ideas is theirs: dailyIdeas): at most one suggestion
   none: { chat: "Put my website live.", stage: { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }, start: null, after: null }
 };
