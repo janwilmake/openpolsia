@@ -152,7 +152,7 @@ import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
-import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
+import { mcpInstructions, argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG, SKILLS_FIRST_LINE, newDomainCall } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { agentsPageHTML } from "../src/platform/pages/account-pages";
@@ -201,7 +201,7 @@ import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
 import { createCard } from "../src/platform/cards";
 import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
-import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
+import { FIRST_LIVE_SKILLS, NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
 import { linkSite, BRANDS } from "../src/platform/brand";
 import { viewInNode } from "./mcp-app-view";
@@ -7927,7 +7927,7 @@ await test("without a session and with more than one company: every call without
   // To ChatGPT and on Firmkit: the same words, its own name
   for (const chatgpt of [false, true]) {
     const t = brandText(mcpInstructions({ id: "q1", name: "First Secretname" }, null, { chatgpt, sessionless: true, choose: true }), BRANDS.firmkit);
-    assert.match(t, /^Firmkit: the founder's companies\. The founder has more than one company, and this client has no MCP session: pass company/);
+    assert.match(t, /^Firmkit: the founder's companies\. Before work on a company: call whoami \(company\), then readSkill its nextSkill;.{0,300} The founder has more than one company, and this client has no MCP session: pass company/);
     assert.doesNotMatch(t, /Secretname|OpenPolsia/);
   }
   // A long list is cut
@@ -7935,6 +7935,63 @@ await test("without a session and with more than one company: every call without
   const many = (await go("whoami")).json;
   assert.deepEqual([many.companies.length, many.companies[0].id, many.more], [20, "q2", "3 more: listCompanies shows them all."]);
   main.exec(`DELETE FROM "company" WHERE user_id = 'us2'; DROP TABLE company_audit`);
+  freshMinute();
+  await revokeGrant(DB, g.grant);
+});
+
+await test("skills first: the rule in the instructions' first 350 characters, before access and money; readSkill says when to read one; a chat's first company call without whoami says so once; a company's first app live and a new domain name the next skills", async () => {
+  for (const chatgpt of [false, true]) {
+    for (const t of [mcpInstructions({ id: "q1", name: "Co" }, null, { chatgpt, sessionless: true, choose: true }), mcpInstructions(null, null, { chatgpt })]) {
+      const at = t.indexOf(SKILLS_FIRST_LINE);
+      assert.ok(at > 0 && at + SKILLS_FIRST_LINE.length <= 350, `the rule ends at ${at + SKILLS_FIRST_LINE.length}`);
+      assert.ok(t.indexOf("Skills: ") < t.indexOf("Access: full"), "the skills before access and money");
+    }
+  }
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('us4', 'us4', 'skills-first@example.com', 1, ?, ?)`).run(now, now);
+  addCompany("w1", "us4", "wco", "W Co", { used: "2026-03-02T00:00:00.000Z" });
+  const g = await rawConnect(await sessionCookie("us4"), stepClient);
+  const go = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = (await modern(g.access_token, 1, "tools/call", { name, arguments: args })).body.result;
+    return { isError: r.isError, json: JSON.parse(r.content[0].text), text: r.content.map((c: any) => c.text).join("\n") };
+  };
+  const read = (await modern(g.access_token, 2, "tools/list")).body.result.tools.find((t: any) => t.name === "readSkill");
+  assert.match(read.description, /^Read the matching skill before starting a task/);
+  assert.doesNotMatch(read.description, /clients that don't load/);
+  // No whoami: the chat's first company call says so, once
+  const NUDGE = "No whoami yet for this company: call it first (nextStep, nextSkill).";
+  assert.equal((await go("listApps")).json.whoami, NUDGE);
+  assert.equal((await go("listApps")).json.whoami, undefined, "once");
+  // A new chat (half an hour without calls) that starts with whoami: none
+  const later = () => main.prepare(`UPDATE mcp_call SET at = ? WHERE grant_id = ?`).run(new Date(Date.now() - 31 * 60_000).toISOString(), g.grant);
+  later();
+  assert.equal((await go("whoami")).json.whoami, undefined);
+  assert.equal((await go("listApps")).json.whoami, undefined);
+  later();
+  assert.equal((await go("listApps")).json.whoami, NUDGE, "a new chat without whoami again");
+  assert.equal((await go("listCompanies")).json.whoami, undefined, "an account tool: no company");
+  // The company's first app live: launch and grow next; not the second time
+  companies.w1.write("apps/site/index.html", "<h1>W</h1>");
+  assert.equal((await go("deployApp", { app: "site" })).isError, false);
+  const live = await go("promoteApp", { app: "site" });
+  assert.equal(live.isError, false, live.text);
+  assert.equal(live.json.nextSkills, FIRST_LIVE_SKILLS);
+  companies.w1.write("apps/site/index.html", "<h1>W, again</h1>");
+  assert.equal((await go("deployApp", { app: "site", goLive: true })).json.nextSkills, undefined, "live before");
+  companies.w1.write("apps/blog/index.html", "<h1>Blog</h1>");
+  assert.equal((await go("deployApp", { app: "blog", goLive: true })).json.nextSkills, undefined, "another app live before");
+  // A new own domain or its email: the launch skill's "Tell people"
+  assert.match(NEW_DOMAIN_SKILLS, /^launch, step 4 "Tell people"/);
+  for (const [name, args, yes] of [
+    ["setupDomain", { domain: "w.example" }, true],
+    ["setupDomain", { domain: "w.example", env: "production" }, true],
+    ["setupDomain", { domain: "preview.w.example", env: "preview" }, false],
+    ["setupDomain", { domain: "w.example", firmkitDns: true }, false],
+    ["setupMailDomain", { domain: "w.example" }, true],
+    ["setupMailDomain", { domain: "w.example", localPart: "hi" }, false],
+    ["setupMailDomain", { domain: "w.example", makeDefault: true }, false],
+    ["assignDomain", { hostname: "shop.w.example" }, false]
+  ] as const) assert.equal(newDomainCall(name, args), yes, `${name} ${JSON.stringify(args)}`);
+  main.exec(`DELETE FROM "company" WHERE user_id = 'us4'`);
   freshMinute();
   await revokeGrant(DB, g.grant);
 });
