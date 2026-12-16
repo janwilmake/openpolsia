@@ -12,13 +12,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ALL_BRANDS, type Brand } from "../src/platform/brand";
-import { emailButton, emailLayout, footerParty, isLaidOut } from "../src/platform/email-layout";
+import { emailButton, emailLayout, finishEmail, isLaidOut, letterLayout } from "../src/platform/email-layout";
 import { BV_ALL_FROM } from "../src/platform/entity";
 import { escapeHtml } from "../src/platform/types";
 import { ideasEmail } from "../src/platform/ideas/email";
 import { inviteMail } from "../src/platform/invite-why";
 import { renderNotice } from "../src/platform/notices";
 import { connectEmail } from "../src/platform/weekly-review";
+import { sendPlatformEmail } from "../src/capabilities/email/mail";
 import { sampleReminders } from "../src/capabilities/payments/stripe-onboarding-reminder";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -87,12 +88,57 @@ for (const [brand, list] of all)
 
 // ---------- The layout itself ----------
 
-await test("the footer names Wilmake B.V. from the day every account is the BV's (entity.ts), not before", () => {
-  const at = Date.parse(BV_ALL_FROM);
-  assert.equal(footerParty(at - 1), null);
-  assert.equal(footerParty(at), "Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam");
-  const html = emailLayout({ brand: ALL_BRANDS[0], bodyHtml: "<p>Hi</p>", now: at });
-  assert.ok(html.includes(`${ALL_BRANDS[0].name} · Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam · <a`));
+const BV_FOOT = "Wilmake B.V., Herengracht 161, 1015 BJ Amsterdam";
+const accounts: Record<string, string> = { "old@example.com": "2026-12-15T23:59:59.000Z", "new@example.com": "2026-12-16T00:00:00.000Z" };
+let reads = 0;
+(globalThis as any).__workersEnv = Object.assign((globalThis as any).__workersEnv ?? {}, {
+  BV_FROM: "2026-12-16T00:00:00Z",
+  DB: { prepare: () => ({ bind: (to: string) => ({ first: async () => (reads++, accounts[to] ? { at: accounts[to] } : null) }) }) }
+});
+
+await test("the footer names Wilmake B.V. on mail to an account made since 16 December 2026, and to everyone from 16 January 2027", async () => {
+  const brand = ALL_BRANDS[0];
+  const from = Date.parse(BV_ALL_FROM);
+  const at = (now: number) => emailLayout({ brand, bodyHtml: "<p>Hi</p>", now });
+  assert.ok(at(from).includes(`${brand.name} · ${BV_FOOT} · <a`));
+  const open = at(from - 1);
+  assert.ok(!open.includes("Wilmake"));
+  const sent = async (to: string) => (await finishEmail({ brand, to, text: "Hi", html: open }))!;
+  assert.ok((await sent("New@example.com")).includes(`${brand.name} · ${BV_FOOT} · <a`), "the BV's account");
+  for (const to of ["old@example.com", "nobody@example.com"]) assert.ok((await sent(to)).includes(`${brand.name} · <a`), to);
+  reads = 0;
+  assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi", html: at(from) }), at(from));
+  assert.equal(await finishEmail({ brand, to: "new@example.com", text: "Hi" }), undefined, "no look: text only");
+  assert.equal(reads, 0, "no read when it is known");
+  // The notice knows it from its recipient
+  const n = (moves: boolean) => renderNotice({ subject: "x", body: "y" }, { userId: "u", email: "old@example.com", name: "A", brand, companies: 0, plan: "free", planCompanies: 0, planUnitCents: null, moves }) as { html: string };
+  if (Date.now() < from) assert.deepEqual([n(true), n(false)].map((x) => x.html.includes(BV_FOOT)), [false, true]);
+});
+
+await test("a letter from its text: every word and link of it, the button under its line, once", () => {
+  const brand = ALL_BRANDS[1];
+  const url = "https://firmkit.ai/x?a=1&b=2";
+  const html = letterLayout(brand, `Hi <b>,\n\nTwo things:\n- one, https://a.example/b.\n- two\n\nWasn't you? Remove it: ${url}\n\nFirmkit`, { button: { label: "Remove", url }, fullLink: true });
+  const body = html.slice(html.indexOf('class="el-body"'));
+  assert.ok(body.includes('<p>Hi &lt;b&gt;,</p><p>Two things:</p><ul><li>one, <a href="https://a.example/b">https://a.example/b</a>.</li><li>two</li></ul><p>Wasn\'t you? Remove it:</p><table'), body);
+  assert.equal(times(body, ">Remove</a>"), 1);
+  assert.equal(times(body, `>${escapeHtml(url)}</a>`), 1, "the whole link, small");
+  const only = (text: string, label: string) => letterLayout(brand, text, { button: { label, url } }).split('class="el-body"')[1];
+  assert.ok(!only(`Your domains: ${url}`, "Your domains").includes("<p>"), "words that are the label: only the button");
+  const inside = only(`See ${url} for more.\nBye`, "Open");
+  assert.ok(inside.includes(`See <a href="${escapeHtml(url)}">`) && inside.includes("for more.<br>Bye</p><table") && times(inside, ">Open</a>") === 1);
+});
+
+await test("sent: the text as it is, the HTML made from it in the mail's brand", async () => {
+  const real = globalThis.fetch;
+  let body: any;
+  globalThis.fetch = (async (_u: string, init: RequestInit) => ((body = JSON.parse(String(init.body))), new Response('{"id":"1"}'))) as typeof fetch;
+  const text = "Your domain is live on OpenPolsia.\n\nSee it: https://openpolsia.com/dashboard\n\nOpenPolsia";
+  assert.equal(await sendPlatformEmail("k", { to: "new@example.com", subject: "s", text, brand: ALL_BRANDS[1], look: { button: { label: "Dashboard", url: "https://openpolsia.com/dashboard" } } }), true);
+  globalThis.fetch = real;
+  assert.equal(body.text, "Your domain is live on Firmkit.\n\nSee it: https://firmkit.ai/dashboard\n\nFirmkit");
+  assert.ok(isLaidOut(body.html) && !body.html.includes("penPolsia") && !body.html.includes("openpolsia") && body.html.includes(BV_FOOT));
+  assert.match(body.html, /href="https:\/\/firmkit\.ai\/dashboard"[^>]*>Dashboard<\/a>/);
 });
 
 await test("preheader, why and button text are escaped; none without them", () => {
@@ -114,6 +160,7 @@ const OTHER_DOORS: Record<string, string> = {
   "src/capabilities/hosting/apps.ts": "no send: the how-to for an app's own mail",
   "src/capabilities/hosting/app-runtime.ts": "an app's sign-in emails, in the app's name",
   "src/platform/owner-alert.ts": "alerts and reports to the admins only",
+  "src/capabilities/email/platform-email.ts": "sendPlatformEmail's work",
   "src/platform/platform-mail.ts": "the door to Cloudflare, behind sendPlatformEmail and owner-alert.ts",
   "src/platform/notices.ts": "the notice mailer: its own batches, laid out (Rendered.html)"
 };
@@ -147,8 +194,7 @@ const out = process.env.OP_EMAIL_PREVIEWS;
 if (out) {
   mkdirSync(out, { recursive: true });
   // The footer as it reads once the BV runs every account
-  const party = footerParty(Date.parse(BV_ALL_FROM));
-  const later = (html: string, b: Brand) => (footerParty() ? html : html.replace(`>${b.name} · <a`, `>${b.name} · ${party} · <a`));
+  const later = (html: string, b: Brand) => html.replace(new RegExp(`>${b.name} · (<!--el-party-->)?<a`), `>${b.name} · ${BV_FOOT} · <a`);
   const rows: string[] = [];
   for (const [brand, list] of all)
     for (const s of list) {

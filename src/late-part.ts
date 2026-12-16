@@ -34,6 +34,8 @@ export { runMoveStep } from "./platform/move-steps";
 export { moveJobOf } from "./capabilities/hosting/app-move-job";
 export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
+// Our own emails and their look (mail.ts platformEmailOutcome)
+export { postPlatformEmail } from "./capabilities/email/platform-email";
 export { companyFunnelFacts } from "./platform/source-funnel";
 // The company log's and the one-time pass's work in the company's object (company-log.ts, context-pass.ts)
 export { forgetLogPerson, logExport, pushMomentum } from "./platform/company-log";

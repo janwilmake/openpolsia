@@ -774,7 +774,7 @@ async function handoverNotice(env: Env, send: typeof sendMail, o: { to: string; 
     "",
     brand.name
   ];
-  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n") }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
+  await send(env.RESEND_API_KEY, { to: o.to, brand, textIsData: true, subject: `Hand ${o.company} over to ${o.newOwner}?`, text: text.join("\n"), look: { button: { label: "Review it", url: o.url }, fullLink: true } }, `handover-notice:${o.url.slice(-19)}`).catch(() => false);
 }
 
 /** The founder confirmed a team confirmation on /approvals (approvals.ts,

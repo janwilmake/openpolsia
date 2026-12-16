@@ -275,7 +275,7 @@ export function renderNotice(n: Pick<Draft, "subject" | "body">, r: Recipient): 
   const mail = markdownToMail(bodyMarked);
   const subject = fill(subjectMarked, false).replace(/\s+/g, " ").trim().slice(0, NOTICE_LIMITS.subjectChars);
   const text = fill(mail.text, false);
-  const html = emailLayout({ brand: r.brand, bodyHtml: fill(mail.html, true), why: `You get this because you have a ${r.brand.name} account.` });
+  const html = emailLayout({ brand: r.brand, bodyHtml: fill(mail.html, true), bv: !r.moves, why: `You get this because you have a ${r.brand.name} account.` });
   return { subject, text, html, variant, unfilled: unfilled(`${subject}\n${text}`) };
 }
 

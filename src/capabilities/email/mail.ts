@@ -41,10 +41,10 @@
 // A reply to a copy of someone's own mailbox (copied-mail.ts) is refused:
 // its recipient and subject answer a received copy, or its card's
 // inReplyToEmailId is a copy.
+import { late } from "../../late";
 import { requireDpa } from "../../platform/subprocessors";
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
-import { sendPlatformMail } from "../../platform/platform-mail";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { recordDomain, recordRefused, recordSent } from "./mail-record";
@@ -52,7 +52,7 @@ import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } 
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
-import type { LaidOutHtml } from "../../platform/email-layout";
+import type { LaidOutHtml, Look } from "../../platform/email-layout";
 import { ADDR, singleAddress } from "./address";
 import { copyRefusal, repliedCopy } from "./copied-mail";
 
@@ -448,7 +448,7 @@ export function isUnverifiedDomainRefusal(status: number, body: string): boolean
 /** The key of the second try from OpenPolsia's address: another email to
  *  Resend, so it doesn't clash with the refused one, and the same on every
  *  retry, so it is still sent only once. */
-const fallbackKey = (key: string | undefined) => (key ? `${key.slice(0, 240)}:openpolsia` : undefined);
+export const fallbackKey = (key: string | undefined) => (key ? `${key.slice(0, 240)}:openpolsia` : undefined);
 
 /** A short stable hash, e.g. for Resend idempotency keys. */
 export async function shortHash(text: string): Promise<string> {
@@ -644,71 +644,20 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  because that domain isn't verified at Resend: sent once more from
  *  noreply@openpolsia.com.
  *  html: also an HTML part, from emailLayout (email-layout.ts: the one
- *  look; nothing else passes the typecheck). headers: e.g.
+ *  look; nothing else passes the typecheck); or look: made here from the
+ *  text. headers: e.g.
  *  List-Unsubscribe. textIsData: the subject and body are sent as given
  *  (text the model wrote: never rewritten into the brand). from: another
  *  address of ours (brandMail); then no other one is tried. */
 export const sendPlatformEmail = async (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<boolean> => (await platformEmailOutcome(resendApiKey, mail, idempotencyKey)) === "sent";
 
-export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
+export type PlatformEmail = { to: string; subject: string; text: string; /** Made by emailLayout, the one look (email-layout.ts) */ html?: LaidOutHtml; /** The HTML made from the text (letterLayout), with this button */ look?: Look; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string; from?: string; /** The sender's name (default the brand's) */ fromName?: string };
 
 /** sendPlatformEmail, and what is known when it isn't sent: "refused", or
  *  "unknown" (no answer, or the mail provider's own trouble: it may have
- *  gone out, so only try again with the same mail and the same key). */
-export async function platformEmailOutcome(resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<"sent" | "refused" | "unknown"> {
-  const to = singleAddress(mail.to);
-  if (!to || !resendApiKey || undeliverable(to)) return "refused";
-  const brand = mail.brand || DEFAULT_BRAND;
-  const b = (s: string) => (mail.textIsData ? s : brandText(s, brand));
-  let status = 0;
-  // (409: the same key is still being handled)
-  const failed = () => (status >= 400 && status < 500 && ![408, 409, 429].includes(status) ? "refused" : "unknown");
-  try {
-    const post = (address: string, key: string | undefined) =>
-      fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          "Content-Type": "application/json",
-          ...(key ? { "Idempotency-Key": key.slice(0, 256) } : {})
-        },
-        body: JSON.stringify({
-          from: `${mail.fromName || brand.name} <${address}>`,
-          to: [to],
-          subject: b(mail.subject),
-          text: b(mail.text),
-          ...(mail.html ? { html: b(mail.html) } : {}),
-          ...(mail.headers ? { headers: mail.headers } : {}),
-          ...(mail.replyTo ? { reply_to: mail.replyTo } : {})
-        })
-      });
-    const postRetried = async (address: string, key: string | undefined) => {
-      let r = await post(address, key);
-      // Resend's rate limit is the account's (app email shares it): once more a second later
-      if (r.status === 429) {
-        await new Promise((ok) => setTimeout(ok, 1000));
-        r = await post(address, key);
-      }
-      return r;
-    };
-    const own = mail.from || brandMail(brand).platformFrom;
-    const fallback = mail.from || brandMail(DEFAULT_BRAND).platformFrom;
-    const resend = async () => {
-      let res = await postRetried(own, idempotencyKey);
-      if (!res.ok && own !== fallback && isUnverifiedDomainRefusal(res.status, await res.text().catch(() => ""))) {
-        console.log(`platform email: ${brand.mailDomain} not verified at Resend, sent from ${fallback}`);
-        res = await postRetried(fallback, fallbackKey(idempotencyKey));
-      }
-      status = res.status;
-      if (!res.ok) console.log("platform email failed", res.status);
-      return res.ok;
-    };
-    // Mail one can unsubscribe from (headers) stays with Resend: Cloudflare takes transactional mail only
-    if (mail.headers) return (await resend()) ? "sent" : failed();
-    const content = { subject: b(mail.subject), text: b(mail.text), ...(mail.html ? { html: b(mail.html) } : {}), ...(mail.replyTo ? { replyTo: mail.replyTo } : {}) };
-    return (await sendPlatformMail({ from: { email: own, name: mail.fromName || brand.name }, to, ...content }, idempotencyKey, resend)) ? "sent" : failed();
-  } catch (e) {
-    console.log("platform email failed", String(e).slice(0, 120));
-    return "unknown";
-  }
-}
+ *  gone out, so only try again with the same mail and the same key). The
+ *  work is in platform-email.ts, loaded when an email is sent. */
+export const platformEmailOutcome = (resendApiKey: string, mail: PlatformEmail, idempotencyKey?: string): Promise<"sent" | "refused" | "unknown"> =>
+  late()
+    .then((l) => l.postPlatformEmail(resendApiKey, mail, idempotencyKey))
+    .catch(() => "unknown");
