@@ -1068,9 +1068,16 @@ export interface AppToolContext {
   panel?: boolean;
   /** The call came from one of our views (mcp.ts VIEW_CALL) */
   fromView?: boolean;
+  /** A connection for this one company (mcp-oauth.ts isBoundGrant) */
+  bound?: boolean;
 }
 
 /** tools/call of an app tool; null: not one of them. */
+/** The owner's own AI: the owner's connection for their account. One bound to
+ *  this company (by auto-connect: their Claude organisation says who it is,
+ *  auto-connect.ts) never is. */
+const ownersOwnAI = (x: AppToolContext): boolean => x.company.role === "owner" && !x.bound;
+
 /** The caller's email, the owner's too: who decided or proposed a card. */
 async function byOf(x: AppToolContext): Promise<string | undefined> {
   return x.who ?? (await emailOf(x.env.DB, x.userId)) ?? undefined;
@@ -1096,12 +1103,12 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
             ? ' The founder works as an admin here: cards marked "Only the owner approves it" go to the owner (rejecting is fine).'
             : "";
       // What only the founder's passkey approves, across their companies (confirmations.ts)
-      const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+      const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId);
       const passkey = inbox.pending ? `\n\n${inbox.pending} wait${inbox.pending === 1 ? "s" : ""} for the founder's own confirmation with their passkey, across their companies (live Stripe, handovers, admins, deletes): they approve them at ${inbox.inbox}. You can't.` : "";
       // Whether their AI may approve its own posts (post-rule.ts)
       const rule = await postRuleOf(x.env.DB, company.id);
       const used = rule?.maxPerDay ? await postRuleUsedToday(x.env.DB, company.id) : 0;
-      const ruleLine = rule && !(x.company.role === "owner" && rule.userId === x.userId)
+      const ruleLine = rule && !(ownersOwnAI(x) && rule.userId === x.userId)
         ? "Posting rule: on, for the owner's own AI only; for you a post waits for the founder's own yes (decideApproval approve gives them its confirm link)."
         : rule
         ? `Posting rule: on, ${ruleText(rule)}${rule.maxPerDay ? ` (${used} used today)` : ""}.`
@@ -1142,16 +1149,16 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // A handover, an admin or a delete waiting for the founder's passkey
   // (confirmations.ts): never approved here; rejecting is fine
   if (CONFIRM_ID.test(id)) {
-    const row = await x.env.DB.prepare(`SELECT id, title, status, expires_at FROM confirmation WHERE id = ? AND user_id = ? AND kind != 'card'`).bind(id, x.userId).first<{ id: string; title: string; status: string; expires_at: number }>();
+    const row = await x.env.DB.prepare(`SELECT id, title, status, expires_at FROM confirmation WHERE id = ?1 AND user_id = ?2 AND kind != 'card' AND (?3 IS NULL OR company_id = ?3)`).bind(id, x.userId, x.bound ? company.id : null).first<{ id: string; title: string; status: string; expires_at: number }>();
     if (!row || row.status !== "pending" || row.expires_at <= Date.now()) return fail("Nothing with this id waits for the founder's confirmation (it was handled, expired, or isn't theirs).");
-    const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+    const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId);
     if (decision === "approve") {
       return answer(`Not approved here: only the founder confirms this, in their browser with their passkey. Give them this link: ${confirmUrl(x.origin, id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It still waits: ${row.title}.`, { confirmationId: id, confirmUrl: confirmUrl(x.origin, id), approvals: inbox, waiting: true });
     }
     if (decision !== "reject") return fail("This can't be edited: approving does exactly what it says.");
     if (!(await claimConfirmation(x.env.DB, id, x.userId, "declined"))) return fail("It was handled just now.");
     await settleConfirmation(x.env.DB, id, `Declined by ${(await byOf(x)) || "the founder's agent"}.`);
-    return answer(`Declined: ${row.title}. Nothing was done.`, { confirmationId: id, declined: true, approvals: await inboxLine(x.env.DB, x.userId, x.origin) });
+    return answer(`Declined: ${row.title}. Nothing was done.`, { confirmationId: id, declined: true, approvals: await inboxLine(x.env.DB, x.userId, x.origin, x.grantId) });
   }
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
@@ -1165,7 +1172,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const action = actionOf(card);
   // Who may approve or edit it (cardApprover): money and the live Stripe
   // account only the owner; anyone else who decides cards may reject it
-  if (decision !== "reject" && cardApprover(card) === "owner" && x.company.role !== "owner") {
+  // (a connection for one company gets the owner's confirm link, nothing else)
+  if (decision !== "reject" && cardApprover(card) === "owner" && !(x.company.role === "owner" && (ownersOwnAI(x) || LINK_ONLY_ACTIONS.includes(action)))) {
     return fail(
       action === ADS_CAMPAIGN_ACTION
         ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideApproval). You can reject it."
@@ -1197,7 +1205,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
     if ("error" in link) return fail(link.error);
     const view = cardView(card, x.origin);
-    const inbox = await inboxLine(x.env.DB, x.userId, x.origin);
+    const inbox = await inboxLine(x.env.DB, x.userId, x.origin, x.grantId);
     if (action === POST_RULE_ACTION) {
       return answer(
         `Not allowed here: only the owner turns on a posting rule, in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it allows and click Allow. Allowing needs their passkey; it also waits on ${inbox.inbox} for 7 days. The card still waits: ${view.title} (id ${id}).`,
@@ -1251,7 +1259,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   let underRule = false;
   if (decision === "approve" && card.kind === "post") {
     const rule = await postRuleOf(x.env.DB, company.id);
-    const mine = rule && x.company.role === "owner" && rule.userId === x.userId ? rule : null;
+    const mine = rule && ownersOwnAI(x) && rule.userId === x.userId ? rule : null;
     const gap = mine ? ruleGap(mine, postsTo, await ruleChannels(x.env.DB, company.id, mine.userId)) : null;
     if (mine && !gap && (!postsTo.length || (await usePostRule(x.env.DB, company.id, mine)))) underRule = true;
     else {

@@ -15,7 +15,7 @@ import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capab
 import { appsBrandOf, brandOfHost, faviconResponse, formerSiteBrandOf, siteBrandOf, siteHostsOf, ALL_BRANDS, DEFAULT_BRAND } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
-import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
+import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, unacceptedTerms, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
@@ -140,6 +140,8 @@ import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
+import { docsWithAutoConnect, handleAutoConnectPage } from "./platform/auto-connect-page";
+import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, GUIDE_REDIRECTS, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
@@ -376,6 +378,8 @@ const worker = {
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmCodes(env.DB).catch((e) => console.log("confirm code prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      // Claude's auto-connect (claude-org.ts): used assertions, connections that no longer hold
+      ctx.waitUntil(pruneAutoConnect(env).catch((e) => console.log("auto-connect prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneConfirmations(env.DB).catch((e) => console.log("confirmations prune failed", String(e).slice(0, 120))));
       // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
@@ -469,6 +473,8 @@ const worker = {
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesTick(env).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
+      // Claude's auto-connect (claude-org.ts): is each domain still the company's, asked outside about daily
+      ctx.waitUntil(checkTrusts(env).then((r) => r.asked && console.log("auto-connect domains", JSON.stringify(r))).catch((e) => console.log("auto-connect domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
       // ... and email on own domains paused or back with the owner's gate
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
@@ -812,6 +818,10 @@ const worker = {
       return auditPage(request, env, url, auth, ctx, Response.json(out, { status: "error" in out ? 400 : 200 }));
     }
 
+    // --- The company page's card "Let your Claude team in automatically" (auto-connect-page.ts) ---
+    const autoConnectRes = await handleAutoConnectPage(request, env, url, auth);
+    if (autoConnectRes) return autoConnectRes;
+
     // --- The company page's switch "This company holds customer data"
     // (customer-data.ts): admins and the owner; in the company's activity.
     // Same origin only (above) ---
@@ -973,9 +983,9 @@ const worker = {
     // there, themselves (payer-routes.ts)
     if (url.pathname.startsWith(PAYER_PATH)) return handlePayerPage(request, env, url, auth);
 
-    // --- New terms: the dashboard's OK (terms-versions.ts). Signed in,
+    // --- The terms: the dashboard's OK (terms-versions.ts). Signed in,
     // same-origin (isCrossSiteWrite above), only a version the founder was
-    // notified of ---
+    // notified of, or the one in force when they never accepted any ---
     if (url.pathname === "/api/terms/accept" && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -1066,8 +1076,11 @@ const worker = {
         const copy = await dpaCopyHTML(env, { company, ownerEmail: company.owner_email, ownerCreatedAt: String(company.owner_created || ""), accepted: await lastDpa(env.DB, company.id), brand: brandOfHost(hostname) });
         return new Response(copy, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex" } });
       }
-      // New terms they were notified of and haven't OK'd (terms-versions.ts)
-      const terms = await pendingTerms(env.DB, session.user.id);
+      // The terms, when they never accepted any (an account from before
+      // sign-in asked), else new ones they were notified of and haven't OK'd
+      // (terms-versions.ts): one line with OK, nothing waits for it
+      const never = await unacceptedTerms(env.DB, session.user.id);
+      const terms = never ? { id: never, agree: true as const } : await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
       // What waits for their passkey, across their companies (confirmations.ts): the header's Approvals badge
       const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms, approvals: await pendingCount(env.DB, session.user.id) };
@@ -1099,11 +1112,13 @@ const worker = {
         }
         // The switch "This company holds customer data" (customer-data.ts): admins and the owner
         const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
+        // Their Claude team, in by itself (claude-org.ts): admins and the owner
+        const autoConnect = autoConnectFor(env, company.id) && company.role !== "member" ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for everyone
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env)])
           .then(([last, now]) => ({ last, changed: dpaChanged(last, now) }))
           .catch(() => null);
-        return html(companyPageHTML({ ...page, company, secrets, team, pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1138,7 +1153,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
-      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), brand: brandOfHost(hostname), intro: await introOf(env.DB, session.user.id), confirmInChat: await confirmInChatOn(env.DB, session.user.id) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
@@ -1205,7 +1220,7 @@ const worker = {
       "/dpa": dpaPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
-      "/docs": docsPageHTML,
+      "/docs": docsWithAutoConnect(docsPageHTML, autoConnectForAll(env)),
       // Mail stays in Gmail or Outlook: a routing rule copies it to the company inbox
       "/docs/google-workspace-mail": googleMailDocHTML,
       "/docs/microsoft-365-mail": microsoftMailDocHTML,
@@ -1278,7 +1293,7 @@ async function mcpBrowserPage(request: Request, env: Env, ctx: ExecutionContext,
   const session = request.headers.has("cookie") ? await createAuth(env, url).api.getSession({ headers: request.headers }).catch(() => null) : null;
   if (!session) return handleMcp(request, env, ctx, url);
   const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
-  return new Response(agentsPageHTML({ email: session.user.email, me: session.user, grants, brand: brandOfHost(url.hostname) }), {
+  return new Response(agentsPageHTML({ email: session.user.email, me: session.user, approvals: await pendingCount(env.DB, session.user.id), grants, brand: brandOfHost(url.hostname) }), {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", Vary: "Accept, Cookie", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
   });
 }

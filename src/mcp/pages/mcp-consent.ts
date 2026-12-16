@@ -7,7 +7,7 @@
 import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { MARK } from "../../platform/pages/site-kit";
-import { LANG_MENU_CSS, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
+import { LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langTag, stringsOf, type Lang } from "../../platform/strings";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }
@@ -27,17 +27,21 @@ const STYLE = `
   .wrong { color: #c0392b; font-size: 14px; margin: 0 0 12px; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }
   a { color: inherit; }
+  .agree { color: var(--muted); font-size: 13px; margin: 14px 0 0; }
+  label.tick { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 0 0 4px; overflow-wrap: anywhere; }
+  label.tick input { margin: 4px 0 0; flex: none; }
+  label.tick + .muted { margin: 0 0 16px 21px; font-size: 13px; }
   .stack { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
   main > h1 + form, main > h1 + .box { margin-top: 20px; }
   .stack button { width: 100%; padding: 10px 16px; }
   .stack input { font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }`;
 
-function page(title: string, body: string, lang = "en"): string {
+function page(title: string, body: string, lang = "en", top = ""): string {
   return `<!doctype html>
 <html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
+<style>${STYLE}</style></head><body>${top}<main>${body}</main></body></html>`;
 }
 
 /** Headers of every page here: never framed, never cached. */
@@ -132,9 +136,17 @@ export function claimPageHTML(v: { companyName: string; email: string; action: s
   );
 }
 
+/** In a form under the line about the terms (agreeHTML): sent only by a
+ *  page that showed it, so a page from before it, or a button elsewhere,
+ *  never counts as accepting (sign-in.ts, mcp-members.ts handoverPage). */
+export const AGREED = "agreed";
+export const AGREED_FIELD = `<input type="hidden" name="${AGREED}" value="1">`;
+
 /** The invite and transfer pages (mcp-members.ts): a title, a line, a few
  *  points, a warning, and a button that posts to the same address (with
- *  hidden fields; also: a second button in the same form). */
+ *  hidden fields; tick: a box above it, unticked, and what comes of it;
+ *  also: a second button in the same form). agree: the line about the
+ *  terms under the button, HTML (agreeHTML), and AGREED in the form. */
 export function teamPageHTML(v: {
   /** The html lang of its texts; none: English */
   lang?: string;
@@ -144,7 +156,8 @@ export function teamPageHTML(v: {
   quote?: string;
   points?: string[];
   box?: string;
-  button?: { label: string; action: string; intent?: string; fields?: Record<string, string>; also?: { label: string; intent: string } | { label: string; intent: string }[] };
+  agree?: string;
+  button?: { label: string; action: string; intent?: string; tick?: { name: string; label: string; note?: string }; fields?: Record<string, string>; also?: { label: string; intent: string } | { label: string; intent: string }[] };
 }): string {
   const intent = (i?: string) => (i ? ` name="intent" value="${escapeHtml(i)}"` : "");
   const b = v.button;
@@ -160,11 +173,13 @@ ${
   b
     ? `<form method="post" action="${escapeHtml(b.action)}">${Object.entries(b.fields || {})
         .map(([k, val]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(val)}">`)
-        .join("")}<div class="actions"><button type="submit" class="primary"${intent(b.intent)}>${escapeHtml(b.label)}</button>${also
+        .join("")}${v.agree ? AGREED_FIELD : ""}${
+        b.tick ? `<label class="tick"><input type="checkbox" name="${escapeHtml(b.tick.name)}" value="1"><span>${escapeHtml(b.tick.label)}</span></label><p class="muted">${escapeHtml(b.tick.note ?? "")}</p>` : ""
+      }<div class="actions"><button type="submit" class="primary"${intent(b.intent)}>${escapeHtml(b.label)}</button>${also
         .map((a) => `<button type="submit"${intent(a.intent)}>${escapeHtml(a.label)}</button>`)
         .join("")}</div></form>`
     : ""
-}`,
+}${b && v.agree ? `<p class="agree">${v.agree}</p>` : ""}`,
     v.lang
   );
 }
@@ -212,8 +227,7 @@ details[open] summary{display:none}
 .mail button:hover{border-color:var(--muted)}
 .trust{display:flex;align-items:center;justify-content:center;gap:6px;color:var(--muted);font-size:13px;margin:18px 0 0}
 .trust svg{width:14px;height:14px;flex:none}
-.foot{color:var(--muted);font-size:12.5px;margin:10px 0 0}
-.foot a{color:var(--muted)}
+.agree{color:var(--muted);font-size:12.5px;line-height:1.45;text-align:center;margin:16px 0 0}
 @media (max-width:420px){.card{padding:26px 18px 18px}.mail{flex-direction:column}.mail input{flex:none;width:100%}.mail button{width:100%}}`;
 
 /** Google's "G" (its sign-in branding guide), as drawn there */
@@ -230,6 +244,7 @@ const LOCK =
 /** The sign-in page (/sign-in, sign-in.ts): Google, Microsoft (when on),
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
  *  each carrying where to go after (next, already checked). No script.
+ *  Under every way in: that signing in accepts the terms (agreeHTML).
  *  brand: the host's (brand.ts), for the name at the top. As a step of
  *  "Get started" it looks like the other steps: signInStepHTML (start-pages.ts). */
 export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; chooseAccount?: boolean; brand?: Brand; lang: Lang}): string {
@@ -251,7 +266,7 @@ export function signInPageHTML(v: { action: string; next: string; microsoft: boo
 <div class="card">
 <h1>${t("title")}</h1>
 ${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.signedInAs }))}</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post" action="${action}">${next}${choose}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${t("google")}</span></button>${
+<form method="post" action="${action}">${next}${choose}${AGREED_FIELD}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>${t("google")}</span></button>${
     v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>${t("microsoft")}</span></button>` : ""
   }</div></form>
 <div class="or">${t("or")}</div>
@@ -260,9 +275,9 @@ ${v.signedInAs ? `<p class="who">${escapeHtml(fill(s.signedInAs, { email: v.sign
     v.email ?? ""
   )}"><button type="submit" name="via" value="email">${t("send")}</button></div></form>
 </details>
+<p class="agree">${agreeHTML(v.lang, s.agree)}</p>
 </div>
 <p class="trust">${LOCK}<span>${t("trust")}</span></p>
-<p class="foot"><a href="/terms">${t("terms")}</a> · <a href="/privacy">${t("privacy")}</a></p>
 </main></body></html>`;
 }
 
@@ -332,7 +347,7 @@ ${v.confirm ? `<div class="box"><label><input type="checkbox" name="mine" value=
 }
 
 /** The page frame, for confirm pages built elsewhere (ads-approval.ts). */
-export const consentPage = (title: string, body: string) => page(title, body);
+export const consentPage = (title: string, body: string, top = "") => page(title, body, "en", top);
 
 /** What an app rule's confirm page shows (stripe-approval-link.ts). */
 export interface AppRuleApprovalView {

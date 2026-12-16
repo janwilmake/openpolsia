@@ -119,7 +119,13 @@ export const SURFACE: readonly Listed[] = [
     name: "manageTeam",
     title: "Invite and Manage the Team",
     intro: "Invite someone to the company's team, change or remove their access, or hand the company over to a new owner.",
-    acts: Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
+    acts: {
+      ...Object.fromEntries(["invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].map((action) => [action, { tool: "members", set: { action }, out: ["did", "done", "before", "claudeOrganisation", "domain"], ...(action === "cancelTransfer" ? {} : { needs: ["email", ...(action === "role" ? ["role"] : [])] }) }])),
+      // Only while the tool has them (EMA_FROM: mcp-members.ts withAutoConnect)
+      autoConnect: { tool: "members", set: { action: "autoConnect" }, only: ["company", "claudeOrganisation", "domain"], needs: ["claudeOrganisation", "domain"] },
+      autoConnectOff: { tool: "members", set: { action: "autoConnectOff" }, only: ["company", "claudeOrganisation", "domain"] },
+      letBackIn: { tool: "members", set: { action: "letBackIn" }, only: ["company", "email"], needs: ["email"] }
+    },
     rules: ["members", "rules"],
     args: { email: "The person's email" }
   },
@@ -548,6 +554,13 @@ function joined(uses: { act: string; prop: Prop }[], text?: string): Prop {
   return Object.fromEntries(Object.entries({ ...out, ...(description ? { description } : {}) }).filter(([, v]) => v !== undefined));
 }
 
+/** The working tool has this action now (one behind a switch isn't in its
+ *  schema while that is off). */
+const offers = (act: Act, def: McpToolDef | undefined): boolean => {
+  const actions = ((def?.inputSchema as ArgsSchema | undefined)?.properties as Record<string, Prop> | undefined)?.action?.enum;
+  return !!def && (!act.set || typeof act.set.action !== "string" || !actions || actions.includes(act.set.action));
+};
+
 /** May this connection make such a call? (mcp.ts: a trial, a build; what
  *  ChatGPT doesn't get isn't in the list it gives) */
 type Allows = (tool: string, args: Args) => boolean;
@@ -563,7 +576,7 @@ export function listedTools(working: McpToolDef[], allows: Allows = () => true):
   const add = (l: Listed) => {
     if (done.has(l.name)) return;
     done.add(l.name);
-    const acts = Object.entries(l.acts).filter(([, a]) => defs.has(a.tool) && (!a.also || defs.has(a.also)) && allows(a.tool, a.set ?? {}));
+    const acts = Object.entries(l.acts).filter(([, a]) => offers(a, defs.get(a.tool)) && (!a.also || defs.has(a.also)) && allows(a.tool, a.set ?? {}));
     if (acts.length) out.push(listed(l, acts, defs));
   };
   for (const t of working) {
@@ -659,11 +672,11 @@ export function resolveCall(asked: string, sent: Args, working: McpToolDef[]): R
   const old = working.some((t) => t.name === asked);
   const by = byOf(l);
   const key = by ? (given(sent[by]) ? String(sent[by]) : (l.first ?? "")) : l.pick!(sent);
-  if (!has(l.acts, key)) {
+  if (!has(l.acts, key) || (working.some((t) => t.name === l.acts[key].tool) && !offers(l.acts[key], working.find((t) => t.name === l.acts[key].tool)))) {
     // adBalance status, billing portal: the old form of a tool with that name
     if (old) return asIs;
     // Under a tool of ours and without the arguments: the log masks by tool
-    const acts = Object.entries(l.acts).filter(([, a]) => working.some((t) => t.name === a.tool));
+    const acts = Object.entries(l.acts).filter(([, a]) => offers(a, working.find((t) => t.name === a.tool)));
     return { name: (acts[0]?.[1] ?? Object.values(l.acts)[0]).tool, args: {}, shown: asked, error: `Invalid arguments for ${asked}: ${by} is one of ${acts.map(([k]) => `"${k}"`).join(", ")}.` };
   }
   const act = l.acts[key];

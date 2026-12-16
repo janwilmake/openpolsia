@@ -6,7 +6,7 @@
 // company) shows the client's under it; manageTeam invite with role owner
 // hands it over in one step and makes the builder an admin (members.ts);
 // setupPayments for the client's email and bought domains in the client's
-// name move with the handover (members.ts transferBlockers); the builder
+// name move with the handover (handover.ts transferBlockers); the builder
 // share, worded as on /pricing (pricing.ts BUILDER_SHARE_BPS and
 // BUILDER_SHARE_MONTHS); apps with AI and scheduled jobs (hosting/); the
 // client-work skill's recipes; moving Workers in (/cloudflare).
@@ -21,7 +21,7 @@ const SHARE = `You get ${BUILDER_SHARE_BPS / 100}% of what we earn from it for $
 
 const STEPS: [title: string, text: string][] = [
   ["Build it under your agency", "A company per client, made with your agency as its parent. It shows under yours."],
-  ["Hand it over", "Invite the client as owner. You stay on as admin. Live payments and bought domains are in the client's name from day 1, so they move along."],
+  ["Hand it over", "Invite the client as owner. They choose whether you stay on as admin. Live payments and bought domains are in the client's name from day 1, so they move along."],
   ["Earn from it", SHARE]
 ];
 
@@ -43,7 +43,7 @@ const BUILD: [ic: string, name: string, what: string][] = [
 const FAQ: [string, string][] = [
   ["Who pays for the client's usage?", "The company's owner: you while you build, the client after the handover. Companies are free; usage is at cost + 10% above {{FREE_ALLOWANCE_USD}} a month. See <a href=\"/pricing\">pricing</a>."],
   ["What is the builder share?", `Built a company for someone? ${SHARE}`],
-  ["Can I keep helping after the handover?", "Yes. You stay on as admin, until the client removes you. Every change is recorded, with who made it."],
+  ["Can I keep helping after the handover?", "Yes, when the client ticks it as they take over. You stay on as admin, until they remove you. Every change is recorded, with who made it."],
   ["I already host clients' work on Cloudflare. Can I bring it?", 'Yes. Workers move over from your own Cloudflare account: <a href="/cloudflare">how it works</a>.'],
   ["Does the client need Claude?", "To run it themselves, yes: their own Claude (a plan from Anthropic) with OpenPolsia added. The site and apps run either way."]
 ];

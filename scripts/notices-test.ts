@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, moveProblem, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
 import {
   acceptTerms,
+  unacceptedTerms,
   legalPageAt,
   liveTermsHashes,
   pendingTerms,
@@ -736,7 +737,8 @@ await test("terms: an accepted row stays accepted; the dashboard's OK only for a
   assert.deepEqual(p, { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00.000Z", url: "/terms" });
   assert.equal(await pendingTerms(DB, "u4", Date.parse("2027-02-02")), null, "after the date: continued use is the acceptance");
   assert.equal(await pendingTerms(DB, "u3", NOW), null, "accepted already");
-  const no = await acceptTerms(DB, "u4", { version: "2026-12-01" }, NOW);
+  await publishVersion(env, { id: "2026-11-01", effectiveAt: "2026-11-01T00:00:00Z", texts: { terms: "t0", privacy: "p0" } }, "test", NOW);
+  const no = await acceptTerms(DB, "u4", { version: "2026-11-01" }, NOW);
   assert.ok("error" in no && no.status === 404, "not a version they were asked about");
   const ok = await acceptTerms(DB, "u4", { version: "2027-02-01" }, NOW);
   assert.ok("ok" in ok);
@@ -756,6 +758,29 @@ await test("terms: an accepted row stays accepted; the dashboard's OK only for a
   assert.equal(v.usedAfter, 1, "u1 used it after the date; u5 only before");
   const before: any = await termsReport(env, NOW);
   assert.equal(before.versions.find((x: any) => x.id === "2027-02-01").usedAfter, null, "not in effect yet");
+});
+
+await test("the dashboard's line for who never accepted any: the version in force, until OK or a sign-in; being notified, or OK to a later version, isn't accepting; who accepted an older one isn't asked", async () => {
+  main.prepare(`DELETE FROM user_terms WHERE user_id LIKE 'n%'`).run();
+  assert.equal(await unacceptedTerms(DB, "n1", NOW), "2026-12-01", "nothing recorded");
+  assert.equal(await unacceptedTerms(DB, "n1", Date.parse("2026-12-10")), "2026-12-01");
+  assert.equal(await unacceptedTerms(DB, "n1", Date.parse("2020-01-01")), null, "nothing in force then");
+  for (const v of ["2026-12-01", "2027-02-01"]) await recordNotified(DB, "n1", v, "n", NOW);
+  assert.equal(await unacceptedTerms(DB, "n1", NOW), "2026-12-01", "told isn't accepted");
+  assert.ok("ok" in (await acceptTerms(DB, "n1", { version: "2027-02-01" }, NOW)));
+  assert.equal(await unacceptedTerms(DB, "n1", NOW), "2026-12-01", "only the later version accepted: not the one in force");
+  assert.ok("ok" in (await acceptTerms(DB, "n1", { version: "2026-12-01" }, NOW)));
+  assert.equal(await unacceptedTerms(DB, "n1", NOW), null);
+  // Never told, never asked: OK to the one in force; then nothing more to say yes to
+  assert.ok("ok" in (await acceptTerms(DB, "n2", { version: "2026-12-01" }, NOW)));
+  // An older version accepted: §16 and the notices carry them, no line
+  await recordAccepted(DB, "n3", "sign-in", "2026-11-01", NOW);
+  assert.equal(await unacceptedTerms(DB, "n3", NOW), null);
+  // Signing in after the move of 16 January and after 1 February: the version in force then
+  assert.equal(await recordAccepted(DB, "n4", "sign-in", undefined, Date.parse("2027-01-17")), "2026-12-01");
+  assert.equal(await recordAccepted(DB, "n4", "sign-in", undefined, Date.parse("2027-02-02")), "2027-02-01");
+  const line = termsLine({ id: "2026-12-01", agree: true });
+  assert.match(line, /^<p class="terms" id="terms"><span>With OK you agree to the <a href="\/terms"[^>]*>Terms<\/a>, the <a href="\/privacy"[^>]*>Privacy policy<\/a> and the <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you are 18 or older\.<\/span> <button[^>]*data-version="2026-12-01"[^>]*>OK<\/button><\/p>$/);
 });
 
 await test("the dashboard's line: date, Read and OK; the version and link escaped; only a path or https link", () => {

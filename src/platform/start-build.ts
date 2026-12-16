@@ -24,12 +24,13 @@ import { reserveDailyLimit } from "./caps";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 import { WELCOME_REPLY_TO } from "./connect-welcome";
 import { bvSignsUp } from "./entity";
-import { BUILDER_EMAIL, deleteMember, liveRuleBlock } from "./members";
+import { BUILDER_EMAIL, liveRuleBlock } from "./members";
+import { removeFromTeam } from "./claude-org";
 import { clearOnboarding, hasNoCompany } from "./onboarding";
 import { appPreviewPath } from "./overview";
 import { alertOwner, sendOwnerEmail } from "./owner-alert";
 import type { StartDraftHooks, StartOffer } from "./start-hooks";
-import { DEFAULT_LANG, fill, isLang, langTag, rich, stringsOf, type Lang, type Strings } from "./strings";
+import { DEFAULT_LANG, agreeHTML, fill, isLang, langTag, rich, stringsOf, type Lang, type Strings } from "./strings";
 import { recordAccepted } from "./terms-versions";
 import { escapeHtml, type Env } from "./types";
 
@@ -148,8 +149,7 @@ export const START_BUILD: StartDraftHooks = {
   },
 
   agree({ lang }) {
-    const { agree, terms, privacy, dpa } = stringsOf(lang).build;
-    return rich(agree).replace("{terms}", `<a href="/terms">${rich(terms)}</a>`).replace("{privacy}", `<a href="/privacy">${rich(privacy)}</a>`).replace("{dpa}", `<a href="/dpa">${rich(dpa)}</a>`);
+    return agreeHTML(lang, stringsOf(lang).build.agree);
   },
 
   async start(env, ctx, user, answer, { brand, build, lang }) {
@@ -221,7 +221,7 @@ export const START_BUILD: StartDraftHooks = {
  *  be imported here: an import cycle) */
 export async function removeBuilder(env: Env, owner: { id: string; email: string }, companyId: string): Promise<string | null> {
   const jan = await builderId(env.DB);
-  if (!jan || !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, owner.id).first()) || !(await deleteMember(env.DB, companyId, jan))) return null;
+  if (!jan || !(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, owner.id).first()) || !(await removeFromTeam(env.DB, companyId, jan))) return null;
   await recordAudit(env.DB, { companyId, kind: "user", actorId: owner.id, label: owner.email, via: "page", action: "members", detail: JSON.stringify({ action: "remove", email: BUILDER_EMAIL }) });
   await teamShrank(env, companyId);
   // Repo clone and push links stop too (team-shrank.ts)

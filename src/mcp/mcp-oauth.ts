@@ -48,6 +48,8 @@
 // Clients identify themselves by dynamic client registration (RFC 7591) or
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
+// With EMA_FROM set, Claude also gets access tokens for a company's team by
+// a signed assertion, without this server's sign-in (auto-connect.ts).
 import { retryRead } from "../platform/db-retry";
 import { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 
@@ -67,6 +69,7 @@ import { escapeHtml } from "../platform/types";
 import { askPageHTML, consentPageHTML, type Ask, type LinePage } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
+import { AUTO_CLIENT_ID, ID_JAG_PROFILE, JWT_BEARER, autoConnect, autoConnectOn, isAutoGrant } from "./auto-connect";
 import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
 import { langOf, type Lang } from "../platform/strings";
@@ -163,7 +166,8 @@ const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =
   Response.json(data, { status, headers: { "Cache-Control": "no-store", Pragma: "no-cache", ...CORS, ...extra } });
 const oauthError = (error: string, description: string, status = 400) => json({ error, error_description: description }, status);
 
-export function authorizationServerMetadata(issuer: string) {
+/** auto: Claude's auto-connect is on (auto-connect.ts): its grant and profile */
+export function authorizationServerMetadata(issuer: string, auto = false) {
   return {
     issuer,
     authorization_endpoint: `${issuer}/oauth/authorize`,
@@ -172,7 +176,8 @@ export function authorizationServerMetadata(issuer: string) {
     revocation_endpoint: `${issuer}/oauth/revoke`,
     response_types_supported: ["code"],
     response_modes_supported: ["query"],
-    grant_types_supported: ["authorization_code", "refresh_token"],
+    grant_types_supported: ["authorization_code", "refresh_token", ...(auto ? [JWT_BEARER] : [])],
+    ...(auto ? { authorization_grant_profiles_supported: [ID_JAG_PROFILE] } : {}),
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
     revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
@@ -742,8 +747,9 @@ export function buildRefuses(grant: { client_id: string }, name: string, args: R
   if (name === "listFiles") return !!args.folder && !BUILD_FOLDER.test(String(args.folder));
   return args.app !== undefined && args.app !== "site";
 }
-/** Works only on grant.company_id, which never changes */
-export const isBoundGrant = (grant: { client_id: string }) => isEvalGrant(grant) || isBuildGrant(grant);
+/** Works only on grant.company_id, which never changes. A colleague's, by
+ *  their Claude organisation (auto-connect.ts), too */
+export const isBoundGrant = (grant: { client_id: string }) => isEvalGrant(grant) || isBuildGrant(grant) || isAutoGrant(grant);
 
 /** The caller checks that this user is in the company. One at a time */
 export async function issueBuildToken(db: D1Database, userId: string, companyId: string, issuer: string): Promise<string> {
@@ -828,13 +834,29 @@ async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id
   }
 }
 
-/** POST /oauth/token: authorization_code (with PKCE) and refresh_token. */
+/** Claude's auto-connect (auto-connect.ts): an access token for an hour, no
+ *  refresh token (Claude brings a new assertion instead). */
+async function autoConnectToken(request: Request, env: Env, p: URLSearchParams, issuer: string): Promise<Response> {
+  const resource = resourceOf(issuer);
+  const r = await autoConnect(request, env, p, { issuer, resource });
+  if ("error" in r) return oauthError(r.error, r.description, r.status);
+  const access = randomToken("opat_");
+  const now = Date.now();
+  await env.DB.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
+    .bind(await hashOf(access), r.grantId, r.clientId, resource, now + ACCESS_TTL_MS, now)
+    .run();
+  return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, scope: MCP_SCOPE });
+}
+
+/** POST /oauth/token: authorization_code (with PKCE) and refresh_token, and
+ *  jwt-bearer while auto-connect is on. */
 async function token(request: Request, env: Env, issuer: string): Promise<Response> {
   const db = env.DB;
   const text = await request.text().catch(() => "");
   if (text.length > 8000) return oauthError("invalid_request", "Too large");
   const p = new URLSearchParams(text);
   const resource = resourceOf(issuer);
+  if (p.get("grant_type") === JWT_BEARER && p.getAll("grant_type").length === 1 && autoConnectOn(env)) return autoConnectToken(request, env, p, issuer);
   const client = await authenticateClient(db, request, p);
   if (!client) return oauthError("invalid_client", "Unknown client or wrong secret", 401);
   const res = resourceParam(p, resource);
@@ -1169,7 +1191,7 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
   if (isPublic && m === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (path === "/.well-known/openai-apps-challenge" && m === "GET") return openaiAppsChallenge(env);
   if (path === "/.well-known/glama.json" && m === "GET") return Response.json(GLAMA_CONNECTOR, { headers: { ...CORS, "Cache-Control": "public, max-age=3600" } });
-  if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer));
+  if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer, autoConnectOn(env)));
   if ((path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource" + MCP_PATH) && m === "GET") {
     return json(protectedResourceMetadata(issuer, refOf(url)));
   }
@@ -1196,7 +1218,8 @@ export async function pruneMcpAuth(db: D1Database): Promise<void> {
   await db.prepare(`UPDATE mcp_token SET grace_box = NULL WHERE grace_box IS NOT NULL AND used_at < ?`).bind(now - REFRESH_GRACE_MS).run();
   await db
     .prepare(
-      `UPDATE mcp_grant SET revoked_at = ?1 WHERE revoked_at IS NULL AND created_at < ?2
+      // (an auto-connect one has no refresh token, so often none: claude-org.ts pruneAutoConnect)
+      `UPDATE mcp_grant SET revoked_at = ?1 WHERE revoked_at IS NULL AND created_at < ?2 AND client_id != '${AUTO_CLIENT_ID}'
          AND NOT EXISTS (SELECT 1 FROM mcp_token t WHERE t.grant_id = mcp_grant.id AND t.used_at IS NULL AND t.expires_at > ?3)`
     )
     .bind(iso, new Date(now - 86400_000).toISOString(), now)

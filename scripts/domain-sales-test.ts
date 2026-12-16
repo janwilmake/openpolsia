@@ -3898,7 +3898,7 @@ await test("the buying company handed over: a new claim by the old owner's other
   for (const host of ["shop.mybakery.com", "old.mybakery.com"]) assert.equal((await add(env, "c3", host)).ok, true);
   const before = provenAt(db, "shop.mybakery.com");
   assert.ok(before);
-  // What a handover does (members.ts completeTransfer)
+  // What a handover does (handover.ts completeTransfer)
   db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; UPDATE domain_registration SET handed_over_from = user_id, user_id = 'u2'; INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u1', 'admin', '2026-01-01')`);
   assert.deepEqual(await claims(env, db, "c3"), PROOF_NEEDED);
   // Set up again, as it is

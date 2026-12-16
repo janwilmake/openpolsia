@@ -28,10 +28,23 @@
 //   the link goes on to /start/open/<code> (start-flow.ts carryToBrowser),
 //   which brings the answer and the first visit along to the browser it
 //   opens in;
+// - its page has the line about the terms too (below), and its button
+//   accepts them: it may be another browser than the one that asked, or a
+//   link someone else asked for;
 // - where it goes after: only a few pages (linkNext: the dashboard, the
 //   account, an invite, a transfer, /start), never an OAuth consent or any other
 //   page a link someone else asked for could carry you to; an OAuth
 //   connection starts again from the AI app, signed in.
+// The terms: under every way in, on the page itself (also as a step of "Get
+// started", inside an app's browser, and on the emailed link's page): "By
+// signing in you agree to the Terms, the Privacy policy and the DPA, and
+// confirm you are 18 or older". When the sign-in completes, the version in
+// force is stored as accepted by that account, new or existing ("sign-in",
+// terms-versions.ts): by the callback for Google and Microsoft (auth.ts
+// signInPageAuth), by the link's button here. Only from a page that showed
+// the line (AGREED). Wherever the page was asked for (the dashboard, the
+// waiting list, an OAuth consent, a payer's or a domain's page), the line is
+// there. Apps' visitors never come here (app-auth.ts).
 // Asking for a link (all counted by IP, an IPv6 address by its /64; the
 // keys hashed): SIGNIN_RATE (a rate limiting binding, 5 a minute) per IP
 // and per address from that IP; a day, per IP and per address from that
@@ -42,21 +55,22 @@
 // email happen after (waitUntil), so neither the answer nor its time
 // tells. Per address over all IPs, SIGN_IN_EMAILS_PER_ADDRESS_DAY only
 // stops sending (the same page).
-import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signsInWithGoogle, type Auth } from "./auth";
+import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signInPageAuth, signsInWithGoogle, type Auth } from "./auth";
 import { DAILY_CAPS, capDay, reserveDailyLimit } from "./caps";
 import { alertOwner } from "./owner-alert";
 import { sha256Hex } from "./encode";
 import { recordCountry } from "./founder-country";
 import { START_PATH, carryToBrowser, countStart, dropStartAnswer, isOpenPath, isStartPath, readStartCookie } from "./start-flow";
 import { signInMessageHTML, signInStepHTML } from "./pages/start-pages";
-import { fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
+import { agreeHTML, fill, langOf, langSwitch, langTag, stringsOf, type Lang, type Strings } from "./strings";
 import { START_DRAFT } from "./start-hooks";
 import { withFirstTouch } from "./signup-source";
+import { recordAccepted } from "./terms-versions";
 import { WAITLIST_THANKS_PATH, keepFromLink, rememberForLink } from "./waitlist";
 import type { Env } from "./types";
 import { brandOfHost } from "./brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
-import { CONSENT_HEADERS, signInPageHTML, teamPageHTML } from "../mcp/pages/mcp-consent";
+import { AGREED, CONSENT_HEADERS, signInPageHTML, teamPageHTML } from "../mcp/pages/mcp-consent";
 
 export const SIGN_IN_PATH = "/sign-in";
 export const SIGN_IN_LINK_PATH = "/sign-in/link";
@@ -133,11 +147,11 @@ interface At {
   next: string;
 }
 /** A message page here: two of the sign-in texts, in the visitor's language */
-const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, status: number, vars: Record<string, string> = {}, button?: Parameters<typeof teamPageHTML>[0]["button"], more = "") => {
+const say = ({ lang, url, next }: At, title: keyof Words, line: keyof Words, status: number, vars: Record<string, string> = {}, button?: Parameters<typeof teamPageHTML>[0]["button"], more = "", agree?: string) => {
   const s = stringsOf(lang).signIn;
-  const o = { title: fill(s[title], vars), line: fill(s[line], vars) + (more && ` ${more}`), button };
+  const o = { title: fill(s[title], vars), line: fill(s[line], vars) + (more && ` ${more}`), button, agree };
   if (isStartPath(next)) return new Response(signInMessageHTML({ brand: brandOfHost(url.hostname), lang, path: next }, o), { status, headers: CONSENT_HEADERS });
-  return pageOf(o.title, o.line, status, { lang: langTag(lang), button });
+  return pageOf(o.title, o.line, status, { lang: langTag(lang), button, agree });
 };
 /** The sign-in page, as a step of "Get started" or on its own */
 const signInPage = (request: Request, env: Env, { lang, url, next }: At, o: { error?: string; email?: string; signedInAs?: string; chooseAccount?: boolean }): string => {
@@ -185,6 +199,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
   const via = String(form?.get("via") || "");
   // From "Get started" (start-flow.ts): the step counted, no one named
   if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
+  // Under the line about the terms: kept with the sign-in, stored when it completes
+  if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url);
   if (via === "google") return (await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1" }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);
   if (via === "microsoft") {
     const failed = `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}&failed=microsoft`;
@@ -322,7 +338,7 @@ async function emailLinkPage(
     if (current === email) return see(url.origin + next);
     const s = stringsOf(lang).signIn;
     const other = now ? fill(s.signsOut, { email: String(now.user.email || "") }) : "";
-    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next } }, other);
+    return say(at, "confirmTitle", "confirm", 200, { email }, { label: s.title, action: SIGN_IN_LINK_PATH, fields: { token, next } }, other, agreeHTML(lang, s.agree));
   }
   const r = await emailLinkAuth(env, url, () => {})
     .api.magicLinkVerify({ query: { token }, headers: request.headers, returnHeaders: true })
@@ -338,6 +354,8 @@ async function emailLinkPage(
   // The session this browser had ends: only the new one, a fresh token
   if (now) await auth.api.signOut({ headers: request.headers }).catch(() => null);
   ctx.waitUntil(recordCountry(env.DB, u.id, request));
+  // The link's page showed the line about the terms, above this button's POST
+  if (form!.get(AGREED) === "1") await recordAccepted(env.DB, u.id, "sign-in").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // A waiting list's address that came with the link (waitlist.ts)
   if (next === WAITLIST_THANKS_PATH) await keepFromLink(env.DB, token, u.id);
   const out = see(url.origin + next);

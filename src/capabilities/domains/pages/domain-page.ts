@@ -41,6 +41,8 @@ export interface DomainPageInput {
   brand?: Brand;
   /** The signed-in founder's, in the menu (account-nav.ts) */
   email?: string;
+  /** What waits on /approvals (the menu) */
+  approvals: number;
 }
 
 const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
@@ -81,7 +83,7 @@ export function domainPageHTML(i: DomainPageInput): string {
   <style>${DASHBOARD_CSS}${PAGE_CSS}${DOMAIN_PANEL_CSS}${i.mail ? MAIL_PANEL_CSS : ""}</style>
 </head>
 <body>
-${accountNav({ current: "companies", email: i.email, brand })}
+${accountNav({ current: "companies", email: i.email, brand, approvals: i.approvals })}
 <main class="wrap">
 <p class="crumb"><a href="/dashboard">Companies</a> / <a href="${e(dashboard)}">${e(i.company.name)}</a> /</p>
 <div class="head"><h1>${e(main ? "Website" : i.app)}<small>domains</small></h1></div>

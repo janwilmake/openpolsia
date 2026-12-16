@@ -603,8 +603,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const out = await runPass(env.DB, stub, c.id, body, { email: await emailOfUser(env, actor.userId), label: actor.label });
     return json(out.body, out.status);
   }
-  // The waiting list (waitlist.ts): who is waiting, their link and the
-  // phone number they left for Jan; ?limit=1..2000 (default 500)
+  // The waiting list (waitlist.ts): who is waiting, their link, the phone
+  // number they left for Jan and when they accepted the terms; ?limit=1..2000 (default 500)
   if (path === "/admin/api/waitlist" && method === "GET") {
     await audit(env, actor, request);
     return json({ waiting: await waitlistForAdmin(env.DB, Number(url.searchParams.get("limit")) || 500).catch(() => null) });

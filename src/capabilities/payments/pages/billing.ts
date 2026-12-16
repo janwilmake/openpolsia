@@ -136,13 +136,13 @@ footer a{color:var(--muted);text-underline-offset:2px}
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
  *  alone, email none: no Sign out), the body, a footer row. */
-export function shell(title: string, body: string, brand: Brand | null, footer = "", email = ""): string {
+export function shell(title: string, body: string, brand: Brand | null, footer = "", email = "", approvals: number | null = null): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${STYLE}${ACCOUNT_NAV_CSS}</style></head><body>
-${accountNav({ current: "billing", email, brand })}
+${accountNav({ current: "billing", email, brand, approvals })}
 <main class="wrap">${body}</main>
 <footer class="wrap">${footer}</footer>
 </body></html>`;
@@ -158,6 +158,8 @@ export function billingMessageHTML(title: string, message: string): string {
  *  every change is the founder's own click (a same-origin POST). */
 export interface BillingV3View {
   email: string;
+  /** What waits on /approvals (the menu) */
+  approvals: number;
   card: string | null;
   autoOn: boolean;
   belowUsd: number;
@@ -251,7 +253,8 @@ ${monthlyHTML(v)}
 ${v.fin ? recurringHTML(v.fin) + historyHTML(v.fin) + usage : usage}`,
     brand,
     footer,
-    v.email
+    v.email,
+    v.approvals
   );
 }
 
@@ -416,6 +419,8 @@ function historyHTML(f: Finances): string {
  *  wallet's controls are the account's: on /billing. */
 export interface BillingCompanyView {
   email: string;
+  /** What waits on /approvals (the menu) */
+  approvals: number;
   fin: Finances;
   /** Live Stripe (stripe-connect.ts paymentsSummary): this month, all time */
   moneyIn?: { month: RevenueLine[]; all: RevenueLine[] } | null;
@@ -448,7 +453,8 @@ ${recurringHTML(f)}
 ${historyHTML(f)}`,
     brand,
     `<a href="${escapeHtml(billingLink(c, "csv=1"))}">CSV</a><a href="/pricing">Pricing</a>`,
-    v.email
+    v.email,
+    v.approvals
   );
 }
 

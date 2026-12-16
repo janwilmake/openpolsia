@@ -140,6 +140,16 @@ const check = (name, ok, detail) => {
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
   const agents = m.agentsPageHTML({ email, grants });
   const pages = [html, agents, m.accountPageHTML({ email }), m.companyPageHTML({ email, company })];
+  {
+    // Approvals is in the menu of every signed-in page, with how many wait (0 too)
+    const sales = (approvals) => m.domainSalesPageHTML({ company: { id: "c1", name: "Acme" }, regs: [], email, approvals });
+    const all = (n) => [m.dashboardHTML({ email, companies: [company], approvals: n }), m.agentsPageHTML({ email, grants, approvals: n }), m.accountPageHTML({ email, approvals: n }), m.companyPageHTML({ email, company, approvals: n }), ...(m.domainSalesPageHTML ? [sales(n)] : [])];
+    check(
+      "menu: Approvals with its number on every signed-in page, also 0",
+      all(0).every((h) => h.includes('<a class="opn-l" href="/approvals">Approvals <span class="opn-n none" aria-label="0 waiting">0</span></a>')) &&
+        all(3).every((h) => h.includes('<a class="opn-l" href="/approvals">Approvals <span class="opn-n" aria-label="3 waiting">3</span></a>'))
+    );
+  }
   check(
     "dashboard: Add to ▾, a menu: Claude (new tab), Grok's guide, every AI; with no company Get started",
     html.includes(`<details class="rt"><summary class="cta">Add to<svg`) &&
