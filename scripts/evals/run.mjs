@@ -22,17 +22,16 @@
 // from eval companies is never sent (evals.ts; member invites and handovers
 // of an eval token neither, mcp-members.ts). Task steps (the old company
 // AI's) are skipped.
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { parseScenario, evaluateChecks, combineRuns } from "./scenario.mjs";
+import { SERVER, claudeTurn, resultOf } from "./claude-turn.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.OPENPOLSIA_URL || "https://openpolsia.com";
-const SERVER = "op";
 
 function args(argv) {
   const o = { model: "opus", parallel: 3, keep: false, out: "", files: [], stepMinutes: 25, recheck: "" };
@@ -70,109 +69,6 @@ async function admin(method, path, body) {
   return data;
 }
 
-/** A tool result's text as JSON when it is JSON. An image beside it
- *  (screenshotPage) comes as its own block, or in Claude Code's stream as
- *  a line "[Image: source: ...]" after the JSON: the JSON part counts. */
-function resultOf(content) {
-  const texts = Array.isArray(content) ? content.filter((c) => c?.type === "text").map((c) => String(c.text)) : [String(content ?? "")];
-  const parse = (t) => {
-    try {
-      return { ok: true, v: JSON.parse(t) };
-    } catch {
-      return { ok: false };
-    }
-  };
-  for (const t of texts) {
-    const whole = parse(t);
-    if (whole.ok) return whole.v;
-    const head = parse(t.replace(/(\n\[Image: [^\n]*\]?)+[\s\S]*$/, ""));
-    if (head.ok) return head.v;
-  }
-  return texts.join("\n");
-}
-
-/** One `claude -p` turn: its stream read into a run ({text, toolCalls,
- *  costUsd, durationMs, errors}). */
-function claudeTurn({ message, sessionId, resume, mcpConfig, model, cwd, minutes }) {
-  const argv = [
-    "-p",
-    message,
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--model",
-    model,
-    "--strict-mcp-config",
-    "--mcp-config",
-    mcpConfig,
-    "--tools",
-    "",
-    "--allowedTools",
-    `mcp__${SERVER}`,
-    "--disable-slash-commands",
-    "--setting-sources",
-    "project",
-    ...(resume ? ["--resume", sessionId] : ["--session-id", sessionId])
-  ];
-  return new Promise((done) => {
-    const child = spawn("claude", argv, { cwd, stdio: ["ignore", "pipe", "pipe"] });
-    const run = { text: "", toolCalls: [], costUsd: 0, durationMs: 0, errors: [] };
-    const byId = new Map();
-    const texts = [];
-    let buf = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      run.errors.push(`timed out after ${minutes} minutes`);
-      child.kill("SIGTERM");
-    }, minutes * 60_000);
-    const line = (l) => {
-      let m;
-      try {
-        m = JSON.parse(l);
-      } catch {
-        return;
-      }
-      if (m.type === "assistant") {
-        for (const c of m.message?.content || []) {
-          if (c.type === "text" && c.text) texts.push(c.text);
-          if (c.type === "tool_use") {
-            const call = { tool: String(c.name).replace(new RegExp(`^mcp__${SERVER}__`), ""), input: c.input };
-            byId.set(c.id, call);
-            run.toolCalls.push(call);
-          }
-        }
-      } else if (m.type === "user") {
-        for (const c of Array.isArray(m.message?.content) ? m.message.content : []) {
-          if (c.type !== "tool_result" || !byId.has(c.tool_use_id)) continue;
-          const call = byId.get(c.tool_use_id);
-          call.result = resultOf(c.content);
-          if (c.is_error) call.error = typeof call.result === "string" ? call.result : JSON.stringify(call.result);
-        }
-      } else if (m.type === "result") {
-        run.costUsd = Number(m.total_cost_usd) || 0;
-        run.durationMs = Number(m.duration_ms) || 0;
-        if (m.is_error) run.errors.push(`claude: ${m.subtype || "error"} ${String(m.result || "").slice(0, 200)}`);
-      }
-    };
-    child.stdout.on("data", (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        line(buf.slice(0, i));
-        buf = buf.slice(i + 1);
-      }
-    });
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", (e) => run.errors.push(`claude didn't start: ${e.message}`));
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (buf.trim()) line(buf);
-      run.text = texts.join("\n\n");
-      if (code && !run.errors.length) run.errors.push(`claude exited ${code}: ${stderr.slice(0, 300)}`);
-      done(run);
-    });
-  });
-}
 
 /** The company's documents ({title, content}) after the run, read over MCP
  *  with the same token (skills/ left out). */

@@ -1,7 +1,8 @@
 // Where a founder stands: the first time each milestone happened, in three
 // tracks, and from those the one next step. One source: /admin/stuck, the
-// dashboard's "Next" line, and what comes after it (the AI's suggestion, the
-// emails: Firmkit company files, plans/never-stuck.md).
+// dashboard's "Next" line, the founder's own AI (nextStep in whoami,
+// companyOverview, a page put live and a form tested: mcp.ts), and what
+// comes after it (the emails: Firmkit company files, plans/never-stuck.md).
 //
 // Read from what other tables hold already (SOURCES below), for everyone
 // (the hourly cron) or for one person (the dashboard). Kept in founder_step
@@ -100,7 +101,9 @@ export interface Step {
   /** On it longer than this: stuck */
   after: number;
 }
-const ask = (label: string, say: string) => ({ label, say: `Use OpenPolsia: ${say}` });
+/** Before a button's message to their AI (left out in the AI's own nextStep) */
+const ASK_PREFIX = "Use OpenPolsia: ";
+const ask = (label: string, say: string) => ({ label, say: ASK_PREFIX + say });
 export const STEPS = {
   wait: { name: "Waiting for Jan", track: "online", after: 2 * DAY },
   // (the dashboard shows the invite itself, with its button)
@@ -443,11 +446,41 @@ export async function dashboardPlace(env: Pick<Env, "DB" | "WAITLIST">, userId: 
     const shown = step && stepOfId(step) && !(row?.later_step === step && row.later_until && Date.parse(row.later_until) > now) ? (step as StepId) : null;
     return { step: shown, milestones };
   };
+  return inTime(read);
+}
+
+/** read's answer, or null when it fails or takes longer than DASHBOARD_WAIT_MS */
+export async function inTime<T>(read: () => Promise<T>): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     read().catch((e) => (console.error("founder step not read", String(e).slice(0, 120)), null)),
-    new Promise<null>((ok) => (timer = setTimeout(() => ok(null), DASHBOARD_WAIT_MS)))
+    new Promise<null>((ok) => (timer = setTimeout(() => (console.error("founder step not read in time"), ok(null)), DASHBOARD_WAIT_MS)))
   ]).finally(() => clearTimeout(timer));
+}
+
+/** The step as the founder's own AI gets it (mcp.ts nextStep): the
+ *  dashboard's line, and what a yes means: the button's message (the
+ *  founder's words to their AI) or the page to open. How to offer it: the
+ *  server instructions (mcp.ts NEXT_STEP_LINE). */
+export interface AiStep {
+  id: StepId;
+  /** The dashboard's Next line, to the founder */
+  next: string;
+  /** Their yes: what they'd ask you, in their words */
+  yes?: string;
+  /** Their yes: the page they open (absolute) */
+  link?: string;
+}
+
+/** A step as the AI gets it (pure: the eval uses it too); none for a step
+ *  with nothing in it for the AI to offer (a wait, an invite, daily ideas:
+ *  dailyIdeas offers those), or, on ChatGPT, one that needs a card or our
+ *  Stripe tools */
+export function aiStepOf(id: StepId, o: { origin: string; chatgpt?: boolean }): AiStep | null {
+  if (o.chatgpt && (id === "card" || PAID_STEPS.includes(id))) return null;
+  const s: Step = STEPS[id];
+  if (!s.next || !s.button) return null;
+  return { id, next: s.next, ...("say" in s.button ? { yes: s.button.say.replace(ASK_PREFIX, "") } : { link: new URL(s.button.href, o.origin).href }) };
 }
 
 /** "Later" on the dashboard: that step hidden for LATER_DAYS */

@@ -127,6 +127,6 @@ What each tool takes and does, beyond its short description: apps.md (deploy, te
 
 End every session the same way, in a few lines:
 
-1. What is live, with the links. Only a preview (`whoami` stage previewOnly)? Ask "Shall I put it live?" and `promoteApp` on their yes.
-2. The one next step, ready to do now: say it in one line and ask "Shall I do it now?". Pick it from where the business is: no sign-ups yet, the first post or outreach email (grow skill); sign-ups but nothing to buy, a pre-order offer (launch skill); an offer but live payments not finished (`stripeStatus`), the `setupPayments` card again (launch skill); else this week's actions (weekly-review skill).
-3. Coming back: ask once "Shall I email you one to three next steps every morning, from what happened? One yes." On yes: the setup-routines skill. On no: give them one line to paste next time: "How is <company> doing, and what do I do now?"
+1. What is live, with the links. Only a preview (`whoami` stage previewOnly)? Say so: putting it live is the next step (`promoteApp` on their yes).
+2. The one next step, as one question: the newest `nextStep` in this chat's answers (`whoami`, `companyOverview`, `promoteApp` and `testAppWrite` carry it), asked as something you can do now; its yes is `nextStep.yes` (do it) or `nextStep.link` (they open it). No `nextStep`: pick it from where the business is: no sign-ups yet, the first post or outreach email (grow skill); sign-ups but nothing to buy, a pre-order offer (launch skill); an offer but live payments not finished (`stripeStatus`), the `setupPayments` card again (launch skill); else this week's actions (weekly-review skill).
+3. Daily ideas: only when an answer has `dailyIdeas` with offer true, and then in place of the next step (one question at a time). On no: give them one line to paste next time: "How is <company> doing, and what do I do now?"

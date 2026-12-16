@@ -95,7 +95,8 @@ import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal } from "../platform/members";
 import { toolRole } from "../platform/tool-roles";
 import { emailOf, recordAudit } from "../platform/audit";
-import { introStep, isRunCall, markRun } from "../platform/founder-intro";
+import { inRun, introStep, isRunCall, markRun } from "../platform/founder-intro";
+import { aiStepOf, dashboardStep, inTime, refreshStep } from "../platform/founder-step";
 import { IDEAS_TOOL_NAMES } from "../platform/ideas/ideas";
 import { FOUNDER_TOOL_NAMES } from "./mcp-founder-intro";
 import type { Env } from "../platform/types";
@@ -206,6 +207,11 @@ const ALWAYS_ALLOW_LINE = `The founder just connected Claude, which asks them be
 const HELP_LINE =
   "The founder can't connect an AI, gets a permission question at every step, or their admin has to allow this: give them https://openpolsia.com/help (#connect, #asks, #admin for a text to send the admin). What you can fix yourself, fix.";
 
+/** How the founder's own AI offers their one next step (founder-step.ts
+ *  aiStepOf; the answers that carry it: nextStep in mcp.ts) */
+export const NEXT_STEP_LINE =
+  'Never leave the founder stuck: whoami (call it first in a chat) and companyOverview have nextStep, the one step that gets the founder further now, and an answer that just finished a step (a page put live, a form tested) has the new one. With the founder in the chat, end each answer that finishes a task with it: your last sentence is a single question, in their language, that offers that one step as something you can do now (nextStep.next as a question, e.g. "Shall I check that your form saves sign-ups?"). Only that one, also over an idea of your own: no list of options, no other question or suggestion in the answer, and the newest nextStep counts. If your answer just did what nextStep says, it\'s done: call whoami for the new one. When nextStep doesn\'t fit this company\'s nextSkill, follow nextSkill. Their yes: do what nextStep.yes says, as if they had asked it. nextStep.link instead: a page only they can open, so the question gives the link (e.g. "Stripe needs a few more details: will you finish them at <link>?"). No nextStep: at most one suggestion, the way the skill you follow says. A no or "later": don\'t bring it up again in this chat. Not in a scheduled run, and not when your answer already ends with a question (one you need answered first, the daily ideas offer, who the founder is).';
+
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
@@ -254,6 +260,7 @@ export function mcpInstructions(
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on ${sessionless ? "the company each call names" : "this session's company"}; each company tool's answer names its company: check it.`,
     ...(alwaysAllow ? [ALWAYS_ALLOW_LINE] : []),
+    ...(trial || auto ? [] : [NEXT_STEP_LINE]),
     // Someone else's company, where the founder is in the team (members.ts)
     ...(!choose && company?.role && company.role !== "owner" ? [`The founder works on "${name}" as ${company.role === "admin" ? "an admin" : "a member"}. ${ROLE_NOTE[company.role]} A tool the role doesn't allow says so: ask the owner then.`] : []),
     // A company an agent trial started and the founder kept (mcp-trial.ts)
@@ -1007,11 +1014,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       const run = isRunCall(name, args, askedArgs);
       if (run) ctx.waitUntil(markRun(env.DB, grant.id));
       const fromView = msg.params?._meta?.[VIEW_CALL] === true;
+      let introHint = false;
       if (ownAI && !run && !fromView && !offered && companyId && !files && !NO_INTRO_HINT.includes(name)) {
         const always = wentLive || name === "whoami" || name === "overview" || (name === "companyLog" && (args.action ?? "list") === "list");
         try {
           const step = await introStep(env.DB, grant.user_id, { companyId, live: wentLive, grantId: grant.id, always });
-          if (step) answer = withLine(answer, "founderIntro", step);
+          if (step) (answer = withLine(answer, "founderIntro", step)), (introHint = true);
         } catch (e) {
           console.error("founder intro step failed", String((e as Error)?.message || e).slice(0, 160));
         }
@@ -1021,19 +1029,39 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const app = (args as Record<string, unknown>).app;
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
       }
-      ctx.waitUntil(
-        logMcpCall(env.DB, {
-          at: new Date(started).toISOString(),
-          companyId,
-          grantId: grant.id,
-          client: grant.client_name,
-          tool: files && "upload" in files ? "saveFileStart" : asked.slice(0, 64),
-          args: argsSummary(logArgs(name, askedArgs, answer), asked),
-          ok,
-          ms: Date.now() - started,
-          error: ok ? null : errorSummary(answer, asked, thrown, (askedArgs as Record<string, unknown> | null)?.value)
-        })
-      );
+      const logged = logMcpCall(env.DB, {
+        at: new Date(started).toISOString(),
+        companyId,
+        grantId: grant.id,
+        client: grant.client_name,
+        tool: files && "upload" in files ? "saveFileStart" : asked.slice(0, 64),
+        args: argsSummary(logArgs(name, askedArgs, answer), asked),
+        ok,
+        ms: Date.now() - started,
+        error: ok ? null : errorSummary(answer, asked, thrown, (askedArgs as Record<string, unknown> | null)?.value)
+      });
+      ctx.waitUntil(logged);
+      // The founder's one next step (founder-step.ts, the dashboard's Next
+      // line), for the owner's own AI in a chat: with whoami and the
+      // overview the hourly row; after a page put live or a form tested (or
+      // a row from before their AI's first call) made again first, which
+      // moves the dashboard on too. Only while they own one company: the
+      // step is the founder's, not a company's. One question at a time: not
+      // beside the daily ideas' offer or the intro's question. How to offer
+      // it: NEXT_STEP_LINE
+      if (ownAI && !run && !fromView && !offered && !introHint && companyId && (name === "whoami" || name === "overview" || wentLive || name === "testAppWrite")) {
+        const userId = grant.user_id;
+        const fresh = async () => (await logged.catch(() => {}), await inTime(() => refreshStep(env, userId)), dashboardStep(env, userId));
+        const [one, running, kept] = await Promise.all([
+          env.DB.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = ?`).bind(userId).first<{ n: number }>().then((r) => r?.n === 1).catch(() => false),
+          inRun(env.DB, grant.id),
+          wentLive || name === "testAppWrite" ? fresh() : dashboardStep(env, userId)
+        ]);
+        // "Connect" or "first message" can't be true while their AI calls: from before it did
+        const id = kept === "connect" || kept === "ask" ? await fresh() : kept;
+        const step = one && !running && id ? aiStepOf(id, { origin: issuer, chatgpt }) : null;
+        if (step) answer = withLine(answer, "nextStep", step);
+      }
       ctx.waitUntil(
         env.DB.batch([
           env.DB.prepare(`UPDATE mcp_grant SET last_used_at = ? WHERE id = ?`).bind(new Date().toISOString(), grant.id),
@@ -1107,10 +1135,10 @@ export function namedAnswer(answer: McpCallAnswer, c: Pick<McpCompany, "id" | "n
 
 /** A worked answer with one more line for the AI: a field of a JSON
  *  object, else a last text block (an app tool's text, companyOverview) */
-function withLine(answer: McpCallAnswer, key: string, line: string): McpCallAnswer {
+function withLine(answer: McpCallAnswer, key: string, line: string | object): McpCallAnswer {
   if ("unknownTool" in answer || answer.isError) return answer;
   const added = withFields(answer, {}, { [key]: line });
-  return added !== answer ? added : { ...answer, content: [...answer.content, { type: "text", text: `${key}: ${line}` }] };
+  return added !== answer ? added : { ...answer, content: [...answer.content, { type: "text", text: `${key}: ${typeof line === "string" ? line : JSON.stringify(line)}` }] };
 }
 
 /** An answer with more fields in it, before and after its own (left as it is

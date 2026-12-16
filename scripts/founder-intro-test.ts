@@ -224,7 +224,7 @@ async function tool(token: string, name: string, args: Record<string, unknown> =
     data = JSON.parse(text);
   } catch {
     const last = r.result.content.at(-1).text as string;
-    data = { founderIntro: last.startsWith("founderIntro: ") ? last.slice(14) : undefined };
+    data = { founderIntro: last.startsWith("founderIntro: ") ? last.slice(14) : undefined, nextStep: last.startsWith("nextStep: ") ? JSON.parse(last.slice(10)) : undefined };
   }
   return { isError: !!r.result.isError, text, data };
 }
@@ -511,6 +511,46 @@ await test("companyOverview and the log's list carry it in the middle of a chat 
   const l = await tool(ada.token, "companyLog", { action: "list" });
   assert.equal(l.isError, false, l.text);
   assert.ok(l.data.founderIntro, l.text);
+});
+
+await test("nextStep (founder-step.ts): the owner's own AI gets the one next step with whoami, companyOverview and a page put live; never beside the intro's hint, for a member, in an app view, in a scheduled run or with two companies", async () => {
+  reset();
+  // (the step leaves out evals' companies: their table, as 0025 makes it; the kept steps)
+  main.exec(`CREATE TABLE IF NOT EXISTS eval_company (id TEXT PRIMARY KEY)`);
+  main.exec(readFileSync(join(ROOT, "migrations/0164_founder_step.sql"), "utf8"));
+  run(`INSERT OR REPLACE INTO founder_intro (user_id, intro) VALUES ('u1', 'Ada'), ('u2', 'Bo')`);
+  forgetQuiet();
+  // Nothing live: this call counts as their first tool used, so the step is the page
+  const w = (await tool(ada.token, "whoami", {})).data;
+  assert.deepEqual(w.nextStep, { id: "live", next: "Your website isn't live yet.", yes: "show me my website, then put it live when I say yes." });
+  // The hourly run's row: whoami and the overview read it as it is
+  run(`INSERT INTO founder_step (user_id, step, milestones, updated_at) VALUES ('u1', 'live', '{}', ?)`, new Date().toISOString());
+  live("c1");
+  assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "live", "at most an hour behind");
+  // A page put live makes it again: the answer and the dashboard move on at once
+  const p = (await tool(ada.token, "promoteApp", { app: "site" })).data;
+  assert.equal(p.nextStep?.id, "form", JSON.stringify(p));
+  assert.equal(q(`SELECT step FROM founder_step WHERE user_id = 'u1'`)[0].step, "form");
+  assert.equal((await tool(ada.token, "companyOverview", {})).data.nextStep?.id, "form");
+  assert.equal((await tool(ada.token, "listApps", {})).data.nextStep, undefined, "only answers that say where they stand");
+  assert.equal((await tool(ada.token, "companyOverview", {}, { [VIEW_CALL]: true })).data.nextStep, undefined);
+  // Bo is an admin of Ada's company: none there; on his own, his own
+  assert.equal((await tool(bo.token, "whoami", { company: "acme" })).data.nextStep, undefined);
+  assert.equal((await tool(bo.token, "whoami", { company: "felt-works" })).data.nextStep?.id, "live");
+  // A scheduled run on this connection (markRun): none
+  run(`UPDATE mcp_grant SET run_at = ? WHERE id = ?`, new Date().toISOString(), ada.grant);
+  assert.equal((await tool(ada.token, "whoami", {})).data.nextStep, undefined, "a scheduled run");
+  run(`UPDATE mcp_grant SET run_at = NULL`);
+  // A second company of her own: the step is the founder's, not the company's, so none
+  addCompany("c9", "u1", "Second", "second");
+  assert.equal((await tool(ada.token, "whoami", {})).data.nextStep, undefined, "two companies");
+  run(`DELETE FROM "company" WHERE id = 'c9'`);
+  // The intro's hint goes out: no second question beside it
+  run(`DELETE FROM founder_intro`);
+  forgetQuiet();
+  const h = (await tool(ada.token, "whoami", {})).data;
+  assert.ok(h.founderIntro);
+  assert.equal(h.nextStep, undefined);
 });
 
 await test("a read of founderIntro doesn't use up the question: the next hint still goes out", async () => {
