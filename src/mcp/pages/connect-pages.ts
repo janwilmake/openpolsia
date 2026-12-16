@@ -101,7 +101,7 @@ export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wai
  *  Firmkit company files: research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */
 export const CONSENT_AGREE_HTML =
-  'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';
+  'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a>, the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a> and the <a href="/dpa" target="_blank" rel="noopener">DPA</a>, and confirm you are 18 or older.';
 
 export interface ConsentView {
   clientName: string;

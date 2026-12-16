@@ -257,11 +257,11 @@ This email is about your contract, so it also goes to you if you turned off our 
   for (const out of [paid, many, unpaid, free, bv]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
 });
 
-// The move and the six new sub-processors (research/notice-mailer.md), one email, 16 January 2027
+// The move and the new sub-processors and controllers (research/notice-mailer.md), one email, 16 January 2027
 const moveSection = approvedDoc.slice(approvedDoc.indexOf("## The notice: move-subprocessors-2027-01"));
 const MOVE = { subject: moveSection.match(/Subject: `([^`]+)`/)![1], body: moveSection.match(/```\n([\s\S]*?)\n```/)![1] };
 
-await test("the move and sub-processors notice: the code's date, the move only for accounts that move, the six sub-processors and the right to object for all, nothing unfilled", () => {
+await test("the move and sub-processors notice: the code's date, the move only for accounts that move, the new sub-processors and controllers and the right to object for all, nothing unfilled", () => {
   assert.ok(moveSection.length > 100, "the section is in the doc");
   assert.equal(moveProblem(MOVE, NOW), null);
   const date = day(Date.parse(BV_ALL_FROM));
@@ -274,7 +274,9 @@ await test("the move and sub-processors notice: the code's date, the move only f
   assert.match(moves.text, /Close your account before 16 January 2027 and we refund the credit you paid for and didn't use\./);
   assert.doesNotMatch(bv.text, /Wilmake|sole proprietorship|Close your account/);
   for (const out of [moves, bv]) {
-    for (const s of ["Microsoft", "Google", "Unipile", "Deepgram", "TikTok", "WhatsApp"]) assert.ok(out.text.includes(`${s}`), s);
+    for (const s of ["Microsoft", "Google", "Unipile", "TikTok", "WhatsApp"]) assert.ok(out.text.includes(`${s}`), s);
+    assert.doesNotMatch(out.text, /Deepgram/, "Deepgram: Cloudflare-hosted on Workers AI, not a sub-processor");
+    assert.match(out.text, /separate controllers, not as our sub-processors/);
     assert.match(out.text, /Reply before 16 January 2027/);
     assert.match(out.text, /\/security#subprocessors/);
     assert.deepEqual(out.unfilled, []);
