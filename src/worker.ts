@@ -152,6 +152,7 @@ import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingServer } from "./platform/pages/landing";
 import { WAITLIST_PATH, handleWaitlist, invitesOf, seenWaiting, standing, waitingView, waitlistTick } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
+import { handleHelpStuck } from "./platform/help-count";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
@@ -709,6 +710,10 @@ const worker = {
     // (start-flow.ts; its POSTs same-origin only, above) ---
     const startRes = await handleStart(request, env, ctx, url, auth);
     if (startRes) return startRes;
+
+    // --- /help's "Still stuck?": which stop, which AI (help-count.ts; same-origin only, above) ---
+    const stuckRes = await handleHelpStuck(request, env, ctx, url, auth);
+    if (stuckRes) return stuckRes;
 
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)

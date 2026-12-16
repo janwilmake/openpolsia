@@ -164,7 +164,8 @@ export const en = {
     stopped: "Not connected yet.",
     check: "Check again",
     connected: "Connected",
-    another: "Use another AI"
+    another: "Use another AI",
+    stuck: "Stuck?"
   },
   done: {
     title: "{ai} is connected",

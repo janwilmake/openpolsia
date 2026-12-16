@@ -285,8 +285,8 @@ export async function countDevice(db: D1Database, step: DeviceStep, request: Req
 
 /** One more of a step today (with request: also per kind of browser).
  *  Never throws. */
-export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
-  if (o.request && step !== "signin") await countDevice(db, step, o.request, o.brand);
+export async function countStart(db: D1Database, step: "seen" | "start" | "choice" | "signin" | "stuck", o: { detail?: string; brand: Brand; lang?: Lang; request?: Request }): Promise<void> {
+  if (o.request && step !== "signin" && step !== "stuck") await countDevice(db, step, o.request, o.brand);
   await db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
     .bind(new Date().toISOString().slice(0, 10), step, o.detail ?? "", o.brand.id, o.lang ?? DEFAULT_LANG)

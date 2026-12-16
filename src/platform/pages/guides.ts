@@ -51,6 +51,7 @@ import { forAiAgenciesPage } from "./for-ai-agencies";
 import { forTeamsPage } from "./for-teams";
 import { doorPages, hiringPage, smbPage } from "./for-doors";
 import { cofounderPage } from "./cofounder";
+import { helpPage } from "./help";
 import { alternativesPages } from "./alternatives";
 import { BLOG_PATHS, POSTS } from "./blog-posts";
 import { SEO_HOME } from "../site-seo";
@@ -182,6 +183,7 @@ ${section({
   h2: `Set up ${c.name} in 3 steps`,
   sub: "Connect, approve, ask. No API keys.",
   body: `${stepCards(c)}
+    <p class="note"><a href="/help#connect">Stuck?</a></p>
     <div class="howto">
       <div class="card"><h3>Step by step</h3>${c.steps}</div>
       <div class="card"><h3>Good to know</h3>${c.more}</div>
@@ -400,6 +402,8 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...Object.fromEntries(CAPABILITIES.map((k) => [k.path, capabilityPage(k)])),
   "/features": featuresPage(),
   "/phone": phonePage(),
+  // "Where are you stuck?": the stops, with the fix per AI and a text for an admin (help.ts)
+  "/help": helpPage(FOOTER),
   // OpenPolsia next to Polsia, Lovable and Base44, for who searches them (alternatives.ts)
   ...alternativesPages(FOOTER),
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
@@ -495,6 +499,7 @@ export function llmsTxt(origin: string): string {
 
 - Prices: ${SEO_HOME}/pricing
 - Docs: ${SEO_HOME}/docs
+- Stuck, or an admin has to allow it: ${SEO_HOME}/help
 - Compared with Polsia, Lovable and Base44: ${SEO_HOME}/alternatives
 - Security: ${SEO_HOME}/security
 - Moving from Cloudflare: ${SEO_HOME}/cloudflare

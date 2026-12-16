@@ -1396,6 +1396,29 @@ await test("strings: every language has English's keys and {names}, nothing empt
   assert.equal(fill("{a} {b}", { a: "1" }), "1 {b}");
 });
 
+await test("/help: \"Still stuck?\" counts the stop and the AI, on the founder too when signed in; the connect and done pages link it", async () => {
+  main.exec("DELETE FROM start_count; DELETE FROM funnel_event");
+  const b = new Browser(CHROME, FIRMKIT);
+  assert.ok((await (await b.get("/help")).text()).includes("Where are you stuck?"));
+  assert.equal((await b.post("/api/help/stuck", { stop: "asks", ai: "claude" })).status, 204);
+  assert.deepEqual(q("SELECT step, detail, brand, n FROM start_count").map((r) => ({ ...r })), [{ step: "stuck", detail: "asks:claude", brand: "firmkit", n: 1 }]);
+  assert.equal(q("SELECT * FROM funnel_event").length, 0);
+  // Only our own stops and AIs, only from our own pages
+  for (const x of [{ stop: "evil", ai: "claude" }, { stop: "asks", ai: "toString" }, {}]) assert.equal((await b.post("/api/help/stuck", x as Record<string, string>)).status, 400);
+  assert.notEqual((await b.post("/api/help/stuck", { stop: "asks", ai: "claude" }, { "sec-fetch-site": "cross-site" })).status, 204);
+  assert.equal((await b.get("/api/help/stuck")).status, 405);
+  assert.equal(count("stuck", "asks:claude"), 1);
+  const s = new Browser();
+  await signIn(s, "stuck@example.com");
+  await s.post("/api/help/stuck", { stop: "admin", ai: "chatgpt" });
+  assert.deepEqual(q("SELECT user_id, kind, feature FROM funnel_event WHERE kind = 'stuck'").map((r) => ({ ...r })), [{ user_id: userId("stuck@example.com"), kind: "stuck", feature: "admin:chatgpt" }]);
+  await s.post("/start/new", { onboarding: "idea", onboarding_text: "Tea" });
+  await s.post("/start/ai", { ai: "claude" });
+  assert.ok((await (await s.get("/start/connect/claude")).text()).includes('href="/help?ai=claude#connect"'));
+  grant("stuck@example.com", "Claude");
+  assert.ok((await (await s.get("/start/done")).text()).includes('href="/help?ai=claude#nothing"'));
+});
+
 await test("counted: people's steps, not bots, prefetches or our own links; the numbers per day and per AI", async () => {
   main.exec("DELETE FROM start_count; DELETE FROM start_device; DELETE FROM start_flow; DELETE FROM funnel_event; DELETE FROM mcp_grant");
   const p = new Browser();

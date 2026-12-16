@@ -158,7 +158,8 @@ export const fr: Strings = {
     stopped: "Pas encore connecté.",
     check: "Vérifier à nouveau",
     connected: "Connecté",
-    another: "Utiliser une autre IA"
+    another: "Utiliser une autre IA",
+    stuck: "Vous êtes bloqué ?"
   },
   done: {
     title: "{ai} est connecté",
