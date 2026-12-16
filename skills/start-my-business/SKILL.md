@@ -109,7 +109,7 @@ Every page and app you build follows the company's "Brand" document (`readFile`)
 
 ## Apps that need AI, PDFs or screenshots
 
-When the product itself needs AI (answers from the company's documents, summaries, a support chat, transcribing voice notes, reading photos and receipts), read ai-in-apps.md (in this skill). When it makes files (invoices, quotes, tickets, certificates), or to see how any page looks, read screenshots-and-pdfs.md. Looking up businesses and places (Google Places): google-places.md. No API keys: the costs come from the company's monthly budget.
+When the product itself needs AI (answers from the company's documents, summaries, a support chat, transcribing voice notes, reading photos and receipts, making images), read ai-in-apps.md (in this skill). When it makes files (invoices, quotes, tickets, certificates), or to see how any page looks, read screenshots-and-pdfs.md. Looking up businesses and places (Google Places): google-places.md. No API keys: the costs come from the company's monthly budget.
 
 ## Customer login
 

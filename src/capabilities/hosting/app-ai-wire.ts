@@ -26,8 +26,9 @@ import { AI_IMAGE_TOKENS, AI_TOOL_PROMPT_TOKENS, AI_MAX_IMAGE_BYTES, AI_MAX_IMAG
 import { ResponseEvents } from "./app-ai-responses";
 
 export type WireFormat = "chat" | "messages";
-/** Who answers, for what differs between them */
-export type WireProvider = "workers-ai" | "openai" | "google" | "anthropic";
+/** Who answers, for what differs between them ("gateway": any other maker
+ *  through AI Gateway, as plain chat completions) */
+export type WireProvider = "workers-ai" | "openai" | "google" | "anthropic" | "gateway";
 
 export interface WireCall {
   /** The body as it goes upstream, without the model */
@@ -58,10 +59,10 @@ type Obj = Record<string, any>;
 type Bad = { error: string };
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** Tokens one image is taken at before the call (the most the provider
- *  makes of one; its own count settles it): Claude 4,784, GPT-5.5 12,000
- *  (detail auto), Gemini 2,240; Workers AI AI_IMAGE_TOKENS. */
-const imageTokens = (p: WireProvider) => ({ anthropic: 4800, openai: 12_000, google: 2300, "workers-ai": AI_IMAGE_TOKENS })[p];
+/** Tokens one image is taken at where the answer has no count (the most
+ *  the provider makes of one): Claude 4,784, GPT-5.5 12,000 (detail auto),
+ *  Gemini 2,240; Workers AI and the rest AI_IMAGE_TOKENS. */
+const imageTokens = (p: WireProvider) => ({ anthropic: 4800, openai: 12_000, google: 2300, "workers-ai": AI_IMAGE_TOKENS, gateway: AI_IMAGE_TOKENS })[p];
 const MAX_TOOLS = 128;
 
 const DATA_IMAGE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/]*={0,2})$/i;
@@ -456,6 +457,8 @@ export class UsageMeter {
   private writeLong = 0;
   private ended = false;
   private text = 0;
+  /** Workers AI's neurons for the whole call (its last count) */
+  neurons?: number;
   constructor(private provider: WireProvider) {}
 
   /** One event (or the whole answer) in the provider's own format. */
@@ -492,6 +495,7 @@ export class UsageMeter {
       if (prompt > 0) {
         // The totals so far (Workers AI's first chunk: the prompt alone)
         this.prompt = prompt;
+        this.neurons = count(u.neurons) ?? this.neurons;
         this.output = Math.max(this.output ?? 0, output);
         this.read = count(u.prompt_tokens_details?.cached_tokens, u.input_tokens_details?.cached_tokens) ?? 0;
         this.write = count(u.prompt_tokens_details?.cache_write_tokens) ?? 0;
@@ -642,8 +646,9 @@ export interface PumpJob {
   /** Ends the call upstream */
   abort(): void;
   /** Once, when the stream is over: what it used, whether that is the
-   *  provider's own count, and whether we cut it off */
-  settle(r: { use: TokenUse; exact: boolean; cut: boolean }): Promise<void>;
+   *  provider's own count, whether we cut it off, and Workers AI's neurons
+   *  for the whole call (a stream that ended as it should) */
+  settle(r: { use: TokenUse; exact: boolean; cut: boolean; neurons?: number }): Promise<void>;
   limits?: Partial<typeof STREAM_LIMITS>;
 }
 
@@ -762,7 +767,7 @@ export function pumpStream(job: PumpJob): { stream: ReadableStream<Uint8Array>; 
     else send(mapper.end(use));
     closed = true;
     (wake as (() => void) | null)?.();
-    await job.settle({ use, exact: meter.exact, cut });
+    await job.settle({ use, exact: meter.exact, cut, ...(finished && !cut && !broken && meter.neurons !== undefined ? { neurons: meter.neurons } : {}) });
   };
   return { stream, done: run() };
 }

@@ -1,0 +1,570 @@
+{
+ "_note": "A part of Cloudflare's two catalog answers, read 16 Dec 2026 (GET /accounts/{id}/ai/models/search and /ai/models), fields trimmed; acme/byok-only-model is made up (only with one's own key)",
+ "workersAi": [
+  {
+   "name": "@cf/openai/gpt-oss-120b",
+   "description": "OpenAI\u2019s open-weight models designed for powerful reasoning, agentic tasks, and ",
+   "task": {
+    "name": "Text Generation"
+   },
+   "properties": [
+    {
+     "property_id": "async_queue",
+     "value": "true"
+    },
+    {
+     "property_id": "context_window",
+     "value": "128000"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per M input tokens",
+       "price": 0.35,
+       "currency": "USD"
+      },
+      {
+       "unit": "per M output tokens",
+       "price": 0.75,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "function_calling",
+     "value": "true"
+    },
+    {
+     "property_id": "reasoning",
+     "value": "true"
+    },
+    {
+     "property_id": "reasoning_effort",
+     "value": {
+      "supported_efforts": [
+       "high",
+       "medium",
+       "low"
+      ],
+      "default_effort": "medium",
+      "mandatory": true,
+      "default_enabled": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "@cf/baai/bge-m3",
+   "description": "Multi-Functionality, Multi-Linguality, and Multi-Granularity embeddings model.",
+   "task": {
+    "name": "Text Embeddings"
+   },
+   "properties": [
+    {
+     "property_id": "context_window",
+     "value": "60000"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per M input tokens",
+       "price": 0.0118,
+       "currency": "USD"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "@cf/black-forest-labs/flux-1-schnell",
+   "description": "FLUX.1 [schnell] is a 12 billion parameter rectified flow transformer capable of",
+   "task": {
+    "name": "Text-to-Image"
+   },
+   "properties": [
+    {
+     "property_id": "terms",
+     "value": "https://bfl.ai/legal/terms-of-service"
+    }
+   ]
+  },
+  {
+   "name": "@cf/leonardo/phoenix-1.0",
+   "description": "Phoenix 1.0 is a model by Leonardo.Ai that generates images with exceptional pro",
+   "task": {
+    "name": "Text-to-Image"
+   },
+   "properties": [
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per 512 by 512 tile",
+       "price": 0.00583,
+       "currency": "USD"
+      },
+      {
+       "unit": "per step",
+       "price": 0.00011,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "partner",
+     "value": "true"
+    },
+    {
+     "property_id": "terms",
+     "value": "https://leonardo.ai/terms-of-service/"
+    }
+   ]
+  },
+  {
+   "name": "@cf/cloudflare/clairic",
+   "description": "Clairic is a System One-style model that can extract, compute, estimate, and for",
+   "task": {
+    "name": "Text Generation"
+   },
+   "properties": [
+    {
+     "property_id": "context_window",
+     "value": "65536"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per M input tokens",
+       "price": 0.1,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "vision",
+     "value": "true"
+    }
+   ]
+  },
+  {
+   "name": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+   "description": "Building upon Mistral Small 3 (2501), Mistral Small 3.1 (2503) adds state-of-the",
+   "task": {
+    "name": "Text Generation"
+   },
+   "properties": [
+    {
+     "property_id": "context_window",
+     "value": "128000"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per M input tokens",
+       "price": 0.351,
+       "currency": "USD"
+      },
+      {
+       "unit": "per M output tokens",
+       "price": 0.555,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "function_calling",
+     "value": "true"
+    },
+    {
+     "property_id": "vision",
+     "value": "true"
+    }
+   ]
+  },
+  {
+   "name": "@cf/openai/whisper-large-v3-turbo",
+   "description": "Whisper is a pre-trained model for automatic speech recognition (ASR) and speech",
+   "task": {
+    "name": "Automatic Speech Recognition"
+   },
+   "properties": [
+    {
+     "property_id": "async_queue",
+     "value": "true"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per audio minute",
+       "price": 0.000513,
+       "currency": "USD"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "@cf/leonardo/lucid-origin",
+   "description": "Lucid Origin from Leonardo.AI is their most adaptable and prompt-responsive mode",
+   "task": {
+    "name": "Text-to-Image"
+   },
+   "properties": [
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per 512 by 512 tile",
+       "price": 0.007,
+       "currency": "USD"
+      },
+      {
+       "unit": "per step",
+       "price": 0.000132,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "partner",
+     "value": "true"
+    },
+    {
+     "property_id": "terms",
+     "value": "https://leonardo.ai/terms-of-service/"
+    }
+   ]
+  },
+  {
+   "name": "@cf/meta/llama-4-scout-17b-16e-instruct",
+   "description": "Meta's Llama 4 Scout is a 17 billion parameter model with 16 experts that is nat",
+   "task": {
+    "name": "Text Generation"
+   },
+   "properties": [
+    {
+     "property_id": "async_queue",
+     "value": "true"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per M input tokens",
+       "price": 0.27,
+       "currency": "USD"
+      },
+      {
+       "unit": "per M output tokens",
+       "price": 0.85,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "context_window",
+     "value": "131000"
+    },
+    {
+     "property_id": "function_calling",
+     "value": "true"
+    },
+    {
+     "property_id": "terms",
+     "value": "https://github.com/meta-llama/llama-models/blob/main/models/llama4/LICENSE"
+    },
+    {
+     "property_id": "vision",
+     "value": "true"
+    }
+   ]
+  },
+  {
+   "name": "@cf/deepgram/aura-2-en",
+   "description": "Aura-2 is a context-aware text-to-speech (TTS) model that applies natural pacing",
+   "task": {
+    "name": "Text-to-Speech"
+   },
+   "properties": [
+    {
+     "property_id": "async_queue",
+     "value": "true"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per 1k characters",
+       "price": 0.03,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "partner",
+     "value": "true"
+    },
+    {
+     "property_id": "terms",
+     "value": "https://deepgram.com/terms"
+    },
+    {
+     "property_id": "realtime",
+     "value": "true"
+    }
+   ]
+  },
+  {
+   "name": "@cf/deepgram/nova-3",
+   "description": "Transcribe audio using Deepgram\u2019s speech-to-text model",
+   "task": {
+    "name": "Automatic Speech Recognition"
+   },
+   "properties": [
+    {
+     "property_id": "async_queue",
+     "value": "true"
+    },
+    {
+     "property_id": "price",
+     "value": [
+      {
+       "unit": "per audio minute",
+       "price": 0.0052,
+       "currency": "USD"
+      },
+      {
+       "unit": "per audio minute (websocket)",
+       "price": 0.0092,
+       "currency": "USD"
+      }
+     ]
+    },
+    {
+     "property_id": "partner",
+     "value": "true"
+    },
+    {
+     "property_id": "terms",
+     "value": "https://deepgram.com/terms"
+    },
+    {
+     "property_id": "realtime",
+     "value": "true"
+    }
+   ]
+  }
+ ],
+ "gateway": [
+  {
+   "model_id": "anthropic/claude-haiku-5.5",
+   "task": "Text Generation",
+   "author": "anthropic",
+   "modality": "text-generation",
+   "pricing": {
+    "Short-context input (per 1M)": 0.1,
+    "Short-context cached input (per 1M)": 0.01,
+    "Short-context cache write (per 1M)": 0.125,
+    "Short-context output (per 1M)": 0.5,
+    "Long-context input (per 1M)": 0.5,
+    "Long-context cached input (per 1M)": 0.05,
+    "Long-context cache write (per 1M)": 0.625,
+    "Long-context output (per 1M)": 2.5
+   },
+   "model_providers": [
+    {
+     "provider": "anthropic",
+     "byok_only": false
+    },
+    {
+     "provider": "google-vertex-ai",
+     "byok_only": false
+    },
+    {
+     "provider": "aws-bedrock",
+     "byok_only": true
+    }
+   ]
+  },
+  {
+   "model_id": "anthropic/claude-sonnet-5.5",
+   "task": "Text Generation",
+   "author": "anthropic",
+   "modality": "text-generation",
+   "pricing": {
+    "Input tokens (per 1M)": 2,
+    "Cached input tokens (per 1M)": 0.1,
+    "Cache creation tokens (per 1M)": 2.5,
+    "Output tokens (per 1M)": 10
+   },
+   "model_providers": [
+    {
+     "provider": "anthropic",
+     "byok_only": false
+    },
+    {
+     "provider": "google-vertex-ai",
+     "byok_only": false
+    },
+    {
+     "provider": "aws-bedrock",
+     "byok_only": true
+    }
+   ]
+  },
+  {
+   "model_id": "openai/gpt-6-luna",
+   "task": "Text Generation",
+   "author": "openai",
+   "modality": "text-generation",
+   "pricing": {
+    "Short-context input (per 1M)": 0.1,
+    "Short-context cached input (per 1M)": 0.01,
+    "Short-context cache write (per 1M)": 0.125,
+    "Short-context output (per 1M)": 0.5,
+    "Long-context input (per 1M)": 0.2,
+    "Long-context cached input (per 1M)": 0.02,
+    "Long-context cache write (per 1M)": 0.25,
+    "Long-context output (per 1M)": 0.75
+   },
+   "model_providers": [
+    {
+     "provider": "openai",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "google/gemini-3.5-flash-lite",
+   "task": "Text Generation",
+   "author": "google",
+   "modality": "text-generation",
+   "pricing": {
+    "Input tokens (per 1M)": 0.3,
+    "Cached input tokens (per 1M)": 0.03,
+    "Output tokens (per 1M)": 2.5,
+    "Cache creation tokens (per 1M)": 0.03
+   },
+   "model_providers": [
+    {
+     "provider": "google-vertex-ai",
+     "byok_only": false
+    },
+    {
+     "provider": "google-ai-studio",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "openai/gpt-image-2",
+   "task": "Text-to-Image",
+   "author": "openai",
+   "modality": "text-to-image",
+   "pricing": {
+    "Input tokens (per 1M)": 5,
+    "Input image tokens (per 1M)": 8,
+    "Cached input tokens (per 1M)": 1.25,
+    "Cached input image tokens (per 1M)": 2,
+    "Output image tokens (per 1M)": 30,
+    "Output tokens (per 1M)": 10
+   },
+   "model_providers": [
+    {
+     "provider": "openai",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "google/veo-3.1",
+   "task": "Text-to-Video",
+   "author": "google",
+   "modality": "text-to-video",
+   "pricing": {
+    "@720p w/ audio (per second)": 0.4,
+    "@1080p w/ audio (per second)": 0.4,
+    "@4k w/ audio (per second)": 0.6,
+    "Default (per second)": 0.4,
+    "@720p (per second)": 0.2,
+    "@1080p (per second)": 0.2,
+    "@4k (per second)": 0.4
+   },
+   "model_providers": [
+    {
+     "provider": "google-vertex-ai",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "xai/grok-imagine-image",
+   "task": "Text-to-Image",
+   "author": "xai",
+   "modality": "text-to-image",
+   "pricing": {
+    "Per input image": 0.002,
+    "Per image": 0.02
+   },
+   "model_providers": [
+    {
+     "provider": "xai",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "xai/grok-4.3",
+   "task": "Text Generation",
+   "author": "xai",
+   "modality": "text-generation",
+   "pricing": {
+    "Input <200k (per 1M)": 1.25,
+    "Cached input <200k (per 1M)": 0.2,
+    "Output <200k (per 1M)": 2.5,
+    "Input >=200k (per 1M)": 2.5,
+    "Cached input >=200k (per 1M)": 0.4,
+    "Output >=200k (per 1M)": 5
+   },
+   "model_providers": [
+    {
+     "provider": "xai",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "@cf/cloudflare/clairic",
+   "task": "Text Generation",
+   "author": "cloudflare",
+   "modality": "text-generation",
+   "pricing": {
+    "input_tokens": 0.1
+   },
+   "model_providers": [
+    {
+     "provider": "workers-ai",
+     "byok_only": false
+    }
+   ]
+  },
+  {
+   "model_id": "acme/byok-only-model",
+   "task": "Text Generation",
+   "author": "acme",
+   "modality": "text-generation",
+   "pricing": {},
+   "model_providers": [
+    {
+     "provider": "acme",
+     "byok_only": true
+    }
+   ]
+  }
+ ]
+}

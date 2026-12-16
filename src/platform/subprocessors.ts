@@ -29,6 +29,9 @@
 // key of ours), so they are Cloudflare's sub-processors under Cloudflare's
 // DPA (Cloudflare's list, 1 Oct 2025, names them under AI Gateway). Our own
 // Claude Team account is a direct contract: "anthropic-claude", apart.
+// Every other maker the gateway reaches (Jan, 16 Dec 2026: apps may call
+// every model in Cloudflare's catalog, app-ai-catalog.ts): one processor,
+// "ai-makers", without a DPA; announced first (AI_MAKERS_FROM).
 // Separate controllers (controller: true in subprocessor-list.ts) keep
 // their id and the switch here; the page lists them apart.
 import { retryRead } from "./db-retry";
@@ -44,6 +47,7 @@ export type SubprocessorId =
   | "anthropic-claude"
   | "openai"
   | "google-ai"
+  | "ai-makers"
   | "google-ads"
   | "meta-ads"
   | "snap-ads"
@@ -68,6 +72,7 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "anthropic-claude": { name: "Anthropic (Claude)", dpa: false },
   "openai": { name: "OpenAI", dpa: true },
   "google-ai": { name: "Google", dpa: true },
+  "ai-makers": { name: "Other AI model makers", dpa: false },
   "google-ads": { name: "Google Ads", dpa: false },
   "meta-ads": { name: "Meta", dpa: false },
   "snap-ads": { name: "Snap", dpa: false },
@@ -78,6 +83,16 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "tiktok-ads": { name: "TikTok", dpa: false },
   "whatsapp": { name: "Meta (WhatsApp)", dpa: false }
 };
+
+/** The day apps may send their data to "ai-makers" (the makers of
+ *  models in Cloudflare's catalog other than Anthropic, OpenAI and Google,
+ *  app-ai.ts), and the day they are on /security (subprocessor-list.ts):
+ *  null until the 30 days' notice is sent.
+ *  TODO before setting it: bill the reasoning tokens of these makers'
+ *  answers (xAI, DeepSeek, ...): app-ai-wire.ts UsageMeter reads them only
+ *  in OpenAI's, Anthropic's and Google's usage fields, so a reasoning
+ *  model of another maker would be billed below cost. */
+export const AI_MAKERS_FROM: string | null = null;
 
 export function subprocessor(id: SubprocessorId): { name: string; dpa: boolean } {
   const s = PROCESSORS[id];

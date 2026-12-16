@@ -21,7 +21,7 @@ import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, 
 import { NOVA, SUMMARY_MODEL, WHISPER, transcribeAudio } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
-import { AI_MODELS, NEURON_USD } from "../src/capabilities/hosting/app-ai";
+import { parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
 import { v3Blocks } from "../src/platform/pages/price-pages";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
@@ -252,8 +252,9 @@ await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BP
   assert.equal(USAGE_PRICES.meet_transcript_minutes, 0.0011);
   assert.equal(USAGE_PRICES.meet_transcribed_minutes, 0.0057, "charged as it is written");
   assert.equal(USAGE_PRICES.meet_transcribed_other_minutes, 0.0006);
-  // What we pay per audio minute (app-ai.ts), by model
-  assert.deepEqual([NOVA, WHISPER].map((id) => Math.round((AI_MODELS[id] as any).perMinute * NEURON_USD * 1e5) / 1e5), [0.0052, 0.00051]);
+  // What we pay per audio minute, by model: Cloudflare's catalog (16 Dec 2026, scripts/fixtures/ai-catalog.json)
+  const catalog = parseWorkersAi(JSON.parse(readFileSync(join(ROOT, "scripts/fixtures/ai-catalog.json"), "utf8")).workersAi);
+  assert.deepEqual([NOVA, WHISPER].map((id) => catalog.find((m) => m.id === id)!.price!["per audio minute"]), [0.0052, 0.000513]);
   assert.equal(USAGE_PRICES.meet_caption_minutes, 0.011);
   // Apps' other usage stays at Cloudflare's list prices
   assert.equal(USAGE_PRICES.requests, 0.3 / 1e6);

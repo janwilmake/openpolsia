@@ -1,6 +1,6 @@
 # Brand kit
 
-A small, consistent identity: an icon and a logo you draw as SVG, four colors with checked contrast, a font stack, the favicon, an app icon and the link-preview image (og:image) as PNGs, and a brand page to share with a printer or a designer. The app "brand" (five files below: copy openpolsia.json and index.js exactly, change config.js; icon.svg and logo.svg are examples, yours to draw). It renders the PNGs once with env.BROWSER and keeps them in its files. OpenPolsia has no AI image generation: everything here is SVG and HTML you write.
+A small, consistent identity: an icon and a logo you draw as SVG, four colors with checked contrast, a font stack, the favicon, an app icon and the link-preview image (og:image) as PNGs, and a brand page to share with a printer or a designer. The app "brand" (five files below: copy openpolsia.json and index.js exactly, change config.js; icon.svg and logo.svg are examples, yours to draw). It renders the PNGs once with env.BROWSER and keeps them in its files. No AI images here: everything is SVG and HTML you write (an app can make photos with env.AI, ai-in-apps.md).
 
 Rules:
 

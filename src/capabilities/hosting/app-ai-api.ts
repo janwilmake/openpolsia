@@ -1,7 +1,7 @@
 // AI for apps in the formats every AI library speaks. An app with
 // "ai": true has env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, so openai,
-// @anthropic-ai/sdk and ai-sdk work as their own docs say, with any of our
-// text models:
+// @anthropic-ai/sdk and ai-sdk work as their own docs say, with any text
+// model in Cloudflare's catalog (app-ai-catalog.ts):
 //
 //   const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY });
 //   openai.chat.completions.create({ model: "anthropic/claude-haiku-5.5",
@@ -18,30 +18,25 @@
 // (app-config.ts aiKeys).
 //
 // Endpoints: /v1/chat/completions and /v1/responses (every text model),
-// /v1/messages (Claude), /v1/models. env.AI.run with stream, and a frontier
-// model's tools and images there, run through here too (runWireInputs).
+// /v1/messages (Claude), /v1/models. env.AI.run of a gateway text model,
+// and every stream, run through here too (runWireInputs).
 //
-// Each call reserves the most it can cost in the company's day and budget
-// (reserveAi), runs, and settles on the provider's own token counts; a
-// stream is read to its end here even when nobody reads it (pumpStream).
-// Nothing of a prompt or an answer is logged.
+// Each call holds the most it can cost in the company's day and budget
+// (reserveAi): its whole prompt and max_tokens (both capped by checkChat)
+// at the catalog's dearest token price. Then it is billed what it used:
+// Workers AI's neurons (the answer's, a stream's last count, or the
+// cf-ai-neurons header), else its tokens at the catalog price; a gateway
+// call the provider's own token counts at the catalog price plus Unified
+// Billing's 5%, checked against the gateway's log (gatewayCrossCheck). A
+// stream cut off before its count: the tokens counted so far, at least the
+// prompt. A stream is read to its end here even when nobody reads it
+// (pumpStream). Nothing of a prompt or an answer is logged.
 
 import type { Env } from "../../platform/types";
-import { AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AI_MODELS, AiError, REPLACED_MODELS, aiDeps, aiDpaCheck, checkAiInputs, estimateTokens, failureText, isTextModel, logAiFailure, neuronsFor, readAll, reserveAi, type AiDeps, type AppAIProps } from "./app-ai";
-import {
-  FRONTIER_DEFAULT_MAX_TOKENS,
-  FRONTIER_MAX_INPUT_CHARS,
-  FRONTIER_MAX_TOKENS,
-  FRONTIER_MIN_MAX_TOKENS,
-  FRONTIER_MODELS,
-  UNIFIED_BILLING_FEE,
-  frontierModel,
-  frontierUseNeurons,
-  gatewayCost,
-  openFrontier,
-  reconcileFrontier
-} from "./app-ai-frontier";
-import { NEURON_USD } from "./app-ai";
+import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, AiError, NEURON_USD, aiDeps, checkWorkersText, estimateTokens, holdNeurons, logAiFailure, modelRefusal, readAll, reserveAi, runWorkersAi, usableModel, workersAiError, type AiDeps, type AppAIProps } from "./app-ai";
+import { AI_ALIASES, type AiModelInfo } from "./app-ai-catalog";
+import { UNIFIED_BILLING_FEE, errorMessage, gatewayCrossCheck, openGateway, upstreamError } from "./app-ai-gateway";
+import { textMostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
 import { UsageMeter, chatUsage, checkChat, checkMessages, fromMessages, pumpStream, type TokenUse, type WireCall, type WireFormat, type WireLimits, type WireProvider, type WireShape } from "./app-ai-wire";
 import { chatOfResponses, responseOfChat } from "./app-ai-responses";
 
@@ -78,106 +73,86 @@ export function isAppAiRequest(request: Request): boolean {
 
 // ---------- models ----------
 
-const textModels = (deps: AiDeps): string[] => [...Object.keys(AI_MODELS).filter((id) => deps.ai && isTextModel(id)), ...(deps.frontier?.accountId ? Object.keys(FRONTIER_MODELS) : [])];
+/** The catalog's text models this app can call now. */
+async function textModels(deps: AiDeps): Promise<string[]> {
+  const out: string[] = [];
+  for (const m of (await deps.catalog()).values()) if (m.kind === "text" && (m.via === "gateway" || deps.ai) && !modelRefusal(m, !!deps.gateway, deps.now?.())) out.push(m.id);
+  return out;
+}
 
 /** The model a library names: our id, or the provider's own name for it
  *  ("claude-sonnet-5-5", "gpt-5.5"). Never another model than asked. */
 export function resolveModel(name: unknown, available: string[]): string | null {
   if (typeof name !== "string") return null;
-  const id = Object.prototype.hasOwnProperty.call(REPLACED_MODELS, name) ? REPLACED_MODELS[name] : name;
-  if (available.includes(id)) return id;
+  if (available.includes(name)) return name;
+  if (Object.prototype.hasOwnProperty.call(AI_ALIASES, name) && available.includes(AI_ALIASES[name])) return AI_ALIASES[name];
   const plain = (s: string) => s.slice(s.lastIndexOf("/") + 1).toLowerCase().replace(/\./g, "-");
-  const asked = plain(id).replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, "");
+  const asked = plain(name).replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, "");
   return available.find((m) => !m.startsWith("@") && plain(m) === asked) ?? null;
 }
 
-function providerOf(model: string): WireProvider {
-  return frontierModel(model)?.provider ?? "workers-ai";
+/** Who answers, for what differs between formats: Claude's Messages, and
+ *  OpenAI's and Gemini's quirks; any other maker as plain chat completions. */
+function providerOf(m: AiModelInfo): WireProvider {
+  if (m.via === "workers-ai") return "workers-ai";
+  return m.maker === "anthropic" || m.maker === "openai" || m.maker === "google" ? m.maker : "gateway";
 }
 
-function limitsOf(model: string, defaultTokens?: number): WireLimits {
-  if (frontierModel(model)) return { provider: providerOf(model), images: true, maxChars: FRONTIER_MAX_INPUT_CHARS, defaultTokens: defaultTokens ?? 4096, minTokens: FRONTIER_MIN_MAX_TOKENS, maxTokens: FRONTIER_MAX_TOKENS };
-  return { provider: "workers-ai", images: AI_MODELS[model]?.kind === "vision", maxChars: AI_MAX_INPUT_CHARS, defaultTokens: AI_MAX_TOKENS, minTokens: 1, maxTokens: AI_MAX_TOKENS };
-}
+/** The gateway's models think before they answer: a max_tokens under 1,024
+ *  is raised to it (only what is used is billed). */
+const GATEWAY_LIMITS = { maxChars: 400_000, defaultTokens: 4096, minTokens: 1024, maxTokens: 16_384 };
 
-function neuronsOf(model: string, u: TokenUse): number {
-  if (frontierModel(model)) return frontierUseNeurons(model, u);
-  return neuronsFor(model, { inTokens: u.input + u.cacheRead + u.cacheWrite + u.cacheWriteLong, outTokens: u.output });
+function limitsOf(m: AiModelInfo, defaultTokens?: number): WireLimits {
+  if (m.via === "gateway") return { provider: providerOf(m), images: true, ...GATEWAY_LIMITS, defaultTokens: defaultTokens ?? GATEWAY_LIMITS.defaultTokens };
+  return { provider: "workers-ai", images: true, maxChars: AI_MAX_INPUT_CHARS, defaultTokens: defaultTokens ?? AI_DEFAULT_MAX_TOKENS, minTokens: 1, maxTokens: AI_MAX_TOKENS };
 }
 
 // ---------- running ----------
 
-/** The provider refused or failed: what the app is told. Its own words only
- *  about the request itself (they name the field); about our account, ours. */
-function upstreamError(model: string, status: number, message: string): AiError {
-  if (status === 400 || status === 413 || status === 422) return new AiError(`${model}: ${message.replace(/\s+/g, " ").slice(0, 500) || "the request was refused"}`, status);
-  if (status === 429) return new AiError("The model is busy: try again in a moment, or try another model.", 429, "rate_limited");
-  if (status === 401 || status === 402 || status === 403) return new AiError("AI isn't available right now. Try again later.", 503, "unavailable");
-  return new AiError(failureText(String(status || "")), 502, "model_failed");
-}
-
-/** A provider's error body: OpenAI's, Anthropic's or Cloudflare's. */
-function errorMessage(text: string): string {
-  try {
-    const o = JSON.parse(text);
-    const e = o?.error ?? o?.errors?.[0];
-    return String((isObj(e) ? e.message : e) ?? "");
-  } catch {
-    return "";
-  }
-}
-
-/** Workers AI's own error codes as HTTP statuses: 5004 to 5006 and 8007
- *  are about the input, 3040 is no capacity. */
-function workersAiError(model: string, e: unknown): AiError {
-  const msg = String((e as Error)?.message || e);
-  const code = Number(/^\s*(\d{3,5})\b/.exec(msg)?.[1] || 0);
-  if ([5004, 5005, 5006, 8007].includes(code)) return upstreamError(model, 400, msg.replace(/^\s*\d+:\s*/, ""));
-  if (code === 3040 || code === 3036) return upstreamError(model, 429, "");
-  return new AiError(failureText(msg), 502, "model_failed");
-}
-
-/** What a frontier model writes a second, on the low side (a stream cut off
- *  before its count). */
-const LEAST_TOKENS_PER_SECOND = 50;
-
 export type WireAnswer = { stream: ReadableStream<Uint8Array> } | { json: Obj };
 
-/** One checked call: reserved, run and metered. */
-export async function runWire(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, model: string, call: WireCall, shape: WireShape): Promise<WireAnswer> {
-  const provider = providerOf(model);
-  // A company that holds customer data: the model's maker only with a DPA (subprocessors.ts)
-  if (provider !== "workers-ai") await aiDpaCheck(deps, caller.companyId, model);
-  const cfg = deps.frontier;
+/** What a text call used, in neurons: its tokens at the catalog's price
+ *  (a gateway call's with Unified Billing's fee); null: no token price. */
+export function tokenNeurons(m: AiModelInfo, use: TokenUse): number | null {
+  const p = tokenPrices(m.price, use.input + use.cacheRead + use.cacheWrite + use.cacheWriteLong, m.id);
+  return p ? (tokensUsd(p, use) * (m.via === "gateway" ? 1 + UNIFIED_BILLING_FEE : 1)) / NEURON_USD : null;
+}
+
+/** One checked call: held at the most it can cost, run, and billed what it used. */
+export async function runWire(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: AiModelInfo, call: WireCall, shape: WireShape): Promise<WireAnswer> {
+  const model = m.id;
+  const provider = providerOf(m);
   const doFetch: typeof fetch = deps.fetch || ((...a) => fetch(...a));
-  const meta = { companyId: caller.companyId, app: caller.app || "" };
-  // Writing a prompt to Claude's cache costs up to twice its input price
-  const cached = provider === "anthropic" && !!call.caches;
-  const none = { cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 };
-  const most = neuronsOf(model, cached ? { ...none, input: 0, cacheWriteLong: call.inTokens, output: call.maxOut } : { ...none, input: call.inTokens, output: call.maxOut });
-  const held = await reserveAi(deps, caller, most, true);
+  // Writing a prompt to Claude's cache costs more than reading it
+  const most = textMostUsd(m.price, call.inTokens, call.maxOut, provider === "anthropic" && !!call.caches);
+  const held = await reserveAi(deps, caller, holdNeurons(m, most ?? AI_HOLD_USD.text), model);
 
   const abort = new AbortController();
   let logId: string | null = null;
   let answer: unknown;
+  /** Workers AI's neurons for the call in its header (a stream's come in its last chunk) */
+  let headerNeurons: number | null = null;
+  let unread = false;
   try {
     if (provider === "workers-ai") {
       try {
-        answer = await deps.ai!.run(model, call.body);
+        const r = await runWorkersAi(deps.ai!, model, call.body, call.stream);
+        answer = r.body ?? r.out;
+        headerNeurons = r.neurons;
+        unread = !!r.unread;
       } catch (e) {
         logAiFailure(caller, model, String((e as Error)?.message || e));
         throw workersAiError(model, e);
       }
     } else {
-      const res = await openFrontier(cfg!, doFetch, provider === "anthropic" ? "messages" : "chat/completions", { model, ...call.body }, meta, abort.signal).catch((e) => {
+      const res = await openGateway(deps.gateway!, doFetch, provider === "anthropic" ? "messages" : "chat/completions", { model, ...call.body }, { companyId: caller.companyId, app: caller.app || "" }, abort.signal).catch(() => {
         logAiFailure(caller, model, "");
         throw upstreamError(model, 0, "");
       });
       if (!res.ok) {
         const text = (await res.text().catch(() => "")).slice(0, 10_000);
-        // 402: the gateway's credits are used up (code 2021), so every app's
-        // frontier calls fail until they are topped up
         logAiFailure(caller, model, String(res.status));
+        // 402: the gateway's credits are used up (code 2021): every app's calls fail until topped up
         if (res.status === 402) console.error(JSON.stringify({ ai_gateway_out_of_credits: true, model }));
         throw upstreamError(model, res.status, errorMessage(text));
       }
@@ -189,35 +164,29 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
     throw e;
   }
 
-  /** What it cost: by the provider's counts, or (none: cut off) by the
-   *  gateway's own cost, or by what was heard. `atMost`: `use` is the most
-   *  it can have been, else the least */
-  const settle = async (use: TokenUse, exact: boolean, atMost = false) => {
-    let neurons = neuronsOf(model, use);
-    if (!exact && logId && cfg) {
-      const wait = deps.wait || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-      await wait(3000);
-      const usd = await gatewayCost(cfg, deps.ai, doFetch, logId).catch(() => null);
-      // (a call cut off may be logged with its prompt's cost alone)
-      if (typeof usd === "number" && usd > 0) neurons = Math.max(atMost ? 0 : neurons, (usd * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD);
-    }
-    await held.settle(neurons);
-    if (!exact) console.warn(JSON.stringify({ app_ai_estimated: Math.round(neurons), model, company: caller.companyId, app: caller.app }));
-    else if (logId && cfg) {
-      const p = reconcileFrontier(cfg, deps.ai, doFetch, { model, ...meta, logId, inTokens: use.input, outTokens: use.output, oursUsd: (neurons * NEURON_USD) / (1 + UNIFIED_BILLING_FEE) }, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))));
-      deps.waitUntil?.(p.catch(() => {}));
+  /** Billed: Workers AI's neurons where it gave them, else the tokens at
+   *  the catalog's price (null: neither, the hold); a gateway call's
+   *  tokens, checked against its log after the answer */
+  const settle = async (use: TokenUse, neurons: number | null, whole = true) => {
+    const billed = neurons ?? tokenNeurons(m, use);
+    // (a whole answer without neurons: a stream cut off says nothing)
+    if (billed === null && whole && provider === "workers-ai" && !m.price) await deps.unmetered?.(model, caller.companyId);
+    await held.settle(billed);
+    if (provider !== "workers-ai" && logId && billed !== null) {
+      const check = gatewayCrossCheck(deps.gateway!, doFetch, logId, billed, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))), { model, company: caller.companyId }).catch(() => {});
+      if (deps.waitUntil) deps.waitUntil(check);
+      else await check;
     }
   };
+  /** Ran, but nothing can be read: at least the prompt */
+  const promptOnly: TokenUse = { input: call.inTokens, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 };
 
   if (call.stream) {
     const upstream = answer instanceof ReadableStream ? answer : answer instanceof Response ? answer.body : null;
     if (!upstream) {
-      await held.settle(most);
+      await settle(promptOnly, headerNeurons, false);
       throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
     }
-    const began = Date.now();
-    // (not `call` in the stream's work: it holds the request, images and all)
-    const { maxOut } = call;
     const { stream, done } = pumpStream({
       upstream,
       provider,
@@ -226,12 +195,8 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
       wantsUsage: call.wantsUsage,
       promptEstimate: call.inTokens,
       abort: () => abort.abort(),
-      settle: (r) => {
-        // We stopped it while it wrote. These models think first and don't
-        // send it, but bill it: at least what they write in that time
-        const quiet = r.cut && !r.exact && provider !== "workers-ai" ? Math.min(maxOut, Math.floor(((Date.now() - began) / 1000) * LEAST_TOKENS_PER_SECOND)) : 0;
-        return settle({ ...r.use, output: Math.max(r.use.output, quiet) }, r.exact);
-      }
+      // Cut off before its count: what was counted, at least the prompt (r.use)
+      settle: (r) => settle(r.use, r.neurons ?? null, r.exact && !r.cut)
     });
     const work = done.catch((e) => console.error("app ai stream failed", String((e as Error)?.name || "Error")));
     deps.waitUntil?.(work);
@@ -240,19 +205,20 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
 
   let out: Obj;
   try {
+    if (unread) throw new Error("no answer");
     const raw: unknown = answer instanceof Response ? JSON.parse(await answer.text()) : answer;
     // The gateway may wrap the answer ({ result, success })
     out = isObj(raw) && "result" in raw && "success" in raw ? raw.result : raw;
     if (!isObj(out)) throw new Error("no answer");
   } catch {
-    await settle({ ...none, input: call.inTokens, output: call.maxOut }, false, true);
+    await settle(promptOnly, headerNeurons, false);
     throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
   }
   const meter = new UsageMeter(provider);
   meter.add(out);
   const use = meter.use(call.inTokens);
   if (!meter.exact) use.output = Math.max(use.output, estimateTokens(JSON.stringify(out)));
-  await settle(use, meter.exact);
+  await settle(use, provider === "workers-ai" ? meter.neurons ?? (out.meta as Obj | undefined)?.neurons ?? headerNeurons : null);
   if (shape === "messages") return { json: { ...out, model } };
   const chat = provider === "anthropic" ? fromMessages(model, out) : wholeChat(model, out);
   chat.usage = chatUsage(use);
@@ -276,37 +242,26 @@ function wholeChat(model: string, out: Obj): Obj {
 
 // ---------- env.AI.run ----------
 
-const PLAIN_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p"]);
-
-/** Whether an env.AI.run goes through here: a text model's stream, and a
- *  frontier model's call with more than text (tools, images, ...). */
-export function isWireCall(deps: AiDeps, model: string, inputs: unknown): boolean {
-  if (!isObj(inputs) || !isTextModel(model)) return false;
-  if (!frontierModel(model)) return !!inputs.stream;
-  if (!deps.frontier?.accountId) return false;
-  if (Object.keys(inputs).some((k) => !PLAIN_KEYS.has(k) && inputs[k] !== undefined)) return true;
-  return Array.isArray(inputs.messages) && inputs.messages.some((m: unknown) => isObj(m) && (typeof m.content !== "string" || m.role === "tool" || m.tool_calls));
-}
-
-/** Such a call: a stream of server-sent events in Workers AI's shape (chat
- *  completion chunks), or { response, tool_calls, choices, usage, model }. */
-export async function runWireInputs(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, model: string, inputs: Obj): Promise<unknown> {
+/** A text model's call from env.AI.run through here (a gateway model's,
+ *  or a stream): a stream of server-sent events in Workers AI's shape, or
+ *  { response, tool_calls, choices, usage, model }. */
+export async function runWireInputs(deps: AiDeps, caller: { companyId: string; tier: AppAIProps["tier"]; app?: string }, m: AiModelInfo, inputs: Obj): Promise<unknown> {
   let call: WireCall | { error: string };
-  const frontier = !!frontierModel(model);
-  if (frontier) {
+  const gateway = m.via === "gateway";
+  if (gateway) {
     const { prompt, ...rest } = inputs;
     if ((prompt === undefined) === (rest.messages === undefined)) throw new AiError("Give messages (a list of { role, content }) or prompt (a string), one of them.");
-    call = checkChat(prompt === undefined ? rest : { ...rest, messages: [{ role: "user", content: prompt }] }, limitsOf(model, FRONTIER_DEFAULT_MAX_TOKENS));
+    call = checkChat(prompt === undefined ? rest : { ...rest, messages: [{ role: "user", content: prompt }] }, limitsOf(m, 1024));
   } else {
-    const c = checkAiInputs(model, inputs);
-    call = "error" in c ? c : { body: c.inputs, stream: true, wantsUsage: true, inTokens: c.most.inTokens!, maxOut: c.most.outTokens! };
+    const c = checkWorkersText(inputs);
+    call = "error" in c ? c : { body: { ...c.inputs, stream: true }, stream: true, wantsUsage: true, inTokens: c.inTokens, maxOut: c.maxOut };
   }
   if ("error" in call) throw new AiError(call.error);
-  const a = await runWire(deps, caller, model, { ...call, wantsUsage: true }, frontier ? "chat" : "raw");
+  const a = await runWire(deps, caller, m, { ...call, wantsUsage: true }, gateway ? "chat" : "raw");
   if ("stream" in a) return a.stream;
-  const m = a.json.choices[0].message;
-  const calls = (m.tool_calls || []).map((c: Obj) => ({ id: c.id, name: c.function?.name, arguments: parsed(c.function?.arguments) }));
-  return { response: m.content ?? "", ...(calls.length ? { tool_calls: calls } : {}), ...a.json };
+  const msg = a.json.choices[0].message;
+  const calls = (msg.tool_calls || []).map((c: Obj) => ({ id: c.id, name: c.function?.name, arguments: parsed(c.function?.arguments) }));
+  return { response: msg.content ?? "", ...(calls.length ? { tool_calls: calls } : {}), ...a.json };
 }
 
 function parsed(args: unknown): unknown {
@@ -335,7 +290,7 @@ export async function handleAppAiApi(request: Request, env: Env, p: AppAIProps, 
   const claude = url.hostname === "api.anthropic.com";
   const path = url.pathname.replace(/\/+$/, "");
   try {
-    const models = textModels(deps).filter((m) => !claude || m.startsWith("anthropic/"));
+    const models = (await textModels(deps)).filter((m) => !claude || m.startsWith("anthropic/"));
     if (request.method === "GET" && path === "/v1/models") {
       return Response.json(
         claude
@@ -358,8 +313,9 @@ export async function handleAppAiApi(request: Request, env: Env, p: AppAIProps, 
     }
     const asked = isObj(raw) ? raw.model : undefined;
     const model = resolveModel(asked, models);
-    if (!model) throw new AiError(`The model "${String(asked).slice(0, 80)}" isn't available. Models: ${models.join(", ")}.`, 404, "model_not_found");
-    const limits = limitsOf(model);
+    if (!model) throw new AiError(`The model "${String(asked).slice(0, 80)}" isn't one of the text models in Cloudflare's catalog: GET /v1/models lists them.`, 404, "model_not_found");
+    const m = await usableModel(deps, p.companyId, model);
+    const limits = limitsOf(m);
     let call: WireCall | { error: string };
     if (format === "messages") call = checkMessages(raw, limits);
     else {
@@ -373,7 +329,7 @@ export async function handleAppAiApi(request: Request, env: Env, p: AppAIProps, 
       call = isObj(body) && typeof body.error === "string" ? { error: body.error } : checkChat(body, limits);
     }
     if ("error" in call) throw new AiError(call.error);
-    const work = runWire(deps, p, model, call, format);
+    const work = runWire(deps, p, m, call, format);
     // A visitor who leaves ends the app's fetch: the call is still counted
     waitUntil(work.catch(() => {}));
     const a = await work;

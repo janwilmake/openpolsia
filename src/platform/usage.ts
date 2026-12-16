@@ -37,9 +37,9 @@
 // - fetches, r2_class_a, r2_class_b: counted where they happen, outside
 //   the company DO (the fetch gateway, env.FILES), and sent to the company
 //   DO in batches within seconds (UsageBuffer).
-// - ai_neurons: env.AI of apps (app-ai.ts), Workers AI's own unit, from
-//   each answer's token counts (or the text's length when a model reports
-//   none) and the model's published neurons per million tokens.
+// - ai_neurons: env.AI of apps (app-ai.ts), Workers AI's own unit: the
+//   neurons Workers AI reports for each call, and the cost AI Gateway logs
+//   for each call of another maker's model (plus Unified Billing's 5%).
 // - browser_ms: env.BROWSER of apps and the agent's screenshotPage
 //   (app-browser.ts), Browser Rendering's own measure of each render
 //   (X-Browser-Ms-Used).
