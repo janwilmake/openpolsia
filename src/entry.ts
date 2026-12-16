@@ -82,6 +82,8 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, seen: {
   }
   return (await late()).worker.fetch(request, env, ctx, began, fresh);
 }
+// A website's old sign-up forms (old-forms.ts): only for pages that may have one
+appEdge.saveOldForms = async (html, page) => (await late()).saveOldForms(html, page);
 // For our own pages read from inside the Worker (self-fetch.ts)
 setSelfHandler((request, env, ctx) => answer(request, env, ctx));
 

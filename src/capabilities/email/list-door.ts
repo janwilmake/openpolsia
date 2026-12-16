@@ -30,6 +30,11 @@ function turnstileFor(env: Partial<Env>, host: string): { siteKey: string; secre
   return brand ? turnstileKeys(env, brand) : null;
 }
 
+/** Our widget's site key for a form on this host, or null. */
+export function turnstileSiteKey(env: Partial<Env>, host: string): string | null {
+  return turnstileFor(env, host)?.siteKey ?? null;
+}
+
 /** Whether a newsletter sign-up on this host must carry our Turnstile token. */
 export function turnstileRequired(env: Partial<Env>, host: string): boolean {
   return !!turnstileFor(env, host);

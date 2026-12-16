@@ -152,7 +152,7 @@ import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS, RETRY_MS, sendReport } from "../../platform/usage";
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
-import { handleStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { handleStaticSignup, withSavedForms, type SaveOldForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { BLOCKED_VISIT_SAMPLE, blockedBy, blockedResponse, wasBlocked } from "./app-traffic";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
@@ -739,6 +739,9 @@ export class AppEdge {
     return res;
   }
 
+  /** old-forms.ts, which entry.ts loads behind late() (this file can't) */
+  saveOldForms: SaveOldForms = async (html) => html;
+
   /** A visit to a company app (worker.ts, after the host was resolved;
    *  began: when the request came; fresh: as the first of this server,
    *  fresh-server.ts). How long it took is noted (app-visits.ts). */
@@ -836,6 +839,7 @@ export class AppEdge {
             crashed = res.headers.has(FRONT_CRASHED);
             return res;
           },
+          forms: (html, page) => withSavedForms(this.saveOldForms, env, target.env, html, page),
           signup: (req) =>
             handleStaticSignup(req, {
               env,

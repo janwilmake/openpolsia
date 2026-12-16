@@ -54,3 +54,5 @@ export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-place
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 // Old app versions judged by the company's history (apps.ts readTrust)
 export { judgeOldVersions, trustDryRun } from "./capabilities/hosting/app-trust";
+// A website's old sign-up forms, pointed at /signup (entry.ts, apps.ts)
+export { saveOldForms } from "./capabilities/hosting/old-forms";

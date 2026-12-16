@@ -481,6 +481,20 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.staticSignup(String(app), env === "preview" ? "preview" : "production", signup, String(visitor));
   }
 
+  /** Its apps' names (old-forms-gate.ts's dry run). */
+  async appNames(): Promise<string[]> {
+    if (!this.hasApps()) return [];
+    await this.ensureInit();
+    return this.apps.list(await this.storedSlug()).map((a) => a.name);
+  }
+
+  /** Its old sign-up forms save from now on, or no more (old-forms-gate.ts). */
+  async oldFormsChanged(): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    this.apps.oldFormsChanged();
+  }
+
   /** A batch of counts, usage, log lines, errors and hits from the edge (or
    *  an AppHost, or an object's WebSocket handlers). */
   async appEdgeReport(report: EdgeReport): Promise<ReportAnswer> {
