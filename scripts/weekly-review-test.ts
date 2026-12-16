@@ -342,7 +342,7 @@ await test("connect first: the text (what changed, the connector address with ?r
     ].join("\n")
   );
   assert.ok(b.html.includes(`<a href="https://openpolsia.com/agents">Steps for your AI</a>`));
-  assert.ok(b.html.includes(`<a href="${stop}" style="color:#666">Stop these reminders</a>`));
+  assert.ok(b.html.includes(`<a href="${stop}" class="el-muted"`) && b.html.includes(">Stop these reminders</a>"));
   assert.doesNotMatch(b.text + b.html, /\{\{|\}\}|undefined|null|NaN|weekly review/i);
   assert.deepEqual(b.headers, { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
 });

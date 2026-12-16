@@ -6,6 +6,7 @@
 // {visitors} and the like, we fill in the real ones (fillNumbers).
 import { brandMail, type Brand } from "../brand";
 import { fill, langTag, stringsOf, type Lang } from "../strings";
+import { emailButton, emailLayout, MUTED_STYLE, type LaidOutHtml } from "../email-layout";
 import { escapeHtml } from "../types";
 import { moneyLine, type Numbers } from "./facts";
 
@@ -77,22 +78,7 @@ const left = (i: Pick<EmailIdea, "lastActive" | "numbers">, now: number): boolea
 /** Where it is deleted: the dashboard, whose bin asks the founder's AI */
 export const deleteUrl = (brand: Brand): string => `https://${brand.siteDomain}/dashboard`;
 
-/** On the button itself: some mail apps drop the style sheet */
-const BUTTON = "display:inline-block;padding:12px 20px;border-radius:999px;background:#1f5135;color:#ffffff;font-weight:600;text-decoration:none";
-const CSS = `
-body{margin:0;background:#fff;color:#1d1d1b}
-.w{max-width:520px;margin:0 auto;padding:24px 18px 32px;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
-.i{padding:0 0 26px;margin:0 0 26px;border-bottom:1px solid #e6e4de}
-.c{font-size:14px;font-weight:700}
-.m{font-size:14px;color:#6a6862}
-.i h2{margin:14px 0 6px;font-size:20px;line-height:1.3}
-.i p{margin:0 0 16px}
-.d{margin:16px 0 0;font-size:12.5px}
-.d a,.f a{color:#6a6862}
-.f{font-size:13px;color:#6a6862}
-@media (prefers-color-scheme:dark){body{background:#161614!important;color:#f0efe9!important}.i{border-color:#34332f}.m,.f,.d a,.f a{color:#a9a69d!important}.b{background:#8fd0a8!important;color:#10261a!important}}`;
-
-export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; stopUrl: string; now: number; /** Several emails did nothing: ask what would */ ask?: boolean; /** The one to see what it is like: the button that turns it on */ turnOn?: string }): { text: string; html: string } {
+export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; stopUrl: string; now: number; /** Several emails did nothing: ask what would */ ask?: boolean; /** The one to see what it is like: the button that turns it on */ turnOn?: string }): { text: string; html: LaidOutHtml } {
   const s = stringsOf(o.lang).ideas;
   const e = escapeHtml;
   const text: string[] = [];
@@ -104,8 +90,8 @@ export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; st
     const del = deleteUrl(o.brand);
     text.push(name, ...(ours ? [ours] : []), ...(status ? [status] : []), "", title, pitch, "", `${button}: ${i.url}`, "", ...(remove ? [`${remove}: ${del}`, ""] : []), "---", "");
     html +=
-      `<div class="i"><div class="c">${e(name)}</div><div class="m">${[ours, status].filter(Boolean).map(e).join("<br>")}</div>` +
-      `<h2>${e(title)}</h2><p>${e(pitch)}</p><a class="b" style="${BUTTON}" href="${e(i.url)}">${e(button)}</a>${remove ? `<div class="d"><a href="${e(del)}">${e(remove)}</a></div>` : ""}</div>`;
+      `<div class="el-rule" style="margin:0 0 24px;padding:0 0 4px;border-bottom:1px solid #e6e4de"><div style="font-size:14px;font-weight:700">${e(name)}</div><div class="el-muted" style="${MUTED_STYLE}">${[ours, status].filter(Boolean).map(e).join("<br>")}</div>` +
+      `<h2 style="margin:14px 0 6px;font-size:20px;line-height:1.3">${e(title)}</h2><p>${e(pitch)}</p>${emailButton(o.brand, button, i.url)}${remove ? `<p><a href="${e(del)}" class="el-muted" style="${MUTED_STYLE}">${e(remove)}</a></p>` : ""}</div>`;
   }
   if (o.ask) {
     text.push(s.ask, "");
@@ -113,14 +99,14 @@ export function ideasEmail(o: { brand: Brand; lang: Lang; ideas: EmailIdea[]; st
   }
   if (o.turnOn) {
     text.push(`${s.everyDay}: ${o.turnOn}`, "");
-    html += `<p><a class="b" style="${BUTTON}" href="${e(o.turnOn)}">${e(s.everyDay)}</a></p>`;
+    html += emailButton(o.brand, s.everyDay, o.turnOn);
   }
   const [before, after] = s.footer.split("{stop}");
   text.push(`${before}${s.stop}: ${o.stopUrl}`);
-  html += `<div class="f">${e(before)}<a href="${e(o.stopUrl)}">${e(s.stop)}</a>${e(after)}</div>`;
+  html += `<p class="el-muted" style="${MUTED_STYLE}">${e(before)}<a href="${e(o.stopUrl)}" class="el-muted" style="${MUTED_STYLE}">${e(s.stop)}</a>${e(after)}</p>`;
   return {
     text: text.join("\n"),
-    html: `<!doctype html><html lang="${langTag(o.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><style>${CSS}</style></head><body><div class="w">${html}</div></body></html>`
+    html: emailLayout({ brand: o.brand, bodyHtml: html, lang: langTag(o.lang), now: o.now })
   };
 }
 

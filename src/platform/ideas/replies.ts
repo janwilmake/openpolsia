@@ -8,6 +8,7 @@
 // auto-replies are dropped.
 import { ALL_BRANDS, brandOf } from "../brand";
 import { reserveDailyCap, reserveDailyLimit } from "../caps";
+import { footerStart } from "../email-layout";
 import { isAutomatedEmail } from "../cards";
 import { sendOwnerEmail } from "../owner-alert";
 import { fill, isLang, LANG_CODES, stringsOf } from "../strings";
@@ -51,6 +52,16 @@ function footerEnd(lines: string[]): number {
   return end < 0 ? -1 : ends.findIndex((n) => n >= end);
 }
 
+/** Under our footer in the HTML part: the layout's own line, up to the
+ *  site's name, also when the mail app broke it in several. Its last line,
+ *  else `end` */
+function layoutEnd(lines: string[], end: number): number {
+  const at = lines.findIndex((l, i) => i > end && l !== "");
+  const brand = at < 0 ? undefined : ALL_BRANDS.find((b) => lines[at].startsWith(footerStart(b)));
+  const site = brand ? lines.slice(at, at + 4).findIndex((l) => l.includes(brand.siteDomain)) : -1;
+  return site < 0 ? end : at + site;
+}
+
 /** What is new in a reply: above the quoted email (the line that names our
  *  address, in any language, or the first quoted one) or a signature, and
  *  below it, when it is sure where the quote ends: after the last marked
@@ -66,7 +77,7 @@ export function newParts(body: string): { above: string; below: string } {
   const footer = footerEnd(rest);
   const last = Math.max(footer, rest.reduce((n, l, i) => (quoted(l) ? i : n), -1));
   const sure = last >= 0 && (last === footer || rest[last].startsWith(">") || stopLink(rest[last]));
-  const below = sure ? rest.slice(last + 1) : [];
+  const below = sure ? rest.slice(layoutEnd(rest, last) + 1) : [];
   const sign = below.findIndex(signature);
   return { above: tidied(above), below: tidied(sign < 0 ? below : below.slice(0, sign)) };
 }

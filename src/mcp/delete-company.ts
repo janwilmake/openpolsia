@@ -116,7 +116,8 @@ async function tellOwner(env: Env, o: { companyId: string; userId: string; name:
       `Undo it until ${at(o.until)}: ask your AI "Restore my company ${name}."`,
       "",
       brand.name
-    ].join("\n")
+    ].join("\n"),
+    look: {}
   };
   const send = () => sendPlatformEmail(env.RESEND_API_KEY!, mail, `company-deleted:${o.companyId}:${o.until}`).catch(() => false);
   if (!((await send()) || (await send()))) console.error("company delete: owner not emailed", o.companyId);
