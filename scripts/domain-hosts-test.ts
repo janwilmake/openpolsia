@@ -873,7 +873,8 @@ await test("email: the website put on a domain the company has verified email on
     const v = await connect(env, "c1", "voice.grok.example.com", { app: "voice", env: "production" });
     assert.equal(v.ok, true, JSON.stringify(v));
     assert.deepEqual(defaults(), []);
-    // A domain still waiting for its records: nothing
+    // A domain still waiting for its records: nothing yet (once verified it is
+    // the default: checkMailDomain promotes it, mail-domain-test)
     assert.equal((await connect(env, "c1", "www.wait.example.com", { app: "site", env: "production" })).ok, true);
     assert.deepEqual(defaults(), []);
     // The website on www.mail.grok.example.com: the most specific verified one
