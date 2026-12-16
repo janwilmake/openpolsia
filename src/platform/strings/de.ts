@@ -159,7 +159,8 @@ export const de: Strings = {
     check: "Noch mal prüfen",
     connected: "Verbunden",
     another: "Eine andere KI nutzen",
-    stuck: "Kommst du nicht weiter?"
+    stuck: "Kommst du nicht weiter?",
+    atWork: "Bei der Arbeit? Schick deinem Admin diesen Text."
   },
   done: {
     title: "{ai} ist verbunden",

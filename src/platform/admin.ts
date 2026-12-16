@@ -39,6 +39,8 @@ import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { adminContextResponse } from "./pages/admin-context";
+import { adminStuckResponse } from "./pages/admin-stuck";
+import { stuckReport } from "./founder-step";
 import { allContexts, contextOf, CONTEXT_COLUMNS } from "./company-context";
 import { last30, passBody, passCompanies, runPass, teamOf, type PassStub } from "./context-pass";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
@@ -552,6 +554,16 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/metrics" && method === "GET") {
     await audit(env, actor, request);
     return adminMetricsResponse(env);
+  }
+  // Where every founder stands: milestones, the step they are on, since when and why (founder-step.ts)
+  if (path === "/admin/stuck" && method === "GET") {
+    await audit(env, actor, request);
+    return adminStuckResponse(env.DB, adminEmails(env));
+  }
+  if (path === "/admin/api/stuck" && method === "GET") {
+    await audit(env, actor, request);
+    const r = await stuckReport(env.DB, adminEmails(env)).catch(() => null);
+    return r ? json(r) : json({ error: "Not available (migration 0164 not applied, or the query failed)." }, 503);
   }
   // Every company's context fields (company-context.ts): what it is, its stage, KPIs, momentum
   if (path === "/admin/context" && method === "GET") {

@@ -334,7 +334,7 @@ function steps(v: StartView, s: Strings, guide: ClientGuide): string {
   if (guide.ref === "claude" || guide.ref === "claude-cowork") {
     const link = startClaudeUrl(v.brand, v.android);
     const here = !v.phone ? "" : (v.android ? `${p(c.claudeLink, "note")}${copyBox(s, link, { one: true, install: true })}` : p(c.claudeAgain, "note")) + p(c.claudePhone, "note");
-    return `${open(link, fill(c.add, vars))}${p(c.claudeSteps)}${here}${p(c.claudeNote, "note")}<details><summary>${esc(c.address)}</summary>${copyBox(s, url)}</details>`;
+    return `${open(link, fill(c.add, vars))}${p(c.claudeSteps)}${here}${p(c.claudeNote, "note")}<p class="note"><a href="/help?ai=claude#admin" target="_blank" rel="noopener">${esc(c.atWork)}</a></p><details><summary>${esc(c.address)}</summary>${copyBox(s, url)}</details>`;
   }
   if (guide.ref === "gemini-app") return `${p(c.geminiNeeds)}${copyThenOpen("https://gemini.google.com/customize/connectors")}${list(c.geminiAdd, c.geminiSave)}`;
   if (guide.ref === "grok") return `${copyThenOpen("https://grok.com/connectors")}${list(v.phone ? c.grokApp : c.grokWeb, c.grokAdd)}${v.phone ? p(c.grokElse, "note") : ""}`;

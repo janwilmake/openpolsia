@@ -44,6 +44,9 @@ export interface CompanyFacts {
   /** When an app first went live (its first production version), for the
    *  trial funnel's backfill (trial-funnel.ts) */
   liveAt?: string | null;
+  /** The first post proposed, and the first one out (founder-step.ts) */
+  postAt?: string | null;
+  postedAt?: string | null;
 }
 
 interface Sql {
@@ -64,13 +67,20 @@ export function companyFunnelFacts(sql: Sql): CompanyFacts {
   try {
     liveAt = (sql.exec("SELECT MIN(created_at) AS at FROM app_version WHERE env = 'production'").toArray()[0] as { at?: string | null } | undefined)?.at || null;
   } catch {}
+  // A post card; out: posted somewhere (payload._posted has its address)
+  let post: { postAt?: string | null; postedAt?: string | null } = {};
+  try {
+    post = (sql.exec("SELECT MIN(created_at) AS postAt, MIN(CASE WHEN json_valid(payload) AND COALESCE(json_extract(payload, '$._posted'), '{}') <> '{}' THEN COALESCE(decided_at, created_at) END) AS postedAt FROM card WHERE kind = 'post'").toArray()[0] ?? {}) as typeof post;
+  } catch {}
   return {
     live: any("SELECT 1 FROM app_version WHERE env = 'production' LIMIT 1"),
     signup:
       any("SELECT 1 FROM an_day WHERE env = 'production' AND forms > 0 LIMIT 1") ||
       any("SELECT 1 FROM an_dim WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1") ||
       any("SELECT 1 FROM an_dim_all WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1"),
-    ...(liveAt ? { liveAt } : {})
+    ...(liveAt ? { liveAt } : {}),
+    ...(post.postAt ? { postAt: post.postAt } : {}),
+    ...(post.postedAt ? { postedAt: post.postedAt } : {})
   };
 }
 

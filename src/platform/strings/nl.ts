@@ -159,7 +159,8 @@ export const nl: Strings = {
     check: "Opnieuw kijken",
     connected: "Verbonden",
     another: "Gebruik een andere AI",
-    stuck: "Loop je vast?"
+    stuck: "Loop je vast?",
+    atWork: "Op je werk? Stuur je beheerder deze tekst."
   },
   done: {
     title: "{ai} is verbonden",

@@ -383,11 +383,11 @@ await test("with a company (from Jan, say), a team or a connected AI: /dashboard
   const m = (await signIn("member@example.com", "google")).b;
   run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-got', ?, 'member', ?)`, idOf("member@example.com"), new Date().toISOString());
   assert.ok(!plain(await (await m.get("/dashboard")).text()).includes(LIST));
-  // An AI connected, no company: Get started stays
+  // An AI connected, no company: their one next step, in that AI (founder-step.ts)
   const ai = (await signIn("ai@example.com", "google")).b;
   run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-ai', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("ai@example.com"), new Date().toISOString());
   const page = plain(await (await ai.get("/dashboard")).text());
-  assert.ok(page.includes("Get started") && page.includes("No companies for") && !page.includes(LIST));
+  assert.ok(page.includes("Your AI is ready: send it your first message.") && !page.includes("Get started") && page.includes("No companies for") && !page.includes(LIST));
   assert.equal((await ai.get("/start")).status, 200);
 });
 

@@ -1,4 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { dashboardStep, founderStepTick, stepLater } from "./platform/founder-step";
+import { STEP_LATER_PATH } from "./platform/pages/routines-button";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { PAYER_PATH, payerSweep, rightHolders } from "./capabilities/payments/payer";
@@ -524,6 +526,8 @@ const worker = {
       ctx.waitUntil(retryIdeas(env).then((n) => n && console.log("ideas emails sent again", n)).catch((e) => console.log("ideas retry failed", String(e).slice(0, 120))));
       // Daily ideas: the one email a founder said yes to for this morning (ideas/)
       ctx.waitUntil(sendTastes(env).then((n) => n && console.log("ideas for this morning sent", n)).catch((e) => console.log("ideas for this morning failed", String(e).slice(0, 120))));
+      // Where every founder stands, for /admin/stuck (founder-step.ts)
+      ctx.waitUntil(founderStepTick(env).then((r) => (r.written || r.dropped) && console.log("founder steps", JSON.stringify(r))).catch((e) => console.log("founder steps failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
@@ -1130,7 +1134,7 @@ const worker = {
           .catch(() => null);
         return html(companyPageHTML({ ...page, company, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last] = await Promise.all([
+      const [companies, loose, clients, ideas, last, step] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1138,7 +1142,8 @@ const worker = {
           return null;
         }),
         ideasStatus(env.DB, session.user.id).catch(() => null),
-        lastIdeas(env.DB, session.user.id).catch(() => null)
+        lastIdeas(env.DB, session.user.id).catch(() => null),
+        dashboardStep(env, session.user.id)
       ]);
       // An owner without a passkey: asked early, since it waits 24 hours; one that waits: with Remove it (stepup.ts)
       const passkey = await passkeyLine(env.DB, session.user.id, companies.some((c) => c.role === "owner"));
@@ -1150,7 +1155,16 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, companies, loose, passkey, waiting, invites, passing, step, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+    }
+
+    // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---
+    if (url.pathname === STEP_LATER_PATH && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return signInRedirect(request, "/dashboard");
+      const step = String((await request.formData().catch(() => null))?.get("step") || "");
+      await stepLater(env.DB, session.user.id, step).catch((e) => console.error("step later not kept", String(e).slice(0, 120)));
+      return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
     }
 
     // --- Log out (the menu's button, account-nav.ts): a form POST, same
