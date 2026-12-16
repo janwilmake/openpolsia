@@ -647,7 +647,10 @@ export async function saveSecret(
   authSecret: string,
   companyId: string,
   input: { name?: unknown; value?: unknown },
-  level: SecretLevel = "company"
+  level: SecretLevel = "company",
+  /** onlyNew: never replace a value (a member's link, a link's PUT:
+   *  mcp-secret.ts), checked right before the INSERT */
+  o: { onlyNew?: boolean } = {}
 ): Promise<{ secret: { name: string; setAt: string; level: SecretLevel } } | { error: string }> {
   if (level === "account") return { error: "Account secrets are saved in the account (saveAccountSecret)." };
   const t = doLevel(level);
@@ -662,6 +665,8 @@ export async function saveSecret(
   // two saves at once can't pass MAX_SECRETS
   const sealed = (await sealAt(authSecret, level, companyId, null, name, value))!;
   const exists = secretExists(sql, name, level);
+  // (no await from here to the INSERT: a value saved meanwhile is seen)
+  if (exists && o.onlyNew) return { error: "This secret exists now: replacing it needs an admin or the owner." };
   if (!exists && secretCount(sql, level) >= MAX_SECRETS) {
     return { error: t.app ? `At most ${MAX_SECRETS} app secrets per company. Delete one first.` : `At most ${MAX_SECRETS} secrets per company. Delete one first.` };
   }

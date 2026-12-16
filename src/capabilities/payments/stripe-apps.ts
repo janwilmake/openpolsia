@@ -379,9 +379,12 @@ export class CompanyStripe {
     }
   }
 
-  /** The env an app environment gets for payments. */
-  async appEnv(app: string, env: "preview" | "production", settings: StripeAppSettings): Promise<Record<string, string>> {
+  /** The env an app environment gets for payments. live false: a live
+   *  version a member put there (apps.ts trusted) gets LIVE_OFF_KEY and no
+   *  signing secret, never the live key. */
+  async appEnv(app: string, env: "preview" | "production", settings: StripeAppSettings, o: { live?: boolean } = {}): Promise<Record<string, string>> {
     const out: Record<string, string> = { STRIPE_API_HOST };
+    if (env === "production" && o.live === false) return { ...out, STRIPE_KEY: LIVE_OFF_KEY };
     const r = this.row(appHolder(app, env));
     const v = r ? await this.values(r) : null;
     if (v?.key) out.STRIPE_KEY = v.key;

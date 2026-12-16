@@ -58,7 +58,7 @@
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
-import { PASSES_LATER, teamShrank } from "../platform/team-shrank";
+import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
 import { requireDpa } from "../platform/subprocessors";
 import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
@@ -619,6 +619,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!(await deleteMember(db, c.id, person.user_id))) return fail(`${email} isn't in "${c.name}" anymore.`);
       // Every env.COMPANY pass ends (team-shrank.ts); customers stay signed in
       const passesEnded = await teamShrank(env, c.id);
+      // Every repo clone and push link and every preview address they knew stop
+      const linksEnded = await teamLinksOff(env, c.id, true);
       // If they paid for it, that ended (payer.ts)
       await payerGone(env, c.id);
       // Jan, who built its first version (start-build.ts)
@@ -629,9 +631,10 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         removed: email,
         ...(disconnected ? { socialDisconnected: disconnected } : {}),
         ...(passesEnded ? {} : { apps: PASSES_LATER }),
+        ...(linksEnded ? {} : { repoLinks: LINKS_LATER }),
         note: self
           ? `You left "${c.name}": this connection no longer reaches it.`
-          : `Their agent no longer reaches "${c.name}".${disconnected ? ` ${disconnected} social account${disconnected === 1 ? "" : "s"} they connected ${disconnected === 1 ? "was" : "were"} disconnected.` : ""}`
+          : `Their agent no longer reaches "${c.name}"${linksEnded ? `, and every repo clone and push link and preview address stopped (the team's too: make new ones with listRepos clone; listApps shows the new preview addresses)` : ""}.${disconnected ? ` ${disconnected} social account${disconnected === 1 ? "" : "s"} they connected ${disconnected === 1 ? "was" : "were"} disconnected.` : ""} Files, emails or keys they copied while in the team stay with them: replace secrets they could see.`
       });
     }
 
@@ -643,7 +646,10 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         const was = wantRole && isMemberRole(wantRole) && wantRole !== person.role ? wantRole : null;
         if (was) await db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(was, c.id, person.user_id).run();
         // A lower role here too: every env.COMPANY pass ends (team-shrank.ts)
-        const lower = !!was && !atLeast(was, person.role) && !(await teamShrank(env, c.id));
+        // and every repo link (an admin's push links)
+        const lowered = !!was && !atLeast(was, person.role);
+        const lower = lowered && !(await teamShrank(env, c.id));
+        const linksLater = lowered && !(await teamLinksOff(env, c.id, false));
         const o = { companyId: c.id, ownerId: userId, userId: person.user_id };
         // (an evaluation emails nobody)
         const gave = billing ? await giveRight(env, { ...o, email: !isEvalGrant(state.grant) }) : null;
@@ -655,6 +661,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
           email,
           ...(was ? { role: was } : {}),
           ...(lower ? { apps: PASSES_LATER } : {}),
+          ...(linksLater ? { repoLinks: LINKS_LATER } : {}),
           billing,
           note: billing
             ? `We emailed them a page (${state.origin}${PAYER_PATH}${c.id}). You pay until they accept there themselves, signed in, with their own card and limit.`
@@ -667,10 +674,19 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (person.role === "owner") return fail("That's the owner: to hand the company over, use transfer.");
       if (person.role === wantRole) return answer({ email, role: wantRole, note: "Unchanged." });
       await db.prepare(`UPDATE company_member SET role = ? WHERE company_id = ? AND user_id = ?`).bind(wantRole, c.id, person.user_id).run();
-      // A lower role: every env.COMPANY pass ends (team-shrank.ts)
-      const passesLater = !atLeast(wantRole, person.role) && !(await teamShrank(env, c.id));
+      // A lower role: every env.COMPANY pass ends (team-shrank.ts), and
+      // every repo clone and push link (an admin's push links)
+      const lowered = !atLeast(wantRole, person.role);
+      const passesLater = lowered && !(await teamShrank(env, c.id));
+      const linksLater = lowered && !(await teamLinksOff(env, c.id, false));
       waitUntil(teamNote(env, c.id, `${by} made ${email} ${article(wantRole)}.`));
-      return answer({ email, role: wantRole, ...(passesLater ? { apps: PASSES_LATER } : {}) });
+      return answer({
+        email,
+        role: wantRole,
+        ...(passesLater ? { apps: PASSES_LATER } : {}),
+        ...(linksLater ? { repoLinks: LINKS_LATER } : {}),
+        ...(lowered && !linksLater ? { note: "Every repo clone and push link stopped (the team's too: make new ones). As a member they deploy to the preview only; an admin or the owner puts it live." } : {})
+      });
     }
 
     case "transfer": {
@@ -1083,6 +1099,9 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
     await step("removing Jan", () => deleteMember(db, companyId, jan!));
     await endBuilderAccess(env, companyId);
     await step("disconnecting Jan's social accounts", () => disconnectTheirAccounts(env, companyId, jan!));
+    await step("revoking repo links and preview addresses Jan had", async () => {
+      if (!(await teamLinksOff(env, companyId, true))) throw new Error(LINKS_LATER);
+    });
   }
   // The old owner is an admin now (and Jan may be gone): every env.COMPANY
   // pass ends (team-shrank.ts); customers stay signed in

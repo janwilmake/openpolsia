@@ -26,3 +26,21 @@ export async function teamShrank(env: Pick<Env, "DB">, companyId: string, wait =
 
 /** What a caller says when teamShrank couldn't raise it */
 export const PASSES_LATER = "Their sign-ins to the company's apps (env.COMPANY) couldn't be ended right now: they end on their own within 12 hours.";
+
+/** What a caller says when teamLinksOff couldn't revoke the repo links */
+export const LINKS_LATER = "Their repo clone and push links couldn't be revoked right now: revoke them on each repo's page (Revoke links), or remove them again in a minute.";
+
+/** ... and the links they may hold stop too (CompanyDO teamLinksOff):
+ *  every repo clone and push link (tokens aren't per person, so the
+ *  team's too), and for someone who left (previews) the preview addresses.
+ *  true: done; false: it failed (LINKS_LATER). */
+export async function teamLinksOff(env: Pick<Env, "COMPANY_DO">, companyId: string, previews: boolean): Promise<boolean> {
+  try {
+    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { teamLinksOff(previews: boolean): Promise<unknown> };
+    await stub.teamLinksOff(previews);
+    return true;
+  } catch (e) {
+    console.error("team shrank: links not revoked", companyId, String((e as Error)?.message || e).slice(0, 160));
+    return false;
+  }
+}

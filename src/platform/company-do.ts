@@ -1,3 +1,4 @@
+import type { DryRunVersion } from "../capabilities/hosting/app-trust";
 import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn } from "./pricing";
 import { forgetSwitch } from "./subprocessors";
 import { companyCap } from "../capabilities/payments/wallet";
@@ -1396,6 +1397,27 @@ export class CompanyDO extends DurableObject<Env> {
   async teamNote(text: string): Promise<void> {
     await this.ensureInit();
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
+  }
+
+  /** The admin's dry run (admin.ts /admin/api/app-trust/dry-run): which
+   *  app versions from before roles were recorded, live or a rollback away,
+   *  would run without their secrets, live key or phone key once judged, or
+   *  match nothing in the history (app-trust.ts). Writes nothing. */
+  async appTrustDryRun(): Promise<DryRunVersion[]> {
+    await this.ensureInit();
+    return this.apps.trustDryRun();
+  }
+
+  /** Someone left the team, was removed or got a lower role
+   *  (team-shrank.ts teamLinksOff): every repo clone and push link stops,
+   *  and, for someone who left, every preview address gets a new token
+   *  (they knew the old ones). The repo links revoked; throws when a repo
+   *  couldn't be done. */
+  async teamLinksOff(previews: boolean): Promise<{ repoLinks: number; previews: number }> {
+    await this.ensureInit();
+    const rotated = previews ? this.apps.rotatePreviewTokens() : 0;
+    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    return { repoLinks, previews: rotated };
   }
 
   /** An ownership transfer (mcp-members.ts): open cards of these actions

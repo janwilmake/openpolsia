@@ -122,6 +122,11 @@ export interface Env {
   STORAGE_BILLING_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
+  /** From when (ISO time, UTC) app versions from before roles were recorded
+   *  are judged by the company's history (app-trust.ts; the admin's dry
+   *  run first: /admin/api/app-trust/dry-run); unset or empty: they keep
+   *  their secrets as before */
+  APP_TRUST_FROM?: string;
   /** Files from a chat straight to a tool, saveFile (mcp-file-transfer.ts):
    *  unset or empty: off; user ids (comma-separated): on, the tool only for
    *  them; "on": for everyone. Only once Anthropic approved our hosts */
