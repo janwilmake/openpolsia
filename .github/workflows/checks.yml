@@ -9,7 +9,7 @@
 #   its fixtures check (ai-recommend) runs here.
 # Sets that are part of a bigger one run once: social, social-team, social-link, social-inbox, social-gbp, social-inbox-meta, unipile (in
 # mcp), whatsapp (in phone), seo (in app-edge), outreach (in app-mail), pricing (in wallet), payments-reminder (in
-# stripe), do-import, app-queues and app-d1 (in app-wrangler and d1-workerd), admin-audit (in admin), delete-retry
+# stripe), do-import, app-queues and app-d1 (in app-wrangler and d1-workerd), admin-audit and admin-onboarding (in admin), delete-retry
 # (in trash).
 name: Checks
 
@@ -53,7 +53,7 @@ jobs:
             const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
             const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
             const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
-            const out = ["domains", "social", "social-team", "social-link", "social-inbox", "social-gbp", "whatsapp", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "next-step-eval", "setup-reminder-eval", "email-previews", "app-queues", "app-bindings", "do-import", "app-d1", "call-app", "app-company", "social-inbox-meta", "unipile", "seo-reach", "admin-audit", "delete-retry", "dpa", "social-retention"];
+            const out = ["domains", "social", "social-team", "social-link", "social-inbox", "social-gbp", "whatsapp", "seo", "outreach", "payments-reminder", "pricing", "app-build-survey", "queue-sim", "next-step-eval", "setup-reminder-eval", "email-previews", "app-queues", "app-bindings", "do-import", "app-d1", "call-app", "app-company", "social-inbox-meta", "unipile", "seo-reach", "admin-audit", "admin-onboarding", "delete-retry", "dpa", "social-retention"];
             const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
             if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
           '
