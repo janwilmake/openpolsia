@@ -545,7 +545,9 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
           row.company_id,
           row.zone_id,
           iso
-        )
+        ),
+        // Its addresses' provider is ours now (the old one's steps no longer apply: the bare domain can point here)
+        env.DB.prepare(`UPDATE custom_domain SET provider = 'cloudflare' WHERE company_id = ?1 AND (zone = ?2 OR hostname = ?2 OR hostname LIKE '%.' || ?2)`).bind(row.company_id, row.zone)
       ]);
       // Its addresses are read again at Cloudflare within the next cron run
       // (recheckLiveDomains, recheckLiveAliases): one the move broke is

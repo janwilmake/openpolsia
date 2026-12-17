@@ -82,7 +82,7 @@ import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
 import { createMailDomain, getMailDomain } from "../email/mail-domain";
 import { alertIfMovedLapse } from "./domain-dns-move";
-import { liveHereText, makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, type OwnDns } from "./domain-own-dns";
+import { liveHereText, makeOwnRecord, ownDns, ownDnsStatus, ownDnsText, providerOf, type OwnDns } from "./domain-own-dns";
 import { zoneOwner } from "./domain-catchall";
 import { catchallTarget, getAliasByHostname, getRow } from "./host-routes";
 
@@ -239,6 +239,8 @@ export async function connectAppDomain(
 ): Promise<{ ok: true; row: DomainRow | null; own?: OwnDns | null } | { ok: false; error: string; status: number }> {
   let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
+  // The zone is the company's here: Cloudflare, whatever a resolver remembers
+  c = { ...c, provider: await providerOf(env, companyId, c.zone, c.provider) };
   if (opts.exact && c.bareTyped) {
     // The bare domain itself as the address: only where the provider can point it to us
     const p = PROVIDERS[c.provider] || PROVIDERS.other;
@@ -265,13 +267,25 @@ export async function connectAppDomain(
   const alias = row ? await getAlias(env.DB, row.hostname) : null;
   if (opts.other === false) {
     if (alias) await releaseAlias(env, alias, true);
-  } else if (opts.other !== "keep" && row && !alias && (bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
+  } else if (opts.other !== "keep" && row && (alias ? !alias.cf_id : bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
+    // (One added before and not made yet: checked again)
     const b = await addAlias(env, row);
     if (!b.ok) console.log(`${bareOf(row) ? "bare domain with www" : "www with the bare domain"} skipped`, b.status);
   }
   const now = row && (await getRow(env.DB, row.hostname));
-  // A preview's address in a zone that is here: its record too, by every way in (the domain page, ticks, the AI)
-  return { ok: true, row: now, own: domainEnv === "preview" && now ? await pointPreview(env, now) : null };
+  // A preview's address, or the domain itself, in a zone that is here: its
+  // record too, by every way in (the domain page, ticks, the AI)
+  return { ok: true, row: now, own: now && (domainEnv === "preview" || now.hostname === now.zone) ? await pointPreview(env, now) : null };
+}
+
+/** The bare domain that redirects to www, in a zone that is the company's
+ *  here, with no record at all: its Cloudflare hostname, then its record
+ *  (a CNAME at the apex, flattened). One with records stays as it is. */
+async function pointBare(env: Env, alias: AliasRow | null, primary: DomainRow): Promise<AliasRow | null> {
+  if (!alias?.verified_at || alias.cf_id || !bareOf(primary) || (await ownDns(env, alias))?.state !== "missing") return alias;
+  const made = await refreshAlias(env, alias, primary, true, { pointed: true });
+  if (made?.cf_id && (await makeOwnRecord(env, made))?.state === "made") await checkNow(env, [made.hostname]);
+  return made;
 }
 
 /** A production www address whose provider can point the bare domain to us
@@ -460,8 +474,10 @@ export async function addAlias(
   opts: { verified?: boolean; pointed?: boolean } = {}
 ): Promise<{ ok: true; alias: AliasRow | null } | { ok: false; error: string; status: number }> {
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
+  // In a zone that is here, a bare domain without a record gets ours (pointBare)
+  const point = async (a: AliasRow | null) => (opts.pointed ? a : pointBare(env, a, primary));
   const added = await getAlias(env.DB, primary.hostname);
-  if (added) return { ok: true, alias: await refreshAlias(env, added, primary, true, { pointed: opts.pointed }) };
+  if (added) return { ok: true, alias: await point(await refreshAlias(env, added, primary, true, { pointed: opts.pointed })) };
   const other = bareOf(primary) || (await wwwOffer(env.DB, primary));
   if (!other) return { ok: false, error: "Only a www address has a bare domain to add.", status: 400 };
   if (await getAliasByHostname(env.DB, other)) return { ok: false, error: `${other} is already connected to another website.`, status: 409 };
@@ -482,7 +498,7 @@ export async function addAlias(
     throw e;
   }
   const alias = (await getAliasByHostname(env.DB, other))!;
-  return { ok: true, alias: await refreshAlias(env, alias, primary, true, { pointed: opts.pointed }) };
+  return { ok: true, alias: await point(await refreshAlias(env, alias, primary, true, { pointed: opts.pointed })) };
 }
 
 /** Mark the bare domain as proven (Connect with Cloudflare). */
@@ -794,8 +810,9 @@ export async function diagnoseRow(env: Env, row: DomainRow, alias: AliasRow | nu
     txt: row.verified_at ? null : { name: txtName(row.hostname), value: txtValue(row.token) },
     apexTxt: alias && !alias.verified_at ? { name: txtName(alias.hostname), value: txtValue(row.token) } : null,
   });
-  // A zone that isn't found (yet) keeps the provider we knew
-  const provider: ProviderKey = snap.zoneFound ? snap.provider : ((row.provider as ProviderKey) || "other");
+  // A zone that isn't found (yet) keeps the provider we knew; one that is the company's here is ours
+  const zone = snap.zoneFound ? snap.zone : row.zone || snap.zone;
+  const provider = await providerOf(env, row.company_id, zone, snap.zoneFound ? snap.provider : ((row.provider as ProviderKey) || "other"));
   const h = snap.host;
   const behind = behindProxy(h, snap, provider) ? await throughProxy(env, row) : null;
   // Not behind it, and not us either: it may still send visitors to the company
@@ -830,7 +847,6 @@ export async function diagnoseRow(env: Env, row: DomainRow, alias: AliasRow | nu
     if (alias && !alias.verified_at) diagnosis.moveSeen[txtName(alias.hostname)] = await hasTxt(txtName(alias.hostname), txtValue(row.token));
   }
   const now = new Date().toISOString();
-  const zone = snap.zoneFound ? snap.zone : row.zone || snap.zone;
   await env.DB
     .prepare(`UPDATE custom_domain SET zone = ?, provider = ?, diagnosis = ?, dns_checked_at = ? WHERE hostname = ?`)
     .bind(zone, provider, JSON.stringify(diagnosis), now, row.hostname)
@@ -902,6 +918,11 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
     const d = await diagnoseRow(env, r, alias, !!opts.forceDns);
     r = d.row;
     diagnosis = d.diagnosis;
+  } else if (r.provider !== "cloudflare") {
+    // Live, so not checked: its zone moved here since keeps no old provider's steps (the bare domain's)
+    const p = await providerOf(env, r.company_id, r.zone, (r.provider as ProviderKey) || "other");
+    if (p !== r.provider) await saveZone(env.DB, r.hostname, r.zone, p);
+    r = { ...r, provider: p };
   }
   // A move: switched once the record reaches us (looked at on every check,
   // so the page sees it within seconds), Cloudflare asked to check at once

@@ -9,7 +9,10 @@
 // (a CNAME next to them would take their answers).
 //
 // A live version's address: never made by us, as adding or changing it can
-// take a working site down for minutes. Its steps stay the usual ones
+// take a working site down for minutes (a "*" record may serve it now). One
+// exception: the domain itself (or the bare domain that redirects to www)
+// with no record at all. No "*" covers it, so nothing is served there and
+// making its record takes nothing down. Its steps stay the usual ones
 // (domain-guide.ts, domain-move.ts) with liveHereText on top: the records go
 // in with the domains tool.
 //
@@ -19,7 +22,7 @@
 import { getDomain } from "tldts";
 import type { Env } from "../../platform/types";
 import { edgeAccount, edgeCall, edgeZone, getCatchall, zoneOwner, type DnsRec } from "./domain-catchall";
-import { CNAME_TARGET } from "./domain-guide";
+import { CNAME_TARGET, type ProviderKey } from "./domain-guide";
 import type { CustomDomainRow } from "./domains";
 
 const clean = (s: unknown) => String(s ?? "").trim().toLowerCase().replace(/\.$/, "");
@@ -80,6 +83,16 @@ export async function ownDns(env: Env, row: Row): Promise<OwnDns | null> {
     if (c?.state === "live" && c.company_id === row.company_id) return { ...base, state: "catchall" };
   }
   return { ...base, state: "missing" };
+}
+
+/** The provider to go by for a company's zone: Cloudflare (ours) while the
+ *  zone is the company's here and in use, whatever DNS showed (`shown`):
+ *  after a move a resolver can answer the old nameservers for a day or two
+ *  (their TTL), and a stored provider is from before. */
+export async function providerOf(env: Env, companyId: string, zone: string, shown: ProviderKey): Promise<ProviderKey> {
+  if (shown === "cloudflare") return shown;
+  const z = await zoneHere(env, { hostname: zone, company_id: companyId }).catch(() => null);
+  return z && !("failed" in z) ? "cloudflare" : shown;
 }
 
 /** Make the missing record of a preview's address, only once its hostname
