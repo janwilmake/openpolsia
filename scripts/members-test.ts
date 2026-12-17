@@ -2527,25 +2527,36 @@ const cbor = (v: any): Buffer => {
 };
 const b64u = (b: Buffer) => b.toString("base64url");
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest();
-const authenticator = (host = "openpolsia.com") => {
+// on the page of host; the credential is for the options' rp id (else host),
+// as a browser makes it. related: false is a browser without Related Origin
+// Requests: an rp id other than the page's host throws a SecurityError.
+const securityError = () => Object.assign(new Error("The relying party ID is not a registrable domain suffix of the origin"), { name: "SecurityError" });
+const authenticator = (host = "openpolsia.com", related = true) => {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
   const credId = Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
   let count = 0;
-  const rp = sha(host);
+  let rpId = host;
   const flags = (uv: boolean) => 0x01 | (uv ? 0x04 : 0);
   const counter = () => { const b = Buffer.alloc(4); b.writeUInt32BE(++count); return b; };
   return {
+    get rpId() { return rpId; },
     create(options: any, uv = true) {
+      rpId = options.rp?.id ?? host;
+      if (rpId !== host && !related) throw securityError();
+      const rp = sha(rpId);
       const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge: options.challenge, origin: `https://${host}`, crossOrigin: false }));
       const cose = cbor(new Map<number, any>([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, "base64url")], [-3, Buffer.from(jwk.y, "base64url")]]));
       const len = Buffer.alloc(2); len.writeUInt16BE(credId.length);
       const authData = Buffer.concat([rp, Buffer.from([flags(uv) | 0x40]), counter(), Buffer.alloc(16), len, credId, cose]);
       return { id: b64u(credId), rawId: b64u(credId), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64u(clientDataJSON), attestationObject: b64u(cbor({ fmt: "none", attStmt: {}, authData })), transports: ["internal", "hybrid"] } };
     },
-    get(options: any, uv = true) {
-      const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin: `https://${host}`, crossOrigin: false }));
-      const authenticatorData = Buffer.concat([rp, Buffer.from([flags(uv)]), counter()]);
+    /** on: the page's host (another of the sites the rp id allows) */
+    get(options: any, uv = true, on = host) {
+      if (options.rpId && options.rpId !== on && !related) throw securityError();
+      if (options.rpId && options.rpId !== rpId) throw Object.assign(new Error("No passkey for this site"), { name: "NotAllowedError" });
+      const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: options.challenge, origin: `https://${on}`, crossOrigin: false }));
+      const authenticatorData = Buffer.concat([sha(rpId), Buffer.from([flags(uv)]), counter()]);
       const signature = signData("sha256", Buffer.concat([authenticatorData, sha(clientDataJSON)]), privateKey);
       return { id: b64u(credId), rawId: b64u(credId), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(authenticatorData), signature: b64u(signature) } };
     }
@@ -2593,7 +2604,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   assert.equal(reg.status, 200, await reg.clone().text());
   assert.equal(reg.headers.get("set-cookie"), null, "adding one is no check");
   const row = q(`SELECT user_id, rp_id, ready_at FROM account_passkey`)[0];
-  assert.deepEqual([row.user_id, row.rp_id], ["u1", "openpolsia.com"]);
+  assert.deepEqual([row.user_id, row.rp_id], ["u1", "firmkit.ai"], "made on openpolsia.com, for both sites");
   assert.ok(Math.abs(row.ready_at - Date.now() - PASSKEY_WAIT_MS) < 60_000);
   assert.deepEqual(mails.map((m) => [m.to, m.subject]), [["owner@example.com", "A passkey was added to your account"]]);
   const link = REMOVE_LINK.exec(mails[0].text)![1];
@@ -2745,6 +2756,96 @@ await test("a key made up by a script on our other site: with a passkey on openp
   assert.equal(both.filter((b) => b.status === 200).length, 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey WHERE ready_at > ?`, Date.now() + PASSKEY_WAIT_MS - 60_000)[0].n, 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey`)[0].n, 1);
+});
+
+await test("one passkey for both sites: made for firmkit.ai on either, checked on both against the page's own origin; /.well-known/webauthn lists both; one from before works on its own host only; a browser without related origins gets this host's own or is told where to go", async () => {
+  main.exec(`DELETE FROM account_passkey`);
+  main.exec(`DELETE FROM account_passkey_hold`);
+  const cookie = await sessionCookie("u1");
+  const AI = "https://firmkit.ai";
+  const [op, fk] = [passkeyApi(cookie), passkeyApi(cookie, AI)];
+  const ready = () => main.exec(`UPDATE account_passkey SET ready_at = 0`);
+  const check = async (api: ReturnType<typeof passkeyApi>, a: ReturnType<typeof authenticator>, on: string, body: Record<string, unknown> = {}) => {
+    const o = await (await api("auth/options", body)).json();
+    return { o, r: await api("auth/verify", { challengeId: o.challengeId, response: a.get(o.options, true, on) }) };
+  };
+  // The file the browser reads: on firmkit.ai only, JSON, both origins
+  const wk = await call(`${AI}/.well-known/webauthn`);
+  assert.equal(wk.status, 200);
+  assert.match(wk.headers.get("content-type") || "", /^application\/json/);
+  assert.deepEqual(await wk.json(), { origins: ["https://openpolsia.com", "https://firmkit.ai"] });
+  assert.doesNotMatch(await (await call(`${ORIGIN}/.well-known/webauthn`)).text(), /origins/, "not the rp id's host: not here");
+  // Made on openpolsia.com: for firmkit.ai
+  const a = authenticator();
+  const ro = await (await op("register/options")).json();
+  assert.equal(ro.options.rp.id, "firmkit.ai");
+  assert.equal((await op("register/verify", { challengeId: ro.challengeId, response: a.create(ro.options) })).status, 200);
+  assert.deepEqual(q(`SELECT rp_id FROM account_passkey`), [{ rp_id: "firmkit.ai" }]);
+  ready();
+  // ... checked on both sites, each against its own origin
+  for (const [api, on] of [[op, "openpolsia.com"], [fk, "firmkit.ai"]] as const) {
+    const { o, r } = await check(api, a, on);
+    assert.equal(o.options.rpId, "firmkit.ai", on);
+    assert.equal(r.status, 200, `${on}: ${await r.clone().text()}`);
+  }
+  // A response made on one site's page, sent to the other: refused (the POSTs are same-origin, the origin is that site's)
+  for (const [api, on] of [[op, "firmkit.ai"], [fk, "openpolsia.com"], [op, "firmkit.cc"]] as const) assert.equal((await check(api, a, on)).r.status, 400, `made on ${on}`);
+  // firmkit.ai's pages: no "elsewhere" any more
+  const wes = (await wait(owner, { action: "invite", email: "wes2@example.com", role: "admin", company: "kilo" })).confirmationId;
+  const there = await (await call(`${AI}/approvals/${wes}`, { headers: { cookie } })).text();
+  assert.match(there, /Verify it's you<\/a> first/);
+  assert.doesNotMatch(there, /Your passkey is on/);
+  assert.match(await (await call(`${ORIGIN}/approvals/passkeys`, { headers: { cookie } })).text(), /<b>openpolsia\.com and firmkit\.ai<\/b>, added/);
+  // A registration for any other rp id, or from another origin: refused
+  const forFirmkitCc = await (await op("register/options", {}, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).json();
+  assert.equal((await op("register/verify", { challengeId: forFirmkitCc.challengeId, response: authenticator("openpolsia.com").create({ ...forFirmkitCc.options, rp: { id: "firmkit.cc" } }) }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).status, 400);
+  const fromCc = await (await op("register/options", {}, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).json();
+  assert.equal((await op("register/verify", { challengeId: fromCc.challengeId, response: authenticator("firmkit.cc").create(fromCc.options) }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).status, 400);
+  main.exec(`DELETE FROM account_passkey WHERE id LIKE 'testkey_%'`);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_passkey`)[0].n, 1);
+
+  // A browser without related origins on openpolsia.com: its call for firmkit.ai throws; it can't use that passkey here, and is told where it can
+  const old = authenticator("openpolsia.com", false);
+  assert.throws(() => old.get({ rpId: "firmkit.ai", challenge: "x" }), { name: "SecurityError" });
+  const told = await op("auth/options", { local: true });
+  assert.equal(told.status, 400);
+  assert.deepEqual(await told.json(), { error: "This browser can't use your passkey on openpolsia.com.", site: "https://firmkit.ai" });
+  // ... it adds one of openpolsia.com's own (a check first, as any second one), which works there as before
+  const ko = await (await op("register/options", { local: true }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).json();
+  assert.equal(ko.options.rp.id, "openpolsia.com");
+  assert.throws(() => old.create(ro.options), { name: "SecurityError" }, "firmkit.ai's options: thrown");
+  assert.equal((await op("register/verify", { challengeId: ko.challengeId, response: old.create(ko.options) }, await stepCookie(cookie, "u1", Date.now(), "passkeys"))).status, 200);
+  assert.deepEqual(q(`SELECT rp_id FROM account_passkey WHERE id NOT LIKE 'testkey_%' ORDER BY created_at`), [{ rp_id: "firmkit.ai" }, { rp_id: "openpolsia.com" }]);
+  main.exec(`DELETE FROM account_passkey WHERE id LIKE 'testkey_%'`);
+  ready();
+  const local = await check(op, old, "openpolsia.com", { local: true });
+  assert.equal(local.o.options.rpId, "openpolsia.com");
+  assert.deepEqual(local.o.options.allowCredentials.map((c: any) => c.id), [q(`SELECT id FROM account_passkey WHERE rp_id = 'openpolsia.com'`)[0].id]);
+  assert.equal(local.r.status, 200);
+  // Without local: both sites' one first
+  assert.equal((await (await op("auth/options")).json()).options.rpId, "firmkit.ai");
+
+  // A passkey from before (made for openpolsia.com): works there, checked with its own rp id; firmkit.ai sends the founder there
+  main.exec(`DELETE FROM account_passkey WHERE rp_id = 'firmkit.ai'`);
+  const before = await check(op, old, "openpolsia.com");
+  assert.equal(before.o.options.rpId, "openpolsia.com");
+  assert.equal(before.r.status, 200);
+  const elsewhere = await fk("auth/options");
+  assert.equal(elsewhere.status, 400);
+  assert.equal((await elsewhere.json()).error, "Your passkey works on openpolsia.com: approve there.");
+  assert.ok((await (await call(`${AI}/approvals/${wes}`, { headers: { cookie } })).text()).includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${wes}">approve there</a>`));
+  assert.match(await (await call(`${ORIGIN}/approvals/passkeys`, { headers: { cookie } })).text(), /<b>openpolsia\.com<\/b>, added/);
+  // ... and on firmkit.ai a new one needs a check first, which only openpolsia.com can give
+  assert.equal((await fk("register/options")).status, 403);
+
+  // The page's script: asks the browser first, then again for this host's own on a SecurityError
+  const page = await (await call(`${ORIGIN}/approvals/verify?next=%2Fapprovals`, { headers: { cookie } })).text();
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page)![1];
+  assert.doesNotThrow(() => new Function(script));
+  assert.match(script, /getClientCapabilities\(\)[\s\S]*relatedOrigins===false/);
+  assert.match(script, /e\.name==='SecurityError'/);
+  assert.match(script, /post\('auth\/options',\{purpose:purpose,local:local\}\)/);
+  main.prepare(`UPDATE confirmation SET status = 'declined' WHERE id = ?`).run(wes);
 });
 
 await test("the passkeys page: lists them; removing one needs a check made for that", async () => {
