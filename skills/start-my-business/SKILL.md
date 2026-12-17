@@ -111,6 +111,10 @@ Every page and app you build follows the company's "Brand" document (`readFile`)
 
 When the product itself needs AI (answers from the company's documents, summaries, a support chat, transcribing voice notes, reading photos and receipts, making images), read ai-in-apps.md (in this skill). When it makes files (invoices, quotes, tickets, certificates), or to see how any page looks, read screenshots-and-pdfs.md. Looking up businesses and places (Google Places): google-places.md. No API keys: the costs come from the company's monthly budget.
 
+## Bigger apps: check before you build
+
+Landing pages, forms, small apps and this skill's recipes are checked with `testApp`, `testAppWrite` and `screenshotPage` from any client, a phone too. A complex app of your own (logins with account areas, charts and filters, multi-step flows in the page, many screens) needs a browser you control in this chat, and a native app a simulator (the mobile-app skill; an installable web app needs neither). Not in your tool list: stop before building, say why in a sentence or two and point the founder to https://openpolsia.com/claude-code. They may overrule after your warning; then check what you can and say plainly what you couldn't.
+
 ## Customer login
 
 When customers need their own page (a client portal, a course, a membership, a SaaS account, their orders), read customer-login.md (in this skill): Google, Microsoft and email sign-in links in a few lines, and user.team for who may do what, no passwords and no setup for the founder. An admin page on the company itself (its files, apps, team, usage): env.COMPANY, in the same file.

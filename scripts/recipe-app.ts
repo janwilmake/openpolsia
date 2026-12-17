@@ -16,6 +16,7 @@ import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { APP_AUTH_API_HOST, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { STRIPE_API_HOST, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
+import { saveSecret } from "../src/platform/secrets";
 
 let passed = 0;
 let failed = 0;
@@ -154,14 +155,19 @@ export function memoryR2() {
 
 /** A company with one app of a recipe, deployed to its preview. ai: env.AI.run's answer;
  *  browser: env.BROWSER's methods; files: env.FILES in memory; stripe: the app's Stripe key
- *  and webhook secret (fakeStripe answers the API); auth: the platform's sign-in API (login). */
+ *  and webhook secret (fakeStripe answers the API); auth: the platform's sign-in API (login);
+ *  secrets: the company's secrets (name -> value), as uploadSecretLink saves them. */
 export async function setup(
   app: string,
   appFiles: Record<string, string>,
-  o: { ai?: (model: string, inputs: any) => any; browser?: Record<string, (...a: any[]) => any>; files?: boolean; stripe?: boolean; auth?: boolean; team?: Record<string, TeamRole> } = {}
+  o: { ai?: (model: string, inputs: any) => any; browser?: Record<string, (...a: any[]) => any>; files?: boolean; stripe?: boolean; auth?: boolean; team?: Record<string, TeamRole>; secrets?: Record<string, string> } = {}
 ) {
   resetAppAuthOnCache();
   const c = fakeCompany();
+  for (const [name, value] of Object.entries(o.secrets || {})) {
+    const r = await saveSecret(c.sql, "test-auth-secret", "c1", { name, value });
+    assert.ok("secret" in r, JSON.stringify(r));
+  }
   if (o.ai) c.hosts.exports.AppAI = () => ({ run: async (model: string, inputs: any) => o.ai!(model, inputs) });
   if (o.browser) (c.hosts.exports as any).AppBrowser = () => o.browser;
   if (o.files || o.auth) c.workerEnv.DB = capsD1(c.workerEnv.DB);

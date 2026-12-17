@@ -1,7 +1,7 @@
 // Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
 // AI's know-how and voice, as skills the founder's own Claude loads from
 // this server: start-my-business, weekly-review, grow, answer-email,
-// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work, compliance-pack. Each is a folder skills/<name>/ in the repo
+// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work, compliance-pack, mobile-app. Each is a folder skills/<name>/ in the repo
 // (SKILL.md with YAML frontmatter, plus supporting files), bundled into
 // the worker as text (wrangler.json "rules"; md.d.ts).
 //
@@ -87,6 +87,10 @@ import clientMonthly from "../../skills/client-work/monthly.md";
 import clientPortal from "../../skills/client-work/portal.md";
 import complianceSkill from "../../skills/compliance-pack/SKILL.md";
 import complianceTemplates from "../../skills/compliance-pack/templates.md";
+import mobileSkill from "../../skills/mobile-app/SKILL.md";
+import mobileInstallable from "../../skills/mobile-app/installable.md";
+import mobileStores from "../../skills/mobile-app/stores.md";
+import mobileStoreCheck from "../../skills/mobile-app/store-check.md";
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 /** How long a host may treat a listing or a file as current */
@@ -108,7 +112,8 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "run-ads": { "SKILL.md": adsSkill, "creatives.md": adsCreatives },
   "setup-routines": { "SKILL.md": routinesSkill, "clients.md": routinesClients },
   "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal },
-  "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates }
+  "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates },
+  "mobile-app": { "SKILL.md": mobileSkill, "installable.md": mobileInstallable, "stores.md": mobileStores, "store-check.md": mobileStoreCheck }
 };
 
 /** Files made from the code, served with a skill's own (in the brand's
