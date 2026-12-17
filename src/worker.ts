@@ -83,7 +83,7 @@ import {
   refreshAccount,
   getAccount
 } from "./capabilities/payments/stripe-connect";
-import { giveOwnAccounts, settleSharedLinks } from "./capabilities/payments/stripe-owner";
+import { giveOwnAccounts, settleSharedLinks } from "./capabilities/payments/stripe-owner-move";
 import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { renderPricePage } from "./platform/pages/price-pages";

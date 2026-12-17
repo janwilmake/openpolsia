@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { giveOwnAccounts, makeOwnerAccount, onlyItsOwner, ownerAccountOf, removeCompanySharing, settleSharedLinks, startSharing } from "../src/capabilities/payments/stripe-owner";
+import { makeOwnerAccount, onlyItsOwner, ownerAccountOf, removeCompanySharing, startSharing } from "../src/capabilities/payments/stripe-owner";
+import { giveOwnAccounts, settleSharedLinks } from "../src/capabilities/payments/stripe-owner-move";
 import { isSharing, refusedBySharing } from "../src/capabilities/payments/stripe-sharing";
 import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps } from "../src/capabilities/payments/stripe-approval-link";
 import { STRIPE_SHARED_LINK_ACTION, stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
@@ -974,7 +975,7 @@ await test("the cron takes companies in a new order each run: one that keeps fai
     order.add(rows.map((r) => r.company_id).join());
   }
   assert.ok(order.size > 1);
-  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-owner.ts"), "utf8"), /WHERE s\.ended_at IS NULL ORDER BY RANDOM\(\) LIMIT 25/);
+  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-owner-move.ts"), "utf8"), /WHERE s\.ended_at IS NULL ORDER BY RANDOM\(\) LIMIT 25/);
 });
 
 await test("why a company can't use the founder's account: blocked by the database; its own record; or not checked (a failed read never says someone is in it)", async () => {
