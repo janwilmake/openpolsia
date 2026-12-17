@@ -31,8 +31,8 @@
 // - deleteCompany (an account tool, mcp-account.ts): what goes, Delete and
 //   Keep it, then Undo (delete-company.ts). Only its view is here.
 // - setupDomain and domainStatus (company tools, mcp-dashboard.ts): a
-//   domain's steps and their live state (domain-progress.ts), polled while
-//   open (domain-app.ts). Only its view is here.
+//   domain's steps and their live state (domain-progress.ts), read only
+//   (domain-app.ts). Only its view is here.
 //
 // The MCP Apps extension (io.modelcontextprotocol/ui, spec 2026-01-26:
 // github.com/modelcontextprotocol/ext-apps, specification/2026-01-26/

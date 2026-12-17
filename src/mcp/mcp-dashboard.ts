@@ -52,7 +52,7 @@ import { companyAddress } from "../platform/hosts";
 import { companyBrand, linkSite } from "../platform/brand";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
 import { companyReg, mailRecordsForBought, regView } from "../capabilities/domains/domain-sales";
-import { applyMailRecords } from "../capabilities/domains/domain-cloudflare";
+import { applyMailRecords, mailZone } from "../capabilities/domains/domain-cloudflare";
 import { edgeAccount, zoneOwner } from "../capabilities/domains/domain-catchall";
 import { domainProgress, mailStartOf, platformProgress, type AddressFacts, type MailFacts, type ProgressRecord } from "../capabilities/domains/domain-progress";
 import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos";
@@ -329,6 +329,7 @@ function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>
     status,
     receiving: v.receiving,
     records: (v.records || []).map((r) => ({ type: r.type, name: r.name, value: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}), ok: r.ok })),
+    since: row.created_at,
     ...(cfOrigin && status === "pending" && row.resend_domain_id ? { connectWithCloudflare: `${cfOrigin}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: row.company_id, domain: row.domain })}` } : {})
   };
 }
@@ -362,7 +363,7 @@ async function progressOf(
   };
   const first = domainProgress(base);
   if (o.mailRow || !first.steps.some((x) => x.key === "mail")) return first;
-  // No email on it yet: may it start by itself (read only: the view or the AI starts it)
+  // No email on it yet: may it start (read only: only setupDomain connect starts it, autoMail)
   const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
   const records = first.steps.find((x) => x.key === "records" || x.key === "nameservers" || x.key === "registration");
   const mailStart = await mailStartOf(env, {
@@ -412,6 +413,39 @@ async function startMail(ctx: ToolContext, domain: string, localPart?: string, m
   const apps = (await appSenders(ctx))(view.domain);
   if (here) return { ...view, apps, recordsAdded: here.done ? "all" : here.error || `${here.left} left` };
   return { ...view, apps };
+}
+
+/** setupDomain connect on the website's domain: email starts by itself
+ *  where its records are ours to add (bought here, or moved or granted
+ *  here) and its nameservers really are ours now (mailZone, as the records
+ *  need), when mailStartOf, checked now, says ready. null: not started,
+ *  the mail step says why. Never throws: the connect succeeded either way. */
+async function autoMail(ctx: ToolContext, zone: string): Promise<Record<string, unknown> | null> {
+  try {
+    const env = ctx.env!;
+    if (await getMailDomain(ctx.db, ctx.companyId, zone)) return null;
+    const owner = await zoneOwner(ctx.db, zone);
+    const acct = owner && owner.companyId === ctx.companyId ? edgeAccount(env, owner.account) : null;
+    if (!acct || !(await mailZone(acct.token, zone)).ok) return null;
+    const reg = owner!.source === "registration" ? await companyReg(ctx.db, ctx.companyId, zone).catch(() => null) : null;
+    const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
+    const s = await mailStartOf(env, {
+      companyId: ctx.companyId,
+      ownerId: company?.user_id ?? null,
+      domain: zone,
+      path: reg ? "bought" : "moved",
+      zoneActive: true,
+      registeredAt: reg?.registered_at ?? null
+    });
+    if (s.kind !== "ready" || !(await mailGate(ctx)).eligible) return null;
+    const r = await startMail(ctx, zone);
+    if ("error" in r) return { mailNotStarted: r.error, ...("takeover" in r ? { takeover: r.takeover, note: r.note } : {}) };
+    if ("recordsAdded" in r && r.recordsAdded === "all") return { mailStarted: `email on ${zone} (${r.address})` };
+    return { mailNotFinished: `Email on ${zone} is set up, but its records didn't all go in (${"recordsAdded" in r ? r.recordsAdded : "not here"}): emailSetupStatus shows them.` };
+  } catch (e) {
+    console.error("auto mail failed", String(e).slice(0, 200));
+    return { mailNotStarted: "Email didn't start: ask again with setupEmail domain." };
+  }
 }
 
 /** The address the company sends from when it asks for none: its own
@@ -522,7 +556,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupDomain: tool({
       description:
-        'www, the bare domain, "*", email and a preview: a switch each. Answers with the domain\'s steps and the records the founder adds at their provider. Email starts by itself when its records are ours to add and no mail runs elsewhere (mailStarted). More: readSkill start-my-business, file domains-and-email.md.',
+        'www, the bare domain, "*", email and a preview: a switch each. Answers with the domain\'s steps and the records the founder adds at their provider. On the website\'s domain, email starts by itself (mailStarted) when its DNS is here, no mail runs elsewhere and the domain is over a day old; email false: never. More: readSkill start-my-business, file domains-and-email.md.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
@@ -534,7 +568,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         bare: z.boolean().default(true).describe("example.com itself; with www, one redirects to the other"),
         preview: z.boolean().default(false).describe("Also the preview, on preview.example.com (preview-shop. for shop.)"),
         wildcard: z.boolean().default(false).describe('"*": apps on subdomains without a step for the founder'),
-        email: z.boolean().default(false).describe("Email on the domain (website only)"),
+        email: z.boolean().optional().describe("Email on the domain (website only). Left out: it starts by itself where its DNS is here and nothing is in the way; false: never"),
         primary: z.boolean().default(false).describe("Make this the app's main address (default: only its first)"),
         firmkitDns: z
           .boolean()
@@ -555,26 +589,21 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const name = cleanAppName(app);
         if (!name) return { error: "Unknown app name." };
         if (name !== MAIN_APP && !ctx.apps?.hasApp(name)) return { error: `There is no app called ${name}.` };
-        const r = await setupDomain(ctx.env, ctx.companyId, name, domain, { www, bare, preview, wildcard, email: email && name === MAIN_APP }, { primary, env: version });
+        const r = await setupDomain(ctx.env, ctx.companyId, name, domain, { www, bare, preview, wildcard, email: email === true && name === MAIN_APP }, { primary, env: version });
         if (!r.ok) return { error: r.error };
         // Nothing set up because of a daily limit: an error, its reason first
         if (r.limited) return { error: `Nothing was set up: ${r.limited}`, zone: r.zone, ...(r.errors.length > 1 ? { notSetUp: r.errors } : {}) };
         await ctx.apps?.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
-        let steps = await stepsOf(ctx, version === "preview" ? domain : r.zone, false);
-        // Its zone is ours and nothing is in the way (domain-progress.ts mailStartOf): email starts now
-        const auto = "progress" in steps && steps.progress?.steps.find((x) => x.key === "mail")?.action?.auto && !(await getMailDomain(ctx.db, ctx.companyId, r.zone));
-        let mailStarted: Record<string, unknown> | null = null;
-        if (auto && (await mailGate(ctx)).eligible) {
-          mailStarted = await startMail(ctx, r.zone);
-          steps = await stepsOf(ctx, r.zone, false);
-        }
+        // The website on the domain itself (or its www), email not turned off: it may start by itself
+        const host = cleanDomain(domain);
+        const mail = email === undefined && name === MAIN_APP && version !== "preview" && (host === r.zone || host === "www." + r.zone) ? await autoMail(ctx, r.zone) : null;
         return {
           zone: r.zone,
           ...(r.notice ? { notice: r.notice } : {}),
           ...(r.errors.length ? { notSetUp: r.errors } : {}),
-          ...(mailStarted ? ("error" in mailStarted ? { mailNotStarted: mailStarted.error } : { mailStarted: `email on ${r.zone} (${mailStarted.address})` }) : {}),
-          ...steps
+          ...(mail || {}),
+          ...(await stepsOf(ctx, version === "preview" ? domain : r.zone, false))
         };
       }
     }),
@@ -636,7 +665,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves, also when asked again for a waiting domain), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
+        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),
@@ -649,13 +678,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
         if (mine && mine.status !== "failed") {
-          if (localPart === undefined && !makeDefault) {
-            // Waiting for its records, in a zone that is ours: they are made now (the steps view's button)
-            const here = mine.status === "pending" && mine.resend_domain_id ? await mailRecordsHere(ctx.env, ctx.companyId, mine.domain) : null;
-            if (!here) return { error: `Email on ${mine.domain} is already set up (emailSetupStatus shows it).` };
-            const view = await mailView(ctx, (await getMailDomain(ctx.db, ctx.companyId, mine.domain)) || mine);
-            return { ...view, apps: (await appSenders(ctx))(view.domain), recordsAdded: here.done ? "all" : here.error || `${here.left} left` };
-          }
+          if (localPart === undefined && !makeDefault) return { error: `Email on ${mine.domain} is already set up (emailSetupStatus shows it).` };
           if (localPart !== undefined) {
             const r = await setLocalPart(ctx.db, ctx.companyId, localPart, mine.domain);
             if (!r.ok) return { error: r.error };

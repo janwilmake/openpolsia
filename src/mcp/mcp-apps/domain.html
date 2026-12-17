@@ -44,7 +44,6 @@
   button.c { background: none; color: var(--forest); height: 20px; padding: 0 6px; margin: 0; flex: none; }
   button.a { background: none; border: 0; padding: 0; height: auto; color: var(--forest); text-decoration: underline; text-underline-offset: 2px; font: inherit; margin: 0; }
   button:disabled { opacity: .5; cursor: default; }
-  .err { color: var(--rust); font-size: 12px; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -75,9 +74,9 @@
       return;
     }
     if (m.method === "ui/notifications/tool-result") gotResult(m.params);
-    else if (m.method === "ui/notifications/tool-input") { input = (m.params && m.params.arguments) || {}; if (!company && typeof input.company === "string") company = input.company; }
+    else if (m.method === "ui/notifications/tool-input") { var a = m.params && m.params.arguments; if (!company && a && typeof a.company === "string") company = a.company; }
     else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
-    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) { if (m.method === "ui/resource-teardown") stop(); post({ jsonrpc: "2.0", id: m.id, result: {} }); }
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) { if (m.method === "ui/resource-teardown") { stopped = true; stop(); } post({ jsonrpc: "2.0", id: m.id, result: {} }); }
   });
   function applyContext(c) {
     if (!c) return;
@@ -103,63 +102,51 @@
   }
 
   // ---------- State ----------
-  // p: the progress (domainStatus steps); domain: what the polls ask for;
-  // none: an answer with nothing to show (another action's)
-  var p = null, domain = null, company = null, none = false, checkedAt = null, input = {};
-  var busy = {}, errors = {}, tried = {}, timer = null, started = Date.now();
-  var POLL_MS = 15000, POLL_FOR_MS = 30 * 60000;
+  // The view only reads: it never changes anything. A step's button sends
+  // the founder's own message to their AI (ui/message), which acts.
+  // p: the progress (domainStatus steps); domain: what a check asks for
+  var p = null, domain = null, company = null, none = false, stopped = false, timer = null, started = Date.now(), seen = true;
+  // Checked again only from a fresh answer (not one replayed when an old
+  // chat opens), only while it is on screen, only while the open step
+  // waits on us, and for 10 minutes at most
+  var POLL_MS = 30000, POLL_FOR_MS = 10 * 60000, FRESH_MS = 3 * 60000;
 
   function gotResult(r) {
     var co = r && r._meta && r._meta["com.openpolsia/company"];
     if (typeof co === "string" && co) company = co;
     var d = r && !r.isError ? parse(r) : {};
-    if (d.progress) { show(d.progress); return; }
-    // domainStatus check: the steps of its address
-    if (d.connected && typeof d.hostname === "string") { domain = d.hostname; poll(); return; }
-    // A record or an address changed (setupDomain addRecord, address): that domain's steps
-    var named = input.domain || input.hostname;
-    if (!d.error && r && !r.isError && /^(addRecord|updateRecord|deleteRecord|address)$/.test(input.action) && typeof named === "string") { domain = named.replace(/^\*\./, ""); poll(); return; }
+    if (d.progress) { show(d.progress, true); return; }
+    // domainStatus check: a button for that address's steps
+    if (d.connected && typeof d.hostname === "string") { domain = d.hostname; render(); return; }
     if (!p) { none = true; render(); }
   }
-  function show(progress) {
-    p = progress; none = false; checkedAt = new Date();
+  function openStep() { var l = (p && p.steps) || []; for (var i = 0; i < l.length; i++) if (l[i].state !== "done") return l[i]; return null; }
+  function show(progress, first) {
+    p = progress; none = false;
     if (p.domain && p.path !== "platform") domain = p.domain;
+    var at = Date.parse(p.checkedAt || "");
+    if (first && !(at && Date.now() - at < FRESH_MS)) started = 0;
     schedule();
     render();
-    autoSteps();
   }
   function stop() { if (timer) clearTimeout(timer); timer = null; }
+  function polling() {
+    var o = openStep();
+    return !stopped && !!domain && !!o && o.who === "us" && o.state === "waiting" && Date.now() - started < POLL_FOR_MS;
+  }
   function schedule() {
     stop();
-    if (!p || p.done || !domain || Date.now() - started > POLL_FOR_MS) return;
-    timer = setTimeout(function () { timer = null; if (document.visibilityState === "hidden") schedule(); else poll(); }, POLL_MS);
+    if (!polling()) return;
+    timer = setTimeout(function () { timer = null; if (!seen || document.visibilityState === "hidden") schedule(); else poll(); }, POLL_MS);
   }
   function args(more) { var a = more || {}; if (company) a.company = company; return a; }
   function poll() {
-    if (!domain) return;
+    if (!domain || stopped) return;
     request("tools/call", { name: "domainStatus", arguments: args({ action: "steps", domain: domain }), _meta: VIEW }).then(function (r) {
       var d = r && !r.isError ? parse(r) : {};
-      if (d.progress) show(d.progress); else schedule();
+      if (d.progress) show(d.progress, false); else schedule();
     }, schedule);
   }
-  // A step's one-click action (setupEmail domain); auto: once, by itself
-  function run(s) {
-    var a = s.action, key = s.key;
-    if (busy[key]) return;
-    busy[key] = true; errors[key] = ""; tried[key] = true; render();
-    var call = {}; for (var k in a.args) call[k] = a.args[k];
-    request("tools/call", { name: a.tool, arguments: args(call), _meta: VIEW }).then(function (r) {
-      busy[key] = false;
-      var d = parse(r || {});
-      if (!r || r.isError || d.error) errors[key] = String(d.error || "That didn't work. Ask in the chat.");
-      else tell(s.name + " on " + domain + ": " + a.label.toLowerCase() + " done.");
-      render(); poll();
-    }, function () { busy[key] = false; errors[key] = "No answer came. Ask in the chat."; render(); });
-  }
-  function autoSteps() {
-    (p.steps || []).forEach(function (s) { if (s.action && s.action.auto && !tried[s.key]) run(s); });
-  }
-  function tell(text) { request("ui/update-model-context", { content: [{ type: "text", text: "In the domain steps view: " + text }] }).catch(function () {}); }
   function say(text) { request("ui/message", { role: "user", content: [{ type: "text", text: text }] }).catch(function () {}); }
   function openLink(url) { request("ui/open-link", { url: url }).catch(function () {}); }
   function copy(text, b) {
@@ -182,7 +169,7 @@
   var PATH = { bought: "Bought here", moved: "Nameservers here", dns: "DNS at your provider", subdomain: "Subdomain", preview: "Preview address", platform: "Your address here" };
   function copyRow(parts, value, ok) {
     var r = el("div", "r");
-    if (ok !== undefined) r.appendChild(el("span", ok ? "ok" : "no", ok ? "✓" : ok === false ? "·" : ""));
+    if (ok !== undefined) r.appendChild(el("span", ok ? "ok" : "no", ok ? "✓" : "·"));
     parts.forEach(function (x) { r.appendChild(el("code", null, x)); });
     var v = el("code", "v", value); v.title = value; r.appendChild(v);
     r.appendChild(btn("Copy", "c", function (b) { copy(value, b); }));
@@ -192,12 +179,19 @@
     var main = document.getElementById("main");
     document.body.className = none ? "none" : "";
     main.textContent = "";
-    if (none || !p) { sendSize(); return; }
+    if (none) { sendSize(); return; }
+    if (!p) {
+      // A check answer: its steps on request
+      if (domain) main.appendChild(btn("Show the steps for " + domain, null, function () { started = Date.now(); poll(); }));
+      sendSize();
+      return;
+    }
     var head = el("div", "head");
     head.appendChild(el("span", "dom", p.domain || "No own domain"));
     head.appendChild(el("span", "m", PATH[p.path] || p.path));
     main.appendChild(head);
-    main.appendChild(el("div", "wait", p.waitingOn + (checkedAt && !p.done ? " · checked " + checkedAt.toTimeString().slice(0, 5) : "")));
+    var at = Date.parse(p.checkedAt || "");
+    main.appendChild(el("div", "wait", p.waitingOn + (at && !p.done ? " · checked " + new Date(at).toTimeString().slice(0, 5) : "")));
     (p.steps || []).forEach(function (s) {
       var row = el("div", "step");
       row.appendChild(el("span", "dot " + s.state));
@@ -206,11 +200,9 @@
       top.appendChild(el("span", "n", s.name));
       if (s.state !== "done") top.appendChild(el("span", "who", s.who === "founder" ? "you" : "us"));
       body.appendChild(top);
-      if (busy[s.key]) body.appendChild(el("div", "t", "Working on it…"));
-      else if (s.address) {
+      if (s.address && /^https?:/.test(s.address)) {
         var a = el("div", "t");
-        if (/^https?:/.test(s.address)) a.appendChild(btn(s.address.replace(/^https?:\/\//, ""), "a", function () { openLink(s.address); }));
-        else a.appendChild(el("span", null, s.todo));
+        a.appendChild(btn(s.address.replace(/^https?:\/\//, ""), "a", function () { openLink(s.address); }));
         body.appendChild(a);
       } else body.appendChild(el("div", "t" + (s.state === "problem" ? " problem" : ""), s.todo));
       if (s.nameServers && s.nameServers.length) {
@@ -224,10 +216,9 @@
         body.appendChild(rs);
       }
       if (s.note) body.appendChild(el("div", "note", s.note));
-      if (errors[s.key]) body.appendChild(el("div", "err", errors[s.key]));
       if (s.link && s.state !== "done") body.appendChild(btn("Add them with Cloudflare", null, function () { openLink(s.link); }));
-      if (s.action && !busy[s.key] && (!s.action.auto || errors[s.key])) body.appendChild(btn(s.action.label, null, function () { run(s); }));
-      if (s.ask && s.state !== "done") body.appendChild(btn("Ask my AI", null, function () { say(s.ask); }));
+      // The founder's own message to their AI: it acts, the view doesn't
+      if (s.ask) body.appendChild(btn(s.ask, null, function () { say(s.ask); }));
       row.appendChild(body);
       main.appendChild(row);
     });
@@ -245,6 +236,8 @@
     var ro = new ResizeObserver(sendSize);
     ro.observe(document.documentElement);
     ro.observe(document.body);
+    // Off screen (scrolled away): no checks
+    if (typeof IntersectionObserver === "function") new IntersectionObserver(function (es) { seen = es.some(function (e) { return e.isIntersecting; }); }).observe(document.body);
     sendSize();
   }
   request("ui/initialize", {

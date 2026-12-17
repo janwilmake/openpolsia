@@ -117,7 +117,7 @@ publicDns();
 /** DoH answers 502 for these questions ("name|TYPE"), or all when true */
 let dohDown: boolean | ((key: string) => boolean) = false;
 /** Resend's email domains, faked: what was asked */
-const resend = { calls: [] as string[], made: [] as any[] };
+const resend = { calls: [] as string[], made: [] as any[], fail: false };
 /** Emails sent (Resend, faked): the founder's reminder, the admins' alerts */
 const emails: { to: string; subject: string; text: string; html: string }[] = [];
 /** A "*" at the current DNS: any made-up name under example.com answers this */
@@ -159,6 +159,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (u.hostname === "api.resend.com" && u.pathname.startsWith("/domains")) {
     // Email domains (mail-domain.ts): made, verified, listed
     resend.calls.push(`${req.method} ${u.pathname}`);
+    if (resend.fail) return Response.json({ name: "application_error", message: "down" }, { status: 500 });
     if (req.method === "POST" && u.pathname === "/domains") {
       const b = (await req.json()) as any;
       resend.made.push(b);
@@ -790,9 +791,8 @@ await test("a live version in a zone that is here: we make no record; the usual 
   // The bare domain was another company's before: its proof is in the steps
   db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('bought.com', 'c1', ?)`).run(new Date().toISOString());
   const free = await t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
-  // No record for the website (email starts by itself here: its records are the mail provider's)
+  // No record for the website (email's records, when it starts, are the mail provider's)
   assert.deepEqual(siteRecs("bought.com"), []);
-  assert.match(free.mailStarted, /email on bought\.com/);
   const w = free.addresses.find((x: any) => x.hostname === "bought.com");
   assert.equal(w.dnsHere, true);
   // A domain bought here: www goes to it, its record in the same steps
@@ -847,7 +847,7 @@ await test("a live version under the catch-all of its domain: no record is made,
   assert.deepEqual(recs("bought.com"), before);
 });
 
-await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (a choice); without MX it starts email and its records go in the zone", async () => {
+await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (done, theirs); nor with email false, nor when the nameservers aren't ours; a failing mail provider doesn't fail the connect; without MX it starts email and its records go in the zone", async () => {
   resetCf();
   publicDns();
   saas.clear();
@@ -856,6 +856,8 @@ await test("the steps view: a pending move shows the 2 nameservers; once active,
   const { db, d1 } = freshDb();
   const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
   const acme = toolsOf(d1, env)("c1", "acme");
+  // email left out: it may start by itself
+  const auto = { ...setupArgs, email: undefined };
   dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }, { name: "example.com", type: T.NS, data: "lou.ns.cloudflare.com." }]);
   await acme.setupDomain.execute({ ...setupArgs, domain: "example.com", firmkitDns: true });
   const pending = await acme.domainSteps.execute({ domain: "example.com", share: false });
@@ -864,25 +866,54 @@ await test("the steps view: a pending move shows the 2 nameservers; once active,
   assert.deepEqual(pending.progress.steps[0].nameServers, ["kim.ns.cloudflare.com", "lou.ns.cloudflare.com"]);
   zone("example.com")!.status = "active";
   await dnsMoveTick(env);
-  // Google Workspace's MX on the domain: never touched, the founder chooses
-  const withMx = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  // Google Workspace's MX on the domain: never touched; the mail step is done, sending from here too is the founder's ask
+  const withMx = await acme.setupDomain.execute({ ...auto, domain: "example.com" });
   assert.equal(withMx.error, undefined, withMx.error);
   assert.equal(withMx.mailStarted, undefined);
   const mail = withMx.progress.steps.find((x: any) => x.key === "mail");
-  assert.equal(mail.who, "founder");
-  assert.match(mail.todo, /aspmx\.l\.google\.com and stays there/);
-  assert.equal(mail.action.auto, undefined);
+  assert.equal(mail.state, "done");
+  assert.match(mail.todo, /^Mail stays at aspmx\.l\.google\.com/);
+  assert.equal(mail.ask, "Also send email from example.com here.");
   assert.equal(q(db, `SELECT * FROM mail_domain`).length, 0);
   assert.deepEqual(resend.calls, [], "nothing asked of Resend");
   assert.ok(recs("example.com").includes("MX example.com aspmx.l.google.com 10"), "their MX stays");
-  // No mail on the domain: email starts with the connect, its records in the zone here
+  // The founder drops Google's mail (in public DNS and in the zone here)
   dns.delete("example.com|MX");
-  const second = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  zone("example.com")!.dns = zone("example.com")!.dns.filter((r: any) => !(r.type === "MX" && r.name === "example.com"));
+  // email: false: never
+  const off = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com", email: false });
+  assert.equal(off.mailStarted, undefined);
+  assert.deepEqual(resend.calls, [], "email false: nothing asked of Resend");
+  const ns = dns.get("example.com|NS")!;
+  // The nameservers the internet sees aren't ours (any more): no start
+  dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "ns1.other-dns.net." }]);
+  const elsewhere = await acme.setupDomain.execute({ ...auto, domain: "example.com" });
+  assert.equal(elsewhere.error, undefined, elsewhere.error);
+  assert.equal(elsewhere.mailStarted, undefined);
+  assert.deepEqual(resend.calls, [], "nameservers not ours: nothing asked of Resend");
+  dns.set("example.com|NS", ns);
+  // The mail provider fails: the connect still succeeds, and says so
+  resend.fail = true;
+  const failing = await acme.setupDomain.execute({ ...auto, domain: "example.com" });
+  resend.fail = false;
+  assert.equal(failing.error, undefined, failing.error);
+  assert.equal(failing.mailStarted, undefined);
+  assert.ok(failing.mailNotStarted, "why email didn't start ");
+  assert.equal(failing.zone, "example.com");
+  assert.equal(q(db, `SELECT * FROM mail_domain`).length, 0);
+  // No mail on the domain: email starts with the connect, its records in the zone here
+  resend.calls = [];
+  const second = await acme.setupDomain.execute({ ...auto, domain: "example.com" });
   assert.equal(second.error, undefined, second.error);
-  assert.match(second.mailStarted, /email on example\.com \(hello@example\.com\)/);
+  assert.match(String(second.mailStarted), /email on example\.com \(hello@example\.com\)/, JSON.stringify([second.mailNotStarted, second.mailNotFinished]));
+  assert.ok(recs("example.com").includes("MX example.com inbound-smtp.eu-west-1.amazonaws.com 10"), "receiving: no mail elsewhere");
   assert.deepEqual(q(db, `SELECT domain, status FROM mail_domain`), [{ domain: "example.com", status: "pending" }]);
-  assert.equal(resend.made[0].capabilities.receiving, "enabled");
+  assert.equal(resend.made.at(-1).capabilities.receiving, "enabled");
   for (const r of ["TXT resend._domainkey.example.com p=MIGfMA0GCSqGSIb3DQEB", "MX send.example.com feedback-smtp.eu-west-1.amazonses.com 10", "TXT send.example.com v=spf1 include:amazonses.com ~all"]) assert.ok(recs("example.com").includes(r), r);
+  // domainSteps reads only: asked again, nothing more is asked of Resend
+  const calls = resend.calls.length;
+  await acme.domainSteps.execute({ domain: "example.com", share: false });
+  assert.equal(resend.calls.filter((c) => c.startsWith("POST")).length, resend.calls.slice(0, calls).filter((c) => c.startsWith("POST")).length);
   const after = second.progress.steps.find((x: any) => x.key === "mail");
   assert.equal(after.who, "us");
   // Another company's view of the same domain: none of it

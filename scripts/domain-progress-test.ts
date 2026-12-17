@@ -35,13 +35,16 @@ const mailOf = (p: ReturnType<typeof domainProgress>) => p.steps.find((s) => s.k
 
 await test("bought here: registration, website, email; the registrar's email to confirm in the first 15 days; the renewal; all by us", () => {
   const reg = { state: "registered", registeredAt: ago(30), expiresAt: "2027-12-16T00:00:00Z", autoRenew: true, renewal: undefined };
-  const settling = domainProgress(facts({ registration: reg, zoneOurs: true, addresses: [{ ...www(), hostname: "example.com", boughtHere: true, settling: "wait" }], mailStart: { kind: "auto" } }));
+  const settling = domainProgress(facts({ registration: reg, zoneOurs: true, addresses: [{ ...www(), hostname: "example.com", boughtHere: true, settling: "wait" }], mailStart: { kind: "ready" } }));
   assert.equal(settling.path, "bought");
-  assert.deepEqual(shape(settling), ["registration:done:us", "site:waiting:us", "mail:waiting:us"]);
+  assert.deepEqual(shape(settling), ["registration:done:us", "site:waiting:us", "mail:waiting:founder"]);
   assert.match(settling.steps[0].todo, /Until 2027-12-16, renews by itself/);
   assert.match(settling.steps[0].note!, /confirm your address \(by 2026-12-31\)/);
   assert.equal(settling.waitingOn, "Waiting on us: website");
-  assert.deepEqual(mailOf(settling).action, { label: "Set up email", tool: "setupEmail", args: { action: "domain", domain: "example.com" }, auto: true });
+  // Ready: the founder's AI starts it (setupDomain connect does by itself); no promise of "by itself" here
+  assert.equal(mailOf(settling).ask, "Set up email on example.com.");
+  assert.doesNotMatch(mailOf(settling).todo, /by itself/);
+  assert.ok(Date.parse(settling.checkedAt!) === NOW, "when it was read");
   // Late or stopped: a problem on our side, the status says why
   const late = domainProgress(facts({ registration: reg, zoneOurs: true, addresses: [{ ...www(), hostname: "example.com", boughtHere: true, settling: "late", status: "isn't live yet, 48 hours after" }] }));
   assert.equal(late.steps[1].state, "problem");
@@ -73,8 +76,8 @@ await test("nameservers moved here: the two nameservers for the founder, then th
   assert.equal(mailOf(pending).todo, "After the nameservers");
   assert.equal(pending.waitingOn, "Waiting on you: nameservers");
   // Active: the record is the AI's, then the certificate
-  const active = domainProgress(facts({ dnsMove: { state: "active", nameServers: [] }, zoneOurs: true, addresses: [www({ dnsHere: true, hereDone: false })], mailStart: { kind: "auto" } }));
-  assert.deepEqual(shape(active), ["nameservers:done:us", "site:waiting:us", "mail:waiting:us"]);
+  const active = domainProgress(facts({ dnsMove: { state: "active", nameServers: [] }, zoneOurs: true, addresses: [www({ dnsHere: true, hereDone: false })], mailStart: { kind: "ready" } }));
+  assert.deepEqual(shape(active), ["nameservers:done:us", "site:waiting:us", "mail:waiting:founder"]);
   assert.match(active.steps[1].todo, /setupDomain addRecord/);
   assert.equal(active.steps[1].ask, "Add the DNS record for www.example.com.");
   const cert = domainProgress(facts({ dnsMove: { state: "active", nameServers: [] }, zoneOurs: true, addresses: [www({ dnsHere: true, hereDone: true })] }));
@@ -82,11 +85,16 @@ await test("nameservers moved here: the two nameservers for the founder, then th
   // Moved, nothing connected yet: the founder asks their AI
   const bare = domainProgress(facts({ dnsMove: { state: "active", nameServers: [] }, zoneOurs: true, addresses: [] }));
   assert.equal(bare.steps[1].ask, "Connect example.com to my website.");
-  // Email waiting for its records in our zone: we add them (one click, by itself)
-  const mail = domainProgress(facts({ zoneOurs: true, dnsMove: { state: "active", nameServers: [] }, mail: { domain: "example.com", address: "hello@example.com", status: "pending", receiving: false, records: [{ type: "TXT", name: "resend._domainkey", value: "p=x", ok: false }] } }));
+  // Email waiting in our zone: we added its records, the provider checks
+  const pendingMail = (since: string) => ({ domain: "example.com", address: "hello@example.com", status: "pending" as const, receiving: false, records: [{ type: "TXT", name: "resend._domainkey", value: "p=x", ok: false }, { type: "MX", name: "send", value: "feedback", ok: true }], since });
+  const mail = domainProgress(facts({ zoneOurs: true, dnsMove: { state: "active", nameServers: [] }, mail: pendingMail(ago(0.2)) }));
   assert.equal(mailOf(mail).who, "us");
-  assert.equal(mailOf(mail).action?.auto, true);
   assert.equal(mailOf(mail).records, undefined, "no records for the founder");
+  // An hour on, one still not verified: something at its name was left alone; the record is the founder's choice
+  const stuck = mailOf(domainProgress(facts({ zoneOurs: true, dnsMove: { state: "active", nameServers: [] }, mail: pendingMail(ago(2)) })));
+  assert.equal(stuck.who, "founder");
+  assert.match(stuck.todo, /Yours to choose/);
+  assert.deepEqual(stuck.records?.map((r) => r.name), ["resend._domainkey"]);
 });
 
 await test("DNS at the founder's provider: the records with their state and copy values, the certificate, email as their choice (one click), its records theirs", () => {
@@ -106,8 +114,7 @@ await test("DNS at the founder's provider: the records with their state and copy
   // Records right: the certificate is ours
   const cert = domainProgress(facts({ addresses: [www({ records: rows.map((r) => ({ ...r, ok: true })), recordOk: true })], mailStart: { kind: "offer" } }));
   assert.deepEqual(shape(cert), ["records:done:founder", "site:waiting:us", "mail:waiting:founder"]);
-  assert.equal(mailOf(cert).action?.auto, undefined, "never by itself at their provider");
-  assert.equal(mailOf(cert).action?.label, "Set up email");
+  assert.equal(mailOf(cert).ask, "Set up email on example.com.", "never by itself at their provider: the founder asks");
   // Email set up: its records for the founder, with their state and the Cloudflare link
   const mail = domainProgress(
     facts({
@@ -118,23 +125,26 @@ await test("DNS at the founder's provider: the records with their state and copy
   assert.deepEqual(shape(mail), ["records:done:founder", "site:done:us", "mail:waiting:founder"]);
   assert.equal(mailOf(mail).records![0].priority, 10);
   assert.equal(mailOf(mail).link, "https://openpolsia.com/x");
-  assert.equal(mailOf(mail).action, undefined);
+  assert.equal(mailOf(mail).ask, undefined);
 });
 
-await test("mail elsewhere (MX): an explicit choice, never by itself; paused, failed, the card, the first day, Resend full", () => {
+await test("mail elsewhere (MX): done, it stays there, sending from here too is the founder's ask; paused, failed, the card, the first day, Resend full", () => {
   const live = { addresses: [www({ live: true })], zoneOurs: true, dnsMove: { state: "active", nameServers: [] } };
-  const mx = mailOf(domainProgress(facts({ ...live, mailStart: { kind: "mx", mx: ["aspmx.l.google.com"] } })));
-  assert.equal(mx.who, "founder");
-  assert.match(mx.todo, /goes to aspmx\.l\.google\.com and stays there/);
-  assert.equal(mx.action?.auto, undefined);
-  assert.equal(mx.action?.label, "Send from it too");
-  assert.match(mailOf(domainProgress(facts({ ...live, mailStart: { kind: "later", at: "2026-12-18 14:00 UTC" } }))).todo, /after 2026-12-18 14:00 UTC/);
+  const withMx = domainProgress(facts({ ...live, mailStart: { kind: "mx", mx: ["aspmx.l.google.com"] } }));
+  const mx = mailOf(withMx);
+  assert.equal(mx.state, "done");
+  assert.equal(mx.todo, "Mail stays at aspmx.l.google.com");
+  assert.equal(mx.ask, "Also send email from example.com here.");
+  assert.equal(withMx.done, true, "nothing to wait for");
+  const later = mailOf(domainProgress(facts({ ...live, mailStart: { kind: "later", at: "2026-12-18 14:00 UTC" } })));
+  assert.match(later.todo, /^From 2026-12-18 14:00 UTC: ask your AI/);
+  assert.equal(later.who, "founder");
   assert.match(mailOf(domainProgress(facts({ ...live, mailStart: { kind: "card" } }))).todo, /Needs a saved card/);
   assert.equal(mailOf(domainProgress(facts({ ...live, mailStart: { kind: "unavailable", why: "temporarily unavailable" } }))).state, "problem");
   const paused = mailOf(domainProgress(facts({ ...live, mail: { domain: "example.com", address: "a@example.com", status: "paused", receiving: true, records: [] } })));
   assert.equal(paused.state, "problem");
   const failedMail = mailOf(domainProgress(facts({ ...live, mail: { domain: "example.com", address: "a@example.com", status: "failed", receiving: false, records: [] } })));
-  assert.equal(failedMail.action?.label, "Set up again");
+  assert.equal(failedMail.ask, "Set up email on example.com.");
 });
 
 await test("a subdomain and a preview: records and the address, no email step; no own domain: the company's addresses here, all done, then an own domain", () => {
@@ -179,16 +189,17 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") {
     if (mx === null) return new Response("down", { status: 502 });
     const name = u.searchParams.get("name")!;
-    return Response.json({ Status: 0, Answer: mx.map((h) => ({ name, type: 15, data: `10 ${h}.` })) });
+    return Response.json({ Status: 0, Answer: mx.map((h) => ({ name, type: 15, data: h === "." ? "0 ." : `10 ${h}.` })) });
   }
   throw new Error("unexpected fetch: " + u.hostname);
 }) as typeof fetch;
 
-/** D1 answers: the plan (subscribed or not), Resend's slots in use, a waiting domain */
-function envWith(o: { subscribed?: boolean; used?: number; waiting?: string | null }): any {
+/** D1 answers: the plan (subscribed or not), Resend's slots in use, a waiting domain, the company's email domains */
+function envWith(o: { subscribed?: boolean; used?: number; waiting?: string | null; mine?: number }): any {
   const first = async (sql: string) => {
     if (/subscription_status/.test(sql)) return { subscription_status: o.subscribed ? "active" : null };
     if (/m\.status = 'pending'/.test(sql)) return o.waiting ? { domain: o.waiting } : null;
+    if (/FROM mail_domain WHERE company_id/.test(sql)) return { n: o.mine ?? 0 };
     if (/COUNT/i.test(sql)) return { n: o.used ?? 0 };
     return null;
   };
@@ -198,9 +209,9 @@ function envWith(o: { subscribed?: boolean; used?: number; waiting?: string | nu
 const start = (env: any, more: Partial<Parameters<typeof mailStartOf>[1]> = {}) =>
   mailStartOf(env, { companyId: "c1", ownerId: "u1", domain: "example.com", path: "moved", zoneActive: true, now: NOW, ...more });
 
-await test("mailStartOf: by itself only in a zone of ours that is active, without MX, after the first day, with the card, a free slot and nothing else waiting", async () => {
+await test("mailStartOf: ready only in a zone of ours that is active, without MX, after the first day, with the card, a free slot and nothing else waiting", async () => {
   mx = [];
-  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "auto" });
+  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "ready" });
   // Existing mail elsewhere: never touched, the founder chooses
   mx = ["aspmx.l.google.com"];
   assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "mx", mx: ["aspmx.l.google.com"] });
@@ -210,9 +221,16 @@ await test("mailStartOf: by itself only in a zone of ours that is active, withou
   mx = [];
   assert.deepEqual(await start(envWith({ subscribed: true }), { zoneActive: false }), { kind: "wait" }, "nameservers not set yet");
   assert.deepEqual(await start(envWith({ subscribed: true }), { path: "bought", registeredAt: ago(2) }), { kind: "later", at: "2026-12-18 12:00 UTC" });
-  assert.deepEqual(await start(envWith({ subscribed: true }), { path: "bought", registeredAt: ago(27) }), { kind: "auto" });
+  assert.deepEqual(await start(envWith({ subscribed: true }), { path: "bought", registeredAt: ago(27) }), { kind: "ready" });
   assert.deepEqual(await start(envWith({ subscribed: false })), { kind: "card" });
-  assert.equal((await start(envWith({ subscribed: true, waiting: "other.com" }))).kind, "unavailable");
+  const waiting = await start(envWith({ subscribed: true, waiting: "other.com" }));
+  assert.equal(waiting.kind, "unavailable");
+  assert.doesNotMatch(JSON.stringify(waiting), /other\.com/, "another company's domain isn't named");
+  assert.equal((await start(envWith({ subscribed: true, mine: 3 }))).kind, "unavailable", "the company's cap");
+  // A null MX ("0 ."): no mail anywhere, so not mail elsewhere
+  mx = ["."];
+  assert.deepEqual(await start(envWith({ subscribed: true })), { kind: "ready" });
+  mx = [];
   assert.equal((await start({ ...envWith({ subscribed: true }), RESEND_API_KEY: "" })).kind, "unavailable");
   // At the founder's provider: never by itself, after the website's records
   assert.deepEqual(await start(envWith({ subscribed: true }), { path: "dns", zoneActive: false, siteRecordsDone: false }), { kind: "wait" });

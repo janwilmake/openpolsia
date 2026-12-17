@@ -5995,8 +5995,9 @@ function runView(html: string) {
   return { sent, byId, fromHost: (m: unknown) => listeners.forEach((f) => f({ source: parent, data: m })) };
 }
 
-await test("the domain steps view: shows setupDomain's progress, starts email once by itself when its step says auto, then asks domainStatus steps for the company the answer named; a check answer asks for its steps; another answer shows nothing", async () => {
+await test("the domain steps view only reads: a replayed old answer, a fresh one and a check answer make no write and no call by themselves; its steps' buttons are the founder's own messages", async () => {
   const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: DOMAIN_URI } })).json()) as any).result.contents[0].text as string;
+  assert.doesNotMatch(text, /setupEmail|setupDomain/, "the view names no tool that changes anything");
   const start = async () => {
     const v = runView(text);
     await tick();
@@ -6004,42 +6005,42 @@ await test("the domain steps view: shows setupDomain's progress, starts email on
     await tick();
     return v;
   };
-  const calls = (v: any) => v.sent.filter((m: any) => m.method === "tools/call");
-  const progress = {
+  const calls = (v: any) => v.sent.filter((m: any) => m.method === "tools/call" || m.method === "ui/message");
+  const progress = (checkedAt: string) => ({
     domain: "example.com",
     path: "moved",
-    waitingOn: "Waiting on us: email",
+    waitingOn: "Waiting on us: website",
     done: false,
+    checkedAt,
     steps: [
       { key: "nameservers", name: "Nameservers", state: "done", who: "us", todo: "DNS runs here" },
-      { key: "site", name: "Website", state: "done", who: "us", todo: "Live", address: "https://example.com" },
-      { key: "mail", name: "Email", state: "waiting", who: "us", todo: "Starts by itself", action: { label: "Set up email", tool: "setupEmail", args: { action: "domain", domain: "example.com" }, auto: true } }
+      { key: "site", name: "Website", state: "waiting", who: "us", todo: "Secure connection being made" },
+      { key: "mail", name: "Email", state: "waiting", who: "founder", todo: "Ready: ask your AI to set it up", ask: "Set up email on example.com." }
     ]
-  };
+  });
   const result = (d: unknown) => ({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: JSON.stringify(d) }], _meta: { "com.openpolsia/company": "co_1" } } });
-  const v = await start();
-  v.fromHost(result({ zone: "example.com", progress }));
+  // An old answer, replayed when the chat opens again: shown, nothing called
+  const old = await start();
+  old.fromHost(result({ zone: "example.com", progress: progress(new Date(Date.now() - 3600_000).toISOString()) }));
   await tick();
-  assert.deepEqual(calls(v).map((m: any) => [m.params.name, m.params.arguments, m.params._meta]), [["setupEmail", { action: "domain", domain: "example.com", company: "co_1" }, { "com.openpolsia/view": true }]]);
-  // Its answer: the steps again, from domainStatus
-  v.fromHost({ jsonrpc: "2.0", id: calls(v)[0].id, result: { content: [{ type: "text", text: JSON.stringify({ domain: "example.com", address: "hello@example.com" }) }] } });
+  assert.deepEqual(calls(old), []);
+  // A fresh one: nothing at once (a read of domainStatus steps later, only while the open step waits on us)
+  const fresh = await start();
+  fresh.fromHost(result({ zone: "example.com", progress: progress(new Date().toISOString()) }));
   await tick();
-  assert.deepEqual(calls(v).slice(1).map((m: any) => [m.params.name, m.params.arguments]), [["domainStatus", { action: "steps", domain: "example.com", company: "co_1" }]]);
-  assert.ok(v.sent.some((m: any) => m.method === "ui/update-model-context"), "the model hears what the view did");
-  // The same progress again: email is not started a second time
-  v.fromHost({ jsonrpc: "2.0", id: calls(v)[1].id, result: { content: [{ type: "text", text: JSON.stringify({ progress }) }] } });
-  await tick();
-  assert.equal(calls(v).filter((m: any) => m.params.name === "setupEmail").length, 1);
-  // A check answer: the view asks for that address's steps
+  assert.deepEqual(calls(fresh), []);
+  // A check answer: a button for its steps, no call
   const c = await start();
   c.fromHost(result({ hostname: "www.example.com", connected: true, live: false }));
   await tick();
-  assert.deepEqual(calls(c).map((m: any) => [m.params.name, m.params.arguments]), [["domainStatus", { action: "steps", domain: "www.example.com", company: "co_1" }]]);
+  assert.deepEqual(calls(c), []);
   // A price or list answer: nothing to show, nothing asked
   const n = await start();
   n.fromHost(result({ name: "example.com", available: true }));
   await tick();
   assert.deepEqual(calls(n), []);
+  // The polls ask domainStatus steps, a read
+  assert.match(text, /name: "domainStatus", arguments: args\(\{ action: "steps"/);
 });
 
 await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, uploadFiles, deleteCompany) that do the handshake in the spec's order; the tools name them", async () => {

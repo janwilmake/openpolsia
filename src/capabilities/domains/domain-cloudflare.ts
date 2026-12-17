@@ -907,7 +907,7 @@ async function teamCallback(env: Env, url: URL, st: StateRow, userId: string): P
 /** The founder's zone for the email domain, only when it proves the domain
  *  is theirs: active, and the nameservers the internet uses are its own
  *  (zoneIsProof, as for website domains). */
-async function mailZone(token: string, domain: string): Promise<{ ok: true; id: string } | { ok: false; code: MailCfCode; error?: string }> {
+export async function mailZone(token: string, domain: string): Promise<{ ok: true; id: string } | { ok: false; code: MailCfCode; error?: string }> {
   const live = await findZone(domain);
   const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(token, "GET", `/zones?name=${encodeURIComponent(domain)}&per_page=5`);
   if (!zones.ok) return { ok: false, code: zones.status === 401 ? "expired" : zones.status === 403 ? "zone_not_found" : "failed", error: cleanCfMessage(zones.message) };

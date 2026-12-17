@@ -15,11 +15,14 @@
 //   platform   no own domain: the company's addresses here (website and
 //              <slug>@<mail domain>), all done; the next step is an own domain
 //
-// Mail starts by itself only where we add its records ourselves (bought,
-// moved and active) and nothing else is in the way (mailStartOf). A domain
-// with mail elsewhere (MX records) is a choice for the founder; their MX
-// is never changed (createMailDomain asks Resend for receiving only on a
-// domain without any MX, and planMailRecords never writes over a record).
+// Read only: nothing here (nor the view) changes anything. Email starts by
+// itself only in setupDomain connect (mcp-dashboard.ts autoMail), where we
+// add its records ourselves and nothing is in the way (mailStartOf:
+// "ready"); otherwise the mail step says what the founder can ask their AI.
+// A domain with mail elsewhere (MX records) keeps it: the step is done, and
+// sending from it here too is the founder's choice (createMailDomain asks
+// Resend for receiving only on a domain without any MX, and
+// planMailRecords never writes over a record).
 //
 // Pure, but for mailStartOf (DNS, the gate, Resend's slots) and the
 // scripts' checks: scripts/domain-progress-test.ts.
@@ -28,7 +31,8 @@ import { companyPassesGate } from "../../platform/plan";
 import { CARD_GATE } from "../../platform/pricing";
 import { mxHosts } from "./domain-dns";
 import { NEW_DOMAIN_QUIET_MS } from "./domain-setup";
-import { UNAVAILABLE, resendDomainUse } from "../email/mail-domain";
+import { UNAVAILABLE, mailDomainCap, resendDomainUse } from "../email/mail-domain";
+import { requireDpa } from "../../platform/subprocessors";
 
 export type ProgressPath = "bought" | "moved" | "dns" | "subdomain" | "preview" | "platform";
 export type StepState = "done" | "waiting" | "problem";
@@ -57,11 +61,10 @@ export interface ProgressStep {
   records?: ProgressRecord[];
   /** A link that does the step (Connect with Cloudflare) */
   link?: string;
-  /** A one-click step the view (or the AI) runs: the listed tool and its arguments */
-  action?: { label: string; tool: string; args: Record<string, unknown>; auto?: boolean };
   /** An address that works now */
   address?: string;
-  /** What the founder can say to their AI for it (the view's button) */
+  /** What the founder can say to their AI for it (the view's button sends
+   *  it as their message; the view itself never changes anything) */
   ask?: string;
 }
 
@@ -76,6 +79,8 @@ export interface DomainProgress {
   next?: string;
   /** Other addresses on the domain (another app's, a preview) */
   others?: { hostname: string; app: string; live: boolean }[];
+  /** When this was read (the view checks again only from a fresh answer) */
+  checkedAt?: string;
 }
 
 // ---------- What the caller knows ----------
@@ -112,18 +117,19 @@ export interface MailFacts {
   receiving: boolean;
   records: ProgressRecord[];
   connectWithCloudflare?: string;
+  /** When it was set up (ISO) */
+  since?: string | null;
 }
 
 /** Whether email can start on a domain without one (mailStartOf) */
 export type MailStart =
-  | { kind: "auto" }
+  | { kind: "ready" }
   | { kind: "offer" }
   | { kind: "mx"; mx: string[] }
   | { kind: "later"; at: string }
   | { kind: "card" }
   | { kind: "unavailable"; why: string }
-  | { kind: "wait" }
-  | { kind: "failed"; error: string };
+  | { kind: "wait" };
 
 export interface ProgressFacts {
   domain: string;
@@ -138,6 +144,9 @@ export interface ProgressFacts {
 }
 
 const DAY = 86_400_000;
+/** Email records here not verified after this long: something at one of
+ *  their names may be in the way (planMailRecords leaves those out) */
+const MAIL_STUCK_MS = 3600_000;
 /** Cloudflare's email to the registrant: confirm within this many days */
 const REGISTRANT_CONFIRM_DAYS = 15;
 
@@ -204,10 +213,10 @@ export function domainProgress(f: ProgressFacts): DomainProgress {
 
   steps.push(siteStep(path, main, f));
 
-  if (path === "bought" || path === "moved" || path === "dns") steps.push(mailStep(path, f));
+  if (path === "bought" || path === "moved" || path === "dns") steps.push(mailStep(path, f, now));
 
   const others = f.addresses.filter((a) => a !== main).map((a) => ({ hostname: a.hostname, app: a.app, live: a.live }));
-  return finish({ domain: f.domain, path, steps, ...(others.length ? { others } : {}) });
+  return { ...finish({ domain: f.domain, path, steps, ...(others.length ? { others } : {}) }), checkedAt: new Date(now).toISOString() };
 }
 
 function recordsStep(main: AddressFacts | null, zoneOurs: boolean, domain: string): ProgressStep {
@@ -248,24 +257,28 @@ function siteStep(path: ProgressPath, main: AddressFacts | null, f: ProgressFact
   return step({ key: "site", name, state: "waiting", who: "us", todo: "Secure connection being made (usually minutes)" });
 }
 
-function mailStep(path: ProgressPath, f: ProgressFacts): ProgressStep {
+function mailStep(path: ProgressPath, f: ProgressFacts, now: number): ProgressStep {
   const name = "Email";
   const m = f.mail;
-  const setUp = (label: string, auto = false) => ({ label, tool: "setupEmail", args: { action: "domain", domain: f.domain }, ...(auto ? { auto: true } : {}) });
+  const setUp = `Set up email on ${f.domain}.`;
   if (m) {
     if (m.status === "verified") return step({ key: "mail", name, state: "done", who: "us", todo: m.receiving ? `${m.address}: sends and receives` : `${m.address}: sends (mail to it stays where it is now)`, address: m.address });
     if (m.status === "paused") return step({ key: "mail", name, state: "problem", who: "founder", todo: `Paused: needs ${CARD_GATE} (billing page)` });
-    if (m.status === "failed") return step({ key: "mail", name, state: "problem", who: "founder", todo: "Its records never came in (72 hours): set it up again", action: setUp("Set up again") });
-    const ours = path !== "dns";
+    if (m.status === "failed") return step({ key: "mail", name, state: "problem", who: "founder", todo: "Its records never came in (72 hours): set it up again", ask: setUp });
     const rows = m.records.filter((r) => !r.ok);
-    if (ours) {
+    const checking = "Records in place: the mail provider is checking (minutes)";
+    if (path !== "dns") {
+      // Ours: we added what we could; a record left out had something at its name
+      const stuck = rows.length && m.since && now - Date.parse(m.since) > MAIL_STUCK_MS;
+      if (!stuck) return step({ key: "mail", name, state: "waiting", who: "us", todo: checking });
       return step({
         key: "mail",
         name,
         state: "waiting",
-        who: "us",
-        todo: rows.length ? "We add its records here" : "Records in place: the mail provider is checking (minutes)",
-        ...(rows.length ? { action: setUp("Add the records", true) } : {})
+        who: "founder",
+        todo: `Not verified yet: something already at ${rows.length === 1 ? "this name" : "these names"} may be in the way. Yours to choose: replace it with ${rows.length === 1 ? "this record" : "these records"}`,
+        records: rows,
+        ask: `Why isn't email on ${f.domain} verified yet?`
       });
     }
     return step({
@@ -273,37 +286,36 @@ function mailStep(path: ProgressPath, f: ProgressFacts): ProgressStep {
       name,
       state: "waiting",
       who: "founder",
-      todo: rows.length ? `Add ${rows.length === 1 ? "this record" : "these records"} at your DNS provider` : "Records in place: the mail provider is checking (minutes)",
+      todo: rows.length ? `Add ${rows.length === 1 ? "this record" : "these records"} at your DNS provider` : checking,
       records: m.records,
       link: m.connectWithCloudflare
     });
   }
   const s = f.mailStart;
-  if (!s) return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Not set up", action: setUp("Set up email") });
+  if (!s) return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Not set up: ask your AI", ask: setUp });
   switch (s.kind) {
-    case "auto":
-      return step({ key: "mail", name, state: "waiting", who: "us", todo: "Starts by itself now", action: setUp("Set up email", true) });
+    case "ready":
+      return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Ready: ask your AI to set it up (hello@ by default)", ask: setUp });
     case "offer":
-      return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Email on this domain: one click, then the records to add", action: setUp("Set up email") });
+      return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Ask your AI to set it up, then add its records at your DNS provider", ask: setUp });
     case "mx":
       return step({
         key: "mail",
         name,
-        state: "waiting",
+        state: "done",
         who: "founder",
-        todo: `Mail for this domain goes to ${s.mx.slice(0, 2).join(", ")} and stays there. Also send from it here?`,
-        action: setUp("Send from it too")
+        todo: `Mail stays at ${s.mx.slice(0, 2).join(", ")}`,
+        note: "Sending from this domain here too is optional; its mail keeps going where it goes.",
+        ask: `Also send email from ${f.domain} here.`
       });
     case "later":
-      return step({ key: "mail", name, state: "waiting", who: "us", todo: `Starts by itself after ${s.at} (a new domain's first day lands in spam)` });
+      return step({ key: "mail", name, state: "waiting", who: "founder", todo: `From ${s.at}: ask your AI to set it up (a new domain's first day lands in spam)`, ask: setUp });
     case "wait":
       return step({ key: "mail", name, state: "waiting", who: "us", todo: path === "moved" ? "After the nameservers" : "After the website" });
     case "card":
       return step({ key: "mail", name, state: "waiting", who: "founder", todo: `Needs ${CARD_GATE} (billing page)` });
     case "unavailable":
       return step({ key: "mail", name, state: "problem", who: "us", todo: s.why });
-    case "failed":
-      return step({ key: "mail", name, state: "problem", who: "founder", todo: s.error, action: setUp("Try again") });
   }
 }
 
@@ -332,8 +344,9 @@ export function platformProgress(o: { website: string | null; mail: string }): D
 // ---------- Can mail start by itself? ----------
 
 /** For a zone without an email domain of this company: may its mail start
- *  now (auto: only where we add the records ourselves), or what waits.
- *  The cheap checks first; nothing here changes anything. */
+ *  now (ready: only where we add the records ourselves, and only
+ *  setupDomain connect starts it), or what waits. The cheap checks first;
+ *  nothing here changes anything. */
 export async function mailStartOf(
   env: Env,
   o: { companyId: string; ownerId: string | null; domain: string; path: ProgressPath; zoneActive: boolean; registeredAt?: string | null; siteRecordsDone?: boolean; now?: number }
@@ -347,7 +360,8 @@ export async function mailStartOf(
   // Mail elsewhere (Google Workspace, ...): theirs to choose; null (no clear answer): left alone too
   const mx = await mxHosts(o.domain);
   if (mx === null) return { kind: "wait" };
-  if (mx.length) return { kind: "mx", mx };
+  // A null MX (".": "no mail here") isn't mail elsewhere: sending only
+  if (mx.length && !(mx.length === 1 && mx[0] === ".")) return { kind: "mx", mx };
   if (!ours) return { kind: "offer" };
   // A domain bought less than a day ago is on spam lists (NEW_DOMAIN_QUIET_MS):
   // its verified email would land in spam, so mail waits
@@ -361,6 +375,15 @@ export async function mailStartOf(
     .bind(o.ownerId)
     .first<{ domain: string }>()
     .catch(() => null);
-  if (waiting) return { kind: "unavailable", why: `${waiting.domain} is still waiting for its email records: one at a time` };
-  return { kind: "auto" };
+  // (Not named: it may be another company's of the same founder)
+  if (waiting) return { kind: "unavailable", why: "Another email domain is still waiting for its records: one at a time" };
+  // What createMailDomain refuses too: the company's cap, a DPA it needs
+  const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE company_id = ? AND status != 'failed'`)
+    .bind(o.companyId)
+    .first<{ n: number }>()
+    .catch(() => null);
+  if ((n?.n ?? 0) >= mailDomainCap(env)) return { kind: "unavailable", why: `This company has ${n!.n} email domains, the most it can have` };
+  const noDpa = await requireDpa(env.DB, o.companyId, "resend").catch(() => null);
+  if (noDpa) return { kind: "unavailable", why: noDpa };
+  return { kind: "ready" };
 }
