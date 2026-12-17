@@ -167,7 +167,7 @@ export async function checkTrust(db: D1Database, companyId: string, v: { issuer:
   const domain = cleanDomain(v.domain);
   const problem = domainProblem(domain);
   if (problem) return { error: problem };
-  if (await isSharing(db, companyId)) return { error: "This company takes payments through its owner's own Stripe account: nobody can join while it does." };
+  if (await isSharing(db, companyId)) return { error: "This company's payments run on its owner's own Stripe account: nobody can join until it has its own (setupPayments with own)." };
   const n = await db.prepare(`SELECT COUNT(*) AS n FROM claude_org_trust WHERE company_id = ? AND off_at IS NULL AND NOT (issuer = ? AND domain = ?)`).bind(companyId, issuer, domain).first<{ n: number }>();
   if (Number(n?.n) >= TRUSTS_MAX) return { error: `At most ${TRUSTS_MAX} for one company: turn one off first.` };
   return { issuer, domain };

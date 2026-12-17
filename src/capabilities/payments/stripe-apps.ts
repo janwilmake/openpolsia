@@ -6,9 +6,11 @@
 //   "stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}
 // and gets, as plain strings in its env (worker apps only):
 //   env.STRIPE_KEY             its own key: test mode in the preview; live in
-//                              production once the founder onboarded (until
-//                              then LIVE_OFF_KEY, which the API answers with
-//                              a clear error)
+//                              production once the founder onboarded, or at
+//                              once on the founder's own account for a
+//                              company only they are in (stripe-owner.ts;
+//                              until then LIVE_OFF_KEY, which the API answers
+//                              with a clear error)
 //   env.STRIPE_API_HOST        "stripe.openpolsia.com" (new Stripe(key, {host}))
 //   env.STRIPE_WEBHOOK_SECRET  with "webhook": the whsec_... its events are
 //                              signed with (stripe.webhooks.constructEvent)
@@ -40,6 +42,7 @@ import {
   STRIPE_API_VERSION,
   type StripeMode
 } from "./stripe-connect";
+import { onlyItsOwner, sharedRoute } from "./stripe-owner";
 
 export const STRIPE_LOCAL_SQL = `CREATE TABLE IF NOT EXISTS stripe_local_key (
   holder TEXT PRIMARY KEY,
@@ -56,8 +59,9 @@ CREATE TABLE IF NOT EXISTS stripe_sent_request (
 
 export const AI_HOLDER = "ai";
 /** The AI's live key ($STRIPE_LIVE_KEY): only while live payments are on
- *  and the company has a live account; its money-moving calls wait for the
- *  founder's approval (stripe-tools.ts). */
+ *  and the company has a live account (its own, or the founder's:
+ *  stripe-owner.ts); its money-moving calls wait for the founder's approval
+ *  (stripe-tools.ts). */
 export const AI_LIVE_HOLDER = "ai_live";
 export const appHolder = (app: string, env: "preview" | "production") => `app:${app}:${env}`;
 /** Preview and the AI test; production is live. */
@@ -324,7 +328,12 @@ export class CompanyStripe {
       this.o.onChange?.();
       return;
     }
-    const account = mode === "test" ? await ensureTestAccount(this.o.env, companyId) : await getAccount(this.o.env.DB, companyId, "live");
+    // Live: the company's own account, or the founder's for a company only
+    // they are in (stripe-owner.ts; the proxy decides on each request)
+    const account =
+      mode === "test"
+        ? await ensureTestAccount(this.o.env, companyId)
+        : (await getAccount(this.o.env.DB, companyId, "live")) || (await sharedRoute(this.o.env, companyId, () => onlyItsOwner(this.o.env.DB, this.o.sql, companyId)));
     if (!account) {
       this.noLiveAccountUntil = Date.now() + NO_LIVE_ACCOUNT_MEMO_MS;
       return;

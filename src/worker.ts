@@ -465,8 +465,8 @@ const worker = {
       ctx.waitUntil(payerSweep(env).then((r) => (r.ended || r.paused) && console.log("payers ended", r.ended, "paused", r.paused)).catch((e) => console.log("payer sweep failed", String(e).slice(0, 120))));
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
-      // ... and payment links on a founder's own account that should be off (stripe-owner.ts)
-      // ... those of a company whose own account is ready moved to it, and then the invites that waited (mcp-members.ts)
+      // ... and old payment links on a founder's own account that should be off (stripe-owner.ts)
+      // ... a company whose own account is ready stops sharing it, and then the invites that waited go out (mcp-members.ts)
       ctx.waitUntil(
         settleSharedLinks(env)
           .catch((e) => console.log("stripe shared links not settled", String(e).slice(0, 120)))
@@ -1030,7 +1030,7 @@ const worker = {
       }
       const body = await request.json<{ country?: unknown; own?: unknown }>().catch(() => ({}) as { country?: unknown; own?: unknown });
       // Selling through the founder's own Stripe account: not a second one by
-      // accident (it would take the links over); only when asked for (get-paid.ts)
+      // accident (it would take its live payments over); only when asked for (get-paid.ts)
       if (body.own !== true && (await sellsThroughOwner(env, company.id))) return Response.json({ error: OWNER_ACCOUNT_REFUSAL }, { status: 409 });
       // A new account needs a country Stripe takes: checked before anything is retired
       const country = typeof body.country === "string" ? body.country.trim().toUpperCase() : "";

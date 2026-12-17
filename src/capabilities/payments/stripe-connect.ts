@@ -49,7 +49,7 @@ import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
-import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, tellOwner, warnHalfway } from "./stripe-owner";
+import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, stillTheirs, tellOwner } from "./stripe-owner";
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
@@ -1006,10 +1006,11 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   let acct = await env.DB.prepare("SELECT company_id, requirements_due FROM stripe_account WHERE account_id = ? AND mode = ?")
     .bind(event.account, mode)
     .first<{ company_id: string; requirements_due: string | null }>();
-  // Money on a founder's own account (stripe-owner.ts) that is no company's
-  // here: the founder hears, nobody else. Else the company the payment is
-  // tagged with. Handed over or deleted since: the amounts and OpenPolsia's
-  // fee on a refund go on, the rest of the event is the founder's alone
+  // An event on a founder's own account (stripe-owner.ts): the company its
+  // object (or a parent) is tagged with, and its apps, while only its owner
+  // is in it. No company's: money on it, the founder hears, nobody else.
+  // Handed over, joined by someone or deleted since: the amounts and
+  // OpenPolsia's fee on a refund go on, the rest is the founder's alone
   let former: "former" | "gone" | null = null;
   let soldRef: string | null = null;
   const owner = !acct && mode === "live" ? await ownerAccountById(env.DB, event.account) : null;
@@ -1018,7 +1019,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       if (event.type === "account.updated" && event.data?.object?.id === event.account) await saveOwnerAccountStatus(env.DB, event.account, event.data.object);
       const of = await sharedEventCompany(env, event.account, event);
       if (of) acct = { company_id: of.company_id, requirements_due: null };
-      if (of && event.type === "charge.succeeded") soldRef = of.ref;
+      if (of && event.type === "charge.succeeded" && of.ref) soldRef = of.ref;
       if (of && of.whose !== "theirs") former = of.whose;
       if (!of || former) waitUntil(tellOwner(env, owner, event).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
     } catch (e) {
@@ -1084,22 +1085,16 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   const stored = former ? null : await env.DB.prepare(
     "INSERT INTO stripe_event (id, company_id, mode, type, payload, fanned_out, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
   )
-    .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, owner ? 1 : 0, new Date().toISOString())
+    .bind(event.id, company.company_id, mode, event.type.slice(0, 100), payload, 0, new Date().toISOString())
     .run();
   // Seen before (Stripe sends again when an answer was lost): done already
   if (stored?.meta?.changes) {
-    // (The warning first: a link that sold out may end the sharing it is kept on)
+    // A payment link made the old way that sold its last one goes off
     if (soldRef) {
       const ref = soldRef;
-      waitUntil(
-        warnHalfway(env, company.company_id)
-          .catch((e) => console.log("stripe halfway email failed", String(e).slice(0, 200)))
-          .then(() => closeSoldOut(env, company.company_id, ref))
-          .catch((e) => console.log("stripe sold-out link not switched off", String(e).slice(0, 200)))
-      );
+      waitUntil(closeSoldOut(env, company.company_id, ref).catch((e) => console.log("stripe sold-out link not switched off", String(e).slice(0, 200))));
     }
-    // (Apps take nothing from the founder's own account: its events are stored as sent)
-    if (!owner) waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
+    waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
     // Live refunds and disputes: the founder hears about every one
     if (mode === "live" && PAYMENT_ALERT_EVENTS.includes(event.type)) {
       waitUntil(emailFounderAboutPayment(env, company.company_id, event, { disputeFeeBack }).catch((e) => console.log("stripe payment email failed", String(e).slice(0, 200))));
@@ -2314,6 +2309,12 @@ export async function createDeliveries(env: Env, eventId: string, now = Date.now
       ? await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(account, ev.mode).first<{ company_id: string }>()
       : null;
   if (holder?.company_id) ev.company_id = holder.company_id;
+  // On a founder's own account (stripe-owner.ts): only while the company is
+  // still only its owner's (nobody who joined since gets the founder's events)
+  else if (typeof account === "string" && ev.mode === "live" && (await ownerAccountById(env.DB, account)) && !(await stillTheirs(env.DB, account, ev.company_id))) {
+    await env.DB.prepare("UPDATE stripe_event SET fanned_out = 1 WHERE id = ?").bind(ev.id).run();
+    return null;
+  }
   const res = await companyStub(env, ev.company_id).fetch(
     new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
   );

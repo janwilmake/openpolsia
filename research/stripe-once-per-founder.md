@@ -1,6 +1,17 @@
 # Solo companies sell through their owner's Stripe account
 
-Plan, 11 Dec 2026. PR 1 to 3 are built and live since 12 Dec (#470, #472, #474), switched on for one test company of ours (`SHARED_STRIPE`); for every founder after that test. PR 4 and 5 (apps, subscriptions) aren't built. A company where only its owner can act sells through the owner's verified account, with no setup. It gets its own before anyone else joins. Links are Stripe's pages.
+Plan, 11 Dec 2026. PR 1 to 3 are built and live since 12 Dec (#470, #472, #474), switched on for one test company of ours (`SHARED_STRIPE`); for every founder after that test. A company where only its owner can act sells through the owner's verified account, with no setup. It gets its own before anyone else joins.
+
+## Update 17 Dec 2026: the whole API (Jan)
+
+The small set, the €1,000 limit and the per-company confirm are gone. Below this section is the history.
+
+- **Routing:** a solo company's live keys (the AI's and its apps') reach the owner's account, as if it were the company's own: the whole proxy allowlist, any currency, subscriptions, coupons, promotion codes, the billing portal, refunds. The proxy decides per request (`sharedRoute`): no own account in use, nobody else ever in it (the database and the company's own record, `onlyItsOwner`), not a client's, no rate of its own. Every protection stays: approvals (every live AI write, an app's giveaways and refunds), refund caps, rate limits, logs.
+- **Accepted:** solo companies of one founder can read and change each other's objects on that account. Jan accepts it; it is one person's account.
+- **Tag:** every create gets `metadata[openpolsia_company]`, also where Stripe passes metadata on (a checkout's payment, subscription or setup; a payment link's; a price's new product; a schedule's phases). A caller can't set, change or unset it (`protectTag`). The company's name goes after the owner's on card statements unless the caller set a text.
+- **Sharing starts** at the first live write through the owner's account (not at reads). From then on invites wait, with the warning: what was sold stays on the owner's account and running subscriptions keep charging there (Stripe doesn't move customers or subscriptions).
+- **Own account verified:** keys go there at once; old links are made again there (as before); sharing ends and the held invite goes out. The owner's email says what stays.
+- **Events:** by the tag on the object, or its parent (charge to payment, payment to invoice or checkout, invoice to subscription). Untagged: nobody's. Apps get them only while the company is still only its owner's.
 
 ## The two checks first
 

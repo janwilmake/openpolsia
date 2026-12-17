@@ -910,7 +910,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       case STRIPE_OWNER_ACCOUNT_ACTION:
         return a("Stripe account", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there makes this company's Stripe account the founder's own, for all companies only they are in.`, { money: true });
       case STRIPE_SHARED_LINK_ACTION:
-        return a("Payment link", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there does it once, on the founder's own Stripe account.`, { money: true });
+        return a("Payment link (old kind)", "Approve", "A card of before 17 December 2026: it can't run any more. Reject it and send the request again with stripeWrite live.", { money: true });
       case ADS_CAMPAIGN_ACTION:
         return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there reserves the total cap from the company's ad balance and launches the campaign.`, { money: true });
       case STRIPE_APP_RULE_ACTION:

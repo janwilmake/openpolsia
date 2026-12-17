@@ -277,7 +277,7 @@ async function personIn(env: Env, t: Company, email: string, brandId: string): P
   const known = await userByEmail(db, email);
   if (known && (await roleOf(db, t.company_id, known.id))) return { userId: known.id, joined: false };
   if (await isBlocked(db, t.company_id, email)) throw new Denied(`${email} left ${t.name} or was removed. An admin there can let them back in.`);
-  if (await isSharing(db, t.company_id)) throw new Denied(`Nobody can join ${t.name} while it takes payments through its owner's own Stripe account.`);
+  if (await isSharing(db, t.company_id)) throw new Denied(`Nobody can join ${t.name} until it has its own Stripe account: its payments run on its owner's own now (setupPayments with own).`);
   const now = new Date().toISOString();
   let userId = known?.id ?? null;
   let made = false;

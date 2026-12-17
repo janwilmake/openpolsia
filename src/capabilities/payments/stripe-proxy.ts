@@ -52,6 +52,11 @@
 //   never touched.
 // - Live payments: money-moving calls wait for the founder's approval (see
 //   Live approval below), and live refunds have a daily cap per company.
+// - A company only its owner is in, with no live account of its own, uses
+//   the founder's own account in live mode (stripe-owner.ts sharedRoute),
+//   with everything here unchanged; its creates there carry
+//   metadata[openpolsia_company] (tagCreate), which callers can't set,
+//   change or remove, and its first live write starts sharing.
 // - A light rate limit per key (per minute in memory, per day in D1), and a
 //   log line per call per company (D1 stripe_api_log: method, path, status,
 //   ms; never bodies, queries or keys).
@@ -74,6 +79,7 @@ import {
 } from "./stripe-connect";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
+import { aloneInObject, beginSharing, protectTag, sharedRoute, tagCreate } from "./stripe-owner";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -93,6 +99,10 @@ export interface StripeCaller {
   /** Who to name in the company's Stripe log instead of the key's holder
    *  (an outside agent over MCP uses the AI's keys: "mcp_live") */
   logAs?: string;
+  /** Only its owner is and was in the company (stripe-owner.ts
+   *  onlyItsOwner): from the company's own object. Without it, that object
+   *  is asked */
+  alone?: () => Promise<boolean>;
 }
 
 /** An app's kind of request (approvalKind) and why it needs approval. */
@@ -708,9 +718,13 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     );
   }
   if (key === LIVE_OFF_KEY) return stripeError(403, LIVE_NOT_SET_UP);
-  const k = await resolveKey(env.DB, key);
+  const found = await resolveKey(env.DB, key);
   // An app or the AI only ever uses its own company's keys
-  if (!k || k.companyId !== caller.companyId) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
+  if (!found || found.companyId !== caller.companyId) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
+  // A company only its owner is in, without a live account of its own: live
+  // mode is the founder's own account, as if it were its own (stripe-owner.ts)
+  const shared = found.mode === "live" ? await sharedRoute(env, found.companyId, caller.alone || aloneInObject(env, found.companyId)) : null;
+  const k = shared ? { ...found, accountId: shared.account.account_id } : found;
   if (!k.accountId) return stripeError(403, k.mode === "live" ? LIVE_NOT_SET_UP : "Payments aren't set up for this company yet. Try again in a minute.");
   const secret = platformKey(env, k.mode);
   if (!secret) return stripeError(503, "Payments aren't available on this server right now.", { type: "api_error" });
@@ -763,6 +777,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       }
     }
   }
+  // On the founder's own account the company's tag is ours alone (set below)
+  if (shared) for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectTag(list)) if (!stripped.includes(name)) stripped.push(name);
   const lists = [query.params, ...(body ? [body] : [])];
   const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
@@ -794,6 +810,12 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       : stripeError(403, "This live request needs the founder's approval, which can't be asked from here.", { code: "approval_required" });
     return logged(env, caller, k, method, path, res, started);
   }
+  // The first live write on the founder's own account: the company shares
+  // from now on (nobody joins until it has its own)
+  if (shared && method !== "GET") {
+    const no = await beginSharing(env.DB, k.companyId, shared);
+    if (no) return logged(env, caller, k, method, path, stripeError(403, no), started);
+  }
   // Live refunds have a daily cap per company, approved or not
   if (isLiveRefund) {
     const capped = await refundCap(env, k, lists, secret, true);
@@ -809,6 +831,15 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path)) && (await refundedChargeHasFee(path, lists, secret, k.accountId, env))) {
     body.set("refund_application_fee", "true");
     body.set("metadata[openpolsia_fee]", FEE_BY_STRIPE);
+  }
+  // Whose it is, on everything made on the founder's own account
+  if (shared && method === "POST" && body) {
+    try {
+      await tagCreate(env, path, body, { companyId: k.companyId, accountId: k.accountId! });
+    } catch (e) {
+      console.error("stripe tag not set", String((e as Error)?.message || e).slice(0, 160));
+      return logged(env, caller, k, method, path, stripeError(503, "Payments aren't available right now. Try again in a minute.", { type: "api_error" }), started);
+    }
   }
 
   const headers: Record<string, string> = {

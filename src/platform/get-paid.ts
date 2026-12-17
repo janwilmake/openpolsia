@@ -18,8 +18,7 @@
 // page, never both at once.
 import { connectedClients } from "../mcp/mcp-clients";
 import { getAccount, type StripeAccountRow } from "../capabilities/payments/stripe-connect";
-import { ownerAccountFor, sharedOn, type OwnerAccountRow } from "../capabilities/payments/stripe-owner";
-import { isSharing } from "../capabilities/payments/stripe-sharing";
+import { ownerAccountFor, sharedOn, sharedRoute, type OwnerAccountRow } from "../capabilities/payments/stripe-owner";
 import { ONBOARDING_MINUTES } from "../capabilities/payments/stripe-tools";
 import { feeTextNow } from "../capabilities/payments/fee";
 import { STRIPE_SOURCE, countryName, stripeCountryFor, stripeCountryOptions, stripeCountryRefusal } from "../capabilities/payments/stripe-countries";
@@ -56,13 +55,9 @@ export async function aloneIn(env: Pick<Env, "DB" | "COMPANY_DO">, companyId: st
 /** "Stripe once per founder" (stripe-owner.ts): the company sells through
  *  its owner's own Stripe account, or can, with nothing to set up (shared,
  *  only its owner ever in it, no account of its own). Then no second
- *  account by accident: it would take the payment links over. */
+ *  account by accident: it would take its live payments over. */
 export async function sellsThroughOwner(env: Pick<Env, "DB" | "SHARED_STRIPE" | "COMPANY_DO">, companyId: string): Promise<OwnerAccountRow | null> {
-  const acct = await ownerAccountFor(env.DB, companyId);
-  if (!acct) return null;
-  if (await isSharing(env.DB, companyId)) return acct;
-  if (!sharedOn(env, companyId) || (await getAccount(env.DB, companyId, "live"))) return null;
-  return (await aloneIn(env, companyId)) ? acct : null;
+  return (await sharedRoute(env, companyId, () => aloneIn(env, companyId)))?.account ?? null;
 }
 /** The dashboard: Get paid's form would be the founder's Stripe for all
  *  companies they run alone (shared on, no account for all yet, and nobody
@@ -116,7 +111,7 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
   const owner = !a ? await sellsThroughOwner(env, pick.id) : null;
   if (owner) {
     const paused = owner.charges_enabled ? "" : " Stripe paused it: it may need details (connect.stripe.com/express_login).";
-    return { body: `${head}<p><b>${name}</b> takes payments through your own Stripe account (sold by ${escapeHtml(owner.seller)}), by payment link.${paused}</p>${make}`, scripts: [ROUTINES_SCRIPT] };
+    return { body: `${head}<p><b>${name}</b> takes payments through your own Stripe account (sold by ${escapeHtml(owner.seller)}), with nothing to set up.${paused}</p>${make}`, scripts: [ROUTINES_SCRIPT] };
   }
   const client = forClient(a);
   if (client && !a?.charges_enabled) {
@@ -167,7 +162,7 @@ export async function getPaid(env: Env, o: { userId: string; name?: string | nul
 /** "Use it for all companies you run alone": the seller's name (what
  *  customers see), then their passkey (worker.ts GET_PAID_OWNER_API) */
 function ownerOffer(companyId: string, name: string | null): string {
-  return `<form class="gpf" id="gpo" data-company="${escapeHtml(companyId)}"><p><b>Use this Stripe account for all companies you run alone?</b> Then the next ones need no form: they sell by payment link through it. With your passkey.</p>
+  return `<form class="gpf" id="gpo" data-company="${escapeHtml(companyId)}"><p><b>Use this Stripe account for all companies you run alone?</b> Then the next ones need no form: they take payments through it, each marked with its own name. Before someone joins one, it gets its own account. With your passkey.</p>
 <label>The name customers buy from: yours, or your company's registered name<input name="seller" id="gps" value="${escapeHtml(name || "")}" maxlength="80" required></label>
 <p class="no" id="gpe" hidden></p><button class="cta sec" type="submit">Use it for all my companies</button></form>`;
 }

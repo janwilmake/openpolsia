@@ -209,5 +209,5 @@ export const CARD_ACTION_LABEL: Record<string, string> = {
   ads_campaign: "Ad campaign",
   stripe_owner_account: "Your own Stripe account",
   post_rule: "Posting rule for your AI",
-  stripe_shared_link: "Payment link on your own Stripe account"
+  stripe_shared_link: "Payment link on your own Stripe account (old kind: ask again)"
 };
