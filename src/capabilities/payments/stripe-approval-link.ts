@@ -283,7 +283,12 @@ export async function approvalPage(request: Request, env: Env, url: URL, src: Ap
   // The founder's own account (stripe-owner.ts): making it. A payment link
   // card of before 17 Dec 2026: gone, live requests go as any other now
   const ownAccount = action === STRIPE_OWNER_ACCOUNT_ACTION;
-  if (action === STRIPE_SHARED_LINK_ACTION) return pageOf("Ask again", "This kind of request is gone: ask your agent to send it again. Nothing was done.", 410);
+  if (action === STRIPE_SHARED_LINK_ACTION) {
+    // ... closed, so it leaves the approvals list
+    await stub.mcpLinkCardDecision(ref, card.id, "reject", who.email || undefined, who.via).catch((e) => console.log("old payment link card not closed", String(e).slice(0, 120)));
+    await closeCardConfirmation(env.DB, company.id, card.id, "done");
+    return pageOf("Ask again", "This kind of request is gone: ask your agent to send it again. Nothing was done.", 410);
+  }
   const payload = (card.payload || {}) as Record<string, any>;
 
   // Approving needs the founder's passkey check (stepup.ts), except their own

@@ -232,4 +232,17 @@ await test("customers: more payments than one run reads: the next run goes on wh
   assert.deepEqual(await t.rows("SELECT key, value FROM customers_meta WHERE key IN ('resume', 'stripe_after') ORDER BY key"), [{ key: "resume", value: "" }, { key: "stripe_after", value: String(now - 3000 + 24 * 60) }]);
 });
 
+await test("customers on the founder's own Stripe account, shared by their solo companies: only payments marked as this company's", async () => {
+  const t = await signedIn();
+  charges = [
+    charge("ch_own", { created: now - 20, openpolsia_company: "co_acme" }),
+    charge("ch_other", { created: now - 10, openpolsia_company: "co_beta", billing_details: { email: "bo@example.com", name: "Bo" } }),
+    charge("ch_none", { created: now - 5, billing_details: { email: "cy@example.com", name: "Cy" } })
+  ];
+  fakeStripe((method, path) => ({ object: "list", data: path.startsWith("/v1/charges") ? charges : [], has_more: false, headers: { "openpolsia-company": "co_acme" } }));
+  await t.cron("stripe");
+  assert.deepEqual(await t.rows("SELECT email FROM person"), [{ email: "ada@example.com" }]);
+  assert.deepEqual(await t.rows("SELECT id FROM payment"), [{ id: "ch_own" }]);
+});
+
 done();

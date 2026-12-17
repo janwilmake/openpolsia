@@ -75,14 +75,17 @@ export class Portal {
     });
     const j = await res.json();
     if (j.error) console.error("stripe", path.split("?")[0], j.error.message);
+    // On the founder's own Stripe account, shared by their solo companies:
+    // which company this is (its customers carry it in openpolsia_company)
+    this.company = res.headers.get("openpolsia-company");
     return j;
   }
 
-  // The Stripe customers with exactly this email
+  // The Stripe customers with exactly this email (on a shared account, only this company's)
   async customers(email) {
     if (!this.env.STRIPE_KEY) return [];
     const r = await this.stripe("GET", "/v1/customers?limit=10&email=" + encodeURIComponent(email));
-    return (r.data || []).filter((c) => (c.email || "").toLowerCase() === email);
+    return (r.data || []).filter((c) => (c.email || "").toLowerCase() === email && (!this.company || c.metadata?.openpolsia_company === this.company));
   }
 
   // /auth/* (sign in: the platform's), /account, /account/billing; null for other paths

@@ -213,12 +213,13 @@ ${ex.map((r) => `<tr><td>${r.date}</td><td>${esc(r.supplier)}</td><td>${esc(r.de
         return { error: true, added };
       }
       // On the founder's own Stripe account, shared by their solo companies
-      // (this header names the company), only what carries this company's
-      // tag: its sales and refunds. Payouts and the rest are the founder's.
+      // (this header names the company), only this company's: OpenPolsia
+      // marks each row with whose payment it is (openpolsia_company; a
+      // refund's or dispute's by its payment). Payouts are the founder's.
       const company = res.headers.get("openpolsia-company");
       for (const b of list.data) {
         newest = Math.max(newest, b.created);
-        if (company && b.source?.metadata?.openpolsia_company !== company) continue;
+        if (company && b.openpolsia_company !== company) continue;
         const kind = KINDS[b.reporting_category] || KINDS[b.type] || "other";
         const fresh = !this.sql.exec("SELECT 1 FROM stripe_tx WHERE id = ?", b.id).toArray().length;
         this.sql.exec(`INSERT INTO stripe_tx (id, date, kind, type, amount, fee, net, currency, description, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

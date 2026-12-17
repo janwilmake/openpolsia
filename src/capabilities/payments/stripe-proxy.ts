@@ -77,11 +77,12 @@ import {
   moneyText,
   chargeHasFee,
   FEE_BY_STRIPE,
+  getAccount,
   type StripeMode
 } from "./stripe-connect";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
-import { aloneInObject, beginSharing, oldObjectRoute, protectTag, sharedRoute, tagCreate } from "./stripe-owner";
+import { aloneInObject, beginSharing, oldObjectRoute, ownerAccountFor, protectTag, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -699,6 +700,63 @@ function underMinuteLimit(keyId: string, now = Date.now()): boolean {
 /** Making something a customer pays with */
 const SELLS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|invoices)$/;
 
+// ---------- The founder's own account ----------
+
+/** POSTs that make or change nothing: no reason to start sharing */
+const READ_ONLY_POSTS = /^\/v1\/(invoices\/create_preview|tax\/calculations)$/;
+
+/** Why live mode doesn't reach any account: a company that could use the
+ *  founder's own account but may not (someone else is or was in it, is
+ *  invited, a client's, its own rate) hears why */
+export async function whyNotLive(env: Env, companyId: string, otherwise = LIVE_NOT_SET_UP): Promise<string> {
+  if (!sharedOn(env, companyId) || !(await ownerAccountFor(env.DB, companyId))) return otherwise;
+  if (await getAccount(env.DB, companyId, "live")) return "Its own Stripe account isn't ready yet: Stripe is still checking it (stripeStatus says what it needs).";
+  return "This company can't use the founder's own Stripe account (someone else is or was in it, is invited or handed it, it is set up for a client, or it has a fee of its own): setupPayments with own, for its own Stripe account.";
+}
+
+/** Answers that list or show payments and balance transactions */
+const PLACED_ROWS = /^\/v1\/(charges|balance_transactions)(\/search|\/[^/]+)?$/;
+
+/** On the founder's own account, each payment and balance transaction in
+ *  an answer gets openpolsia_company: the company it is from, as its events
+ *  placed it (a subscription's payment too), or its tag; a refund's or
+ *  dispute's by its charge when the source is expanded. Payouts and the
+ *  founder's own: none. No Stripe reads. */
+async function placeRows(db: D1Database, account: string, res: Response): Promise<Response> {
+  let j: any;
+  try {
+    j = await res.clone().json();
+  } catch {
+    return res;
+  }
+  const rows: any[] = Array.isArray(j?.data) ? j.data : j && typeof j === "object" ? [j] : [];
+  const idOf = (v: any): string | null => (typeof v === "string" ? v : typeof v?.id === "string" ? v.id : null);
+  const chargeOf = (x: any): string | null => {
+    if (x?.object === "charge") return idOf(x.id);
+    const src = x?.source;
+    if (typeof src === "string") return /^(ch|py)_/.test(src) ? src : null;
+    return src?.object === "charge" ? idOf(src.id) : idOf(src?.charge);
+  };
+  const ids = [...new Set(rows.map(chargeOf).filter((x): x is string => !!x))];
+  const placed = new Map<string, string>();
+  if (ids.length) {
+    const found = await db
+      .prepare(`SELECT charge_id, company_id FROM stripe_shared_charge WHERE account_id = ? AND charge_id IN (SELECT value FROM json_each(?))`)
+      .bind(account, JSON.stringify(ids))
+      .all<{ charge_id: string; company_id: string }>();
+    for (const r of found.results || []) placed.set(r.charge_id, r.company_id);
+  }
+  const tag = (o: any) => (typeof o?.metadata?.openpolsia_company === "string" ? o.metadata.openpolsia_company : null);
+  for (const x of rows) {
+    const c = placed.get(chargeOf(x) || "") ?? tag(x) ?? tag(x?.source);
+    if (c) x.openpolsia_company = c;
+  }
+  const h = new Headers(res.headers);
+  h.delete("content-length");
+  h.delete("content-encoding");
+  return new Response(JSON.stringify(j, null, 2), { status: res.status, headers: h });
+}
+
 // ---------- A company's objects left on the founder's account ----------
 
 /** The object a path is about, by the allowlist's first :id
@@ -740,7 +798,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       "You did not provide an API key. Provide it in the Authorization header, using Bearer auth (e.g. 'Authorization: Bearer YOUR_SECRET_KEY') or Basic auth with the key as the user name."
     );
   }
-  if (key === LIVE_OFF_KEY) return stripeError(403, LIVE_NOT_SET_UP);
+  if (key === LIVE_OFF_KEY) return stripeError(403, await whyNotLive(env, caller.companyId));
   const found = await resolveKey(env.DB, key);
   // An app or the AI only ever uses its own company's keys
   if (!found || found.companyId !== caller.companyId) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
@@ -749,7 +807,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   const shared = found.mode === "live" ? await sharedRoute(env, found.companyId, caller.alone || aloneInObject(env, found.companyId)) : null;
   if (shared?.refused) return stripeError(403, shared.refused);
   let k = shared ? { ...found, accountId: shared.account.account_id } : found;
-  if (!k.accountId) return stripeError(403, k.mode === "live" ? LIVE_NOT_SET_UP : "Payments aren't set up for this company yet. Try again in a minute.");
+  if (!k.accountId) return stripeError(403, k.mode === "live" ? await whyNotLive(env, k.companyId) : "Payments aren't set up for this company yet. Try again in a minute.");
   const secret = platformKey(env, k.mode);
   if (!secret) return stripeError(503, "Payments aren't available on this server right now.", { type: "api_error" });
 
@@ -845,12 +903,6 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       : stripeError(403, "This live request needs the founder's approval, which can't be asked from here.", { code: "approval_required" });
     return logged(env, caller, k, method, path, res, started);
   }
-  // The first live write on the founder's own account: the company shares
-  // from now on (nobody joins until it has its own)
-  if (shared && method !== "GET") {
-    const no = await beginSharing(env.DB, k.companyId, shared);
-    if (no) return logged(env, caller, k, method, path, stripeError(403, no), started);
-  }
   // Live refunds have a daily cap per company, approved or not
   if (isLiveRefund) {
     const capped = await refundCap(env, k, lists, secret, true, !!founders);
@@ -875,6 +927,13 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       console.error("stripe tag not set", String((e as Error)?.message || e).slice(0, 160));
       return logged(env, caller, k, method, path, stripeError(503, "Payments aren't available right now. Try again in a minute.", { type: "api_error" }), started);
     }
+  }
+  // The first live write on the founder's own account, once it is tagged:
+  // the company shares from now on (nobody joins until it has its own). A
+  // preview or a tax calculation makes nothing
+  if (shared && method !== "GET" && !READ_ONLY_POSTS.test(path)) {
+    const no = await beginSharing(env.DB, k.companyId, shared);
+    if (no) return logged(env, caller, k, method, path, stripeError(403, no), started);
   }
 
   const headers: Record<string, string> = {
@@ -909,6 +968,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     const p = requestLocalMethods(env, k.mode, k.accountId!);
     caller.waitUntil?.(p);
   }
+  // ... and whose each payment and balance transaction there is
+  if (founders && method === "GET" && res.ok && PLACED_ROWS.test(path)) res = await placeRows(env.DB, founders, res);
   const out = new Headers();
   for (const h of PASS_HEADERS) {
     const v = res.headers.get(h);

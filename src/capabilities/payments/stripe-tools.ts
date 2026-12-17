@@ -50,7 +50,7 @@ import {
 } from "./stripe-connect";
 import { BIG_VOLUME_TEXT, FEE_BPS, flatFeeOn, feeText, feeTextNow } from "./fee";
 import { BRACKETS_TEXT, bracketNote } from "./fee-tiers";
-import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
+import { handleStripeApi, stripeError, whyNotLive, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "../files/images";
 import { filePathError } from "../files/files";
 import { moneyText as money } from "./stripe-connect";
@@ -636,7 +636,7 @@ async function sendStripeRequest(
   if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
   if (body !== undefined && method !== "POST") return { error: "body is for POST only: a DELETE sends none." };
   const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
-  if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
+  if (!key) return { error: mode === "live" ? await whyNotLive(c.env, c.companyId, "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card).") : "Payments aren't set up for this company yet. Try again in a minute." };
   const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
   // A live write: held for the founder (a card), never sent from here
   const holds = mode === "live" && method !== "GET";
@@ -725,7 +725,7 @@ export function stripeReadTool(c: StripeToolsContext) {
  *  tool for both methods: both are writes with the same safeguard. */
 export function stripeWriteTool(c: StripeToolsContext) {
   return tool({
-    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency.`,
+    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day and about €500 a day per currency, per company (on the founder's own Stripe account: for all their companies on it together).`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["POST", "DELETE"]),

@@ -122,14 +122,16 @@ await test("books: more pages than one run reads: the next run goes on where it 
   assert.equal((await t.rows("SELECT COUNT(*) AS n FROM stripe_tx"))[0].n, 71);
 });
 
-await test("books on the founder's own Stripe account, shared by their solo companies: only rows whose source carries this company's tag; the window still moves on", async () => {
+await test("books on the founder's own Stripe account, shared by their solo companies: only rows OpenPolsia marks as this company's (a subscription's payment and a dispute too); the window still moves on", async () => {
   const t = await signedIn();
-  const src = (id: string, company: string | null) => ({ id, object: "charge", metadata: company ? { openpolsia_company: company } : {} });
+  const mine = { openpolsia_company: "co_acme" };
   txs = [
-    tx("txn_a", "2026-11-03T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 12100, fee: 2420, source: src("ch_a", "co_acme") }),
-    tx("txn_b", "2026-11-04T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 5000, fee: 900, source: src("ch_b", "co_beta") }),
-    tx("txn_r", "2026-11-05T10:00:00Z", { type: "refund", reporting_category: "refund", amount: -12100, fee: 0, source: { id: "re_a", object: "refund", metadata: { openpolsia_company: "co_acme" } } }),
-    tx("txn_p", "2026-11-20T10:00:00Z", { type: "payout", reporting_category: "payout", amount: -8470, fee: 0, source: src("po_1", null) })
+    tx("txn_a", "2026-11-03T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 12100, fee: 2420, source: { id: "ch_a", object: "charge" }, ...mine }),
+    tx("txn_s", "2026-11-03T11:00:00Z", { type: "charge", reporting_category: "charge", amount: 900, fee: 100, source: { id: "ch_sub", object: "charge" }, ...mine }),
+    tx("txn_b", "2026-11-04T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 5000, fee: 900, source: { id: "ch_b", object: "charge" }, openpolsia_company: "co_beta" }),
+    tx("txn_r", "2026-11-05T10:00:00Z", { type: "refund", reporting_category: "refund", amount: -12100, fee: 0, source: { id: "re_a", object: "refund", charge: "ch_a" }, ...mine }),
+    tx("txn_d", "2026-11-06T10:00:00Z", { type: "adjustment", reporting_category: "dispute", amount: -900, fee: 1500, source: { id: "dp_s", object: "dispute", charge: "ch_sub" }, ...mine }),
+    tx("txn_p", "2026-11-20T10:00:00Z", { type: "payout", reporting_category: "payout", amount: -8470, fee: 0, source: { id: "po_1", object: "payout" } })
   ];
   fakeStripe((method, path) => {
     const u = new URL("https://x" + path);
@@ -137,14 +139,15 @@ await test("books on the founder's own Stripe account, shared by their solo comp
     return { object: "list", data: [...txs].sort((a, b) => b.created - a.created), has_more: false, headers: { "openpolsia-company": "co_acme" } };
   });
   await t.cron("stripe");
-  assert.deepEqual(await t.rows("SELECT id, kind, amount, source FROM stripe_tx ORDER BY id"), [
-    { id: "txn_a", kind: "sale", amount: 12100, source: "ch_a" },
-    { id: "txn_r", kind: "refund", amount: -12100, source: "re_a" }
+  assert.deepEqual(await t.rows("SELECT id, amount, source FROM stripe_tx ORDER BY id"), [
+    { id: "txn_a", amount: 12100, source: "ch_a" },
+    { id: "txn_d", amount: -900, source: "dp_s" },
+    { id: "txn_r", amount: -12100, source: "re_a" },
+    { id: "txn_s", amount: 900, source: "ch_sub" }
   ]);
   assert.deepEqual(await t.rows("SELECT value FROM books_meta WHERE key = 'stripe_after'"), [{ value: String(ts("2026-11-20T10:00:00Z")) }], "read up to the newest, also another's");
   fakeStripe(stripeList);
 });
-
 await test("books: expenses are checked, kept, escaped and deleted; the month page and its totals", async () => {
   const t = await signedIn();
   txs = [...NOVEMBER];

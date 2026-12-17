@@ -193,7 +193,7 @@ export async function startSharing(db: D1Database, o: { companyId: string; userI
       `INSERT INTO stripe_shared_company (company_id, account_id, user_id, confirmed_at, confirmed_text)
        SELECT c.id, a.account_id, c.user_id, ?5, ?6 FROM "company" c JOIN stripe_owner_account a ON a.user_id = c.user_id
        WHERE c.id = ?1 AND c.user_id = ?3 AND a.account_id = ?4 AND a.charges_enabled = 1 AND ${MAY_SHARE}
-       ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = excluded.confirmed_at, confirmed_text = excluded.confirmed_text, ended_at = NULL
+       ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, ended_at = NULL
          WHERE stripe_shared_company.ended_at IS NOT NULL`
     )
     .bind(o.companyId, now, o.userId, o.accountId, new Date(now).toISOString(), o.text ?? "first live write")
@@ -578,16 +578,122 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
     }
     await switchOff(env, l, now);
   }
-  if (!(await endIdleSharing(db, companyId, now))) return;
-  const moved = (await sharedLinks(db, companyId)).filter((l) => l.moved_url);
+  // The payment links it made there: made again on its own account, the old
+  // ones off. One Stripe won't make again keeps sharing (nobody joins) until
+  // it is off
+  const founders = (await sharedRead(() => db.prepare(`SELECT account_id FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).first<{ account_id: string }>(), null))?.account_id;
+  const links = founders ? await moveTaggedLinks(env, companyId, founders, own.account_id) : { moved: [], stuck: 0 };
+  if (links.stuck || !(await endIdleSharing(db, companyId, now))) return;
+  const moved = [
+    ...(await sharedLinks(db, companyId)).filter((l) => l.moved_url).map((l) => ({ name: `${l.name} (${euros(l.amount)})`, old: l.url, now: l.moved_url })),
+    ...links.moved
+  ];
+  const running = founders ? await stillRunning(env, companyId, founders) : { subscriptions: 0, invoices: 0 };
   await tellAboutMove(env, companyId, `stripe-own-${companyId}-${own.account_id}`, "it has its own Stripe account now", [
-    "New payments, products, prices and links go to its own account from now on.",
-    ...(moved.length ? ["", "Its old payment links are made again there, at the same prices, and the old ones are off. Ask your agent to put the new ones where the old ones were:"] : []),
-    ...moved.flatMap((l) => ["", `${l.name} (${euros(l.amount)})`, `old: ${l.url}`, `new: ${l.moved_url}`]),
+    "Everything its agent and apps make from now on (payments, products, prices, links, subscriptions) goes to its own account.",
+    ...(moved.length ? ["", "Its payment links are made again there, at the same prices, and the old ones are off (they show where to pay now). Ask your agent to put the new ones where the old ones were:"] : []),
+    ...moved.flatMap((l) => ["", l.name, `old: ${l.old}`, `new: ${l.now}`]),
     "",
-    "What was sold before stays on your own Stripe account, with its refunds and disputes. Its customers, subscriptions and coupons stay there too, and running subscriptions keep charging there: Stripe doesn't move customers or subscriptions between accounts.",
-    `Your agent and the company's apps still reach those by their id (to cancel a subscription, refund a payment) while nobody else is in the company. Once someone is, you manage them yourself in Stripe: ${EXPRESS_LOGIN}`
-  ], [{ url: EXPRESS_LOGIN, words: "you manage them yourself in Stripe" }]);
+    "What was sold before stays on your own Stripe account, with its refunds and disputes, and so do its customers and coupons: Stripe doesn't move them between accounts.",
+    ...(running.subscriptions || running.invoices
+      ? [
+          "",
+          `Still running on your own account: ${[running.subscriptions ? `${running.subscriptions} subscription${running.subscriptions === 1 ? " that keeps" : "s that keep"} charging there` : "", running.invoices ? `${running.invoices} open invoice${running.invoices === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}. Their events still reach the company's apps. To move one, ask your agent to sell it again on the company's own account (a new checkout or invoice for that customer) and cancel the old one.`
+        ]
+      : []),
+    "",
+    MANAGE_OLD
+  ]);
+}
+
+/** How what stays on the founder's account is changed: their Stripe
+ *  dashboard (Express) only shows it */
+const MANAGE_OLD =
+  "The company's agent reaches what stays on your account by its id (cancel a subscription, refund a payment) while nobody else is in the company. After that, ask the agent of any of your companies that still uses your own Stripe account (stripeWrite live), or Stripe support: your Stripe dashboard shows them but can't change them.";
+
+/** The company's objects on the founder's account (by its tag, or for an
+ *  invoice its subscription's), all pages */
+async function taggedOn(env: Env, account: string, companyId: string, path: string, params: Record<string, unknown> = {}): Promise<any[]> {
+  const out: any[] = [];
+  let after: string | undefined;
+  for (let i = 0; i < 20; i++) {
+    const list = await platformCall(env, "live", "GET", path, { limit: 100, ...params, ...(after ? { starting_after: after } : {}) }, { account });
+    const data: any[] = Array.isArray(list?.data) ? list.data : [];
+    out.push(...data.filter((x) => (tagIn(x?.metadata) ?? tagIn((x?.parent?.subscription_details ?? x?.subscription_details)?.metadata)) === companyId));
+    if (!list?.has_more || !data.length) return out;
+    after = data[data.length - 1].id;
+  }
+  throw new Error("too many to look through");
+}
+
+/** What keeps running there after the move */
+async function stillRunning(env: Env, companyId: string, account: string): Promise<{ subscriptions: number; invoices: number }> {
+  const subs = await taggedOn(env, account, companyId, "/v1/subscriptions", { status: "all" });
+  return {
+    subscriptions: subs.filter((x) => ["active", "trialing", "past_due", "unpaid"].includes(x.status)).length,
+    invoices: (await taggedOn(env, account, companyId, "/v1/invoices", { status: "open" })).length
+  };
+}
+
+const LINK_SETTINGS = ["allow_promotion_codes", "billing_address_collection", "customer_creation", "submit_type"];
+
+/** The company's active payment links on the founder's account, made again
+ *  on its own account (prices and products too: they don't move) and the old
+ *  ones switched off, pointing to the new one. Each step is idempotent, so
+ *  the cron can go on where it stopped. One Stripe refuses (or a price it
+ *  can't copy): the founder hears once, and it counts as stuck. */
+async function moveTaggedLinks(env: Env, companyId: string, from: string, to: string): Promise<{ moved: { name: string; old: string; now: string }[]; stuck: number }> {
+  // (the ones of before 17 Dec 2026 carry a ref: stripe_shared_link moves them)
+  const all = (await taggedOn(env, from, companyId, "/v1/payment_links")).filter((l) => !l.metadata?.[REF]);
+  const moved = all.filter((l) => !l.active && typeof l.metadata?.openpolsia_moved_to === "string").map((l) => ({ name: String(l.metadata?.openpolsia_name || l.id), old: String(l.url), now: String(l.metadata.openpolsia_moved_to) }));
+  let stuck = 0;
+  for (const l of all.filter((x) => x.active)) {
+    const key = (what: string) => ({ account: to, idempotencyKey: `openpolsia-move-${what}-${l.id}-${to}` });
+    try {
+      const done = l.restrictions?.completed_sessions;
+      const left = done ? Number(done.limit) - Number(done.count) : null;
+      let url = "";
+      let name = "";
+      if (left === null || left > 0) {
+        const items = await platformCall(env, "live", "GET", `/v1/payment_links/${l.id}/line_items`, { limit: 20, expand: ["data.price.product"] }, { account: from });
+        const params: Record<string, any> = { line_items: [] };
+        for (const [i, it] of (Array.isArray(items?.data) ? items.data : []).entries()) {
+          const p = it.price;
+          if (!p || typeof p.unit_amount !== "number" || p.billing_scheme === "tiered" || p.custom_unit_amount) throw new StripeApiError(400, { error: { message: "a price Stripe can't copy (tiered, or the customer picks the amount): make it again by hand" } });
+          name ||= String(p.product?.name || "");
+          const price = await platformCall(env, "live", "POST", "/v1/prices", {
+            currency: p.currency,
+            unit_amount: p.unit_amount,
+            ...(p.recurring ? { recurring: { interval: p.recurring.interval, interval_count: p.recurring.interval_count || 1 } } : {}),
+            product_data: { name: String(p.product?.name || it.description || "Item").slice(0, 250) }
+          }, key(`price-${i}`));
+          params.line_items.push({ price: price.id, quantity: it.quantity || 1 });
+        }
+        for (const k of LINK_SETTINGS) if (l[k] != null) params[k] = l[k];
+        if (l.phone_number_collection?.enabled) params.phone_number_collection = { enabled: true };
+        const ac = l.after_completion;
+        if (ac?.type === "redirect" && ac.redirect?.url) params.after_completion = { type: "redirect", redirect: { url: ac.redirect.url } };
+        else if (ac?.type === "hosted_confirmation" && ac.hosted_confirmation?.custom_message) params.after_completion = { type: "hosted_confirmation", hosted_confirmation: { custom_message: ac.hosted_confirmation.custom_message } };
+        if (left !== null) params.restrictions = { completed_sessions: { limit: left } };
+        const made = await platformCall(env, "live", "POST", "/v1/payment_links", params, key("link"));
+        url = String(made.url);
+      }
+      await platformCall(env, "live", "POST", `/v1/payment_links/${l.id}`, { active: false, ...(url ? { inactive_message: `You can pay here now: ${url}`.slice(0, 500), metadata: { openpolsia_moved_to: url, openpolsia_name: name.slice(0, 200) } } : {}) }, { account: from });
+      if (url) moved.push({ name: name || l.id, old: String(l.url), now: url });
+    } catch (e) {
+      if (!(e instanceof StripeApiError) || e.status >= 500 || e.status === 409 || e.status === 429) throw e;
+      stuck++;
+      if (l.metadata?.openpolsia_move_error) continue;
+      const why = String(e.message).slice(0, 200);
+      await platformCall(env, "live", "POST", `/v1/payment_links/${l.id}`, { metadata: { openpolsia_move_error: why } }, { account: from }).catch(() => null);
+      await tellAboutMove(env, companyId, `stripe-not-moved-${l.id}`, "a payment link couldn't move", [
+        `The payment link ${l.url} couldn't be made on the company's own Stripe account: ${why}`,
+        "",
+        `It still sells on your own account, so nobody can join yet. Ask your agent to make it again and switch the old one off (stripeWrite live: POST /v1/payment_links/${l.id} with active false).`
+      ]);
+    }
+  }
+  return { moved, stuck };
 }
 
 /** The 15-minute cron: companies whose own account is ready. */
@@ -728,8 +834,19 @@ export async function oldObjectRoute(env: Env, companyId: string, ownAccount: st
   const o = await platformCall(env, "live", "GET", objectPath, undefined, { account: row.account_id }).catch(() => null);
   if (!o || (await tagOf(env, row.account_id, o).catch(() => null))?.company !== companyId) return null;
   if (!(await stillTheirs(env.DB, row.account_id, companyId)))
-    return { error: `This is on the founder's own Stripe account, where the company sold before it had its own, and someone else is in the company now: the founder manages it in Stripe (${EXPRESS_LOGIN}).` };
+    return { error: "This is on the founder's own Stripe account, where the company sold before it had its own, and someone else is in the company now: the founder changes it through the agent of any of their companies that still uses their own Stripe account (stripeWrite live), or Stripe support." };
   return { account: row.account_id };
+}
+
+/** A checkout on a founder's account made a customer (Stripe puts no
+ *  metadata on it): tagged with the checkout's company, so it is known whose
+ *  (an app's portal, the move). One that has a tag keeps it. */
+export async function tagCheckoutCustomer(env: Env, account: string, companyId: string, customerId: unknown): Promise<void> {
+  const id = idOf(customerId);
+  if (!id) return;
+  const c = await platformCall(env, "live", "GET", `/v1/customers/${id}`, undefined, { account });
+  if (c?.deleted || tagIn(c?.metadata)) return;
+  await platformCall(env, "live", "POST", `/v1/customers/${id}`, { metadata: { [TAG]: companyId } }, { account });
 }
 
 /** Whose a tagged company is now, for this account: only a company that
@@ -779,8 +896,8 @@ export async function sharedEventCompany(env: Env, accountId: string, event: any
   return of;
 }
 
-/** Before an event of a founder's account goes to a company's apps (also
- *  from the cron that sends it again): still only its owner's. */
+/** Still only its owner's (a request by id for an object left on the
+ *  founder's account: oldObjectRoute). */
 export async function stillTheirs(db: D1Database, accountId: string, companyId: string): Promise<boolean> {
   return (await whoseIs(db, accountId, companyId, ""))?.whose === "theirs";
 }
@@ -817,18 +934,25 @@ export async function sharedChargesOf(db: D1Database, companyId: string, end: nu
 const EXPRESS_LOGIN = "https://connect.stripe.com/express_login";
 /** Money on the founder's account that is no company's here: they hear
  *  about it, no company and no app does. */
-export async function tellOwner(env: Env, owner: OwnerAccountRow, event: any): Promise<void> {
+export async function tellOwner(env: Env, owner: OwnerAccountRow, event: any, of: SharedEventCompany | null = null): Promise<void> {
   if (!/^charge\.(succeeded|refunded|dispute\.(created|closed))$/.test(event.type) || !env.RESEND_API_KEY) return;
   const u = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(owner.user_id).first<{ email: string | null }>();
   if (!u?.email || !(await reserveDailyCap(env.DB, "payment_email"))) return;
   const o = event.data?.object || {};
   const what = event.type === "charge.succeeded" ? "A payment" : event.type === "charge.refunded" ? "A refund" : "A dispute";
+  const name = of?.whose === "former" ? ((await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(of.company_id).first<{ name: string | null }>())?.name ?? null) : null;
+  // A company that moved on (someone joined, its own account, handed over), deleted, or none
+  const whose = name
+    ? [`for ${name}`, `is from ${name}, sold there before it had its own Stripe account: it stays on your account`]
+    : of?.whose === "gone"
+      ? ["from a deleted company", "is from a company you deleted: it stays on your account"]
+      : ["belongs to no company", "isn't from any of your companies here"];
   await sendPlatformEmail(
     env.RESEND_API_KEY,
     {
       to: u.email,
-      subject: `${what} on your Stripe account belongs to no company`,
-      text: [`${what} of ${moneyText(Number(o.amount) || 0, String(o.currency || ""))} on your own Stripe account (${owner.seller}) isn't from a company you have here now. See it in your Stripe dashboard: ${EXPRESS_LOGIN}`, "", "OpenPolsia"].join("\n"),
+      subject: `${what} on your Stripe account ${whose[0]}`,
+      text: [`${what} of ${moneyText(Number(o.amount) || 0, String(o.currency || ""))} on your own Stripe account (${owner.seller}) ${whose[1]}. See it in your Stripe dashboard: ${EXPRESS_LOGIN}`, "", "OpenPolsia"].join("\n"),
       look: { links: [{ url: EXPRESS_LOGIN, words: "See it in your Stripe dashboard" }] }
     },
     `stripe-${event.id}`
