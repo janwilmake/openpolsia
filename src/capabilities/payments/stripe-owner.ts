@@ -578,25 +578,28 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
     }
     await switchOff(env, l, now);
   }
+  // An old link still on: not yet
+  const links = await sharedLinks(db, companyId);
+  if (links.some((l) => l.state !== "off")) return;
   // What of it keeps running on the founder's account, read before sharing
   // ends (once ended, the cron doesn't come back): a failed read still
-  // sends the email, saying so
+  // sends the email, saying so. Sharing ends only once the founder was
+  // told (a failed send: the next run tries again, with the same key)
   const founders = (await sharedRead(() => db.prepare(`SELECT account_id FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).first<{ account_id: string }>(), null))?.account_id;
   const running = founders
     ? await stillRunning(env, companyId, founders).catch((e) => (console.error("stripe what still runs not read", companyId, String((e as Error)?.message || e).slice(0, 160)), null))
     : { links: [], subscriptions: 0, invoices: 0 };
-  if (!(await endIdleSharing(db, companyId, now))) return;
-  const moved = (await sharedLinks(db, companyId)).filter((l) => l.moved_url);
+  const moved = links.filter((l) => l.moved_url);
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const runs = running && (running.links.length || running.subscriptions || running.invoices);
-  await tellAboutMove(env, companyId, `stripe-own-${companyId}-${own.account_id}`, "it has its own Stripe account now", [
+  const told = await tellAboutMove(env, companyId, `stripe-own-${companyId}-${own.account_id}`, "it has its own Stripe account now", [
     "New payments, products, prices, payment links and subscriptions that its agent and apps make go to its own account from now on. Refunds and changes of what it sold before still happen on your own account.",
     ...(moved.length ? ["", "Its old payment links are made again there, at the same prices, and the old ones are off. Ask your agent to put the new ones where the old ones were:"] : []),
     ...moved.flatMap((l) => ["", `${l.name} (${euros(l.amount)})`, `old: ${l.url}`, `new: ${l.moved_url}`]),
     "",
     "What was sold before stays on your own Stripe account, with its refunds and disputes, and so do its customers and coupons: Stripe doesn't move them between accounts.",
     ...(!running
-      ? ["", `What of it still runs on your own account (payment links, subscriptions, open invoices) couldn't be read just now. Ask the agent of any of your companies still on your own Stripe account to list what has metadata openpolsia_company ${companyId} (stripeRead live).`]
+      ? ["", `What of it still runs on your own account (payment links, subscriptions, open invoices) couldn't be read just now. Ask the agent of any of your companies still on your own Stripe account to list what has metadata openpolsia_company ${companyId} (stripeRead live), or Stripe support.`]
       : runs
         ? [
             "",
@@ -610,12 +613,13 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
             ...running.links.slice(0, 20).map((l) => `- ${l.url} (${l.id})`),
             ...(running.links.length > 20 ? [`- and ${running.links.length - 20} more`] : []),
             "",
-            `To move a payment link: ask the company's agent to make a new one (it goes to its own account) and put it on the website, then switch the old one off (stripeWrite live: POST /v1/payment_links/<id> with active false). A subscription: sell it again on its own account, then cancel the old one.`
+            `To move a payment link: ask the company's agent to make a new one (it goes to its own account) and put it on the website, then switch the old one off (stripeWrite live: POST /v1/payment_links/<id> with active false): through the company's agent before anyone else joins it, after that through the agent of any of your companies still on your own Stripe account, or Stripe support. A subscription: sell it again on its own account, then cancel the old one the same way.`
           ]
         : []),
     "",
     MANAGE_OLD
   ]);
+  if (told) await endIdleSharing(db, companyId, now);
 }
 
 /** How what stays on the founder's account is changed: their Stripe
@@ -665,10 +669,20 @@ export async function giveOwnAccounts(env: Env, now = Date.now()): Promise<void>
   for (const r of rows) await giveOwnAccount(env, r.company_id, now).catch((e) => console.error("stripe own account not taken over yet", r.company_id, String((e as Error)?.message || e).slice(0, 160)));
 }
 
-async function tellAboutMove(env: Env, companyId: string, key: string, subject: string, lines: string[], links: { url: string; words: string }[] = []): Promise<void> {
-  const u = await env.DB.prepare(`SELECT u.email, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string }>();
-  if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "payment_email"))) return;
-  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `${u.name}: ${subject}`, text: [...lines, "", "OpenPolsia"].join("\n"), ...(links.length ? { look: { links } } : {}) }, key).catch((e) => console.log("stripe move email failed", String(e).slice(0, 160)));
+/** true: sent (the key makes Resend send it once in 24 hours), or nobody to
+ *  send it to; false: not now (the daily cap, the database, Resend) */
+async function tellAboutMove(env: Env, companyId: string, key: string, subject: string, lines: string[], links: { url: string; words: string }[] = []): Promise<boolean> {
+  try {
+    const u = await env.DB.prepare(`SELECT u.email, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string }>();
+    if (!u?.email || !env.RESEND_API_KEY) return true;
+    if (!(await reserveDailyCap(env.DB, "payment_email"))) return false;
+    const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `${u.name}: ${subject}`, text: [...lines, "", "OpenPolsia"].join("\n"), ...(links.length ? { look: { links } } : {}) }, key);
+    if (!sent) console.log("stripe move email not sent", companyId, subject);
+    return sent;
+  } catch (e) {
+    console.log("stripe move email failed", String(e).slice(0, 160));
+    return false;
+  }
 }
 
 /** A company is deleted: its old links stop (what fails, the cron does),

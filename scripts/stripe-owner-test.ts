@@ -893,7 +893,7 @@ await test("the move: sharing ends at once; nothing is made again; the email lis
   const text = w.emails[0].text;
   assert.match(text, /^New payments, products, prices, payment links and subscriptions that its agent and apps make go to its own account from now on\. Refunds and changes of what it sold before still happen on your own account\./);
   assert.match(text, /Still running on your own account for it: 1 payment link, 1 subscription, 1 open invoice\. Sales on them still reach the company's apps, but are paid to your own account\.\n- https:\/\/buy\.stripe\.com\/mine \(plink_m\)\n/);
-  assert.match(text, /To move a payment link: ask the company's agent to make a new one[^]*switch the old one off \(stripeWrite live: POST \/v1\/payment_links\/<id> with active false\)/);
+  assert.match(text, /To move a payment link: ask the company's agent to make a new one[^]*switch the old one off \(stripeWrite live: POST \/v1\/payment_links\/<id> with active false\): through the company's agent before anyone else joins it, after that through the agent of any of your companies still on your own Stripe account, or Stripe support\./);
   assert.match(text, /ask the agent of any of your companies that still uses your own Stripe account \(stripeWrite live\), or Stripe support/);
   assert.doesNotMatch(text, /beta|\/off/);
   // A sale on the old link afterwards: paid to the founder's account, the company and its apps get it (the link's tag is on its checkout and payment)
@@ -912,7 +912,57 @@ await test("the move when what still runs can't be read: sharing ends anyway, an
   await giveOwnAccounts(w.env);
   assert.equal(await isSharing(w.DB, "c1"), false);
   assert.equal(w.emails.length, 1);
-  assert.match(w.emails[0].text, /What of it still runs on your own account \(payment links, subscriptions, open invoices\) couldn't be read just now\. Ask the agent of any of your companies still on your own Stripe account to list what has metadata openpolsia_company c1 \(stripeRead live\)\./);
+  assert.match(w.emails[0].text, /What of it still runs on your own account \(payment links, subscriptions, open invoices\) couldn't be read just now\. Ask the agent of any of your companies still on your own Stripe account to list what has metadata openpolsia_company c1 \(stripeRead live\), or Stripe support\./);
+});
+
+await test("the move email can't be lost: Resend failing or the daily cap leaves sharing on, the next run sends it (same key) and ends sharing", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.ownAccount("c1");
+  const real = globalThis.fetch;
+  const keys: (string | null)[] = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    if (new URL(req.url).hostname === "api.resend.com") return keys.push(req.headers.get("idempotency-key")), Response.json({ message: "down" }, { status: 503 });
+    return real(req);
+  }) as typeof fetch;
+  try {
+    await giveOwnAccounts(w.env);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.ok(keys.length >= 1 && keys.every((k) => k?.includes("stripe-own-c1-acct_c1")), JSON.stringify(keys));
+  assert.equal(await isSharing(w.DB, "c1"), true, "not told: still on");
+  assert.equal(w.emails.length, 0);
+  await giveOwnAccounts(w.env);
+  assert.equal(w.emails.length, 1);
+  assert.equal(await isSharing(w.DB, "c1"), false);
+  // The daily cap said no: the same
+  const v = await world();
+  await v.owner();
+  await v.share("c1");
+  v.ownAccount("c1");
+  v.main.exec(`INSERT INTO daily_cap (day, kind, n) VALUES ('${new Date().toISOString().slice(0, 10)}', 'payment_email', 1000000) ON CONFLICT DO UPDATE SET n = 1000000`);
+  await giveOwnAccounts(v.env);
+  assert.equal(await isSharing(v.DB, "c1"), true);
+});
+
+await test("a checkout customer Stripe refuses to tag (a permanent error) doesn't block the sale: the event is stored and delivered; Stripe down: tried again", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.targets.c1 = [{ app: "shop", env: "production" }];
+  w.put("acct_owner", "customers", { id: "cus_full", object: "customer", metadata: {} });
+  w.stripe.fail = (c) => (c.method === "POST" && c.path === "/v1/customers/cus_full" ? Response.json({ error: { type: "invalid_request_error", message: "too many metadata keys" } }, { status: 400 }) : null);
+  assert.equal(await w.event("checkout.session.completed", { id: "cs_1", object: "checkout.session", customer: "cus_full", metadata: { openpolsia_company: "c1" } }), 200);
+  assert.deepEqual(w.q("SELECT company_id FROM stripe_event"), [{ company_id: "c1" }]);
+  assert.deepEqual(w.delivered, ["c1"]);
+  w.stripe.fail = (c) => (c.method === "POST" && c.path === "/v1/customers/cus_full" ? Response.json({ error: { type: "api_error", message: "down" } }, { status: 500 }) : null);
+  assert.equal(await w.event("checkout.session.completed", { id: "cs_2", object: "checkout.session", customer: "cus_full", metadata: { openpolsia_company: "c1" } }), 500);
+  w.stripe.fail = null;
+  assert.equal(await w.event("checkout.session.completed", { id: "cs_2", object: "checkout.session", customer: "cus_full", metadata: { openpolsia_company: "c1" } }), 200);
+  assert.equal(w.accounts.acct_owner.objects.customers[0].metadata.openpolsia_company, "c1");
 });
 
 await test("the cron takes companies in a new order each run: one that keeps failing doesn't block the others", async () => {

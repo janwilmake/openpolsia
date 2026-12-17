@@ -1025,8 +1025,13 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       if (of && of.whose !== "theirs") former = of.whose;
       if (!of || former) waitUntil(tellOwner(env, owner, event, of).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
       // The customer a checkout made there is the company's too (Stripe tags
-      // it with nothing); when that fails Stripe sends the event again
-      if (of && former !== "gone" && event.type === "checkout.session.completed") await tagCheckoutCustomer(env, event.account, of.company_id, event.data?.object?.customer);
+      // it with nothing). Stripe or the network failing: Stripe sends the
+      // event again; a refusal (a customer full of metadata) never blocks the sale
+      if (of && former !== "gone" && event.type === "checkout.session.completed")
+        await tagCheckoutCustomer(env, event.account, of.company_id, event.data?.object?.customer).catch((e) => {
+          if (isTransientStripeError(e)) throw e;
+          console.log("stripe checkout customer not tagged", event.id, String((e as Error)?.message || e).slice(0, 200));
+        });
     } catch (e) {
       console.error("stripe event on a founder's account not placed", event.id, String((e as Error)?.message || e).slice(0, 200));
       return Response.json({ error: "Try again" }, { status: 500 });
