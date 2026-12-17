@@ -937,94 +937,6 @@ await test("a payment whose event never came: stripeStatus reads it from the sha
 
 // ---------- Only its own on the founder's account (review of PR #707) ----------
 
-await test("lists and searches keep only the company's own (by its tag; untagged and other companies' dropped); a page of others' only reads on, and says where to go on; one object of another's is not found, also to change", async () => {
-  const w = await world();
-  await w.owner();
-  const prod = (id: string, company: string | null) => w.put("acct_owner", "products", { id, object: "product", metadata: company ? { openpolsia_company: company } : {} });
-  for (let i = 0; i < 10; i++) prod(`prod_b${i}`, "c2");
-  prod("prod_x", null);
-  prod("prod_a1", "c1");
-  prod("prod_a2", "c1");
-  const page = await w.app("c1", "GET", "/v1/products?limit=10");
-  assert.equal(page.status, 200, JSON.stringify(page.json));
-  assert.deepEqual(page.json.data.map((p: any) => p.id), ["prod_a1", "prod_a2"], "the first page was all Beta's: read on");
-  assert.equal(page.json.has_more, false);
-  assert.equal(page.next, null);
-  assert.deepEqual((await w.app("c1", "GET", "/v1/products/search?query=active:'true'")).json.data.map((p: any) => p.id), ["prod_a1", "prod_a2"]);
-  const found = await w.app("c1", "GET", "/v1/products/search?query=active:'true'");
-  assert.equal(found.json.total_count, undefined, "Stripe's count is of all companies'");
-  // Others' to the end: an empty page, and no more
-  for (let i = 10; i < 70; i++) prod(`prod_b${i}`, "c2");
-  const none = await w.app("c1", "GET", "/v1/products?limit=10&starting_after=prod_a2");
-  assert.deepEqual([none.json.data, none.json.has_more], [[], false]);
-  // More of others' than it reads at once: never an empty page with more; a
-  // 503 that says where to go on, and from there the company's next
-  for (let i = 70; i < 500; i++) prod(`prod_b${i}`, "c2");
-  prod("prod_a3", "c1");
-  const far = await w.app("c1", "GET", "/v1/products?limit=10&starting_after=prod_a2");
-  assert.equal(far.status, 503, JSON.stringify(far.json));
-  assert.equal(far.next, "prod_b419", "10, then 4 pages of 100");
-  const on = await w.app("c1", "GET", `/v1/products?limit=10&starting_after=${far.next}`);
-  assert.deepEqual([on.json.data.map((p: any) => p.id), on.json.has_more], [["prod_a3"], false]);
-  // By id: another company's or nobody's is not found, to read and to change; Stripe isn't asked to change it
-  for (const id of ["prod_b1", "prod_x"]) {
-    const r = await w.app("c1", "GET", `/v1/products/${id}`);
-    assert.equal(r.status, 404, id);
-    assert.equal(r.json.error.code, "resource_missing");
-    const before = w.calls.length;
-    assert.equal((await w.app("c1", "POST", `/v1/products/${id}`, { name: "Mine now" })).status, 404, id);
-    assert.equal((await w.app("c1", "DELETE", `/v1/products/${id}`)).status, 404, id);
-    assert.ok(!w.calls.slice(before).some((c) => c.method !== "GET"), id);
-  }
-  assert.equal((await w.app("c1", "GET", "/v1/products/prod_a1")).status, 200);
-  // A create naming another company's customer or payment: not found either
-  w.put("acct_owner", "customers", { id: "cus_b", object: "customer", metadata: { openpolsia_company: "c2" } });
-  assert.equal((await w.app("c1", "POST", "/v1/checkout/sessions", { mode: "payment", customer: "cus_b", "line_items[0][price]": "price_x", "line_items[0][quantity]": "1", success_url: "https://acme.example/t" })).status, 404);
-  assert.equal((await w.app("c1", "POST", "/v1/billing_portal/sessions", { customer: "cus_b" })).status, 404);
-  assert.equal((await w.app("c1", "GET", "/v1/customers/cus_b/payment_methods")).status, 404, "below another's object too");
-  assert.equal((await w.app("c1", "GET", "/v1/invoices/upcoming?customer=cus_b")).json.error.code, "resource_missing", "another's next invoice");
-});
-
-await test("balance transactions: whose by their source (a charge, a refund's charge, a payment placed by an event); payouts and others' dropped; the source as the caller asked for it", async () => {
-  const w = await world();
-  await w.owner();
-  await w.share("c2");
-  w.put("acct_owner", "charges", charge("c1", "ch_a"));
-  w.put("acct_owner", "charges", charge("c2", "ch_b"));
-  w.put("acct_owner", "charges", charge(null, "ch_sub", 900, { payment_intent: "pi_sub" }));
-  w.put("acct_owner", "refunds", { id: "re_a", object: "refund", charge: "ch_a", metadata: {} });
-  // A subscription's payment: placed by its event before
-  w.main.exec(`INSERT INTO stripe_shared_charge (charge_id, payment_intent, company_id, account_id, ref, created_at) VALUES ('ch_sub', 'pi_sub', 'c1', 'acct_owner', '', 'x')`);
-  for (const [id, source] of [["txn_a", "ch_a"], ["txn_b", "ch_b"], ["txn_r", "re_a"], ["txn_s", "ch_sub"], ["txn_p", "po_1"], ["txn_f", null]] as const) w.put("acct_owner", "balance_transactions", { id, object: "balance_transaction", source, amount: 100 });
-  const r = await w.app("c1", "GET", "/v1/balance_transactions?limit=100");
-  assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.deepEqual(r.json.data.map((b: any) => [b.id, b.source]), [["txn_a", "ch_a"], ["txn_r", "re_a"], ["txn_s", "ch_sub"]]);
-  assert.ok(w.calls.filter((c) => c.path === "/v1/balance_transactions").at(-1)!.body.getAll("expand[]").includes("data.source"), "read along at Stripe");
-  const asked = await w.app("c1", "GET", "/v1/balance_transactions?limit=100&expand[]=data.source");
-  assert.equal(asked.json.data[0].source.id, "ch_a", "expanded when the caller asked");
-  assert.equal((await w.app("c1", "GET", "/v1/balance_transactions/txn_b")).status, 404);
-  assert.deepEqual((await w.app("c2", "GET", "/v1/balance_transactions")).json.data.map((b: any) => b.id), ["txn_b"]);
-  // Events and charges, by their objects
-  w.put("acct_owner", "events", { id: "evt_x1", object: "event", type: "charge.succeeded", data: { object: charge("c1", "ch_a") } });
-  w.put("acct_owner", "events", { id: "evt_x2", object: "event", type: "charge.succeeded", data: { object: charge("c2", "ch_b") } });
-  assert.deepEqual((await w.app("c1", "GET", "/v1/events")).json.data.map((e: any) => e.id), ["evt_x1"]);
-  assert.deepEqual((await w.app("c1", "GET", "/v1/charges/search?query=status:'succeeded'")).json.data.map((c: any) => c.id), ["ch_a", "ch_sub"]);
-  // A refund of another company's payment: not found, and nothing counted against the cap
-  assert.equal((await w.app("c1", "POST", "/v1/refunds", { charge: "ch_b" })).status, 404);
-});
-
-await test("a checkout's customer is tagged with its company when the checkout completes (Stripe puts nothing on it), unless it has a tag", async () => {
-  const w = await world();
-  await w.owner();
-  await w.share("c1");
-  w.put("acct_owner", "customers", { id: "cus_new", object: "customer", metadata: {} });
-  w.put("acct_owner", "customers", { id: "cus_old", object: "customer", metadata: { openpolsia_company: "c2" } });
-  await w.event("checkout.session.completed", { id: "cs_1", object: "checkout.session", customer: "cus_new", metadata: { openpolsia_company: "c1" } });
-  await w.event("checkout.session.completed", { id: "cs_2", object: "checkout.session", customer: "cus_old", metadata: { openpolsia_company: "c1" } });
-  assert.deepEqual(w.accounts.acct_owner.objects.customers.map((c: any) => c.metadata.openpolsia_company), ["c1", "c2"]);
-  assert.equal((await w.app("c1", "GET", "/v1/customers/cus_new")).status, 200);
-});
-
 await test("reads don't start sharing (the bookkeeping app reads every night): an invite after them goes out; the first write does", async () => {
   const w = await world();
   await w.owner();
@@ -1151,136 +1063,32 @@ await test("a company that shares and gets a fee of its own: new requests refuse
   assert.equal((await w.app("c1", "GET", "/v1/products")).sent.account, "acct_c1");
 });
 
-// ---------- Second review of PR #707 ----------
-
-await test("custom ids (pro-plan, LAUNCH-50, one letter) are checked like any: another company's is not found, to read, change or delete; Stripe is never asked to change it", async () => {
+await test("no fence between the founder's solo companies there (all the founder's, Jan 17 Dec): one reads and changes another's objects; the answer names which company asked; the tools tell the AI to keep to its own", async () => {
   const w = await world();
   await w.owner();
-  const beta = { openpolsia_company: "c2" };
-  w.put("acct_owner", "products", { id: "pro-plan", object: "product", active: true, metadata: beta });
-  w.put("acct_owner", "products", { id: "B", object: "product", active: true, metadata: beta });
-  w.put("acct_owner", "coupons", { id: "LAUNCH-50", object: "coupon", metadata: beta });
-  const before = w.calls.length;
-  for (const [method, path, body] of [
-    ["POST", "/v1/products/pro-plan", { active: "false" }],
-    ["DELETE", "/v1/products/pro-plan", undefined],
-    ["POST", "/v1/products/B", { name: "Mine" }],
-    ["GET", "/v1/products/B", undefined],
-    ["POST", "/v1/coupons/LAUNCH-50", { name: "Mine" }],
-    ["DELETE", "/v1/coupons/LAUNCH-50", undefined],
-    ["POST", "/v1/products/no.such-id", { name: "x" }]
-  ] as const) {
-    const r = await w.app("c1", method, path, body);
-    assert.equal(r.status, 404, `${method} ${path} ${JSON.stringify(r.json)}`);
-    assert.equal(r.json.error.code, "resource_missing");
-  }
-  assert.ok(!w.calls.slice(before).some((c) => c.method !== "GET"), "nothing changed at Stripe");
-  assert.equal(w.accounts.acct_owner.objects.products[0].active, true);
-  const own = await w.app("c2", "POST", "/v1/products/pro-plan", { name: "Pro" });
-  assert.equal(own.status, 200, "its own company's: as any");
-});
-
-await test("every object a request names, at any depth and on any path, is the company's own, else not found before Stripe is asked: by name (customer, price, coupon, schedule, ...) and by id", async () => {
-  const w = await world();
-  await w.owner();
-  const beta = { openpolsia_company: "c2" };
-  const acme = { openpolsia_company: "c1" };
-  for (const [kind, o] of [
-    ["customers", { id: "cus_BetaCustomer01", object: "customer", metadata: beta }],
-    ["customers", { id: "cus_AcmeCustomer01", object: "customer", metadata: acme }],
-    ["payment_intents", { id: "pi_AcmePayment0001", object: "payment_intent", metadata: acme }],
-    ["payment_methods", { id: "pm_AcmeCard000001", object: "payment_method", customer: null, metadata: {} }],
-    ["payment_methods", { id: "pm_BetaCard000001", object: "payment_method", customer: "cus_BetaCustomer01", metadata: {} }],
-    ["subscriptions", { id: "sub_BetaClub000001", object: "subscription", metadata: beta }],
-    ["subscription_schedules", { id: "sub_sched_BetaPlan0001", object: "subscription_schedule", metadata: beta }],
-    ["prices", { id: "price_BetaMonthly01", object: "price", metadata: beta }],
-    ["coupons", { id: "co_beta", object: "coupon", metadata: beta }],
-    ["promotion_codes", { id: "promo_BetaCode00001", object: "promotion_code", metadata: beta }],
-    ["tax_rates", { id: "txr_BetaVat0000001", object: "tax_rate", metadata: beta }],
-    ["billing_portal/configurations", { id: "bpc_BetaPortal0001", object: "billing_portal.configuration", metadata: beta }]
-  ] as const)
-    w.put("acct_owner", kind, o);
-  const checkout = { mode: "subscription", "line_items[0][price]": "price_x", "line_items[0][quantity]": "1", success_url: "https://acme.example/t" };
-  const before = w.calls.length;
-  for (const [path, body] of [
-    ["/v1/payment_intents/pi_AcmePayment0001", { customer: "cus_BetaCustomer01" }],
-    ["/v1/payment_methods/pm_AcmeCard000001/attach", { customer: "cus_BetaCustomer01" }],
-    ["/v1/payment_intents", { amount: "100", currency: "eur", payment_method: "pm_BetaCard000001" }],
-    ["/v1/subscription_schedules", { from_subscription: "sub_BetaClub000001" }],
-    ["/v1/invoices/create_preview", { schedule: "sub_sched_BetaPlan0001" }],
-    ["/v1/billing/meter_events", { event_name: "api_call", "payload[stripe_customer_id]": "cus_BetaCustomer01", "payload[value]": "1" }],
-    ["/v1/checkout/sessions", { ...checkout, "line_items[0][price]": "price_BetaMonthly01" }],
-    ["/v1/checkout/sessions", { ...checkout, "discounts[0][coupon]": "co_beta" }],
-    ["/v1/checkout/sessions", { ...checkout, "discounts[0][promotion_code]": "promo_BetaCode00001" }],
-    ["/v1/checkout/sessions", { ...checkout, "subscription_data[default_tax_rates][0]": "txr_BetaVat0000001" }],
-    ["/v1/checkout/sessions", { ...checkout, client_reference_id: "cus_BetaCustomer01" }],
-    ["/v1/billing_portal/sessions", { customer: "cus_AcmeCustomer01", configuration: "bpc_BetaPortal0001" }],
-    ["/v1/prices", { currency: "eur", unit_amount: "100", product: "pro-plan" }]
-  ] as const) {
-    const r = await w.app("c1", "POST", path, body as any);
-    assert.equal(r.status, 404, `${path} ${JSON.stringify(body)} ${JSON.stringify(r.json)}`);
-  }
-  assert.ok(!w.calls.slice(before).some((c) => c.method !== "GET"), "nothing reached Stripe but reads");
-  // Its own, and a card just made in the browser (nobody's yet), go
-  const ok = await w.app("c1", "POST", "/v1/payment_intents", { amount: "100", currency: "eur", customer: "cus_AcmeCustomer01", payment_method: "pm_AcmeCard000001" });
-  assert.equal(ok.status, 200, JSON.stringify(ok.json));
-  assert.equal((await w.app("c1", "POST", "/v1/checkout/sessions", { ...checkout, customer: "cus_AcmeCustomer01", "line_items[1][price]": "price_y", "line_items[1][quantity]": "1" })).status, 200);
-  // Read by its own id, what it expands of another company's is only that id
-  w.put("acct_owner", "invoices", { id: "in_AcmeOld00000001", object: "invoice", metadata: acme, customer: { id: "cus_BetaCustomer01", object: "customer", email: "beta@customer.example", metadata: beta } });
-  const inv = await w.app("c1", "GET", "/v1/invoices/in_AcmeOld00000001?expand[]=customer");
-  assert.equal(inv.status, 200);
-  assert.equal(inv.json.customer, "cus_BetaCustomer01");
-  assert.ok(!JSON.stringify(inv.json).includes("beta@customer.example"));
-});
-
-await test("a coupon on the founder's account must be limited to the company's products (promotion codes are account-wide): without, refused with what to send; another company's product, not found", async () => {
-  const w = await world();
-  await w.owner();
-  w.put("acct_owner", "products", { id: "prod_acme", object: "product", metadata: { openpolsia_company: "c1" } });
-  w.put("acct_owner", "products", { id: "prod_beta", object: "product", metadata: { openpolsia_company: "c2" } });
-  const bare = await w.app("c1", "POST", "/v1/coupons", { percent_off: "20", duration: "once" });
-  assert.equal(bare.status, 400);
-  assert.match(bare.json.error.message, /must be limited to this company's products, or its promotion codes would work in their checkouts too: send applies_to\[products\]\[\]=prod_\.\.\./);
-  assert.match((await w.write("c1", "/v1/coupons", { percent_off: 20, duration: "once" })).error, /applies_to\[products\]/);
-  assert.equal((await w.app("c1", "POST", "/v1/coupons", { percent_off: "20", duration: "once", "applies_to[products][0]": "prod_beta" })).status, 404);
-  const fine = await w.app("c1", "POST", "/v1/coupons", { percent_off: "20", duration: "once", "applies_to[products][0]": "prod_acme" });
-  assert.equal(fine.json.error.code, "approval_required", "on to the founder, as any coupon");
-  // Its own account: as Stripe has it
+  w.put("acct_owner", "products", { id: "prod_beta", object: "product", active: true, metadata: { openpolsia_company: "c2" } });
+  const list = await w.app("c1", "GET", "/v1/products");
+  assert.deepEqual(list.json.data.map((p: any) => p.id), ["prod_beta"]);
+  const r = await w.app("c1", "POST", "/v1/products/prod_beta", { name: "Renamed" });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.metadata.openpolsia_company, "c2", "its tag stays");
+  const res = await handleStripeApi(new Request(`https://${STRIPE_API_HOST}/v1/products`, { headers: { authorization: `Bearer ${(await w.doOf("c1").stripe.appEnv("shop", "production", { webhook: null, events: [] })).STRIPE_KEY}` } }), w.env, { via: "app", companyId: "c1" });
+  assert.equal(res.headers.get("openpolsia-company"), "c1");
+  assert.equal((await w.app("c1", "POST", "/v1/coupons", { percent_off: "20", duration: "once" })).json.error.code, "approval_required", "a coupon for all products: the rule is in the prompt");
+  for (const tool of [stripeReadTool({ sql: w.doOf("c1").sql, env: w.env, companyId: "c1" } as any), stripeWriteTool({ sql: w.doOf("c1").sql, env: w.env, companyId: "c1" } as any)])
+    assert.match(String((tool as any).description), /only read and change this company's objects \(metadata openpolsia_company\), and limit coupons to this company's products \(applies_to\)/);
+  // Its own account: no such header
   const v = await world();
   v.ownAccount("c1");
-  assert.equal((await v.app("c1", "POST", "/v1/coupons", { percent_off: "20", duration: "once" })).json.error.code, "approval_required");
-});
-
-await test("out of reads to tell whose: the page ends at the first item it couldn't check (has_more), nothing of the company's dropped; with nothing found, a 503 that goes on from the last checked", async () => {
-  const w = await world();
-  await w.owner();
-  // Each of Beta's charges needs its payment read to tell; Acme's first is known
-  w.put("acct_owner", "charges", charge(null, "ch_a1"));
-  w.main.exec(`INSERT INTO stripe_shared_charge (charge_id, payment_intent, company_id, account_id, ref, created_at) VALUES ('ch_a1', 'pi_ch_a1', 'c1', 'acct_owner', '', 'x')`);
-  for (let i = 1; i <= 35; i++) {
-    w.put("acct_owner", "charges", charge(null, `ch_b${i}`));
-    w.put("acct_owner", "payment_intents", { id: `pi_ch_b${i}`, object: "payment_intent", metadata: { openpolsia_company: "c2" } });
-  }
-  w.put("acct_owner", "charges", charge(null, "ch_a2"));
-  w.put("acct_owner", "payment_intents", { id: "pi_ch_a2", object: "payment_intent", metadata: { openpolsia_company: "c1" } });
-  const first = await w.app("c1", "GET", "/v1/charges?limit=100");
-  assert.deepEqual([first.status, first.json.data.map((c: any) => c.id), first.json.has_more], [200, ["ch_a1"], true]);
-  const next = await w.app("c1", "GET", "/v1/charges?limit=100&starting_after=ch_a1");
-  assert.equal(next.status, 503);
-  assert.equal(next.next, "ch_b30", "30 reads: up to the 30th, all Beta's");
-  const last = await w.app("c1", "GET", `/v1/charges?limit=100&starting_after=${next.next}`);
-  assert.deepEqual([last.json.data.map((c: any) => c.id), last.json.has_more], [["ch_a2"], false]);
-  // A search can't go on from the middle: a 503 that says to ask for fewer
-  const s = await w.app("c1", "GET", "/v1/charges/search?query=status:'succeeded'");
-  assert.equal(s.status, 503);
-  assert.match(s.json.error.message, /ask for fewer \(limit\)/);
+  await v.doOf("c1").stripe.ensureApp("shop", "production", { webhook: null, events: [] });
+  const own = await handleStripeApi(new Request(`https://${STRIPE_API_HOST}/v1/products`, { headers: { authorization: `Bearer ${(await v.doOf("c1").stripe.appEnv("shop", "production", { webhook: null, events: [] })).STRIPE_KEY}` } }), v.env, { via: "app", companyId: "c1" });
+  assert.equal(own.headers.get("openpolsia-company"), null);
 });
 
 await test("a payment link whose price can't be read isn't made untagged: a 503, nothing at Stripe", async () => {
   const w = await world();
   await w.owner();
-  let reads = 0;
-  w.stripe.fail = (c) => (c.method === "GET" && c.path === "/v1/prices/price_x" && ++reads === 2 ? Response.json({ error: { message: "down" } }, { status: 500 }) : null);
+  w.stripe.fail = (c) => (c.method === "GET" && c.path === "/v1/prices/price_x" ? Response.json({ error: { message: "down" } }, { status: 500 }) : null);
   const r = await w.app("c1", "POST", "/v1/payment_links", { "line_items[0][price]": "price_x", "line_items[0][quantity]": "1" });
   assert.equal(r.status, 503, JSON.stringify(r.json));
   assert.ok(!w.calls.some((c) => c.method === "POST" && c.path === "/v1/payment_links"));

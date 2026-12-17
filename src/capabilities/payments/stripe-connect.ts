@@ -49,7 +49,7 @@ import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
-import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, stillTheirs, tagCheckoutCustomer, tellOwner } from "./stripe-owner";
+import { closeSoldOut, ownerAccountById, removeCompanySharing, saveOwnerAccountStatus, sharedChargesOf, sharedEventCompany, stillTheirs, tellOwner } from "./stripe-owner";
 import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
@@ -1021,9 +1021,6 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       if (of) acct = { company_id: of.company_id, requirements_due: null };
       if (of && event.type === "charge.succeeded" && of.ref) soldRef = of.ref;
       if (of && of.whose !== "theirs") former = of.whose;
-      // The customer a checkout made there is the company's too (Stripe tags it with nothing)
-      if (of?.whose === "theirs" && event.type === "checkout.session.completed")
-        waitUntil(tagCheckoutCustomer(env, event.account, of.company_id, event.data?.object?.customer).catch((e) => console.log("stripe checkout customer not tagged", String(e).slice(0, 200))));
       if (!of || former) waitUntil(tellOwner(env, owner, event).catch((e) => console.log("stripe owner not told", String(e).slice(0, 200))));
     } catch (e) {
       console.error("stripe event on a founder's account not placed", event.id, String((e as Error)?.message || e).slice(0, 200));

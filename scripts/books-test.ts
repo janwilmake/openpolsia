@@ -26,7 +26,7 @@ const ts = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 // Stripe's balance transactions, newest first, three to a page
 let txs: any[] = [];
-fakeStripe((method, path) => {
+const stripeList = (method: string, path: string) => {
   const u = new URL("https://x" + path);
   if (method !== "GET" || u.pathname !== "/v1/balance_transactions") return { error: { message: "not faked: " + path }, status: 404 };
   const gte = Number(u.searchParams.get("created[gte]") || 0);
@@ -34,7 +34,8 @@ fakeStripe((method, path) => {
   const after = u.searchParams.get("starting_after");
   if (after) list = list.slice(list.findIndex((t) => t.id === after) + 1);
   return { object: "list", data: list.slice(0, 3), has_more: list.length > 3 };
-});
+};
+fakeStripe(stripeList);
 const tx = (id: string, iso: string, o: Record<string, any>) => ({ id, object: "balance_transaction", created: ts(iso), currency: "eur", fee: 0, description: null, source: "ch_" + id, ...o, net: o.net ?? o.amount - (o.fee || 0) });
 const NOVEMBER = [
   tx("txn_1", "2026-11-03T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 12100, fee: 2420, description: "Sourdough box" }),
@@ -119,6 +120,29 @@ await test("books: more pages than one run reads: the next run goes on where it 
   await t.cron("stripe");
   assert.match(stripeCalls[0].path, new RegExp(`created%5Bgte%5D=${txs[69].created - 86400}`));
   assert.equal((await t.rows("SELECT COUNT(*) AS n FROM stripe_tx"))[0].n, 71);
+});
+
+await test("books on the founder's own Stripe account, shared by their solo companies: only rows whose source carries this company's tag; the window still moves on", async () => {
+  const t = await signedIn();
+  const src = (id: string, company: string | null) => ({ id, object: "charge", metadata: company ? { openpolsia_company: company } : {} });
+  txs = [
+    tx("txn_a", "2026-11-03T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 12100, fee: 2420, source: src("ch_a", "co_acme") }),
+    tx("txn_b", "2026-11-04T10:00:00Z", { type: "charge", reporting_category: "charge", amount: 5000, fee: 900, source: src("ch_b", "co_beta") }),
+    tx("txn_r", "2026-11-05T10:00:00Z", { type: "refund", reporting_category: "refund", amount: -12100, fee: 0, source: { id: "re_a", object: "refund", metadata: { openpolsia_company: "co_acme" } } }),
+    tx("txn_p", "2026-11-20T10:00:00Z", { type: "payout", reporting_category: "payout", amount: -8470, fee: 0, source: src("po_1", null) })
+  ];
+  fakeStripe((method, path) => {
+    const u = new URL("https://x" + path);
+    assert.deepEqual(u.searchParams.getAll("expand[]"), ["data.source"]);
+    return { object: "list", data: [...txs].sort((a, b) => b.created - a.created), has_more: false, headers: { "openpolsia-company": "co_acme" } };
+  });
+  await t.cron("stripe");
+  assert.deepEqual(await t.rows("SELECT id, kind, amount, source FROM stripe_tx ORDER BY id"), [
+    { id: "txn_a", kind: "sale", amount: 12100, source: "ch_a" },
+    { id: "txn_r", kind: "refund", amount: -12100, source: "re_a" }
+  ]);
+  assert.deepEqual(await t.rows("SELECT value FROM books_meta WHERE key = 'stripe_after'"), [{ value: String(ts("2026-11-20T10:00:00Z")) }], "read up to the newest, also another's");
+  fakeStripe(stripeList);
 });
 
 await test("books: expenses are checked, kept, escaped and deleted; the month page and its totals", async () => {

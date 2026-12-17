@@ -699,13 +699,17 @@ async function sendStripeRequest(
 }
 
 const STRIPE_NOT_THERE = "Not there: accounts, transfers, payouts, application fees, webhook endpoints.";
+/** The founder's own account, shared by their solo companies (stripe-owner.ts):
+ *  a prompt rule, no check (Jan, 17 Dec 2026: it is all the founder's) */
+const STRIPE_SHARED_RULE =
+  "Live mode may be the founder's own Stripe account, shared by their other solo companies: only read and change this company's objects (metadata openpolsia_company), and limit coupons to this company's products (applies_to), since promotion codes work across the whole account.";
 
 /** stripeRead (MCP only): GET on Stripe's API, test or live, at once. No
  *  method parameter, and no other keys (strict): a POST or a body is
  *  refused, never sent as a read. */
 export function stripeReadTool(c: StripeToolsContext) {
   return tool({
-    description: `See anything in the company's Stripe account (payments, customers, products): a GET on the Stripe API (https://docs.stripe.com/api), its paths and query. Test or live, at once; changes nothing. ${STRIPE_NOT_THERE}`,
+    description: `See anything in the company's Stripe account (payments, customers, products): a GET on the Stripe API (https://docs.stripe.com/api), its paths and query. Test or live, at once; changes nothing. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE}`,
     inputSchema: z
       .object({
         mode: z.enum(["test", "live"]),
@@ -721,7 +725,7 @@ export function stripeReadTool(c: StripeToolsContext) {
  *  tool for both methods: both are writes with the same safeguard. */
 export function stripeWriteTool(c: StripeToolsContext) {
   return tool({
-    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency.`,
+    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency.`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["POST", "DELETE"]),

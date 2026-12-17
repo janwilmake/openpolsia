@@ -12,12 +12,9 @@
 // nobody but its owner is or was in it (the rule of account secrets,
 // secrets.ts, without its override), nobody is invited or handed it, it
 // isn't set up for a client, it has no rate of its own, and it has no live
-// account of its own in use (ownWay).
-//
-// A company sees only its own there: list and search answers keep only what
-// carries its tag (on the object or its parent: companyOf), one object of
-// another company's is "not found", and a change to it is refused (the
-// proxy). What it reaches by id that is nobody's (untagged) is refused too.
+// account of its own in use (ownWay). The founder's solo companies can see
+// each other's data there: it is all theirs (Jan, 17 Dec 2026). The launch
+// skill asks each company's AI to keep to its own.
 //
 // Every create through it carries metadata[openpolsia_company], set here
 // (tagCreate), and where Stripe passes metadata on (a checkout's payment or
@@ -27,9 +24,8 @@
 // is nobody's and the founder hears about money.
 //
 // A company shares (stripe_shared_company) from its first live write there
-// (beginSharing), not before (reads show only its own, which is nothing
-// until it made something): until then it can get members or
-// change hands freely. While it shares nobody can join and it can't change hands
+// (beginSharing), not before: until then it can get members or change hands
+// freely. While it shares nobody can join and it can't change hands
 // (migration 0115's triggers); an invite waits (mcp-members.ts
 // sendHeldInvites). The way out: its own account (setupPayments with own).
 // Once Stripe verified it, its keys reach that one (sharedRoute), the
@@ -679,59 +675,20 @@ const COMPANY_ID = /^[A-Za-z0-9_-]{2,100}$/;
 const tagIn = (m: any): string | null => (m && typeof m[TAG] === "string" && COMPANY_ID.test(m[TAG]) ? m[TAG] : null);
 const idOf = (v: unknown): string | null => (typeof v === "string" && ID.test(v) ? v : v && typeof v === "object" && typeof (v as any).id === "string" && ID.test((v as any).id) ? (v as any).id : null);
 
-/** Stripe reads one request may make to find whose its objects are (a list
- *  of 100 charges of subscriptions could otherwise mean 300). Out of them:
- *  not known (ownership: null), never "not theirs". */
-export interface ReadBudget {
-  left: number;
-}
-class OutOfReads extends Error {}
-
 /** The company tag on an object of a founder's account, or on its parent:
  *  a charge's payment, a payment's invoice or checkout, an invoice's
- *  subscription, a checkout's payment or subscription; a refund's or
- *  dispute's charge, a balance transaction's source, a payment method's
- *  customer, an event's object. A charge or payment placed by an event
- *  before is known without Stripe. Reads Stripe for a parent (throws when
- *  it can't). */
-async function tagOf(env: Env, account: string, o: any, depth = 0, budget: ReadBudget = { left: Infinity }): Promise<{ company: string; ref: string } | null> {
+ *  subscription, a checkout's payment or subscription. Reads Stripe for a
+ *  parent (throws when it can't). */
+async function tagOf(env: Env, account: string, o: any, depth = 0): Promise<{ company: string; ref: string } | null> {
   if (!o || typeof o !== "object") return null;
   const own = tagIn(o.metadata);
   if (own) return { company: own, ref: typeof o.metadata[REF] === "string" ? o.metadata[REF] : "" };
   if (depth > 3) return null;
-  const get = async (path: string, params?: Record<string, unknown>) => {
-    if (budget.left-- <= 0) throw new OutOfReads();
-    try {
-      return await platformCall(env, "live", "GET", path, params, { account });
-    } catch (e) {
-      if (e instanceof StripeApiError && e.status === 404) return null;
-      throw e;
-    }
-  };
-  const up = async (path: string, id: string | null) => (id ? tagOf(env, account, await get(`${path}/${id}`), depth + 1, budget) : null);
-  const placed = async (column: "charge_id" | "payment_intent", id: string | null) =>
-    id ? env.DB.prepare(`SELECT company_id AS company, ref FROM stripe_shared_charge WHERE ${column} = ? AND account_id = ? LIMIT 1`).bind(id, account).first<{ company: string; ref: string }>() : null;
-  const chargeOf = async (v: unknown) => (v && typeof v === "object" ? tagOf(env, account, v, depth + 1, budget) : (await placed("charge_id", idOf(v))) ?? up("/v1/charges", idOf(v)));
+  const get = (path: string, params?: Record<string, unknown>) => platformCall(env, "live", "GET", path, params, { account });
+  const up = async (path: string, id: string | null) => (id ? tagOf(env, account, await get(`${path}/${id}`), depth + 1) : null);
   switch (o.object) {
     case "charge":
-      return (await placed("charge_id", idOf(o.id))) ?? (await placed("payment_intent", idOf(o.payment_intent))) ?? up("/v1/payment_intents", idOf(o.payment_intent));
-    case "refund":
-    case "dispute":
-      return chargeOf(o.charge);
-    case "balance_transaction": {
-      const src = o.source;
-      if (src && typeof src === "object") return tagOf(env, account, src, depth + 1, budget);
-      const id = idOf(src);
-      if (!id) return null;
-      if (/^(ch|py)_/.test(id)) return chargeOf(id);
-      if (/^(re|pyr)_/.test(id)) return up("/v1/refunds", id);
-      if (/^(dp|du)_/.test(id)) return up("/v1/disputes", id);
-      return null;
-    }
-    case "payment_method":
-      return up("/v1/customers", idOf(o.customer));
-    case "event":
-      return tagOf(env, account, o.data?.object, depth + 1, budget);
+      return up("/v1/payment_intents", idOf(o.payment_intent));
     case "invoice": {
       const sd = o.parent?.subscription_details ?? o.subscription_details;
       const t = tagIn(sd?.metadata);
@@ -742,8 +699,6 @@ async function tagOf(env: Env, account: string, o: any, depth = 0, budget: ReadB
       return (await up("/v1/payment_intents", idOf(o.payment_intent))) ?? up("/v1/subscriptions", idOf(o.subscription));
     case "payment_intent": {
       if (!idOf(o.id)) return null;
-      const known = await placed("payment_intent", o.id);
-      if (known) return known;
       // An invoice's payment (a subscription's), else a checkout's
       const paid = await get("/v1/invoice_payments", { payment: { type: "payment_intent", payment_intent: o.id }, limit: 1 });
       const invoice = idOf(paid?.data?.[0]?.invoice);
@@ -755,40 +710,11 @@ async function tagOf(env: Env, account: string, o: any, depth = 0, budget: ReadB
     case "subscription_item":
       return up("/v1/subscriptions", idOf(o.subscription));
     case "invoiceitem":
-      return (await up("/v1/invoices", idOf(o.invoice))) ?? up("/v1/subscriptions", idOf(o.subscription));
+      return up("/v1/invoices", idOf(o.invoice));
     default:
       return null;
   }
 }
-
-/** Whether an object of a founder's account is this company's (its tag, or
- *  its parent's); null when it couldn't be told (out of reads, Stripe not
- *  answering). An object or parent Stripe doesn't have is nobody's. */
-export async function ownership(env: Env, account: string, companyId: string, o: any, budget: ReadBudget = { left: 10 }): Promise<boolean | null> {
-  try {
-    return (await tagOf(env, account, o, 0, budget))?.company === companyId;
-  } catch {
-    return null;
-  }
-}
-
-/** ... where anything that can't be told isn't. */
-export const ownedBy = async (env: Env, account: string, companyId: string, o: any, budget?: ReadBudget): Promise<boolean> => (await ownership(env, account, companyId, o, budget)) === true;
-
-/** Expanded objects inside an answer of a founder's account that carry
- *  another company's tag: only their id. */
-export function withoutOthers(v: any, companyId: string, top = true): any {
-  if (Array.isArray(v)) return v.map((x) => withoutOthers(x, companyId, false));
-  if (!v || typeof v !== "object") return v;
-  const t = tagIn(v.metadata);
-  if (!top && t && t !== companyId && typeof v.id === "string") return v.id;
-  const o: Record<string, unknown> = {};
-  for (const [k, x] of Object.entries(v)) o[k] = k === "metadata" ? x : withoutOthers(x, companyId, false);
-  return o;
-}
-
-/** The tag an object carries itself, if any */
-export const ownTag = (o: any): string | null => tagIn(o?.metadata);
 
 /** A company that had its own account verified after sharing: a request for
  *  one of its objects still on the founder's account (by id: `objectPath`,
@@ -800,21 +726,10 @@ export async function oldObjectRoute(env: Env, companyId: string, ownAccount: st
   const row = await sharedRead(() => env.DB.prepare(`SELECT account_id FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).first<{ account_id: string }>(), null);
   if (!row || row.account_id === ownAccount) return null;
   const o = await platformCall(env, "live", "GET", objectPath, undefined, { account: row.account_id }).catch(() => null);
-  if (!o || !(await ownedBy(env, row.account_id, companyId, o))) return null;
+  if (!o || (await tagOf(env, row.account_id, o).catch(() => null))?.company !== companyId) return null;
   if (!(await stillTheirs(env.DB, row.account_id, companyId)))
     return { error: `This is on the founder's own Stripe account, where the company sold before it had its own, and someone else is in the company now: the founder manages it in Stripe (${EXPRESS_LOGIN}).` };
   return { account: row.account_id };
-}
-
-/** A checkout on a founder's account made a customer (Stripe puts no
- *  metadata on it): tagged with the checkout's company, so the company can
- *  read it. One that has a tag keeps it. */
-export async function tagCheckoutCustomer(env: Env, account: string, companyId: string, customerId: unknown): Promise<void> {
-  const id = idOf(customerId);
-  if (!id) return;
-  const c = await platformCall(env, "live", "GET", `/v1/customers/${id}`, undefined, { account });
-  if (c?.deleted || tagIn(c?.metadata)) return;
-  await platformCall(env, "live", "POST", `/v1/customers/${id}`, { metadata: { [TAG]: companyId } }, { account });
 }
 
 /** Whose a tagged company is now, for this account: only a company that
