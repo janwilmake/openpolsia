@@ -16,8 +16,7 @@ export const WRITTEN_OUT: { mail: RegExp; address: RegExp; why: string }[] = [
   { mail: / invited you to /, address: THEIRS, why: "in the inviter's own words: nobody else's words hide an address" },
   { mail: /^A report about your ads/, address: THEIRS, why: "the pages someone reported, as they wrote them" },
   { mail: /^Confirmed in the chat/, address: THEIRS, why: "an address in what they said yes to (an ad's page, a repo), to the letter" },
-  { mail: /: it has its own Stripe account now$/, address: /^https:\/\/buy\.stripe\.com\//, why: "the payment links to find and replace on their site: to copy" },
-  { mail: /: a payment link couldn't move$/, address: /^https:\/\/buy\.stripe\.com\//, why: "the payment link to find on their site and make again: to copy" }
+  { mail: /: it has its own Stripe account now$/, address: /^https:\/\/buy\.stripe\.com\//, why: "the payment links to find and replace on their site: to copy" }
 ];
 /** Under the button, for what signs in or confirms something */
 export const FULL_LINK: { mail: RegExp; why: string }[] = [

@@ -82,7 +82,7 @@ import {
 } from "./stripe-connect";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
-import { aloneInObject, beginSharing, oldObjectRoute, ownerAccountFor, protectTag, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
+import { aloneInObject, beginSharing, oldObjectRoute, ownerAccountFor, protectTag, shareBlocked, sharedOn, sharedRoute, tagCreate } from "./stripe-owner";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -710,8 +710,12 @@ const READ_ONLY_POSTS = /^\/v1\/(invoices\/create_preview|tax\/calculations)$/;
  *  invited, a client's, its own rate) hears why */
 export async function whyNotLive(env: Env, companyId: string, otherwise = LIVE_NOT_SET_UP): Promise<string> {
   if (!sharedOn(env, companyId) || !(await ownerAccountFor(env.DB, companyId))) return otherwise;
-  if (await getAccount(env.DB, companyId, "live")) return "Its own Stripe account isn't ready yet: Stripe is still checking it (stripeStatus says what it needs).";
-  return "This company can't use the founder's own Stripe account (someone else is or was in it, is invited or handed it, it is set up for a client, or it has a fee of its own): setupPayments with own, for its own Stripe account.";
+  if (await getAccount(env.DB, companyId, "live").catch(() => null)) return "Its own Stripe account isn't ready yet: Stripe is still checking it (stripeStatus says what it needs).";
+  const blocked = await shareBlocked(env.DB, companyId);
+  if (blocked === null) return "Whether this company may use the founder's own Stripe account couldn't be checked just now: try again in a minute.";
+  if (blocked) return "This company can't use the founder's own Stripe account (someone else is or was in it, is invited or handed it, it is set up for a client, or it has a fee of its own): setupPayments with own, for its own Stripe account.";
+  // The company's own record says someone was in it once, or it didn't answer
+  return "This company can't use the founder's own Stripe account now: its own record shows someone else was in it once, or that couldn't be checked (try again in a minute). For good: setupPayments with own, for its own Stripe account.";
 }
 
 /** Answers that list or show payments and balance transactions */

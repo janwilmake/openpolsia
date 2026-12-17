@@ -13,7 +13,7 @@ import { handleApprovalLink, LINK_ONLY_ACTIONS, makeApprovalLink, mcpFounderDeps
 import { STRIPE_SHARED_LINK_ACTION, stripeCardActions, stripeReadTool, stripeTools, stripeWriteTool } from "../src/capabilities/payments/stripe-tools";
 import { STRIPE_API_HOST, ensureLiveAccount, handleConnectWebhook, retryStripeDeliveries, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 import { CompanyStripe, STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
-import { handleStripeApi } from "../src/capabilities/payments/stripe-proxy";
+import { handleStripeApi, whyNotLive } from "../src/capabilities/payments/stripe-proxy";
 import { planMonth, rebateMonth, runFeeRebates } from "../src/capabilities/payments/stripe-fee-rebates";
 import { bracketFee, monthOf, monthRange, previousMonth } from "../src/capabilities/payments/fee-tiers";
 import { forgetChargeReads } from "../src/capabilities/payments/stripe-connect";
@@ -594,7 +594,7 @@ await test("the first live write starts sharing; an invite then waits, with the 
   await giveOwnAccounts(w.env);
   assert.equal(await isSharing(w.DB, "c1"), false);
   assert.equal(w.emails.length, 1);
-  assert.match(w.emails[0].text, /^Everything its agent and apps make from now on \(payments, products, prices, links, subscriptions\) goes to its own account\./m);
+  assert.match(w.emails[0].text, /^New payments, products, prices, payment links and subscriptions that its agent and apps make go to its own account from now on\./m);
   assert.match(w.emails[0].text, /What was sold before stays on your own Stripe account[^]*ask the agent of any of your companies that still uses your own Stripe account \(stripeWrite live\), or Stripe support: your Stripe dashboard shows them but can't change them/);
   assert.equal(await sendHeldInvites(w.env), 1);
   assert.equal(await sendHeldInvites(w.env), 0);
@@ -872,48 +872,70 @@ await test("an old link switched off at Stripe since isn't made again; one its o
   assert.equal(await isSharing(v.DB, "c1"), false);
 });
 
-await test("the move: payment links it made on the founder's account are made again on its own (price, settings, sales left) and the old ones point there; another company's stay; one Stripe can't copy keeps sharing and the founder hears once; what keeps running there is in the email", async () => {
+await test("the move: sharing ends at once; nothing is made again; the email lists its payment links, subscriptions and open invoices still on the founder's account, how to move them, and that their sales still reach its apps; a sale on an old link does", async () => {
   const w = await world();
   await w.owner();
   await w.share("c1");
-  const price = { id: "price_m", object: "price", currency: "eur", unit_amount: 2500, recurring: { interval: "month", interval_count: 1 }, product: { id: "prod_m", name: "Membership" } };
-  const mine = w.put("acct_owner", "payment_links", { id: "plink_m", object: "payment_link", active: true, url: "https://buy.stripe.com/mine", metadata: { openpolsia_company: "c1" }, line_items: [{ price, quantity: 1 }], allow_promotion_codes: true, after_completion: { type: "redirect", redirect: { url: "https://acme.example/thanks" } }, restrictions: { completed_sessions: { limit: 10, count: 3 } } });
-  const theirs = w.put("acct_owner", "payment_links", { id: "plink_b", object: "payment_link", active: true, url: "https://buy.stripe.com/beta", metadata: { openpolsia_company: "c2" }, line_items: [{ price, quantity: 1 }] });
-  const tiered = w.put("acct_owner", "payment_links", { id: "plink_t", object: "payment_link", active: true, url: "https://buy.stripe.com/tiered", metadata: { openpolsia_company: "c1" }, line_items: [{ price: { ...price, id: "price_t", unit_amount: null, billing_scheme: "tiered" }, quantity: 1 }] });
+  w.targets.c1 = [{ app: "shop", env: "production" }];
+  w.put("acct_owner", "payment_links", { id: "plink_m", object: "payment_link", active: true, url: "https://buy.stripe.com/mine", metadata: { openpolsia_company: "c1" } });
+  w.put("acct_owner", "payment_links", { id: "plink_off", object: "payment_link", active: false, url: "https://buy.stripe.com/off", metadata: { openpolsia_company: "c1" } });
+  w.put("acct_owner", "payment_links", { id: "plink_b", object: "payment_link", active: true, url: "https://buy.stripe.com/beta", metadata: { openpolsia_company: "c2" } });
   w.put("acct_owner", "subscriptions", { id: "sub_r", object: "subscription", status: "active", metadata: { openpolsia_company: "c1" } });
   w.put("acct_owner", "subscriptions", { id: "sub_c", object: "subscription", status: "canceled", metadata: { openpolsia_company: "c1" } });
   w.put("acct_owner", "subscriptions", { id: "sub_b", object: "subscription", status: "active", metadata: { openpolsia_company: "c2" } });
   w.put("acct_owner", "invoices", { id: "in_o", object: "invoice", status: "open", parent: { subscription_details: { metadata: { openpolsia_company: "c1" } } } });
   w.ownAccount("c1");
   for (let i = 0; i < 2; i++) await giveOwnAccounts(w.env);
-  // Made again: once, with its price and what is left to sell
-  const own = w.accounts.acct_c1.objects.payment_links;
-  assert.equal(own.length, 1);
-  const sent = own[0].sent as URLSearchParams;
-  assert.equal(sent.get("restrictions[completed_sessions][limit]"), "7");
-  assert.equal(sent.get("allow_promotion_codes"), "true");
-  assert.equal(sent.get("after_completion[redirect][url]"), "https://acme.example/thanks");
-  assert.ok(![...sent.keys()].some((k) => /openpolsia/.test(k)), "nothing of the founder's account on it");
-  const p = w.accounts.acct_c1.objects.prices[0].sent as URLSearchParams;
-  assert.deepEqual([p.get("unit_amount"), p.get("currency"), p.get("recurring[interval]"), p.get("product_data[name]")], ["2500", "eur", "month", "Membership"]);
-  assert.equal(mine.active, false);
-  assert.equal(mine.message, `You can pay here now: ${own[0].url}`);
-  assert.equal(theirs.active, true, "another company's stays");
-  // The one Stripe can't copy: still on, nobody joins, the founder hears once
-  assert.equal(tiered.active, true);
-  assert.equal(await isSharing(w.DB, "c1"), true);
-  assert.equal(w.emails.length, 1);
-  assert.match(w.emails[0].subject, /a payment link couldn't move/);
-  assert.match(w.emails[0].text, /https:\/\/buy\.stripe\.com\/tiered[^]*tiered[^]*nobody can join yet/);
-  // Switched off by the founder's agent: the move finishes
-  tiered.active = false;
+  assert.equal(await isSharing(w.DB, "c1"), false);
+  assert.deepEqual(w.accounts.acct_c1.objects, {}, "nothing made on its own account");
+  assert.ok(!w.calls.some((c) => c.method === "POST" && c.account === "acct_owner"), "nothing changed on the founder's");
+  assert.equal(w.emails.length, 1, "one email");
+  const text = w.emails[0].text;
+  assert.match(text, /^New payments, products, prices, payment links and subscriptions that its agent and apps make go to its own account from now on\. Refunds and changes of what it sold before still happen on your own account\./);
+  assert.match(text, /Still running on your own account for it: 1 payment link, 1 subscription, 1 open invoice\. Sales on them still reach the company's apps, but are paid to your own account\.\n- https:\/\/buy\.stripe\.com\/mine \(plink_m\)\n/);
+  assert.match(text, /To move a payment link: ask the company's agent to make a new one[^]*switch the old one off \(stripeWrite live: POST \/v1\/payment_links\/<id> with active false\)/);
+  assert.match(text, /ask the agent of any of your companies that still uses your own Stripe account \(stripeWrite live\), or Stripe support/);
+  assert.doesNotMatch(text, /beta|\/off/);
+  // A sale on the old link afterwards: paid to the founder's account, the company and its apps get it (the link's tag is on its checkout and payment)
+  await w.event("checkout.session.completed", { id: "cs_late", object: "checkout.session", payment_link: "plink_m", metadata: { openpolsia_company: "c1" }, customer: null });
+  await w.event("checkout.session.completed", { id: "cs_bare", object: "checkout.session", payment_link: "plink_m", metadata: {}, customer: null });
+  assert.deepEqual(w.q("SELECT company_id FROM stripe_event ORDER BY received_at"), [{ company_id: "c1" }, { company_id: "c1" }], "also by the link when the checkout carries no tag");
+  assert.deepEqual(w.delivered, ["c1", "c1"]);
+});
+
+await test("the move when what still runs can't be read: sharing ends anyway, and the email says it couldn't be read and how to look", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.ownAccount("c1");
+  w.stripe.fail = (c) => (c.account === "acct_owner" && c.method === "GET" ? Response.json({ error: { type: "api_error", message: "down" } }, { status: 500 }) : null);
   await giveOwnAccounts(w.env);
   assert.equal(await isSharing(w.DB, "c1"), false);
-  assert.equal(w.accounts.acct_c1.objects.payment_links.length, 1);
-  const moved = w.emails.at(-1).text;
-  assert.ok(moved.includes("Membership\nold: https://buy.stripe.com/mine\nnew: " + own[0].url), moved);
-  assert.match(moved, /Still running on your own account: 1 subscription that keeps charging there and 1 open invoice\. Their events still reach the company's apps/);
-  assert.doesNotMatch(moved, /beta/);
+  assert.equal(w.emails.length, 1);
+  assert.match(w.emails[0].text, /What of it still runs on your own account \(payment links, subscriptions, open invoices\) couldn't be read just now\. Ask the agent of any of your companies still on your own Stripe account to list what has metadata openpolsia_company c1 \(stripeRead live\)\./);
+});
+
+await test("the cron takes companies in a new order each run: one that keeps failing doesn't block the others", async () => {
+  const w = await world();
+  await w.owner();
+  const order = new Set<string>();
+  for (let i = 0; i < 30; i++) {
+    const rows = w.q(`SELECT company_id FROM (SELECT 'a' AS company_id UNION SELECT 'b' UNION SELECT 'c') ORDER BY RANDOM() LIMIT 25`);
+    order.add(rows.map((r) => r.company_id).join());
+  }
+  assert.ok(order.size > 1);
+  assert.match(readFileSync(join(ROOT, "src/capabilities/payments/stripe-owner.ts"), "utf8"), /WHERE s\.ended_at IS NULL ORDER BY RANDOM\(\) LIMIT 25/);
+});
+
+await test("why a company can't use the founder's account: blocked by the database; its own record; or not checked (a failed read never says someone is in it)", async () => {
+  const w = await world();
+  await w.owner();
+  w.main.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', 'x')`);
+  assert.match(await whyNotLive(w.env, "c1"), /someone else is or was in it/);
+  const broken = { ...w.env, DB: { prepare: (sql: string) => (/fee_bps IS NULL/.test(sql) ? { bind: () => ({ first: async () => { throw new Error("D1 down"); } }) } : w.DB.prepare(sql)) } } as any;
+  const said = await whyNotLive(broken, "c1");
+  assert.match(said, /couldn't be checked just now: try again in a minute/);
+  assert.doesNotMatch(said, /someone else/);
 });
 
 await test("a deleted company: sharing ends (whose it was is kept), its old links stop, also when Stripe didn't answer then; a later refund of an untagged payment goes to the founder", async () => {
