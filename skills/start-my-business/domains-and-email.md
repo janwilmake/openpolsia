@@ -75,7 +75,7 @@ async function connectDomain(request, env) {
 ## Why a domain isn't working (`domainStatus`)
 
 - check: the founder's own domain on an app (the website by default): whether it is live, what DNS shows now and exactly what to change at their provider. Explain it in plain words; the founder makes the change.
-- steps: the domain page as text: each address on it (its app, live or not, what is wrong), the records to add (steps), what DNS shows now, the other one of www and the bare domain (bareDomain or wwwAddress: it redirects to the address), "*" and email on it, and a Connect with Cloudflare link when the domain is at Cloudflare. Use it after `setupDomain` and whenever the founder asks how to connect a domain or why it isn't live. share: true adds a link with only the steps, for whoever manages the domain.
+- steps: each step in order (done, waiting on the founder or us, or a problem), live where the client shows MCP apps: then say in one line what waits on the founder. Also each address (its app, live or not, what is wrong), the records to add, what DNS shows, www or the bare domain, "*", email, a Connect with Cloudflare link. Use it while a domain isn't live. share: true adds a link with only the steps, for whoever manages the domain.
 
 ## Buying and keeping a domain (`domainStatus price`, `buyDomain`)
 
@@ -96,8 +96,8 @@ async function connectDomain(request, env) {
 
 ## Email on the company's own domain (`setupEmail domain`, `emailSetupStatus`)
 
-- As the domain page does (`emailSetupStatus` says how many domains). Once the records are in, the company sends from and receives at every address there.
-- The answer has the records; `emailSetupStatus` checks them at the mail provider (at most every 20 seconds per domain) and gives a Connect with Cloudflare link when that adds them. For a domain bought here we add the records ourselves.
+- Once the records are in, the company sends from and receives at every address there (`emailSetupStatus` says how many domains).
+- The answer has the records; `emailSetupStatus` checks them at the mail provider (at most every 20 seconds per domain) and gives a Connect with Cloudflare link when that adds them. With its DNS here we add them; `setupDomain connect` starts it when the domain has no MX (mail elsewhere stays), is a day old and a card is saved.
 - A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. Adding one for one app changes no other sender (no separate company); the answer's `apps` lists its apps. The first is the default unless only another app is on it (then the shared address until makeDefault); `sendMail` and newsletters use it. localPart (default "hello") sets its address.
 - When another company once started on the same domain and never finished, the answer can have a takeover link for the founder to open where they are signed in.
 - `emailSetupStatus domains`: per domain the default address, whether it is the default domain, verified and receiving, each record (ok or not), `apps`, and the address the company sends from when it asks for none.

@@ -1098,7 +1098,7 @@ export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Pr
 const SUPPORT_EMAIL = "support@firmkit.ai";
 /** A domain bought here that isn't live this long after we connected it:
  *  ours to look into, not the founder's. */
-const BOUGHT_SETTLE_MS = 48 * 3600_000;
+export const BOUGHT_SETTLE_MS = 48 * 3600_000;
 
 /** What a domain bought here that isn't live yet is doing, for the AI and
  *  the founder: we set it up; after BOUGHT_SETTLE_MS it is ours to fix. */

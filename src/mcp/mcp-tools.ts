@@ -10,6 +10,7 @@
 // outside agent (MCP) deployed `blog` to preview", chat-note.ts), for
 // OpenPolsia support. A note never holds a secret's value or a Stripe
 // request's body.
+import { DOMAIN_VIEW_TOOLS, domainViewMeta } from "./domain-app";
 import { bashSummary } from "./tools/bash";
 import { asSchema } from "ai";
 import { companyTools, type ToolContext } from "./tools";
@@ -359,7 +360,8 @@ export async function mcpToolList(ctx: ToolContext): Promise<McpToolDef[]> {
     Object.entries(tools).map(async ([name, t]) => {
       const schema = { ...((await asSchema(t.inputSchema).jsonSchema) as Record<string, unknown>) };
       delete schema.$schema;
-      return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema } };
+      // The domain steps view (domain-app.ts) on setupDomain's and domainSteps' answers
+      return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema }, ...(DOMAIN_VIEW_TOOLS.includes(name) ? { _meta: domainViewMeta() } : {}) };
     })
   );
 }

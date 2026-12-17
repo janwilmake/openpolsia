@@ -251,9 +251,10 @@ export const SURFACE: readonly Listed[] = [
     title: "Domain Status and Prices",
     intro: "See why a domain isn't working, which DNS records to add, whether a name is free and its price, and when the founder's domains end.",
     first: "check",
+    // steps first: its view (MCP app, domain-app.ts) is the listed tool's; check's answer shows it too
     acts: {
-      check: { tool: "checkDomain", only: ["app", "env"], reads: true },
       steps: { tool: "domainSteps" },
+      check: { tool: "checkDomain", only: ["app", "env"], reads: true },
       price: { tool: "checkDomain", only: ["domain", "years"], rename: { domain: "name" }, needs: ["domain"], reads: true },
       list: { tool: "domains", set: { action: "list" }, only: [], reads: true },
       records: { tool: "domains", set: { action: "dns" }, only: ["domain"], needs: ["domain"], part: "dns", reads: true }

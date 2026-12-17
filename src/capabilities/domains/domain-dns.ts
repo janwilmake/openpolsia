@@ -173,15 +173,19 @@ export async function txtValues(name: string, resolver: keyof typeof RESOLVERS =
     .map((a) => a.data.trim().replace(/"\s+"/g, "").replace(/^"|"$/g, "").trim());
 }
 
-/** The MX hosts of `name` (lowercase, no final dot), e.g. for "does this
+/** The MX hosts of `name` (lowercase, no final dot; "." for a null MX), e.g. for "does this
  *  domain have email already?". null when DNS gave no clear answer. */
 export async function mxHosts(name: string, resolver: keyof typeof RESOLVERS = "cf"): Promise<string[] | null> {
   const r = await doh(name, "MX", resolver);
   // Only a clear answer (found, or no such name) counts
   if (!r || (r.status !== 0 && r.status !== 3)) return null;
+  // A null MX (RFC 7505, "0 ."): the domain takes no mail; kept as "."
   return r.answers
     .filter((a) => a.type === TYPES.MX && a.name === clean(name))
-    .map((a) => clean(a.data.split(/\s+/).pop() || ""))
+    .map((a) => {
+      const host = a.data.split(/\s+/).pop() || "";
+      return host === "." ? "." : clean(host);
+    })
     .filter(Boolean);
 }
 

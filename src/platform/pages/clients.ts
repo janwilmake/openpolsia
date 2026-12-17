@@ -160,7 +160,7 @@ export const CLIENTS: ClientGuide[] = [
       <p class="note">Voice mode uses your connectors too. Some people report that custom ones are missing there on an iPhone; typing works.</p>`,
     works: [
       ["Tools", "Every tool, in chats and in the Claude app's Code tab", "yes"],
-      ["Views (MCP Apps)", "The company overview, the approvals waiting for you, a drop zone to upload files and folders", "yes"],
+      ["Views (MCP Apps)", "The company overview, the approvals waiting for you, a drop zone to upload files and folders, a domain's steps while you connect it", "yes"],
       ["Skills", "Six: start a business, launch, grow, answer email, weekly review, daily ideas", "yes"],
       ["Daily ideas", "A scheduled task emails you the next steps, once a day", "yes"]
     ],
