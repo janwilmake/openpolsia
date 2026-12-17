@@ -2629,7 +2629,7 @@ await test("a user's first passkey: with the session only, emailed first with a 
   main.prepare(`UPDATE account_passkey SET ready_at = ready_at - ?`).run(PASSKEY_WAIT_MS + 1000);
   const checkPage = await (await call(`${ORIGIN}/approvals/verify?next=%2Faccount`, { headers: { cookie } })).text();
   assert.match(checkPage, /Turn on &quot;Confirm in the chat&quot;/);
-  assert.match(script(checkPage), /purpose="chat";[\s\S]*check\(\)\.then/);
+  assert.match(script(checkPage), /purpose="chat",[\s\S]*check\(\)\.then/);
   assert.doesNotThrow(() => new Function(script(checkPage)));
   const ao = await (await api("auth/options")).json();
   assert.equal(ao.options.userVerification, "required");
@@ -2824,6 +2824,22 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   assert.equal(local.r.status, 200);
   // Without local: both sites' one first
   assert.equal((await (await op("auth/options")).json()).options.rpId, "firmkit.ai");
+  // ... so the page offers this site's own one next to it (else it would never be asked for again), and firmkit.ai under a failed try
+  const verify = async (origin: string) => {
+    const h = await (await call(`${origin}/approvals/verify?next=%2Fapprovals`, { headers: { cookie } })).text();
+    const js = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(h)![1];
+    assert.doesNotThrow(() => new Function(js));
+    return { h, js };
+  };
+  const ownDay = q(`SELECT created_at FROM account_passkey WHERE rp_id = 'openpolsia.com'`)[0].created_at.slice(0, 10);
+  const both = await verify(ORIGIN);
+  assert.ok(both.h.includes(`<button id="own" type="button" class="link">Use your passkey for openpolsia.com only (added ${ownDay})</button>`));
+  assert.match(both.js, /own\.addEventListener\('click',function\(\)\{local=true;run\(\)\}\)/);
+  assert.match(both.js, /site="https:\/\/firmkit\.ai";/);
+  assert.match(both.js, /\(e&&e\.site\)\|\|site/, "every failed try links to firmkit.ai, not only the server's own error");
+  const onAi = await verify(AI);
+  assert.doesNotMatch(onAi.h, /id="own"/, "firmkit.ai can't use openpolsia.com's");
+  assert.match(onAi.js, /site=null;/);
 
   // A passkey from before (made for openpolsia.com): works there, checked with its own rp id; firmkit.ai sends the founder there
   main.exec(`DELETE FROM account_passkey WHERE rp_id = 'firmkit.ai'`);
@@ -2835,6 +2851,10 @@ await test("one passkey for both sites: made for firmkit.ai on either, checked o
   assert.equal((await elsewhere.json()).error, "Your passkey works on openpolsia.com: approve there.");
   assert.ok((await (await call(`${AI}/approvals/${wes}`, { headers: { cookie } })).text()).includes(`Your passkey is on openpolsia.com: <a href="https://openpolsia.com/approvals/${wes}">approve there</a>`));
   assert.match(await (await call(`${ORIGIN}/approvals/passkeys`, { headers: { cookie } })).text(), /<b>openpolsia\.com<\/b>, added/);
+  // ... with nothing of firmkit.ai's: one kind, no choice, and firmkit.ai can't help
+  const legacy = await verify(ORIGIN);
+  assert.doesNotMatch(legacy.h, /id="own"/);
+  assert.match(legacy.js, /site=null;/);
   // ... and on firmkit.ai a new one needs a check first, which only openpolsia.com can give
   assert.equal((await fk("register/options")).status, 403);
 

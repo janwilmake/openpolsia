@@ -38,7 +38,12 @@
 // before 18) says so (getClientCapabilities) or throws a SecurityError: the
 // page asks again for the host's own rp_id (local), so on openpolsia.com it
 // makes and uses a passkey of openpolsia.com only, as before; a passkey of
-// firmkit.ai it can only use on firmkit.ai, and the page says so.
+// firmkit.ai it can only use on firmkit.ai, and the page says so. A browser
+// asks for one rp_id at a time: with passkeys of both kinds, the page offers
+// this site's own next to both sites' one ("Use your passkey for
+// openpolsia.com only"), so an older one never stops working; and under a
+// failed try on openpolsia.com it links to the same page on firmkit.ai (a
+// password manager may refuse another site's rp_id without a SecurityError).
 //
 // - /approvals/verify?next=<path>: the check, or the first passkey (its one
 //   script carries a nonce; connect-src self; never framed). ?add=1: one
@@ -285,7 +290,16 @@ export async function handleStepup(request: Request, env: Env, url: URL, auth: A
     const only = next === PASSKEYS_PATH ? FOR_PASSKEYS : next === "/account" ? FOR_CHAT : next.startsWith("/get-paid") ? FOR_OWNER_ACCOUNT : "";
     const id = url.searchParams.get("for") || "";
     const row = CONFIRM_ID.test(id) ? await confirmationOf(env.DB, id, user.id) : null;
-    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)) });
+    // On openpolsia.com: their passkeys of this site only (from before, or a browser without related
+    // origins), offered next to both sites' one; and firmkit.ai, where a failed try can go on
+    const ready = keys.filter((k) => k.ready_at <= now);
+    const shared = here.length > 1 && ready.some((k) => k.rp_id === PASSKEY_RP_ID);
+    const alt = {
+      host,
+      own: shared ? ready.filter((k) => k.rp_id === host).map((k) => k.created_at.slice(0, 10)) : [],
+      site: here.length > 1 && (shared || add || state.is === "none") ? `https://${PASSKEY_RP_ID}` : null
+    };
+    return verifyPage({ email: user.email, state, add, next: add ? PASSKEYS_PATH : next, purpose: row ? { id: row.id, title: row.title || "Only for what you were about to allow" } : only ? { id: only, title: PURPOSE_TITLE[only] } : null, held: state.is === "none" && (await heldFirst(env.DB, user.id)), alt });
   }
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   const body = (await request.json<any>().catch(() => null)) || {};
@@ -500,7 +514,7 @@ export const stepupHeaders = (nonce: string) => ({
   "Referrer-Policy": "no-referrer"
 });
 
-function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next: string; purpose: { id: string; title: string } | null; held: boolean }): Response {
+function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next: string; purpose: { id: string; title: string } | null; held: boolean; alt: { host: string; own: string[]; site: string | null } }): Response {
   const s = p.state;
   const create = p.add || s.is === "none";
   const go = create || s.is === "ready";
@@ -509,7 +523,7 @@ function verifyPage(p: { email: string; state: PasskeyState; add: boolean; next:
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>${create ? "Add a passkey" : "Verify it's you"}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>body{font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;max-width:520px;margin:56px auto;padding:0 20px;color:#14130f}
-@media (prefers-color-scheme:dark){body{background:#14130f;color:#ecebe5}}h1{font:700 26px Georgia,serif}.muted{color:#6b6a62}button{font:inherit;padding:10px 18px;border-radius:8px;border:0;background:#2f5d46;color:#fff;cursor:pointer}.err{color:#b00020}.ok{color:#2f5d46}</style></head><body>
+@media (prefers-color-scheme:dark){body{background:#14130f;color:#ecebe5}}h1{font:700 26px Georgia,serif}.muted{color:#6b6a62}button{font:inherit;padding:10px 18px;border-radius:8px;border:0;background:#2f5d46;color:#fff;cursor:pointer}.err{color:#b00020}.ok{color:#2f5d46}button.link{background:none;color:inherit;padding:0;text-decoration:underline}</style></head><body>
 <h1>${create ? "Add a passkey" : "Verify it's you"}</h1>
 ${p.purpose && !create ? `<p><b>${esc(p.purpose.title)}</b></p>` : ""}<p class="muted">${esc(p.email)}. ${
     p.add
@@ -525,14 +539,17 @@ ${p.purpose && !create ? `<p><b>${esc(p.purpose.title)}</b></p>` : ""}<p class="
             : `Approving needs a passkey (Touch ID, Windows Hello, your phone or a security key). ${whyWait(p.held)}`
   }</p>
 ${go ? `<p><button id="go" type="button">${create ? "Create a passkey" : "Verify with passkey"}</button></p>
-<p class="muted" id="hint">No passkey on this device? Your browser can show a QR code: scan it with your phone.</p>` : ""}
+<p class="muted" id="hint">No passkey on this device? Your browser can show a QR code: scan it with your phone.</p>${
+      !create && p.alt.own.length ? `\n<p class="muted"><button id="own" type="button" class="link">Use your passkey for ${esc(p.alt.host)} only (added ${esc(p.alt.own.join(", "))})</button></p>` : ""
+    }` : ""}
 <p id="msg" role="status"></p>
 <p><a href="${esc(p.next)}">Back</a></p>
 ${go ? `<script nonce="${nonce}">
 (function(){
-var next=${JSON.stringify(p.next).replace(/</g, "\\u003c")},purpose=${JSON.stringify(p.purpose?.id ?? null)};
-var msg=function(t,ok,site){var m=document.getElementById('msg');m.textContent=t;m.className=ok?'ok':'err';if(site){var a=document.createElement('a');a.href=site+next;a.textContent='Approve on '+site.replace('https://','');m.appendChild(document.createTextNode(' '));m.appendChild(a);m.appendChild(document.createTextNode(', or use Chrome, Safari or Edge.'))}};
-if(!window.PublicKeyCredential||!navigator.credentials){document.getElementById('go').remove();document.getElementById('hint').remove();msg('This browser can\\'t use passkeys. Approve on a device with a passkey (e.g. your phone).');return}
+var next=${JSON.stringify(p.next).replace(/</g, "\\u003c")},purpose=${JSON.stringify(p.purpose?.id ?? null)},site=${JSON.stringify(p.alt.site)};
+// A failed try: this page on firmkit.ai too (a browser or password manager that refuses another site's passkey here)
+var msg=function(t,ok,to,browser){var m=document.getElementById('msg');m.textContent=t;m.className=ok?'ok':'err';if(to){var a=document.createElement('a');a.href=to+location.pathname+location.search;a.textContent='${create ? "Add it on " : "Approve on "}'+to.replace('https://','');m.appendChild(document.createTextNode(' '));m.appendChild(a);m.appendChild(document.createTextNode(browser?', or use Chrome, Safari or Edge.':'.'))}};
+if(!window.PublicKeyCredential||!navigator.credentials){document.getElementById('go').remove();document.getElementById('hint').remove();if(document.getElementById('own'))document.getElementById('own').remove();msg('This browser can\\'t use passkeys. Approve on a device with a passkey (e.g. your phone).');return}
 var b2u=function(b){return btoa(String.fromCharCode.apply(null,new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')};
 var u2b=function(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4)),function(c){return c.charCodeAt(0)})};
 function post(p,b){return fetch('${PASSKEY_API_PATH}'+p,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error||r.status);e.site=j.site;throw e}return j})})}
@@ -545,7 +562,10 @@ function create(){return post('register/options',{local:local}).then(function(x)
 return navigator.credentials.create({publicKey:pk}).then(function(c){return post('register/verify',{challengeId:x.challengeId,response:cred(c)})},function(e){if(again(e,o.rp&&o.rp.id)){local=true;return create()}throw e})})}
 function check(){return post('auth/options',{purpose:purpose,local:local}).then(function(x){var o=x.options;var pk=PublicKeyCredential.parseRequestOptionsFromJSON?PublicKeyCredential.parseRequestOptionsFromJSON(o):Object.assign({},o,{challenge:u2b(o.challenge),allowCredentials:(o.allowCredentials||[]).map(function(c){return Object.assign({},c,{id:u2b(c.id)})})});
 return navigator.credentials.get({publicKey:pk}).then(function(c){return post('auth/verify',{challengeId:x.challengeId,response:cred(c)})},function(e){if(again(e,o.rpId)){local=true;return check()}throw e})})}
-document.getElementById('go').addEventListener('click',function(){msg('');${create ? "create" : "check"}().then(function(r){msg(r.readyAt?(r.ready?'Added. It can approve from '+r.ready+'.':'Added.'):'Verified.',true);setTimeout(function(){location.href=next},r.ready?2500:400)},function(e){msg((e&&e.name==='NotAllowedError')?'Cancelled, or no passkey was found. Try again, or approve on a device with a passkey (e.g. your phone).':e&&e.site?e.message:'That didn\\'t work: '+(e&&e.message||e),false,e&&e.site)})});
+var run=function(){msg('');${create ? "create" : "check"}().then(function(r){msg(r.readyAt?(r.ready?'Added. It can approve from '+r.ready+'.':'Added.'):'Verified.',true);setTimeout(function(){location.href=next},r.ready?2500:400)},function(e){msg((e&&e.name==='NotAllowedError')?'Cancelled, or no passkey was found. Try again, or approve on a device with a passkey (e.g. your phone).':e&&e.site?e.message:'That didn\\'t work: '+(e&&e.message||e),false,(e&&e.site)||site,!!(e&&e.site))})};
+document.getElementById('go').addEventListener('click',run);
+// A passkey of this site only, next to both sites' one: the browser asks for one site's at a time
+var own=document.getElementById('own');if(own)own.addEventListener('click',function(){local=true;run()});
 })();
 </script>` : ""}</body></html>`;
   return new Response(html, { headers: stepupHeaders(nonce) });
