@@ -149,12 +149,17 @@ async function world() {
       const list = (a.objects[kind] ||= []);
       const id = p[0] === "checkout" ? p[2] : p[1];
       const want = (name: string, v: unknown) => !c.body.get(name) || String(v) === c.body.get(name);
-      if (c.method === "GET" && !id)
-        return Response.json({
-          object: "list",
-          has_more: false,
-          data: list.filter((x) => want("active", x.active) && want("payment_link", x.payment_link) && want("payment_intent", x.payment_intent) && want("payment[payment_intent]", x.payment?.payment_intent) && (p[0] !== "checkout" || want("status", x.status)))
-        });
+      const found = list.filter((x) => want("active", x.active) && want("payment_link", x.payment_link) && want("payment_intent", x.payment_intent) && want("payment[payment_intent]", x.payment?.payment_intent) && (p[0] !== "checkout" || want("status", x.status)));
+      // Expanded sources (balance transactions)
+      const expand = (x: any) => (c.body.getAll("expand[]").includes("data.source") && typeof x.source === "string" ? { ...x, source: Object.values(a.objects).flat().find((y: any) => y.id === x.source) ?? x.source } : x);
+      if (c.method === "GET" && id === "search") return Response.json({ object: "search_result", data: found, has_more: false, next_page: null });
+      if (c.method === "GET" && !id) {
+        const after = c.body.get("starting_after");
+        const from = after ? found.findIndex((x) => x.id === after) + 1 : 0;
+        const limit = Number(c.body.get("limit") || 10);
+        const page = found.slice(from, from + limit);
+        return Response.json({ object: "list", url: c.path, has_more: from + limit < found.length, data: page.map(expand) });
+      }
       if (c.method === "GET") return list.find((x) => x.id === id) ? Response.json(list.find((x) => x.id === id)) : no(404, "No such object");
       if (!id) {
         if (c.key && byKey.get(c.key)) return Response.json(byKey.get(c.key));
@@ -191,12 +196,17 @@ async function world() {
     return (dos[id] = { sql, stripe: new CompanyStripe({ sql, env, companyId: async () => id }) });
   };
   const targets: Record<string, { app: string; env: string }[]> = {};
+  const delivered: string[] = [];
   const env: any = {
     DB, BETTER_AUTH_SECRET: SECRET, RESEND_API_KEY: "re_test", STRIPE_CONNECT_LIVE_KEY: "sk_live_fake", STRIPE_TEST_SECRET_KEY: "sk_test_fake", SHARED_STRIPE: "on", FEE_RETURNS_FROM: "2026-01-01T00:00:00Z",
     COMPANY_DO: {
       idFromName: (id: string) => id,
       get: (id: string) => ({
-        fetch: async (r: Request) => (new URL(r.url).pathname === "/stripe/targets" ? Response.json({ targets: targets[id] || [] }) : Response.json({})),
+        fetch: async (r: Request) => {
+          const path = new URL(r.url).pathname;
+          if (path === "/stripe/deliver") delivered.push(id);
+          return path === "/stripe/targets" ? Response.json({ targets: targets[id] || [] }) : Response.json({ status: 200 });
+        },
         teamNote: async () => null,
         onlyItsOwner: async () => onlyItsOwner(DB, doOf(id).sql, id),
         mcpAppData: async () => ({ cards: [...doOf(id).sql.exec("SELECT * FROM card")].map(formatCard) }),
@@ -244,7 +254,7 @@ async function world() {
       env,
       { via: "app", companyId: id }
     );
-    return { status: res.status, json: (await res.json()) as any, stripped: res.headers.get("openpolsia-stripped-params"), sent: calls.at(-1)! };
+    return { status: res.status, json: (await res.json()) as any, stripped: res.headers.get("openpolsia-stripped-params"), next: res.headers.get("openpolsia-next-starting-after"), sent: calls.at(-1)! };
   };
   const members = async (id: string, args: any): Promise<any> => {
     const co = main.prepare(`SELECT id, name, slug, user_id FROM "company" WHERE id = ?`).get(id) as any;
@@ -269,7 +279,7 @@ async function world() {
   const put = (account: string, kind: string, o: any) => ((accounts[account].objects[kind] ||= []).push(o), o);
   const owner = async () => assert.deepEqual(await makeOwnerAccount(env, { companyId: "c0", userId: "u1", seller: "Ada Holding B.V.", supportEmail: "ada@owner.example" }), { ok: true, phone: "+31600000000" });
   const share = (id: string, at = Date.now()) => startSharing(DB, { companyId: id, userId: "u1", accountId: "acct_owner" }, at);
-  return { main, DB, q, env, accounts, calls, emails, stripe, doOf, write, readIt, setup, status, members, ownAccount, page, event, owner, now, confirmed, app, put, share, targets };
+  return { main, DB, q, env, accounts, calls, emails, stripe, doOf, write, readIt, setup, status, members, ownAccount, page, event, owner, now, confirmed, app, put, share, targets, delivered };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -300,9 +310,9 @@ await test("on for a list of companies: only those; another company of the same 
   assert.deepEqual(shape("c2"), ["country", "for"]);
   assert.match((await w.readIt("c2", "/v1/products")).error, /Live payments aren't set up/);
   assert.ok((await w.setup("c2", {})).cardId, "its own verification, as before");
-  for (const v of ["c11", "xc1", "c", "true", ",", " "]) {
+  for (const v of ["c22", "xc2", "c", "true", ",", " "]) {
     w.env.SHARED_STRIPE = v;
-    assert.match((await w.readIt("c1", "/v1/products")).error, /aren't set up/, JSON.stringify(v));
+    assert.match((await w.readIt("c2", "/v1/products")).error, /aren't set up/, JSON.stringify(v));
   }
 });
 
@@ -380,22 +390,22 @@ await test("the click is refused: sales here or at Stripe, an app with a live ke
 
 // ---------- Which companies ----------
 
-await test("a solo company's live key reaches the founder's account at once: reads and the whole API, nothing to set up; it shares only from its first live write", async () => {
+await test("a solo company's live key reaches the founder's account at once: reads and the whole API, nothing to set up; it shares from its first live request, a read too", async () => {
   const w = await world();
   await w.owner();
   assert.match((await w.setup("c1", {})).note, /^Payments are ready, nothing to set up: .*the whole Stripe API.*Not for a client's company/);
   const s = await w.status("c1");
   assert.match(s.liveMode, /^ready, nothing to set up/);
   assert.ok(s.keys.STRIPE_LIVE_KEY);
+  assert.equal(await isSharing(w.DB, "c1"), false, "nothing before its first request");
   assert.equal((await w.readIt("c1", "/v1/subscriptions?status=active")).status, 200);
   assert.equal(w.calls.at(-1)!.account, "acct_owner");
-  assert.equal(await isSharing(w.DB, "c1"), false, "a read doesn't start it");
+  assert.equal(await isSharing(w.DB, "c1"), true, "a read starts it");
   // Any currency, a subscription with promotion codes: one card, then sent once
   const sub = await w.confirmed("c1", "/v1/checkout/sessions", { mode: "subscription", allow_promotion_codes: true, line_items: [{ price_data: { currency: "usd", unit_amount: 900, recurring: { interval: "month" }, product_data: { name: "Club" } }, quantity: 1 }], success_url: "https://acme.example/thanks" });
   assert.equal(sub.account, "acct_owner");
   assert.equal(sub.sent.get("allow_promotion_codes"), "true");
   assert.equal(sub.sent.get("line_items[0][price_data][currency]"), "usd");
-  assert.equal(await isSharing(w.DB, "c1"), true);
   assert.match((await w.status("c1")).liveMode, /^taking real payments through the founder's own Stripe account \(sold by Ada Holding B\.V\.\), the whole Stripe API/);
   assert.ok(!/payment links? only|left to sell/.test((await w.status("c1")).liveMode));
   // An app's live key too, and another solo company of the founder's
@@ -437,8 +447,8 @@ await test("not on the founder's account: a company with someone else in it (als
   w.main.exec(`DELETE FROM company_member`);
   assert.match((await w.readIt("c1", "/v1/products")).error, /aren't set up/, "once someone was in it, never");
   assert.match((await w.readIt("c3", "/v1/products")).error, /aren't set up/, "another founder's company");
-  // A key made while it was alone stops reaching the founder's account once someone is in it
-  assert.equal((await w.readIt("c2", "/v1/products")).status, 200);
+  // A key made while it was alone (no request yet) stops reaching the founder's account once someone is in it
+  assert.ok(await w.doOf("c2").stripe.aiLiveKey(true));
   w.main.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c2', 'u2', 'member', 'x')`);
   assert.match((await w.readIt("c2", "/v1/products")).error, /aren't set up/);
   // Its own verified account: the key reaches that one
@@ -487,11 +497,13 @@ await test("the tag: every create on the founder's account has the company's id,
   assert.deepEqual(tagged(price.sent.body), { "metadata[openpolsia_company]": "c1", "product_data[metadata][openpolsia_company]": "c1" });
   const plink = await w.app("c1", "POST", "/v1/payment_links", { "line_items[0][price]": price.json.id, "line_items[0][quantity]": "1" });
   assert.deepEqual(tagged(plink.sent.body), { "metadata[openpolsia_company]": "c1", "subscription_data[metadata][openpolsia_company]": "c1" });
-  for (const [path, body] of [["/v1/customers", { email: "x@y.example" }], ["/v1/coupons", { percent_off: "20", duration: "once" }], ["/v1/promotion_codes", { coupon: "co_1", code: "HELLO" }], ["/v1/invoices", { customer: "cus_1" }], ["/v1/subscriptions", { customer: "cus_1", "items[0][price]": "price_x" }]] as const) {
+  const cus = (await w.app("c1", "POST", "/v1/customers", { email: "x@y.example" })).json.id;
+  assert.equal(w.accounts.acct_owner.objects.customers[0].metadata.openpolsia_company, "c1");
+  for (const [path, body] of [["/v1/coupons", { percent_off: "20", duration: "once" }], ["/v1/promotion_codes", { coupon: "co_1", code: "HELLO" }], ["/v1/invoices", { customer: cus }], ["/v1/subscriptions", { customer: cus, "items[0][price]": "price_x" }]] as const) {
     const r = await w.confirmed("c1", path, body);
     assert.equal(r.sent.get("metadata[openpolsia_company]"), "c1", path);
   }
-  const sched = await w.confirmed("c1", "/v1/subscription_schedules", { customer: "cus_1", phases: [{ items: [{ price: "price_x" }] }, { items: [{ price: "price_y" }] }] });
+  const sched = await w.confirmed("c1", "/v1/subscription_schedules", { customer: cus, phases: [{ items: [{ price: "price_x" }] }, { items: [{ price: "price_y" }] }] });
   assert.equal(sched.sent.get("phases[0][metadata][openpolsia_company]"), "c1");
   assert.equal(sched.sent.get("phases[1][metadata][openpolsia_company]"), "c1");
   // Changing or removing it later: taken out, the rest goes
@@ -544,7 +556,7 @@ await test("discounts, promotion codes and long trials still wait for the founde
 
 // ---------- Nobody joins ----------
 
-await test("the first live write starts sharing; an invite then waits, with the warning; its own account verified: its keys go there, sharing ends, the founder hears what stays, the invite goes out", async () => {
+await test("the first live request starts sharing; an invite then waits, with the warning; its own account verified: its keys go there, sharing ends, the founder hears what stays, the invite goes out", async () => {
   const w = await world();
   await w.owner();
   await w.confirmed("c1", "/v1/checkout/sessions", { mode: "subscription", line_items: [{ price: "price_x", quantity: 1 }], success_url: "https://acme.example/t" });
@@ -909,6 +921,210 @@ await test("a payment whose event never came: stripeStatus reads it from the sha
   forgetChargeReads();
   const s = await w.status("c1");
   assert.equal(s.recentPayments.length, 1, JSON.stringify(s.recentPayments));
+});
+
+// ---------- Only its own on the founder's account (review of PR #707) ----------
+
+await test("lists and searches keep only the company's own (by its tag; untagged and other companies' dropped); a page of others' only reads on, and says where to go on; one object of another's is not found, also to change", async () => {
+  const w = await world();
+  await w.owner();
+  const prod = (id: string, company: string | null) => w.put("acct_owner", "products", { id, object: "product", metadata: company ? { openpolsia_company: company } : {} });
+  for (let i = 0; i < 10; i++) prod(`prod_b${i}`, "c2");
+  prod("prod_x", null);
+  prod("prod_a1", "c1");
+  prod("prod_a2", "c1");
+  const page = await w.app("c1", "GET", "/v1/products?limit=10");
+  assert.equal(page.status, 200, JSON.stringify(page.json));
+  assert.deepEqual(page.json.data.map((p: any) => p.id), ["prod_a1", "prod_a2"], "the first page was all Beta's: read on");
+  assert.equal(page.json.has_more, false);
+  assert.equal(page.next, null);
+  assert.deepEqual((await w.app("c1", "GET", "/v1/products/search?query=active:'true'")).json.data.map((p: any) => p.id), ["prod_a1", "prod_a2"]);
+  // Others' on more pages than are read on: empty, has_more as Stripe says, and where to go on
+  for (let i = 10; i < 70; i++) prod(`prod_b${i}`, "c2");
+  const none = await w.app("c1", "GET", "/v1/products?limit=10&starting_after=prod_a2");
+  assert.deepEqual(none.json.data, []);
+  assert.equal(none.json.has_more, true);
+  assert.equal(none.next, "prod_b59", "after the page it read last");
+  assert.equal((await w.app("c1", "GET", "/v1/products?limit=10&starting_after=prod_b59")).json.has_more, false);
+  // By id: another company's or nobody's is not found, to read and to change; Stripe isn't asked to change it
+  for (const id of ["prod_b1", "prod_x"]) {
+    const r = await w.app("c1", "GET", `/v1/products/${id}`);
+    assert.equal(r.status, 404, id);
+    assert.equal(r.json.error.code, "resource_missing");
+    const before = w.calls.length;
+    assert.equal((await w.app("c1", "POST", `/v1/products/${id}`, { name: "Mine now" })).status, 404, id);
+    assert.equal((await w.app("c1", "DELETE", `/v1/products/${id}`)).status, 404, id);
+    assert.ok(!w.calls.slice(before).some((c) => c.method !== "GET"), id);
+  }
+  assert.equal((await w.app("c1", "GET", "/v1/products/prod_a1")).status, 200);
+  // A create naming another company's customer or payment: not found either
+  w.put("acct_owner", "customers", { id: "cus_b", object: "customer", metadata: { openpolsia_company: "c2" } });
+  assert.equal((await w.app("c1", "POST", "/v1/checkout/sessions", { mode: "payment", customer: "cus_b", "line_items[0][price]": "price_x", "line_items[0][quantity]": "1", success_url: "https://acme.example/t" })).status, 404);
+  assert.equal((await w.app("c1", "POST", "/v1/billing_portal/sessions", { customer: "cus_b" })).status, 404);
+  assert.equal((await w.app("c1", "GET", "/v1/customers/cus_b/payment_methods")).status, 404, "below another's object too");
+  assert.equal((await w.app("c1", "GET", "/v1/invoices/upcoming?customer=cus_b")).json.error.code, "resource_missing", "another's next invoice");
+});
+
+await test("balance transactions: whose by their source (a charge, a refund's charge, a payment placed by an event); payouts and others' dropped; the source as the caller asked for it", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c2");
+  w.put("acct_owner", "charges", charge("c1", "ch_a"));
+  w.put("acct_owner", "charges", charge("c2", "ch_b"));
+  w.put("acct_owner", "charges", charge(null, "ch_sub", 900, { payment_intent: "pi_sub" }));
+  w.put("acct_owner", "refunds", { id: "re_a", object: "refund", charge: "ch_a", metadata: {} });
+  // A subscription's payment: placed by its event before
+  w.main.exec(`INSERT INTO stripe_shared_charge (charge_id, payment_intent, company_id, account_id, ref, created_at) VALUES ('ch_sub', 'pi_sub', 'c1', 'acct_owner', '', 'x')`);
+  for (const [id, source] of [["txn_a", "ch_a"], ["txn_b", "ch_b"], ["txn_r", "re_a"], ["txn_s", "ch_sub"], ["txn_p", "po_1"], ["txn_f", null]] as const) w.put("acct_owner", "balance_transactions", { id, object: "balance_transaction", source, amount: 100 });
+  const r = await w.app("c1", "GET", "/v1/balance_transactions?limit=100");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(r.json.data.map((b: any) => [b.id, b.source]), [["txn_a", "ch_a"], ["txn_r", "re_a"], ["txn_s", "ch_sub"]]);
+  assert.ok(w.calls.filter((c) => c.path === "/v1/balance_transactions").at(-1)!.body.getAll("expand[]").includes("data.source"), "read along at Stripe");
+  const asked = await w.app("c1", "GET", "/v1/balance_transactions?limit=100&expand[]=data.source");
+  assert.equal(asked.json.data[0].source.id, "ch_a", "expanded when the caller asked");
+  assert.equal((await w.app("c1", "GET", "/v1/balance_transactions/txn_b")).status, 404);
+  assert.deepEqual((await w.app("c2", "GET", "/v1/balance_transactions")).json.data.map((b: any) => b.id), ["txn_b"]);
+  // Events and charges, by their objects
+  w.put("acct_owner", "events", { id: "evt_x1", object: "event", type: "charge.succeeded", data: { object: charge("c1", "ch_a") } });
+  w.put("acct_owner", "events", { id: "evt_x2", object: "event", type: "charge.succeeded", data: { object: charge("c2", "ch_b") } });
+  assert.deepEqual((await w.app("c1", "GET", "/v1/events")).json.data.map((e: any) => e.id), ["evt_x1"]);
+  assert.deepEqual((await w.app("c1", "GET", "/v1/charges/search?query=status:'succeeded'")).json.data.map((c: any) => c.id), ["ch_a", "ch_sub"]);
+  // A refund of another company's payment: not found, and nothing counted against the cap
+  assert.equal((await w.app("c1", "POST", "/v1/refunds", { charge: "ch_b" })).status, 404);
+});
+
+await test("a checkout's customer is tagged with its company when the checkout completes (Stripe puts nothing on it), unless it has a tag", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.put("acct_owner", "customers", { id: "cus_new", object: "customer", metadata: {} });
+  w.put("acct_owner", "customers", { id: "cus_old", object: "customer", metadata: { openpolsia_company: "c2" } });
+  await w.event("checkout.session.completed", { id: "cs_1", object: "checkout.session", customer: "cus_new", metadata: { openpolsia_company: "c1" } });
+  await w.event("checkout.session.completed", { id: "cs_2", object: "checkout.session", customer: "cus_old", metadata: { openpolsia_company: "c1" } });
+  assert.deepEqual(w.accounts.acct_owner.objects.customers.map((c: any) => c.metadata.openpolsia_company), ["c1", "c2"]);
+  assert.equal((await w.app("c1", "GET", "/v1/customers/cus_new")).status, 200);
+});
+
+await test("any live request starts sharing, a read too: an invite after it waits; a refused read (another's id) too", async () => {
+  const w = await world();
+  await w.owner();
+  assert.equal((await w.app("c1", "GET", "/v1/products/prod_nobody")).status, 404);
+  assert.equal(await isSharing(w.DB, "c1"), true);
+  assert.match((await w.members("c1", { action: "invite", email: "bob@other.example", why: "" })).text, /Not sent yet/);
+});
+
+await test("its own account verified: an object of the company left on the founder's account is still reached by id (a subscription, a refund of an old payment, an old link that couldn't move), only while it is still only the founder's; then refused with where to manage it", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  oldLink(w, "c1", "r1", 1000, 10);
+  w.put("acct_owner", "subscriptions", { id: "sub_old", object: "subscription", metadata: { openpolsia_company: "c1" } });
+  w.put("acct_owner", "subscriptions", { id: "sub_beta", object: "subscription", metadata: { openpolsia_company: "c2" } });
+  w.put("acct_owner", "charges", charge("c1", "ch_old"));
+  w.ownAccount("c1");
+  // The old link can't be made again there: it stays on, nobody joins yet
+  w.stripe.fail = (c) => (c.account === "acct_c1" && c.path === "/v1/payment_links" ? Response.json({ error: { message: "bad image" } }, { status: 400 }) : null);
+  await giveOwnAccounts(w.env);
+  w.stripe.fail = null;
+  assert.equal(await isSharing(w.DB, "c1"), true);
+  assert.match(w.emails.at(-1).text, /POST \/v1\/payment_links\/plink_r1 with active false/);
+  // ... so the agent switches it off: on the founder's account, where it is
+  const off = await w.confirmed("c1", "/v1/payment_links/plink_r1", { active: false });
+  assert.equal(off.account, "acct_owner");
+  assert.equal(w.accounts.acct_owner.objects.payment_links[0].active, false);
+  await giveOwnAccounts(w.env);
+  assert.equal(await isSharing(w.DB, "c1"), false);
+  assert.match(w.emails.at(-1).text, /still reach those by their id[^]*you manage them yourself in Stripe: https:\/\/connect\.stripe\.com\/express_login/);
+  const change = await w.confirmed("c1", "/v1/subscriptions/sub_old", { description: "Club, old price" });
+  assert.equal(change.account, "acct_owner");
+  assert.equal(change.sent.get("description"), "Club, old price");
+  const cancel = await w.app("c1", "DELETE", "/v1/subscriptions/sub_old");
+  assert.equal(cancel.json.error?.code, "approval_required", "cancelling waits for the founder, as anywhere");
+  assert.equal((await w.app("c1", "GET", "/v1/subscriptions/sub_old")).sent.account, "acct_owner");
+  w.put("acct_owner", "charges", charge("c1", "ch_old2"));
+  const refund = await w.app("c1", "POST", "/v1/refunds", { charge: "ch_old" });
+  assert.equal(refund.json.error?.code, "approval_required", "a refund waits for the founder, as anywhere");
+  // Not its own: its own account answers
+  assert.equal((await w.app("c1", "GET", "/v1/subscriptions/sub_beta")).sent.account, "acct_c1");
+  assert.equal((await w.app("c1", "POST", "/v1/products", { name: "New" })).sent.account, "acct_c1");
+  // Someone joins: refused, the founder manages them in Stripe
+  w.main.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', 'x')`);
+  const late = await w.app("c1", "GET", "/v1/subscriptions/sub_old");
+  assert.equal(late.status, 403);
+  assert.match(late.json.error.message, /the founder manages it in Stripe \(https:\/\/connect\.stripe\.com\/express_login\)/);
+  assert.match((await w.write("c1", "/v1/subscriptions/sub_old", { description: "x" })).error, /the founder manages it in Stripe/);
+});
+
+await test("the retry cron: a delivery of a founder's-account event that waited goes nowhere once someone else is in the company", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.targets.c1 = [{ app: "shop", env: "production" }];
+  await w.event("customer.subscription.updated", { id: "sub_1", object: "subscription", metadata: { openpolsia_company: "c1" } });
+  assert.deepEqual(w.delivered, ["c1"], "while it is only theirs");
+  // The app said no: tried again later
+  const again = `UPDATE stripe_delivery SET status = 'pending', attempts = 1, next_at = '${new Date(Date.now() - 60_000).toISOString()}'`;
+  w.main.exec(again);
+  w.ownAccount("c1");
+  await giveOwnAccounts(w.env);
+  w.main.exec(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'member', 'x')`);
+  await retryStripeDeliveries(w.env, Date.now() + 3600_000);
+  assert.deepEqual(w.delivered, ["c1"], "not again");
+  const after = w.q("SELECT status, last_error FROM stripe_delivery")[0];
+  assert.equal(after.status, "failed");
+  assert.match(after.last_error, /someone else is in the company/);
+  // Its own account's events still go (another check set covers deliveries as such)
+  const v = await world();
+  await v.owner();
+  await v.share("c1");
+  v.targets.c1 = [{ app: "shop", env: "production" }];
+  await v.event("customer.subscription.updated", { id: "sub_1", object: "subscription", metadata: { openpolsia_company: "c1" } });
+  v.main.exec(again);
+  await retryStripeDeliveries(v.env, Date.now() + 3600_000);
+  assert.deepEqual(v.delivered, ["c1", "c1"], "still only the founder's: sent again");
+});
+
+await test("someone who left a Claude team (only a team_block row): the company isn't on the founder's account, and its tagged events reach nobody there", async () => {
+  const w = await world();
+  await w.owner();
+  w.main.exec(`INSERT INTO team_block (company_id, person, at) VALUES ('c1', 'someone@team.example', 'x')`);
+  assert.match((await w.readIt("c1", "/v1/products")).error, /aren't set up/);
+  assert.equal(await w.share("c1"), false);
+  // Shared before they came and went: former
+  const v = await world();
+  await v.owner();
+  await v.share("c1");
+  v.main.exec(`UPDATE stripe_shared_company SET ended_at = 'x'`);
+  v.main.exec(`INSERT INTO team_block (company_id, person, at) VALUES ('c1', 'someone@team.example', 'x')`);
+  await v.event("checkout.session.completed", { id: "cs_1", object: "checkout.session", metadata: { openpolsia_company: "c1" } });
+  assert.equal(v.q("SELECT * FROM stripe_event").length, 0);
+});
+
+await test("the refund cap on the founder's account is the account's, for all its companies together", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  await w.share("c2");
+  w.put("acct_owner", "charges", charge("c2", "ch_b"));
+  const day = new Date().toISOString().slice(0, 10);
+  w.main.exec(`INSERT INTO daily_cap (day, kind, n) VALUES ('${day}', 'stripe_refund:acct:acct_owner', 3)`);
+  const r = await w.write("c2", "/v1/refunds", { charge: "ch_b" });
+  assert.match(String(r.error), /today's are used up/, JSON.stringify(r));
+  w.main.exec(`DELETE FROM daily_cap`);
+  assert.ok((await w.write("c2", "/v1/refunds", { charge: "ch_b" })).approvalUrl);
+});
+
+await test("a company that shares and gets a fee of its own: new requests refused with why, until its own account", async () => {
+  const w = await world();
+  await w.owner();
+  await w.share("c1");
+  w.main.exec(`UPDATE "company" SET fee_bps = 500 WHERE id = 'c1'`);
+  const r = await w.app("c1", "GET", "/v1/products");
+  assert.equal(r.status, 403);
+  assert.match(r.json.error.message, /a fee of its own now, which needs its own Stripe account/);
+  assert.match((await w.status("c1")).liveMode, /^stopped on the founder's own Stripe account/);
+  w.ownAccount("c1");
+  assert.equal((await w.app("c1", "GET", "/v1/products")).sent.account, "acct_c1");
 });
 
 await test("the monthly check over two accounts: each gets back its own part (after a handover they are two people's), to the cent; one account: as before", () => {

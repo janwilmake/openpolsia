@@ -12,8 +12,12 @@
 // nobody but its owner is or was in it (the rule of account secrets,
 // secrets.ts, without its override), nobody is invited or handed it, it
 // isn't set up for a client, it has no rate of its own, and it has no live
-// account of its own in use (ownWay). The founder's solo companies can see
-// each other's data there: it is all theirs (Jan, 17 Dec 2026).
+// account of its own in use (ownWay).
+//
+// A company sees only its own there: list and search answers keep only what
+// carries its tag (on the object or its parent: companyOf), one object of
+// another company's is "not found", and a change to it is refused (the
+// proxy). What it reaches by id that is nobody's (untagged) is refused too.
 //
 // Every create through it carries metadata[openpolsia_company], set here
 // (tagCreate), and where Stripe passes metadata on (a checkout's payment or
@@ -22,9 +26,9 @@
 // that tag, on the object or its parent (sharedEventCompany); untagged, it
 // is nobody's and the founder hears about money.
 //
-// A company shares (stripe_shared_company) from its first live write there
-// (beginSharing), not before: until then it can get members or change hands
-// freely. While it shares nobody can join and it can't change hands
+// A company shares (stripe_shared_company) from its first live request there
+// (beginSharing), a read too, not before: until then it can get members or
+// change hands freely. While it shares nobody can join and it can't change hands
 // (migration 0115's triggers); an invite waits (mcp-members.ts
 // sendHeldInvites). The way out: its own account (setupPayments with own).
 // Once Stripe verified it, its keys reach that one (sharedRoute), the
@@ -33,7 +37,10 @@
 // the invite goes out (giveOwnAccounts, the 15-minute cron). What was sold
 // before stays on the founder's account (customers, subscriptions, coupons:
 // Stripe doesn't move them), with its refunds and disputes, also after a
-// handover; its events never reach anyone who joined since.
+// handover; its events never reach anyone who joined since. While it is still
+// only its founder's, a request for one of those objects by id still goes
+// there (oldObjectRoute); after someone joined, the founder manages them in
+// Stripe.
 import { reserveDailyCap } from "../../platform/caps";
 import { accountSecretsFor } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
@@ -115,7 +122,9 @@ const ownWay = (own: StripeAccountRow | null, sharing: boolean): boolean =>
   !!(own.charges_enabled || own.created_for_email || own.onboarding_for_email || own.onboarded_by_email || (own.details_submitted && !sharing) || own.disabled_reason?.startsWith("rejected"));
 
 /** SQL (?1 the company as c, ?2 now in ms): as far as the database knows,
- *  nobody but its owner is or was in it, nobody is invited or handed it, it
+ *  nobody but its owner is or was in it (a member, an accepted invite, an
+ *  agent's trial, someone who left a Claude team: team_block), nobody is
+ *  invited or handed it, it
  *  isn't set up for a client, it has no rate of its own (Stripe takes the
  *  fee per account), and no live account of its own is in use. */
 const MAY_SHARE = `c.fee_bps IS NULL
@@ -123,15 +132,22 @@ const MAY_SHARE = `c.fee_bps IS NULL
   AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?1 AND (accepted_at IS NOT NULL OR (revoked_at IS NULL AND expires_at > ?2)))
   AND NOT EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?1 AND expires_at > ?2)
   AND NOT EXISTS (SELECT 1 FROM agent_trial WHERE company_id = ?1)
+  AND NOT EXISTS (SELECT 1 FROM team_block WHERE company_id = ?1)
   AND NOT EXISTS (SELECT 1 FROM stripe_setup_link WHERE company_id = ?1)
   AND NOT EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?1 AND mode = 'live'
     AND (charges_enabled = 1 OR details_submitted = 1 OR created_for_email IS NOT NULL OR onboarding_for_email IS NOT NULL OR onboarded_by_email IS NOT NULL OR disabled_reason LIKE 'rejected%'))`;
 
 export interface SharedRoute {
   account: OwnerAccountRow;
-  /** It shares already (its first live write is behind it) */
+  /** It shares already (its first live request is behind it) */
   sharing: boolean;
+  /** It shares but may send nothing new there: why, in words */
+  refused?: string;
 }
+
+/** A company that shares and got a rate of its own since: Stripe takes our
+ *  fee per account, so new requests wait for its own account. */
+const OWN_RATE = "This company has a fee of its own now, which needs its own Stripe account: setupPayments with own. Until Stripe verified it, live requests are refused.";
 
 /** Where a company's live mode goes when that is the founder's own account:
  *  null when it is its own (or none). `alone`: the company's own record of
@@ -146,7 +162,9 @@ export async function sharedRoute(env: Pick<Env, "DB" | "SHARED_STRIPE">, compan
   if (ownWay(own, !!on)) return null;
   if (on) {
     const account = await ownerAccountById(db, on.account_id);
-    return account ? { account, sharing: true } : null;
+    if (!account) return null;
+    const rate = await db.prepare(`SELECT fee_bps FROM "company" WHERE id = ?`).bind(companyId).first<{ fee_bps: number | null }>();
+    return rate?.fee_bps != null ? { account, sharing: true, refused: OWN_RATE } : { account, sharing: true };
   }
   if (!sharedOn(env, companyId)) return null;
   const account = await sharedRead(
@@ -181,7 +199,7 @@ export async function startSharing(db: D1Database, o: { companyId: string; userI
        ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = excluded.confirmed_at, confirmed_text = excluded.confirmed_text, ended_at = NULL
          WHERE stripe_shared_company.ended_at IS NOT NULL`
     )
-    .bind(o.companyId, now, o.userId, o.accountId, new Date(now).toISOString(), o.text ?? "first live write")
+    .bind(o.companyId, now, o.userId, o.accountId, new Date(now).toISOString(), o.text ?? "first live request")
     .run();
   return Number(r.meta?.changes) > 0;
 }
@@ -547,7 +565,7 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
         if (l.move_error) continue;
         const why = String(e.message).slice(0, 200);
         await db.prepare(`UPDATE stripe_shared_link SET move_error = ? WHERE ref = ?`).bind(why, l.ref).run();
-        await tellAboutMove(env, companyId, `stripe-not-moved-${l.ref}`, "a payment link couldn't move", [`The payment link for ${l.name} couldn't be made on the company's own Stripe account: ${why}`, "", "It still works on your own account, so nobody can join yet. Ask your agent to switch it off, and to make it again if you need it."]);
+        await tellAboutMove(env, companyId, `stripe-not-moved-${l.ref}`, "a payment link couldn't move", [`The payment link for ${l.name} couldn't be made on the company's own Stripe account: ${why}`, "", `It still works on your own account, so nobody can join yet. Ask your agent to switch it off (stripeWrite live: POST /v1/payment_links/${l.link_id} with active false), and to make it again if you need it.`]);
         continue;
       }
     }
@@ -560,8 +578,9 @@ async function giveOwnAccount(env: Env, companyId: string, now: number): Promise
     ...(moved.length ? ["", "Its old payment links are made again there, at the same prices, and the old ones are off. Ask your agent to put the new ones where the old ones were:"] : []),
     ...moved.flatMap((l) => ["", `${l.name} (${euros(l.amount)})`, `old: ${l.url}`, `new: ${l.moved_url}`]),
     "",
-    "What was sold before stays on your own Stripe account, with its refunds and disputes. Its customers, subscriptions and coupons stay there too, and running subscriptions keep charging there: Stripe doesn't move customers or subscriptions between accounts."
-  ]);
+    "What was sold before stays on your own Stripe account, with its refunds and disputes. Its customers, subscriptions and coupons stay there too, and running subscriptions keep charging there: Stripe doesn't move customers or subscriptions between accounts.",
+    `Your agent and the company's apps still reach those by their id (to cancel a subscription, refund a payment) while nobody else is in the company. Once someone is, you manage them yourself in Stripe: ${EXPRESS_LOGIN}`
+  ], [{ url: EXPRESS_LOGIN, words: "you manage them yourself in Stripe" }]);
 }
 
 /** The 15-minute cron: companies whose own account is ready. */
@@ -578,10 +597,10 @@ export async function giveOwnAccounts(env: Env, now = Date.now()): Promise<void>
   for (const r of rows) await giveOwnAccount(env, r.company_id, now).catch((e) => console.error("stripe own account not taken over yet", r.company_id, String((e as Error)?.message || e).slice(0, 160)));
 }
 
-async function tellAboutMove(env: Env, companyId: string, key: string, subject: string, lines: string[]): Promise<void> {
+async function tellAboutMove(env: Env, companyId: string, key: string, subject: string, lines: string[], links: { url: string; words: string }[] = []): Promise<void> {
   const u = await env.DB.prepare(`SELECT u.email, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string }>();
   if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "payment_email"))) return;
-  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `${u.name}: ${subject}`, text: [...lines, "", "OpenPolsia"].join("\n") }, key).catch((e) => console.log("stripe move email failed", String(e).slice(0, 160)));
+  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `${u.name}: ${subject}`, text: [...lines, "", "OpenPolsia"].join("\n"), ...(links.length ? { look: { links } } : {}) }, key).catch((e) => console.log("stripe move email failed", String(e).slice(0, 160)));
 }
 
 /** A company is deleted: its old links stop (what fails, the cron does),
@@ -623,7 +642,9 @@ export async function sharedView(env: Env, sql: any, companyId: string): Promise
   const r = await sharedRoute(env, companyId, () => onlyItsOwner(env.DB, sql, companyId));
   if (!r) return links.length ? { sharing: false, text: "", links } : null;
   const seller = `the founder's own Stripe account (sold by ${r.account.seller})`;
-  const text = !r.account.charges_enabled
+  const text = r.refused
+    ? `stopped on ${seller}: ${r.refused}`
+    : !r.account.charges_enabled
     ? `paused by Stripe on ${seller}: it may need details (${EXPRESS_LOGIN})`
     : r.sharing
       ? `taking real payments through ${seller}, the whole Stripe API as if it were its own. Before someone joins it needs its own account (setupPayments with own); new payments go there once Stripe verified it, and what was sold stays on the founder's`
@@ -647,20 +668,53 @@ const COMPANY_ID = /^[A-Za-z0-9_-]{2,100}$/;
 const tagIn = (m: any): string | null => (m && typeof m[TAG] === "string" && COMPANY_ID.test(m[TAG]) ? m[TAG] : null);
 const idOf = (v: unknown): string | null => (typeof v === "string" && ID.test(v) ? v : v && typeof v === "object" && typeof (v as any).id === "string" && ID.test((v as any).id) ? (v as any).id : null);
 
+/** Stripe reads one request may make to find whose its objects are (a list
+ *  of 100 charges of subscriptions could otherwise mean 300). Out of them:
+ *  nobody's (dropped from a list, refused by id). */
+export interface ReadBudget {
+  left: number;
+}
+
 /** The company tag on an object of a founder's account, or on its parent:
  *  a charge's payment, a payment's invoice or checkout, an invoice's
- *  subscription, a checkout's payment or subscription. Reads Stripe for a
- *  parent (throws when it can't). */
-async function tagOf(env: Env, account: string, o: any, depth = 0): Promise<{ company: string; ref: string } | null> {
+ *  subscription, a checkout's payment or subscription; a refund's or
+ *  dispute's charge, a balance transaction's source, a payment method's
+ *  customer, an event's object. A charge or payment placed by an event
+ *  before is known without Stripe. Reads Stripe for a parent (throws when
+ *  it can't). */
+async function tagOf(env: Env, account: string, o: any, depth = 0, budget: ReadBudget = { left: Infinity }): Promise<{ company: string; ref: string } | null> {
   if (!o || typeof o !== "object") return null;
   const own = tagIn(o.metadata);
   if (own) return { company: own, ref: typeof o.metadata[REF] === "string" ? o.metadata[REF] : "" };
   if (depth > 3) return null;
-  const get = (path: string, params?: Record<string, unknown>) => platformCall(env, "live", "GET", path, params, { account });
-  const up = async (path: string, id: string | null) => (id ? tagOf(env, account, await get(`${path}/${id}`), depth + 1) : null);
+  const get = async (path: string, params?: Record<string, unknown>) => {
+    if (budget.left-- <= 0) return null;
+    return platformCall(env, "live", "GET", path, params, { account });
+  };
+  const up = async (path: string, id: string | null) => (id ? tagOf(env, account, await get(`${path}/${id}`), depth + 1, budget) : null);
+  const placed = async (column: "charge_id" | "payment_intent", id: string | null) =>
+    id ? env.DB.prepare(`SELECT company_id AS company, ref FROM stripe_shared_charge WHERE ${column} = ? AND account_id = ? LIMIT 1`).bind(id, account).first<{ company: string; ref: string }>() : null;
+  const chargeOf = async (v: unknown) => (v && typeof v === "object" ? tagOf(env, account, v, depth + 1, budget) : (await placed("charge_id", idOf(v))) ?? up("/v1/charges", idOf(v)));
   switch (o.object) {
     case "charge":
-      return up("/v1/payment_intents", idOf(o.payment_intent));
+      return (await placed("charge_id", idOf(o.id))) ?? (await placed("payment_intent", idOf(o.payment_intent))) ?? up("/v1/payment_intents", idOf(o.payment_intent));
+    case "refund":
+    case "dispute":
+      return chargeOf(o.charge);
+    case "balance_transaction": {
+      const src = o.source;
+      if (src && typeof src === "object") return tagOf(env, account, src, depth + 1, budget);
+      const id = idOf(src);
+      if (!id) return null;
+      if (/^(ch|py)_/.test(id)) return chargeOf(id);
+      if (/^(re|pyr)_/.test(id)) return up("/v1/refunds", id);
+      if (/^(dp|du)_/.test(id)) return up("/v1/disputes", id);
+      return null;
+    }
+    case "payment_method":
+      return up("/v1/customers", idOf(o.customer));
+    case "event":
+      return tagOf(env, account, o.data?.object, depth + 1, budget);
     case "invoice": {
       const sd = o.parent?.subscription_details ?? o.subscription_details;
       const t = tagIn(sd?.metadata);
@@ -671,6 +725,8 @@ async function tagOf(env: Env, account: string, o: any, depth = 0): Promise<{ co
       return (await up("/v1/payment_intents", idOf(o.payment_intent))) ?? up("/v1/subscriptions", idOf(o.subscription));
     case "payment_intent": {
       if (!idOf(o.id)) return null;
+      const known = await placed("payment_intent", o.id);
+      if (known) return known;
       // An invoice's payment (a subscription's), else a checkout's
       const paid = await get("/v1/invoice_payments", { payment: { type: "payment_intent", payment_intent: o.id }, limit: 1 });
       const invoice = idOf(paid?.data?.[0]?.invoice);
@@ -682,10 +738,47 @@ async function tagOf(env: Env, account: string, o: any, depth = 0): Promise<{ co
     case "subscription_item":
       return up("/v1/subscriptions", idOf(o.subscription));
     case "invoiceitem":
-      return up("/v1/invoices", idOf(o.invoice));
+      return (await up("/v1/invoices", idOf(o.invoice))) ?? up("/v1/subscriptions", idOf(o.subscription));
     default:
       return null;
   }
+}
+
+/** Whether an object of a founder's account is this company's (its tag, or
+ *  its parent's). Anything that can't be told, within the budget, isn't. */
+export async function ownedBy(env: Env, account: string, companyId: string, o: any, budget: ReadBudget = { left: 10 }): Promise<boolean> {
+  try {
+    return (await tagOf(env, account, o, 0, budget))?.company === companyId;
+  } catch {
+    return false;
+  }
+}
+
+/** A company that had its own account verified after sharing: a request for
+ *  one of its objects still on the founder's account (by id: `objectPath`,
+ *  like /v1/subscriptions/sub_1) goes there, while the company is still only
+ *  its founder's. Someone else is in it: refused, the founder manages them
+ *  in Stripe. null: not such an object (its own account takes it). */
+export async function oldObjectRoute(env: Env, companyId: string, ownAccount: string, objectPath: string | null): Promise<{ account: string } | { error: string } | null> {
+  if (!objectPath) return null;
+  const row = await sharedRead(() => env.DB.prepare(`SELECT account_id FROM stripe_shared_company WHERE company_id = ?`).bind(companyId).first<{ account_id: string }>(), null);
+  if (!row || row.account_id === ownAccount) return null;
+  const o = await platformCall(env, "live", "GET", objectPath, undefined, { account: row.account_id }).catch(() => null);
+  if (!o || !(await ownedBy(env, row.account_id, companyId, o))) return null;
+  if (!(await stillTheirs(env.DB, row.account_id, companyId)))
+    return { error: `This is on the founder's own Stripe account, where the company sold before it had its own, and someone else is in the company now: the founder manages it in Stripe (${EXPRESS_LOGIN}).` };
+  return { account: row.account_id };
+}
+
+/** A checkout on a founder's account made a customer (Stripe puts no
+ *  metadata on it): tagged with the checkout's company, so the company can
+ *  read it. One that has a tag keeps it. */
+export async function tagCheckoutCustomer(env: Env, account: string, companyId: string, customerId: unknown): Promise<void> {
+  const id = idOf(customerId);
+  if (!id) return;
+  const c = await platformCall(env, "live", "GET", `/v1/customers/${id}`, undefined, { account });
+  if (c?.deleted || tagIn(c?.metadata)) return;
+  await platformCall(env, "live", "POST", `/v1/customers/${id}`, { metadata: { [TAG]: companyId } }, { account });
 }
 
 /** Whose a tagged company is now, for this account: only a company that
@@ -698,7 +791,8 @@ async function whoseIs(db: D1Database, accountId: string, companyId: string, ref
            WHEN c.user_id != a.user_id
              OR EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2)
              OR EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?2 AND accepted_at IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM agent_trial WHERE company_id = ?2) THEN 'former'
+             OR EXISTS (SELECT 1 FROM agent_trial WHERE company_id = ?2)
+             OR EXISTS (SELECT 1 FROM team_block WHERE company_id = ?2) THEN 'former'
            ELSE 'theirs' END AS whose
        FROM stripe_owner_account a LEFT JOIN "company" c ON c.id = ?2
        WHERE a.account_id = ?1

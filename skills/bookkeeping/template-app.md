@@ -221,11 +221,15 @@ ${ex.map((r) => `<tr><td>${r.date}</td><td>${esc(r.supplier)}</td><td>${esc(r.de
           b.id, new Date(b.created * 1000).toISOString().slice(0, 10), kind, b.type, b.amount, b.fee || 0, b.net, b.currency, String(b.description || "").slice(0, 200) || null, typeof b.source === "string" ? b.source : b.source?.id || null);
         if (fresh) added++;
       }
-      if (!list.has_more || !list.data.length) {
+      // On a founder's Stripe account shared by their solo companies, OpenPolsia
+      // passes on only this company's; a page of others' only is empty, and
+      // its header says where to go on
+      const next = list.data.length ? list.data[list.data.length - 1].id : res.headers.get("openpolsia-next-starting-after");
+      if (!list.has_more || !next) {
         start = "";
         break;
       }
-      start = list.data[list.data.length - 1].id;
+      start = next;
     }
     if (start) setMeta("resume_newest", newest); // more than PAGES_PER_SYNC pages: the next run goes on
     else setMeta("stripe_after", newest);

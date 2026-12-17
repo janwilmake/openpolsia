@@ -56,7 +56,7 @@
 //   the founder's own account in live mode (stripe-owner.ts sharedRoute),
 //   with everything here unchanged; its creates there carry
 //   metadata[openpolsia_company] (tagCreate), which callers can't set,
-//   change or remove, and its first live write starts sharing.
+//   change or remove, and its first live request (a read too) starts sharing.
 // - A light rate limit per key (per minute in memory, per day in D1), and a
 //   log line per call per company (D1 stripe_api_log: method, path, status,
 //   ms; never bodies, queries or keys).
@@ -79,7 +79,7 @@ import {
 } from "./stripe-connect";
 import { requestLocalMethods } from "./stripe-local-methods";
 import { settledMonth, feeBrackets } from "./fee-tiers";
-import { aloneInObject, beginSharing, protectTag, sharedRoute, tagCreate } from "./stripe-owner";
+import { aloneInObject, beginSharing, oldObjectRoute, ownedBy, protectTag, sharedRoute, tagCreate, type ReadBudget } from "./stripe-owner";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -697,6 +697,119 @@ function underMinuteLimit(keyId: string, now = Date.now()): boolean {
 /** Making something a customer pays with */
 const SELLS = /^\/v1\/(checkout\/sessions|payment_links|payment_intents|invoices)$/;
 
+// ---------- The founder's own account: only the company's own ----------
+
+/** Stripe reads one request may make to tell whose its objects are */
+const OWNERSHIP_READS = 30;
+/** More pages read when a whole list page is other companies' */
+const EXTRA_PAGES = 4;
+/** Areas named by two segments (checkout/sessions/:id) */
+const TWO_PART = new Set(["checkout", "billing_portal", "billing", "tax", "test_helpers"]);
+const NOT_AN_ID = new Set(["search", "upcoming", "create_preview", "meter_events", "meter_event_adjustments"]);
+const OBJECT_ID = /^[A-Za-z0-9_]{3,255}$/;
+
+/** The object a path is about (/v1/customers/cus_1/sources -> /v1/customers/cus_1), or null */
+export function objectPath(path: string): string | null {
+  const segs = path.slice("/v1/".length).split("/");
+  const n = TWO_PART.has(segs[0]) ? 2 : 1;
+  const id = segs[n];
+  if (!id || NOT_AN_ID.has(id) || !OBJECT_ID.test(id)) return null;
+  return "/v1/" + segs.slice(0, n + 1).join("/");
+}
+
+const NAMED: [string, string][] = [
+  ["customer", "customers"],
+  ["subscription", "subscriptions"],
+  ["invoice", "invoices"],
+  ["charge", "charges"],
+  ["payment_intent", "payment_intents"]
+];
+/** The objects a create names at its top (customer=cus_1, charge=ch_1) */
+function namedObjects(lists: URLSearchParams[]): string[] {
+  const out: string[] = [];
+  for (const l of lists)
+    for (const [name, kind] of NAMED)
+      for (const v of l.getAll(name)) if (OBJECT_ID.test(v.trim())) out.push(`/v1/${kind}/${v.trim()}`);
+  return [...new Set(out)];
+}
+
+/** A refund's payment (charge=, payment_intent=), as a path */
+function refundTarget(lists: URLSearchParams[]): string | null {
+  return namedObjects(lists).find((p) => /^\/v1\/(charges|payment_intents)\//.test(p)) ?? null;
+}
+
+const notFound = (p: string) => {
+  const [, kind, id] = p.match(/^\/v1\/(.+)\/([^/]+)$/) || [];
+  return stripeError(404, `No such ${String(kind || "object").replace(/s$/, "").replace(/\//g, " ")}: '${id || ""}'`, { code: "resource_missing", param: "id" });
+};
+
+/** One object on an account, read with the platform's key: null when Stripe
+ *  doesn't have it, undefined when Stripe couldn't be asked. */
+async function fetchObject(secret: string, account: string, p: string): Promise<any | null | undefined> {
+  try {
+    const r = await fetch(`https://api.stripe.com${p}`, { headers: { authorization: `Bearer ${secret}`, "stripe-account": account, "stripe-version": STRIPE_API_VERSION }, signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs) });
+    if (r.status === 404) return null;
+    if (!r.ok) return r.status >= 500 || r.status === 429 ? undefined : null;
+    return await r.json();
+  } catch {
+    return undefined;
+  }
+}
+
+/** A read's answer on a founder's account with only the company's own in it:
+ *  a list or search keeps its items that are (has_more and next_page as
+ *  Stripe gave them; a list page that kept nothing reads on, a few pages,
+ *  and openpolsia-next-starting-after names where to go on from); one
+ *  object that isn't is "not found". */
+async function ownAnswer(
+  env: Env,
+  res: Response,
+  o: { secret: string; account: string; companyId: string; path: string; query: URLSearchParams; headers: Record<string, string>; addedSource: boolean; budget: ReadBudget }
+): Promise<{ res: Response; next: string | null } | Response> {
+  let j: any;
+  try {
+    j = await res.clone().json();
+  } catch {
+    return stripeError(502, "Stripe's answer couldn't be read. Try again.", { type: "api_error" });
+  }
+  const mine = (x: any) => ownedBy(env, o.account, o.companyId, x, o.budget);
+  const answer = (body: unknown) => {
+    const h = new Headers(res.headers);
+    h.delete("content-length");
+    h.delete("content-encoding");
+    return new Response(JSON.stringify(body, null, 2), { status: res.status, headers: h });
+  };
+  if (j?.object !== "list" && j?.object !== "search_result") return (await mine(j)) ? { res: answer(j), next: null } : notFound(o.path + (j?.id && !o.path.endsWith(String(j.id)) ? `/${j.id}` : ""));
+  const keep = async (items: any[]) => {
+    const out: any[] = [];
+    for (const x of items) if (await mine(x)) out.push(o.addedSource && x?.source && typeof x.source === "object" ? { ...x, source: x.source.id } : x);
+    return out;
+  };
+  const data: any[] = Array.isArray(j.data) ? await keep(j.data) : [];
+  const back = o.query.has("ending_before");
+  let last = Array.isArray(j.data) && j.data.length ? j.data[back ? 0 : j.data.length - 1].id : null;
+  let more = !!j.has_more;
+  // A list page of other companies' only: on to the next, a few times
+  for (let i = 0; j.object === "list" && !data.length && more && last && i < EXTRA_PAGES; i++) {
+    const q = new URLSearchParams(o.query);
+    q.delete(back ? "ending_before" : "starting_after");
+    q.set(back ? "ending_before" : "starting_after", last);
+    let page: any;
+    try {
+      const r = await fetch(`https://api.stripe.com${o.path}?${q}`, { headers: o.headers, signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs) });
+      if (!r.ok) break;
+      page = await r.json();
+    } catch {
+      break;
+    }
+    if (!Array.isArray(page?.data)) break;
+    data.push(...(await keep(page.data)));
+    more = !!page.has_more;
+    last = page.data.length ? page.data[back ? 0 : page.data.length - 1].id : null;
+  }
+  return { res: answer({ ...j, data, has_more: more }), next: j.object === "list" && more && last ? String(last) : null };
+}
+
 export async function handleStripeApi(request: Request, env: Env, caller: StripeCaller): Promise<Response> {
   const started = Date.now();
   const url = new URL(request.url);
@@ -724,7 +837,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // A company only its owner is in, without a live account of its own: live
   // mode is the founder's own account, as if it were its own (stripe-owner.ts)
   const shared = found.mode === "live" ? await sharedRoute(env, found.companyId, caller.alone || aloneInObject(env, found.companyId)) : null;
-  const k = shared ? { ...found, accountId: shared.account.account_id } : found;
+  if (shared?.refused) return stripeError(403, shared.refused);
+  let k = shared ? { ...found, accountId: shared.account.account_id } : found;
   if (!k.accountId) return stripeError(403, k.mode === "live" ? LIVE_NOT_SET_UP : "Payments aren't set up for this company yet. Try again in a minute.");
   const secret = platformKey(env, k.mode);
   if (!secret) return stripeError(503, "Payments aren't available on this server right now.", { type: "api_error" });
@@ -767,6 +881,17 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     );
   }
   const stripped = [...query.stripped, ...(bodyCheck?.stripped || [])];
+  // The founder's own account (stripe-owner.ts): the company's live mode
+  // there, or one of its objects left there since it got its own account
+  let founders: string | null = shared ? shared.account.account_id : null;
+  if (!founders && k.mode === "live" && k.accountId) {
+    const old = await oldObjectRoute(env, k.companyId, k.accountId, objectPath(path) ?? (path === "/v1/refunds" && method === "POST" ? refundTarget([query.params, ...(body ? [body] : [])]) : null));
+    if (old && "error" in old) return logged(env, caller, k, method, path, stripeError(403, old.error), started);
+    if (old) {
+      k = { ...k, accountId: old.account };
+      founders = old.account;
+    }
+  }
   // The fee marker on refunds is OpenPolsia's (set below)
   if (method === "POST" && REFUND_OBJECT_PATHS.some((re) => re.test(path))) {
     for (const list of [query.params, ...(body ? [body] : [])]) {
@@ -778,8 +903,25 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     }
   }
   // On the founder's own account the company's tag is ours alone (set below)
-  if (shared) for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectTag(list)) if (!stripped.includes(name)) stripped.push(name);
+  if (founders) for (const list of [query.params, ...(body ? [body] : [])]) for (const name of protectTag(list)) if (!stripped.includes(name)) stripped.push(name);
   const lists = [query.params, ...(body ? [body] : [])];
+  // ... and only its own objects are there for it: one named in the path or
+  // a request's customer, subscription, invoice, charge or payment (another
+  // company's, or nobody's, is "not found"); one read by its own path is
+  // checked in the answer, as is what a list or search finds (below)
+  const budget: ReadBudget = { left: OWNERSHIP_READS };
+  const own = objectPath(path);
+  // (a customer's or subscription's next invoice: by whose they are)
+  const upcoming = /^\/v1\/invoices\/upcoming(\/lines)?$/.test(path);
+  const checkAnswer = !!founders && method === "GET" && !upcoming && (!own || own === path);
+  if (founders) {
+    const named = [...(own && own !== path ? [own] : []), ...((method === "POST" && !own) || upcoming ? namedObjects(lists) : []), ...(method !== "GET" && own === path ? [own] : [])];
+    for (const p of named) {
+      const o = await fetchObject(secret, founders, p);
+      if (o === undefined) return logged(env, caller, k, method, path, stripeError(502, "Stripe couldn't be reached. Try again.", { type: "api_error" }), started);
+      if (!o || !(await ownedBy(env, founders, k.companyId, o, budget))) return logged(env, caller, k, method, path, notFound(p), started);
+    }
+  }
   const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
   const twice = duplicateParam(lists);
@@ -800,7 +942,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   const kind = reasons.length && app ? approvalKind(method, path, reasons) : null;
   if (reasons.length && !(kind && app && (await appRuleAllows(env, k.companyId, app, coveringKinds(method, path, reasons))))) {
     if (isLiveRefund) {
-      const capped = await refundCap(env, k, lists, secret, false);
+      const capped = await refundCap(env, k, lists, secret, false, !!founders);
       if (capped) return logged(env, caller, k, method, path, capped, started);
     }
     const qs0 = query.params.toString();
@@ -810,15 +952,15 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       : stripeError(403, "This live request needs the founder's approval, which can't be asked from here.", { code: "approval_required" });
     return logged(env, caller, k, method, path, res, started);
   }
-  // The first live write on the founder's own account: the company shares
-  // from now on (nobody joins until it has its own)
-  if (shared && method !== "GET") {
+  // The first live request on the founder's own account, a read too: the
+  // company shares from now on (nobody joins until it has its own)
+  if (shared) {
     const no = await beginSharing(env.DB, k.companyId, shared);
     if (no) return logged(env, caller, k, method, path, stripeError(403, no), started);
   }
   // Live refunds have a daily cap per company, approved or not
   if (isLiveRefund) {
-    const capped = await refundCap(env, k, lists, secret, true);
+    const capped = await refundCap(env, k, lists, secret, true, !!founders);
     if (capped) return logged(env, caller, k, method, path, capped, started);
   }
 
@@ -828,7 +970,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // fee, or one that can't be read, gets neither: the webhook returns what
   // is owed. A payment from a bracket month that is over gets neither: its
   // fee is the monthly check's (stripe-fee-rebates.ts)
-  if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path)) && (await refundedChargeHasFee(path, lists, secret, k.accountId, env))) {
+  if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path)) && (await refundedChargeHasFee(path, lists, secret, k.accountId!, env))) {
     body.set("refund_application_fee", "true");
     body.set("metadata[openpolsia_fee]", FEE_BY_STRIPE);
   }
@@ -844,7 +986,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
 
   const headers: Record<string, string> = {
     authorization: `Bearer ${secret}`,
-    "stripe-account": k.accountId,
+    "stripe-account": k.accountId!,
     "stripe-version": STRIPE_API_VERSION,
     "user-agent": "OpenPolsia-Connect/1.0"
   };
@@ -856,6 +998,9 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     headers["idempotency-key"] = idemPrefix + idem;
   }
   if (body) headers["content-type"] = "application/x-www-form-urlencoded";
+  // Whose a balance transaction is goes by its source: read along
+  const addedSource = checkAnswer && path === "/v1/balance_transactions" && !query.params.getAll("expand[]").some((e) => e === "data.source" || e.startsWith("data.source."));
+  if (addedSource) query.params.append("expand[]", "data.source");
   const qs = query.params.toString();
   let res: Response;
   try {
@@ -871,8 +1016,15 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   // The company sells: its next checkout has iDEAL, Bancontact and the like too
   if (res.ok && method === "POST" && SELLS.test(path)) {
-    const p = requestLocalMethods(env, k.mode, k.accountId);
+    const p = requestLocalMethods(env, k.mode, k.accountId!);
     caller.waitUntil?.(p);
+  }
+  // The founder's own account: only the company's own in the answer
+  if (checkAnswer && res.ok) {
+    const kept = await ownAnswer(env, res, { secret, account: founders!, companyId: k.companyId, path, query: query.params, headers, addedSource, budget });
+    if (kept instanceof Response) return logged(env, caller, k, method, path, kept, started);
+    res = kept.res;
+    if (kept.next) res.headers.set("openpolsia-next-starting-after", kept.next);
   }
   const out = new Headers();
   for (const h of PASS_HEADERS) {
@@ -883,6 +1035,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   const echoed = out.get("idempotency-key");
   if (echoed?.startsWith(idemPrefix)) out.set("idempotency-key", echoed.slice(idemPrefix.length));
   if (stripped.length) out.set("openpolsia-stripped-params", stripped.join(", ").slice(0, 500));
+  const next = res.headers.get("openpolsia-next-starting-after");
+  if (next) out.set("openpolsia-next-starting-after", next);
   return logged(env, caller, k, method, path, new Response(await withoutPlatformLinks(res, secret, k.mode), { status: res.status, headers: out }), started);
 }
 
@@ -952,7 +1106,7 @@ async function withoutPlatformLinks(res: Response, secret: string, mode: StripeM
  *  payment is read from Stripe for its currency (and, without an amount,
  *  what is left of it). `reserve`: count it (when it is sent); otherwise
  *  only check (before an approval card is made). */
-async function refundCap(env: Env, k: { companyId: string; accountId: string | null }, lists: URLSearchParams[], secret: string, reserve: boolean): Promise<Response | null> {
+async function refundCap(env: Env, k: { companyId: string; accountId: string | null }, lists: URLSearchParams[], secret: string, reserve: boolean, perAccount = false): Promise<Response | null> {
   const get = (name: string) => {
     for (const l of lists) for (const [key, v] of l) if (paramParts(key).join(".") === name) return v;
     return null;
@@ -990,8 +1144,10 @@ async function refundCap(env: Env, k: { companyId: string; accountId: string | n
   if (!Number.isFinite(amount)) return refuse("this one has no valid amount.");
   const limit = LIVE_REFUND_CAP.perCurrency[currency] || 0;
   if (!limit) return refuse(`refunds in ${currency.toUpperCase()} aren't possible here.`);
-  const countKey = `stripe_refund:${k.companyId}`;
-  const amountKey = `stripe_refund_amount:${k.companyId}:${currency}`;
+  // On a founder's own account: one cap for all the companies on it
+  const capOf = perAccount ? `acct:${k.accountId}` : k.companyId;
+  const countKey = `stripe_refund:${capOf}`;
+  const amountKey = `stripe_refund_amount:${capOf}:${currency}`;
   // Check both first, so a refused refund uses up nothing
   const day = new Date().toISOString().slice(0, 10);
   const used = async (key: string) =>
