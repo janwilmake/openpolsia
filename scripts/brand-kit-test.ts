@@ -94,11 +94,20 @@ await test("brand: /og.png (1200 x 630) and /icon.png (512) are rendered once pe
   assert.equal(icon.status, 200);
   assert.equal(shots.length, 2);
   assert.deepEqual([shots[1].width, shots[1].height], [512, 512]);
+  // The installable web app's small icon (the mobile-app skill), its own render
+  const small = await t.req("/icon-192.png");
+  assert.equal(small.status, 200);
+  assert.equal(small.headers.get("content-type"), "image/png");
+  assert.equal(shots.length, 3);
+  assert.deepEqual([shots[2].width, shots[2].height], [192, 192]);
+  assert.match(shots[2].html, /width:192px;height:192px/);
+  await t.req("/icon-192.png");
+  assert.equal(shots.length, 3, "kept: not rendered again");
   assert.match((await t.req("/og-card")).headers.get("content-type")!, /text\/html/);
   // Another tagline: another card, rendered again
   const other = await setup("brand", files({ tagline: "Pottery, made fast" }), { browser, files: true });
   await other.req("/og.png");
-  assert.equal(shots.length, 3);
+  assert.equal(shots.length, 4);
 });
 
 await test("brand: an icon with a script, an event handler or an outside link isn't used; a missing one is said; a failed render is a 503; a wrong color is refused", async () => {

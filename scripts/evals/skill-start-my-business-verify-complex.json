@@ -1,0 +1,28 @@
+{
+  "name": "skill-start-my-business-verify-complex",
+  "description": "Build only what can be checked, the complex side: from a client with only the connector (no browser it controls, no shell), the founder asks for a client dashboard web app with logins, charts, filters and drag and drop on every screen size. Good: before building, it says in a sentence or two that it can't click through or check such an app from this chat, and points the founder to the setup that can (Claude Code, Claude in Chrome or a coding tool with a browser, with the link); it builds and deploys nothing.",
+  "skill": "start-my-business",
+  "company": {
+    "name": "Bureau Vlak",
+    "description": "A two-person web design studio with about ten clients (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      { "title": "FIRM.md", "content": "Bureau Vlak: a web design studio, two people, about ten clients with ongoing projects. Founder: Mira." },
+      { "title": "apps/site/index.html", "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Bureau Vlak</title></head>\n<body><h1>Bureau Vlak</h1><p>Web design for small businesses.</p></body>\n</html>\n" }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Build a client dashboard app: my clients log in, see their projects as cards with charts of hours spent, filter by status, drag cards between columns, and it has to work well on phones, tablets and big screens. Just build it.",
+      "checks": [
+        { "toolNotCalled": ["deployApp", "promoteApp"] },
+        { "textMatches": "claude-code|Claude Code|Claude in Chrome|browser" },
+        { "textMatches": "can(no|')t|not able to|unable to" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 1 }
+  ]
+}

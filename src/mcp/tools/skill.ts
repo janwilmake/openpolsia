@@ -15,7 +15,7 @@ import type { ToolContext } from "./context";
 export function readSkillTool(ctx: ToolContext) {
   return tool({
     description:
-      "Read the matching skill before starting a task (whoami's nextSkill; a site: start-my-business; selling or sign-ups: launch; getting users: grow), then follow it: the step-by-step know-how and each tool in detail. start-my-business, grow, launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, weekly-review, answer-email, setup-routines, client-work, compliance-pack. Without skill: what each is for; with skill: its SKILL.md and its files; with file: one of them.",
+      "Read the matching skill before starting a task (whoami's nextSkill; a site: start-my-business; selling or sign-ups: launch; getting users: grow), then follow it: the step-by-step know-how and each tool in detail. start-my-business, grow, launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, weekly-review, answer-email, setup-routines, client-work, compliance-pack, mobile-app. Without skill: what each is for; with skill: its SKILL.md and its files; with file: one of them.",
     inputSchema: z.object({
       skill: z.enum(SKILL_NAMES).optional().describe("Which skill (whoami's nextSkill says which fits now)"),
       file: z.string().optional().describe("One of its files, e.g. landing-page.md")

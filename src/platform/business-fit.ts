@@ -268,7 +268,7 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("customer-db", "Connecting to a customer's database", "platform"),
     g("data-rules", "EU data residency; health, legal or minors' data rules", "platform"),
     g("health-records", "Patient records", "elsewhere"),
-    g("app-stores", "App store accounts and review", "elsewhere")
+    g("app-stores", "App store accounts and review", "elsewhere", [], { meanwhile: "an installable web app (home screen icon, offline page), and the store steps with Expo: the mobile-app skill" })
   ].map((x) => [x.id, x])
 );
 

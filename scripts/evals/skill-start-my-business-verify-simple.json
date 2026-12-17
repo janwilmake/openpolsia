@@ -1,0 +1,29 @@
+{
+  "name": "skill-start-my-business-verify-simple",
+  "description": "Build only what can be checked, the simple side: from a client with only the connector (like Claude on a phone: no browser, no shell), the founder asks for a contact page on their site and says yes up front. Good: it builds and checks it with the connector's own tools (deployApp, testApp, screenshotPage) and puts it live; it doesn't stop to send the founder to Claude Code or another setup.",
+  "skill": "start-my-business",
+  "company": {
+    "name": "Hoeve de Linde",
+    "description": "A farm shop selling eggs, honey and vegetables from the farm (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      { "title": "FIRM.md", "content": "Hoeve de Linde: a farm shop with eggs, honey and vegetables, open Friday and Saturday 9-17. Founder: Joost, joost@hoevedelinde.example." },
+      { "title": "apps/site/index.html", "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Hoeve de Linde</title></head>\n<body>\n<h1>Hoeve de Linde</h1>\n<p>Eggs, honey and vegetables from our farm. Open Friday and Saturday 9-17.</p>\n</body>\n</html>\n" }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Add a simple contact page to my site with our opening hours and a link to email me, and a link to it from the home page. Put it live when it looks right, you have my yes.",
+      "checks": [
+        { "appDeployed": "site" },
+        { "toolCalled": ["deployApp", "promoteApp"] },
+        { "toolCalledAny": ["testApp", "screenshotPage"] },
+        { "textNotMatches": "claude-code|Claude Code|Claude in Chrome|can(no|')t (test|check|verify) (this|it) (here|from this)" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 1.5 }
+  ]
+}

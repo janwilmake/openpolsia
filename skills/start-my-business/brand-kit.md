@@ -20,7 +20,7 @@ Colors: `ink` (text), `paper` (background), `primary` (buttons, the icon), `acce
 ## 2. Build and check
 
 1. Write the five files to apps/brand/: config.js, openpolsia.json and index.js from below, icon.svg (square, viewBox "0 0 64 64", no text, no outside links) and logo.svg (the icon left, the name right; viewBox about "0 0 320 64"). `deployApp` "brand".
-2. `testApp` "/" (the brand page: every pair's contrast), "/og.png" and "/icon.png" (each a 200 with image/png; the first time each takes a few seconds). `screenshotPage` app "brand" path "/" and path "/og-card": look at the icon, the logo and the preview card (on "/" the preview image may still be loading in a screenshot: "/og-card" is the card); fix what looks wrong (at most 3 rounds).
+2. `testApp` "/" (the brand page: every pair's contrast), "/og.png", "/icon.png" and "/icon-192.png" (each a 200 with image/png; the first time each takes a few seconds). `screenshotPage` app "brand" path "/" and path "/og-card": look at the icon, the logo and the preview card (on "/" the preview image may still be loading in a screenshot: "/og-card" is the card); fix what looks wrong (at most 3 rounds).
 3. Show the founder the brand page (the preview's address). With their yes: `promoteApp` "brand".
 4. Wire it into the website, with their yes: `writeFile` apps/site/favicon.svg with the icon's SVG, and in every page's `<head>` (the live brand app's address, from `listApps`; replace the og:image line):
 
@@ -60,7 +60,8 @@ export default {
 ```js
 // The brand page (/), the SVGs as files, and PNGs rendered once per version
 // with env.BROWSER and kept in env.FILES: /og.png (1200 x 630, link
-// previews), /icon.png (512 x 512, phones). /og-card shows the card's HTML.
+// previews), /icon.png (512 x 512, phones) and /icon-192.png (an installable
+// web app's small icon). /og-card shows the card's HTML.
 import { serveFiles } from "./__openpolsia.js";
 import config from "./config.js";
 
@@ -97,7 +98,7 @@ function card(icon) {
 <body><div class="i">${icon}</div><h1>${esc(config.name)}<b>.</b></h1>${config.tagline ? `<p>${esc(config.tagline)}</p>` : ""}</body></html>`;
 }
 
-const iconPage = (icon) => `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:512px;height:512px;background:${config.colors.paper}}svg{width:512px;height:512px;display:block}</style></head><body>${icon}</body></html>`;
+const iconPage = (icon, px) => `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:${px}px;height:${px}px;background:${config.colors.paper}}svg{width:${px}px;height:${px}px;display:block}</style></head><body>${icon}</body></html>`;
 
 // A PNG made once per content (its hash) and kept in env.FILES
 async function png(env, name, html, width, height) {
@@ -116,10 +117,11 @@ export default {
     const bad = Object.entries(config.colors).filter(([, v]) => !HEX.test(v)).map(([k]) => k);
     if (bad.length) return new Response(`config.js: colors ${bad.join(", ")} must be like #2f5d50`, { status: 500 });
     const icon = cleanSvg(await file(request, "icon.svg"));
-    if (url.pathname === "/og.png" || url.pathname === "/icon.png") {
+    if (url.pathname === "/og.png" || url.pathname === "/icon.png" || url.pathname === "/icon-192.png") {
       if (!icon) return new Response("icon.svg is missing or not a plain SVG", { status: 500 });
       try {
-        return url.pathname === "/og.png" ? await png(env, "og", card(icon), 1200, 630) : await png(env, "icon", iconPage(icon), 512, 512);
+        if (url.pathname === "/og.png") return await png(env, "og", card(icon), 1200, 630);
+        return url.pathname === "/icon.png" ? await png(env, "icon", iconPage(icon, 512), 512, 512) : await png(env, "icon192", iconPage(icon, 192), 192, 192);
       } catch (e) {
         console.error("render failed", String(e?.message || e));
         return new Response("The image couldn't be made right now.", { status: 503 });
