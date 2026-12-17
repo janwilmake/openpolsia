@@ -26,8 +26,9 @@
 // that tag, on the object or its parent (sharedEventCompany); untagged, it
 // is nobody's and the founder hears about money.
 //
-// A company shares (stripe_shared_company) from its first live request there
-// (beginSharing), a read too, not before: until then it can get members or
+// A company shares (stripe_shared_company) from its first live write there
+// (beginSharing), not before (reads show only its own, which is nothing
+// until it made something): until then it can get members or
 // change hands freely. While it shares nobody can join and it can't change hands
 // (migration 0115's triggers); an invite waits (mcp-members.ts
 // sendHeldInvites). The way out: its own account (setupPayments with own).
@@ -139,7 +140,7 @@ const MAY_SHARE = `c.fee_bps IS NULL
 
 export interface SharedRoute {
   account: OwnerAccountRow;
-  /** It shares already (its first live request is behind it) */
+  /** It shares already (its first live write is behind it) */
   sharing: boolean;
   /** It shares but may send nothing new there: why, in words */
   refused?: string;
@@ -199,7 +200,7 @@ export async function startSharing(db: D1Database, o: { companyId: string; userI
        ON CONFLICT(company_id) DO UPDATE SET account_id = excluded.account_id, user_id = excluded.user_id, confirmed_at = excluded.confirmed_at, confirmed_text = excluded.confirmed_text, ended_at = NULL
          WHERE stripe_shared_company.ended_at IS NOT NULL`
     )
-    .bind(o.companyId, now, o.userId, o.accountId, new Date(now).toISOString(), o.text ?? "first live request")
+    .bind(o.companyId, now, o.userId, o.accountId, new Date(now).toISOString(), o.text ?? "first live write")
     .run();
   return Number(r.meta?.changes) > 0;
 }
@@ -403,9 +404,11 @@ async function linkRecurring(env: Env, accountId: string, form: URLSearchParams)
     items.set(p[1], it);
   }
   let any = false;
-  for (const it of [...items.values()].slice(0, 10)) {
+  if (items.size > 20) return null;
+  for (const it of items.values()) {
     if (it.recurring) any = true;
-    else if (it.price && /^[A-Za-z0-9_]{3,100}$/.test(it.price)) {
+    else if (it.price !== undefined) {
+      if (!/^[A-Za-z0-9_]{3,100}$/.test(it.price)) return null;
       const price = await platformCall(env, "live", "GET", `/v1/prices/${it.price}`, undefined, { account: accountId }).catch(() => null);
       if (!price) return null;
       if (price.recurring) any = true;
@@ -422,6 +425,12 @@ async function linkRecurring(env: Env, accountId: string, form: URLSearchParams)
 export async function tagCreate(env: Env, path: string, body: URLSearchParams, o: { companyId: string; accountId: string }): Promise<void> {
   if (!TAGGED.test(path)) return;
   const set = (at: string) => body.set(`${at}[${TAG}]`, o.companyId);
+  // A product made inline (line_items[0][price_data][product_data]): its own
+  for (const k of [...body.keys()]) {
+    const parts = k.split(/[[\]]+/).map((t) => t.trim()).filter(Boolean);
+    const at = parts.findIndex((t) => t.toLowerCase() === "product_data");
+    if (at > 0 && !parts.slice(0, at).some((t) => t.toLowerCase() === "metadata")) set(parts[0] + parts.slice(1, at + 1).map((t) => `[${t}]`).join("") + "[metadata]");
+  }
   const has = (test: (p: string[]) => boolean) => [...body.keys()].some((k) => test(nameParts(k)));
   const suffix = async (at: string | null) => {
     const own = (p: string[]) => (at ? p[0] === at && p.length === 2 : p.length === 1) && /^statement_descriptor(_suffix)?$/.test(p[p.length - 1]);
@@ -440,6 +449,8 @@ export async function tagCreate(env: Env, path: string, body: URLSearchParams, o
     else if (mode === "setup") set("setup_intent_data[metadata]");
   } else if (path === "/v1/payment_links") {
     const recurring = await linkRecurring(env, o.accountId, body);
+    // Not knowing whether it sells a subscription: no link without its tag
+    if (recurring === null) throw new Error("a payment link's price couldn't be read");
     if (recurring === false) {
       set("payment_intent_data[metadata]");
       await suffix("payment_intent_data");
@@ -670,10 +681,11 @@ const idOf = (v: unknown): string | null => (typeof v === "string" && ID.test(v)
 
 /** Stripe reads one request may make to find whose its objects are (a list
  *  of 100 charges of subscriptions could otherwise mean 300). Out of them:
- *  nobody's (dropped from a list, refused by id). */
+ *  not known (ownership: null), never "not theirs". */
 export interface ReadBudget {
   left: number;
 }
+class OutOfReads extends Error {}
 
 /** The company tag on an object of a founder's account, or on its parent:
  *  a charge's payment, a payment's invoice or checkout, an invoice's
@@ -688,8 +700,13 @@ async function tagOf(env: Env, account: string, o: any, depth = 0, budget: ReadB
   if (own) return { company: own, ref: typeof o.metadata[REF] === "string" ? o.metadata[REF] : "" };
   if (depth > 3) return null;
   const get = async (path: string, params?: Record<string, unknown>) => {
-    if (budget.left-- <= 0) return null;
-    return platformCall(env, "live", "GET", path, params, { account });
+    if (budget.left-- <= 0) throw new OutOfReads();
+    try {
+      return await platformCall(env, "live", "GET", path, params, { account });
+    } catch (e) {
+      if (e instanceof StripeApiError && e.status === 404) return null;
+      throw e;
+    }
   };
   const up = async (path: string, id: string | null) => (id ? tagOf(env, account, await get(`${path}/${id}`), depth + 1, budget) : null);
   const placed = async (column: "charge_id" | "payment_intent", id: string | null) =>
@@ -745,14 +762,33 @@ async function tagOf(env: Env, account: string, o: any, depth = 0, budget: ReadB
 }
 
 /** Whether an object of a founder's account is this company's (its tag, or
- *  its parent's). Anything that can't be told, within the budget, isn't. */
-export async function ownedBy(env: Env, account: string, companyId: string, o: any, budget: ReadBudget = { left: 10 }): Promise<boolean> {
+ *  its parent's); null when it couldn't be told (out of reads, Stripe not
+ *  answering). An object or parent Stripe doesn't have is nobody's. */
+export async function ownership(env: Env, account: string, companyId: string, o: any, budget: ReadBudget = { left: 10 }): Promise<boolean | null> {
   try {
     return (await tagOf(env, account, o, 0, budget))?.company === companyId;
   } catch {
-    return false;
+    return null;
   }
 }
+
+/** ... where anything that can't be told isn't. */
+export const ownedBy = async (env: Env, account: string, companyId: string, o: any, budget?: ReadBudget): Promise<boolean> => (await ownership(env, account, companyId, o, budget)) === true;
+
+/** Expanded objects inside an answer of a founder's account that carry
+ *  another company's tag: only their id. */
+export function withoutOthers(v: any, companyId: string, top = true): any {
+  if (Array.isArray(v)) return v.map((x) => withoutOthers(x, companyId, false));
+  if (!v || typeof v !== "object") return v;
+  const t = tagIn(v.metadata);
+  if (!top && t && t !== companyId && typeof v.id === "string") return v.id;
+  const o: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v)) o[k] = k === "metadata" ? x : withoutOthers(x, companyId, false);
+  return o;
+}
+
+/** The tag an object carries itself, if any */
+export const ownTag = (o: any): string | null => tagIn(o?.metadata);
 
 /** A company that had its own account verified after sharing: a request for
  *  one of its objects still on the founder's account (by id: `objectPath`,

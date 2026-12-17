@@ -208,6 +208,14 @@ ${ex.map((r) => `<tr><td>${r.date}</td><td>${esc(r.supplier)}</td><td>${esc(r.de
       if (start) qs.set("starting_after", start);
       const res = await fetch(`https://${this.env.STRIPE_API_HOST}/v1/balance_transactions?${qs}`, { headers: { Authorization: "Bearer " + this.env.STRIPE_KEY } });
       const list = await res.json().catch(() => null);
+      // On a founder's Stripe account shared by their solo companies, OpenPolsia
+      // passes on only this company's; a long run of the others' is a 503
+      // whose header says where to go on (all before it are theirs)
+      const skip = res.status === 503 ? res.headers.get("openpolsia-next-starting-after") : null;
+      if (skip) {
+        start = skip;
+        continue;
+      }
       if (!res.ok || !Array.isArray(list?.data)) {
         console.error("Stripe balance transactions failed", res.status, JSON.stringify(list?.error?.message || list).slice(0, 200));
         return { error: true, added };
@@ -221,15 +229,11 @@ ${ex.map((r) => `<tr><td>${r.date}</td><td>${esc(r.supplier)}</td><td>${esc(r.de
           b.id, new Date(b.created * 1000).toISOString().slice(0, 10), kind, b.type, b.amount, b.fee || 0, b.net, b.currency, String(b.description || "").slice(0, 200) || null, typeof b.source === "string" ? b.source : b.source?.id || null);
         if (fresh) added++;
       }
-      // On a founder's Stripe account shared by their solo companies, OpenPolsia
-      // passes on only this company's; a page of others' only is empty, and
-      // its header says where to go on
-      const next = list.data.length ? list.data[list.data.length - 1].id : res.headers.get("openpolsia-next-starting-after");
-      if (!list.has_more || !next) {
+      if (!list.has_more || !list.data.length) {
         start = "";
         break;
       }
-      start = next;
+      start = list.data[list.data.length - 1].id;
     }
     if (start) setMeta("resume_newest", newest); // more than PAGES_PER_SYNC pages: the next run goes on
     else setMeta("stripe_after", newest);
