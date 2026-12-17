@@ -113,7 +113,7 @@ When the product itself needs AI (answers from the company's documents, summarie
 
 ## Bigger apps: check before you build
 
-Landing pages, forms, small apps and this skill's recipes are checked with `testApp`, `testAppWrite` and `screenshotPage` from any client, a phone too. A complex app of your own (logins with account areas, charts and filters, multi-step flows in the page, many screens) needs a browser you control in this chat, and a native app a simulator (the mobile-app skill; an installable web app needs neither). Not in your tool list: stop before building, say why in a sentence or two and point the founder to https://openpolsia.com/claude-code. They may overrule after your warning; then check what you can and say plainly what you couldn't.
+Landing pages, forms, small apps and this skill's recipes are checked with `testApp`, `testAppWrite` and `screenshotPage`, from a phone too. A complex app of your own (account areas, charts and filters, multi-step flows, many screens) needs a browser you control in this chat, a native app a simulator (the mobile-app skill). Not in your tool list: stop before building, say why briefly and point the founder to https://openpolsia.com/claude-code. They may overrule after your warning; then check what you can and say what you couldn't.
 
 ## Customer login
 
