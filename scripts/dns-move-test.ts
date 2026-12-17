@@ -116,6 +116,8 @@ function publicDns() {
 publicDns();
 /** DoH answers 502 for these questions ("name|TYPE"), or all when true */
 let dohDown: boolean | ((key: string) => boolean) = false;
+/** Resend's email domains, faked: what was asked */
+const resend = { calls: [] as string[], made: [] as any[] };
 /** Emails sent (Resend, faked): the founder's reminder, the admins' alerts */
 const emails: { to: string; subject: string; text: string; html: string }[] = [];
 /** A "*" at the current DNS: any made-up name under example.com answers this */
@@ -153,6 +155,27 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (dohDown === true || (typeof dohDown === "function" && dohDown(`${name}|${type}`))) return new Response("down", { status: 502 });
     if (starIp && type === "A" && /^fk-[^.]+\.example\.com$/.test(name)) return Response.json({ Status: 0, Answer: [{ name, type: T.A, data: starIp }] });
     return Response.json({ Status: 0, AD: false, Answer: dns.get(`${name}|${type}`) || [] });
+  }
+  if (u.hostname === "api.resend.com" && u.pathname.startsWith("/domains")) {
+    // Email domains (mail-domain.ts): made, verified, listed
+    resend.calls.push(`${req.method} ${u.pathname}`);
+    if (req.method === "POST" && u.pathname === "/domains") {
+      const b = (await req.json()) as any;
+      resend.made.push(b);
+      return Response.json({
+        id: `rd_${resend.made.length}`,
+        name: b.name,
+        status: "not_started",
+        records: [
+          { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=MIGfMA0GCSqGSIb3DQEB", status: "not_started" },
+          { record: "SPF", name: "send", type: "MX", value: "feedback-smtp.eu-west-1.amazonses.com", priority: 10, status: "not_started" },
+          { record: "SPF", name: "send", type: "TXT", value: "v=spf1 include:amazonses.com ~all", status: "not_started" },
+          ...(b.capabilities?.receiving === "enabled" ? [{ record: "Receiving", name: "@", type: "MX", value: "inbound-smtp.eu-west-1.amazonaws.com", priority: 10, status: "not_started" }] : [])
+        ]
+      });
+    }
+    if (req.method === "GET" && u.pathname === "/domains") return Response.json({ data: [] });
+    return Response.json({ object: "domain", id: u.pathname.split("/")[2], status: "pending", records: [] });
   }
   if (u.hostname === "api.resend.com") {
     const b = (await req.json()) as any;
@@ -226,6 +249,8 @@ const envOf = (d1: D1Database, more: Record<string, unknown> = {}): any => ({
   ADMIN_EMAILS: "admin@example.com",
   ...more
 });
+/** The zone's records but email's (resend._domainkey, send., the receiving MX) */
+const siteRecs = (name: string) => recs(name).filter((r) => !/resend\._domainkey\.|^(MX|TXT) send\.|inbound-smtp/.test(r));
 const recs = (name: string) => zone(name)!.dns.map((r: any) => `${r.type} ${r.name} ${r.content}${r.priority !== undefined ? ` ${r.priority}` : ""}${r.proxied ? " proxied" : ""}`).sort();
 
 // ---------- Start ----------
@@ -765,7 +790,9 @@ await test("a live version in a zone that is here: we make no record; the usual 
   // The bare domain was another company's before: its proof is in the steps
   db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('bought.com', 'c1', ?)`).run(new Date().toISOString());
   const free = await t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
-  assert.deepEqual(recs("bought.com"), []);
+  // No record for the website (email starts by itself here: its records are the mail provider's)
+  assert.deepEqual(siteRecs("bought.com"), []);
+  assert.match(free.mailStarted, /email on bought\.com/);
   const w = free.addresses.find((x: any) => x.hostname === "bought.com");
   assert.equal(w.dnsHere, true);
   // A domain bought here: www goes to it, its record in the same steps
@@ -780,7 +807,7 @@ await test("a live version in a zone that is here: we make no record; the usual 
   rec("A", "www.bought.com", "192.0.2.50");
   a("www.bought.com", "192.0.2.50");
   const out = await m.t.setupDomain.execute({ ...setupArgs, bare: false, domain: "www.bought.com" });
-  assert.deepEqual(recs("bought.com"), ["A www.bought.com 192.0.2.50"]);
+  assert.deepEqual(siteRecs("bought.com"), ["A www.bought.com 192.0.2.50"]);
   assert.match(out.addresses.find((x: any) => x.hostname === "www.bought.com").steps, /setupDomain addRecord[\s\S]*Move www\.bought\.com without downtime/);
   // "*" alone: the calls, not a provider
   const s = boughtHereDb();
@@ -818,6 +845,50 @@ await test("a live version under the catch-all of its domain: no record is made,
   const p = await t.setupDomain.execute({ ...setupArgs, app: "shop", domain: "test.bought.com", env: "preview" });
   assert.match(p.notice, /went to the live version of site \(the catch-all/);
   assert.deepEqual(recs("bought.com"), before);
+});
+
+await test("the steps view: a pending move shows the 2 nameservers; once active, setupDomain connect with mail elsewhere (MX) starts no email (a choice); without MX it starts email and its records go in the zone", async () => {
+  resetCf();
+  publicDns();
+  saas.clear();
+  resend.calls = [];
+  resend.made = [];
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
+  const acme = toolsOf(d1, env)("c1", "acme");
+  dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }, { name: "example.com", type: T.NS, data: "lou.ns.cloudflare.com." }]);
+  await acme.setupDomain.execute({ ...setupArgs, domain: "example.com", firmkitDns: true });
+  const pending = await acme.domainSteps.execute({ domain: "example.com", share: false });
+  assert.equal(pending.progress.path, "moved");
+  assert.deepEqual(pending.progress.steps.map((x: any) => `${x.key}:${x.state}:${x.who}`), ["nameservers:waiting:founder", "site:waiting:founder", "mail:waiting:us"]);
+  assert.deepEqual(pending.progress.steps[0].nameServers, ["kim.ns.cloudflare.com", "lou.ns.cloudflare.com"]);
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  // Google Workspace's MX on the domain: never touched, the founder chooses
+  const withMx = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(withMx.error, undefined, withMx.error);
+  assert.equal(withMx.mailStarted, undefined);
+  const mail = withMx.progress.steps.find((x: any) => x.key === "mail");
+  assert.equal(mail.who, "founder");
+  assert.match(mail.todo, /aspmx\.l\.google\.com and stays there/);
+  assert.equal(mail.action.auto, undefined);
+  assert.equal(q(db, `SELECT * FROM mail_domain`).length, 0);
+  assert.deepEqual(resend.calls, [], "nothing asked of Resend");
+  assert.ok(recs("example.com").includes("MX example.com aspmx.l.google.com 10"), "their MX stays");
+  // No mail on the domain: email starts with the connect, its records in the zone here
+  dns.delete("example.com|MX");
+  const second = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(second.error, undefined, second.error);
+  assert.match(second.mailStarted, /email on example\.com \(hello@example\.com\)/);
+  assert.deepEqual(q(db, `SELECT domain, status FROM mail_domain`), [{ domain: "example.com", status: "pending" }]);
+  assert.equal(resend.made[0].capabilities.receiving, "enabled");
+  for (const r of ["TXT resend._domainkey.example.com p=MIGfMA0GCSqGSIb3DQEB", "MX send.example.com feedback-smtp.eu-west-1.amazonses.com 10", "TXT send.example.com v=spf1 include:amazonses.com ~all"]) assert.ok(recs("example.com").includes(r), r);
+  const after = second.progress.steps.find((x: any) => x.key === "mail");
+  assert.equal(after.who, "us");
+  // Another company's view of the same domain: none of it
+  const other = await toolsOf(d1, env)("c2", "other").domainSteps.execute({ domain: "example.com", share: false });
+  assert.equal(other.progress, undefined);
+  publicDns();
 });
 
 await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), deleteRecord of the copied *; the owner only; no renewals or transfers", async () => {

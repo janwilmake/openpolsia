@@ -1,0 +1,366 @@
+// A domain's setup as one short list of steps, for the steps view in the
+// founder's chat (mcp-apps/domain.html) and, as the same JSON, for AIs
+// without views: domainStatus steps and setupDomain connect answer it as
+// `progress` (mcp-dashboard.ts stepsOf).
+//
+// The path says how the domain is set up; each path has its own steps, in
+// order, each done, waiting (with the one thing to do, and who does it) or a
+// problem (with why):
+//   bought     bought here (domain-sales.ts): registration, site, mail
+//   moved      its nameservers moved here (domain-dns-move.ts, or an
+//              admin's grant): nameservers, site, mail
+//   dns        DNS stays at the founder's provider: records, site, mail
+//   subdomain  one address below a domain (shop.example.com): records, site
+//   preview    an app's preview address: records, site
+//   platform   no own domain: the company's addresses here (website and
+//              <slug>@<mail domain>), all done; the next step is an own domain
+//
+// Mail starts by itself only where we add its records ourselves (bought,
+// moved and active) and nothing else is in the way (mailStartOf). A domain
+// with mail elsewhere (MX records) is a choice for the founder; their MX
+// is never changed (createMailDomain asks Resend for receiving only on a
+// domain without any MX, and planMailRecords never writes over a record).
+//
+// Pure, but for mailStartOf (DNS, the gate, Resend's slots) and the
+// scripts' checks: scripts/domain-progress-test.ts.
+import type { Env } from "../../platform/types";
+import { companyPassesGate } from "../../platform/plan";
+import { CARD_GATE } from "../../platform/pricing";
+import { mxHosts } from "./domain-dns";
+import { NEW_DOMAIN_QUIET_MS } from "./domain-setup";
+import { UNAVAILABLE, resendDomainUse } from "../email/mail-domain";
+
+export type ProgressPath = "bought" | "moved" | "dns" | "subdomain" | "preview" | "platform";
+export type StepState = "done" | "waiting" | "problem";
+/** founder: they do it (or tell their AI to); us: the platform or their AI, by itself */
+export type StepWho = "founder" | "us";
+
+export interface ProgressRecord {
+  type: string;
+  name: string;
+  value: string;
+  priority?: number;
+  /** As DNS (or the mail provider) shows it now; null: not known */
+  ok: boolean | null;
+}
+
+export interface ProgressStep {
+  key: "registration" | "nameservers" | "records" | "site" | "mail";
+  name: string;
+  state: StepState;
+  who: StepWho;
+  /** done: what it is now; waiting: the one thing to do; problem: why */
+  todo: string;
+  /** One more line (a reminder, the renewal) */
+  note?: string;
+  nameServers?: string[];
+  records?: ProgressRecord[];
+  /** A link that does the step (Connect with Cloudflare) */
+  link?: string;
+  /** A one-click step the view (or the AI) runs: the listed tool and its arguments */
+  action?: { label: string; tool: string; args: Record<string, unknown>; auto?: boolean };
+  /** An address that works now */
+  address?: string;
+  /** What the founder can say to their AI for it (the view's button) */
+  ask?: string;
+}
+
+export interface DomainProgress {
+  domain: string;
+  path: ProgressPath;
+  /** In a few words: what waits on whom */
+  waitingOn: string;
+  done: boolean;
+  steps: ProgressStep[];
+  /** The next step once these are done (platform: an own domain) */
+  next?: string;
+  /** Other addresses on the domain (another app's, a preview) */
+  others?: { hostname: string; app: string; live: boolean }[];
+}
+
+// ---------- What the caller knows ----------
+
+export interface AddressFacts {
+  hostname: string;
+  app: string;
+  env: "production" | "preview";
+  live: boolean;
+  /** The status line as domainSteps says it */
+  status?: string;
+  problem?: string | null;
+  boughtHere?: boolean;
+  /** Its zone is here (moved or granted) */
+  dnsHere?: boolean;
+  /** dnsHere: nothing is left but the certificate (liveHere / previewHere done) */
+  hereDone?: boolean;
+  /** At the founder's provider: the records to add, each with its state */
+  records?: ProgressRecord[];
+  /** The records are right; the certificate is being made */
+  recordOk?: boolean;
+  /** A move without downtime: its own steps (text) */
+  moving?: boolean;
+  /** Bought here: still within the hours we said, or past them */
+  settling?: "wait" | "late" | "stopped";
+  provider?: string;
+  connectWithCloudflare?: string;
+}
+
+export interface MailFacts {
+  domain: string;
+  address: string;
+  status: "verified" | "pending" | "failed" | "paused";
+  receiving: boolean;
+  records: ProgressRecord[];
+  connectWithCloudflare?: string;
+}
+
+/** Whether email can start on a domain without one (mailStartOf) */
+export type MailStart =
+  | { kind: "auto" }
+  | { kind: "offer" }
+  | { kind: "mx"; mx: string[] }
+  | { kind: "later"; at: string }
+  | { kind: "card" }
+  | { kind: "unavailable"; why: string }
+  | { kind: "wait" }
+  | { kind: "failed"; error: string };
+
+export interface ProgressFacts {
+  domain: string;
+  addresses: AddressFacts[];
+  registration?: { state: string; registeredAt: string | null; expiresAt: string | null; autoRenew: boolean | null; renewal?: string; error?: string | null } | null;
+  dnsMove?: { state: string; nameServers: string[] } | null;
+  /** The zone is the company's here and in use (bought, moved and active, granted) */
+  zoneOurs: boolean;
+  mail?: MailFacts | null;
+  mailStart?: MailStart | null;
+  now?: number;
+}
+
+const DAY = 86_400_000;
+/** Cloudflare's email to the registrant: confirm within this many days */
+const REGISTRANT_CONFIRM_DAYS = 15;
+
+const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : "");
+const step = (s: ProgressStep): ProgressStep => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as unknown as ProgressStep;
+
+/** The address the steps are about: the website's on the domain itself or
+ *  its www, else the first live version's, else the first. */
+function mainOf(domain: string, list: AddressFacts[]): AddressFacts | null {
+  const top = (a: AddressFacts) => a.hostname === domain || a.hostname === "www." + domain;
+  return list.find((a) => a.env === "production" && a.app === "site" && top(a)) ?? list.find((a) => a.env === "production" && top(a)) ?? list.find((a) => a.env === "production") ?? list[0] ?? null;
+}
+
+export function pathOf(f: ProgressFacts): ProgressPath {
+  const main = mainOf(f.domain, f.addresses);
+  const top = !main || main.hostname === f.domain || main.hostname === "www." + f.domain;
+  if (top && (f.registration || main?.boughtHere)) return "bought";
+  if (top && (f.dnsMove || f.zoneOurs || main?.dnsHere)) return "moved";
+  if (main?.env === "preview") return "preview";
+  if (!top) return "subdomain";
+  return "dns";
+}
+
+// ---------- The steps ----------
+
+export function domainProgress(f: ProgressFacts): DomainProgress {
+  const now = f.now ?? Date.now();
+  const path = pathOf(f);
+  const main = mainOf(f.domain, f.addresses);
+  const steps: ProgressStep[] = [];
+
+  if (path === "bought") {
+    const r = f.registration;
+    const confirmBy = r?.registeredAt ? Date.parse(r.registeredAt) + REGISTRANT_CONFIRM_DAYS * DAY : 0;
+    const renews = r?.expiresAt ? `Until ${day(r.expiresAt)}${r.autoRenew === false ? ", auto-renew off" : r.autoRenew ? ", renews by itself" : ""}` : "";
+    steps.push(
+      step(
+        !r || r.state === "registered"
+          ? {
+              key: "registration",
+              name: "Registration",
+              state: "done",
+              who: "us",
+              todo: renews || "Registered here",
+              note: confirmBy > now ? `Click the link in the registrar's email to confirm your address (by ${day(new Date(confirmBy).toISOString())}), or the domain is suspended.` : r?.renewal ? `Renewal: ${r.renewal}` : undefined
+            }
+          : r.state === "paid" || r.state === "registering"
+            ? { key: "registration", name: "Registration", state: "waiting", who: "us", todo: "Being registered (minutes)" }
+            : { key: "registration", name: "Registration", state: "problem", who: "us", todo: r.error ? `Not registered: ${r.error}` : `Not registered (${r.state})` }
+      )
+    );
+  } else if (path === "moved") {
+    const m = f.dnsMove;
+    steps.push(
+      step(
+        !m || m.state === "active"
+          ? { key: "nameservers", name: "Nameservers", state: "done", who: "us", todo: "DNS runs here" }
+          : { key: "nameservers", name: "Nameservers", state: "waiting", who: "founder", todo: "At your registrar, replace the nameservers with these two", nameServers: m.nameServers }
+      )
+    );
+  } else {
+    steps.push(recordsStep(main, f.zoneOurs, f.domain));
+  }
+
+  steps.push(siteStep(path, main, f));
+
+  if (path === "bought" || path === "moved" || path === "dns") steps.push(mailStep(path, f));
+
+  const others = f.addresses.filter((a) => a !== main).map((a) => ({ hostname: a.hostname, app: a.app, live: a.live }));
+  return finish({ domain: f.domain, path, steps, ...(others.length ? { others } : {}) });
+}
+
+function recordsStep(main: AddressFacts | null, zoneOurs: boolean, domain: string): ProgressStep {
+  const name = "DNS records";
+  if (!main) return step({ key: "records", name, state: "waiting", who: "founder", todo: "Nothing connected yet: ask your AI to connect it", ask: `Connect ${domain} to my website.` });
+  if (main.live) return step({ key: "records", name, state: "done", who: main.dnsHere || zoneOurs ? "us" : "founder", todo: "In place" });
+  if (main.dnsHere || zoneOurs) {
+    return main.hereDone
+      ? step({ key: "records", name, state: "done", who: "us", todo: "In place" })
+      : step({ key: "records", name, state: "waiting", who: "us", todo: "Your AI adds the record here (setupDomain addRecord)", ask: `Add the DNS record for ${main.hostname}.` });
+  }
+  if (main.moving) return step({ key: "records", name, state: "waiting", who: "founder", todo: "Moving without downtime: the steps are in the answer (domainStatus steps)" });
+  const rows = main.records ?? [];
+  if (main.recordOk || (rows.length && rows.every((r) => r.ok))) return step({ key: "records", name, state: "done", who: "founder", todo: "In place", records: rows.length ? rows : undefined });
+  return step({
+    key: "records",
+    name,
+    state: main.problem ? "problem" : "waiting",
+    who: "founder",
+    todo: main.problem ? main.problem : `Add ${rows.length === 1 ? "this record" : "these records"} at ${main.provider || "your domain's DNS provider"}`,
+    records: rows.length ? rows : undefined,
+    link: main.connectWithCloudflare
+  });
+}
+
+function siteStep(path: ProgressPath, main: AddressFacts | null, f: ProgressFacts): ProgressStep {
+  const name = path === "preview" ? "Preview" : main && main.app !== "site" ? `App ${main.app}` : "Website";
+  if (!main) return step({ key: "site", name, state: "waiting", who: "founder", todo: "Not on a website yet: ask your AI to connect it", ask: `Connect ${f.domain} to my website.` });
+  if (main.live) return step({ key: "site", name, state: "done", who: "us", todo: "Live", address: `https://${main.hostname}` });
+  if (path === "bought") {
+    if (main.settling === "stopped" || main.settling === "late") return step({ key: "site", name, state: "problem", who: "us", todo: main.status || "Not live: on our side, email support" });
+    return step({ key: "site", name, state: "waiting", who: "us", todo: "Secure connection being made (minutes, sometimes hours)" });
+  }
+  if (path === "moved" && f.dnsMove && f.dnsMove.state !== "active") return step({ key: "site", name, state: "waiting", who: "founder", todo: "Waits for the nameservers" });
+  const recordsDone = main.dnsHere || f.zoneOurs ? !!main.hereDone : !!main.recordOk || (!!main.records?.length && main.records.every((r) => r.ok));
+  if (path === "moved" && !recordsDone) return step({ key: "site", name, state: "waiting", who: "us", todo: "Your AI adds the record here (setupDomain addRecord)", ask: `Add the DNS record for ${main.hostname}.` });
+  if (!recordsDone) return step({ key: "site", name, state: "waiting", who: "founder", todo: "Waits for the DNS records" });
+  return step({ key: "site", name, state: "waiting", who: "us", todo: "Secure connection being made (usually minutes)" });
+}
+
+function mailStep(path: ProgressPath, f: ProgressFacts): ProgressStep {
+  const name = "Email";
+  const m = f.mail;
+  const setUp = (label: string, auto = false) => ({ label, tool: "setupEmail", args: { action: "domain", domain: f.domain }, ...(auto ? { auto: true } : {}) });
+  if (m) {
+    if (m.status === "verified") return step({ key: "mail", name, state: "done", who: "us", todo: m.receiving ? `${m.address}: sends and receives` : `${m.address}: sends (mail to it stays where it is now)`, address: m.address });
+    if (m.status === "paused") return step({ key: "mail", name, state: "problem", who: "founder", todo: `Paused: needs ${CARD_GATE} (billing page)` });
+    if (m.status === "failed") return step({ key: "mail", name, state: "problem", who: "founder", todo: "Its records never came in (72 hours): set it up again", action: setUp("Set up again") });
+    const ours = path !== "dns";
+    const rows = m.records.filter((r) => !r.ok);
+    if (ours) {
+      return step({
+        key: "mail",
+        name,
+        state: "waiting",
+        who: "us",
+        todo: rows.length ? "We add its records here" : "Records in place: the mail provider is checking (minutes)",
+        ...(rows.length ? { action: setUp("Add the records", true) } : {})
+      });
+    }
+    return step({
+      key: "mail",
+      name,
+      state: "waiting",
+      who: "founder",
+      todo: rows.length ? `Add ${rows.length === 1 ? "this record" : "these records"} at your DNS provider` : "Records in place: the mail provider is checking (minutes)",
+      records: m.records,
+      link: m.connectWithCloudflare
+    });
+  }
+  const s = f.mailStart;
+  if (!s) return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Not set up", action: setUp("Set up email") });
+  switch (s.kind) {
+    case "auto":
+      return step({ key: "mail", name, state: "waiting", who: "us", todo: "Starts by itself now", action: setUp("Set up email", true) });
+    case "offer":
+      return step({ key: "mail", name, state: "waiting", who: "founder", todo: "Email on this domain: one click, then the records to add", action: setUp("Set up email") });
+    case "mx":
+      return step({
+        key: "mail",
+        name,
+        state: "waiting",
+        who: "founder",
+        todo: `Mail for this domain goes to ${s.mx.slice(0, 2).join(", ")} and stays there. Also send from it here?`,
+        action: setUp("Send from it too")
+      });
+    case "later":
+      return step({ key: "mail", name, state: "waiting", who: "us", todo: `Starts by itself after ${s.at} (a new domain's first day lands in spam)` });
+    case "wait":
+      return step({ key: "mail", name, state: "waiting", who: "us", todo: path === "moved" ? "After the nameservers" : "After the website" });
+    case "card":
+      return step({ key: "mail", name, state: "waiting", who: "founder", todo: `Needs ${CARD_GATE} (billing page)` });
+    case "unavailable":
+      return step({ key: "mail", name, state: "problem", who: "us", todo: s.why });
+    case "failed":
+      return step({ key: "mail", name, state: "problem", who: "founder", todo: s.error, action: setUp("Try again") });
+  }
+}
+
+function finish(p: Omit<DomainProgress, "waitingOn" | "done">): DomainProgress {
+  const open = p.steps.find((s) => s.state !== "done");
+  const done = !open;
+  const waitingOn = done ? "All set" : `${open!.state === "problem" ? "Problem" : open!.who === "founder" ? "Waiting on you" : "Waiting on us"}: ${open!.name.toLowerCase()}`;
+  return { ...p, waitingOn, done };
+}
+
+/** No own domain: the company's addresses here, nothing to set up. */
+export function platformProgress(o: { website: string | null; mail: string }): DomainProgress {
+  return finish({
+    domain: o.website ? o.website.replace(/^https?:\/\//, "") : "",
+    path: "platform",
+    steps: [
+      o.website
+        ? step({ key: "site", name: "Website", state: "done", who: "us", todo: "Live", address: o.website })
+        : step({ key: "site", name: "Website", state: "waiting", who: "us", todo: "Not live yet: your AI puts it live (deployApp)" }),
+      step({ key: "mail", name: "Email", state: "done", who: "us", todo: `${o.mail}: sends and receives`, address: o.mail })
+    ],
+    next: "Your own domain, if you want one: buy one here (domainStatus price) or connect one you have (setupDomain connect)"
+  });
+}
+
+// ---------- Can mail start by itself? ----------
+
+/** For a zone without an email domain of this company: may its mail start
+ *  now (auto: only where we add the records ourselves), or what waits.
+ *  The cheap checks first; nothing here changes anything. */
+export async function mailStartOf(
+  env: Env,
+  o: { companyId: string; ownerId: string | null; domain: string; path: ProgressPath; zoneActive: boolean; registeredAt?: string | null; siteRecordsDone?: boolean; now?: number }
+): Promise<MailStart> {
+  const now = o.now ?? Date.now();
+  if (!env.RESEND_API_KEY) return { kind: "unavailable", why: UNAVAILABLE };
+  const ours = o.path === "bought" || o.path === "moved";
+  // Ours but the nameservers aren't set yet; the founder's DNS: after the website's records
+  if (ours && !o.zoneActive) return { kind: "wait" };
+  if (!ours && !o.siteRecordsDone) return { kind: "wait" };
+  // Mail elsewhere (Google Workspace, ...): theirs to choose; null (no clear answer): left alone too
+  const mx = await mxHosts(o.domain);
+  if (mx === null) return { kind: "wait" };
+  if (mx.length) return { kind: "mx", mx };
+  if (!ours) return { kind: "offer" };
+  // A domain bought less than a day ago is on spam lists (NEW_DOMAIN_QUIET_MS):
+  // its verified email would land in spam, so mail waits
+  if (o.registeredAt && Date.parse(o.registeredAt) + NEW_DOMAIN_QUIET_MS > now) return { kind: "later", at: `${new Date(Date.parse(o.registeredAt) + NEW_DOMAIN_QUIET_MS).toISOString().slice(0, 16).replace("T", " ")} UTC` };
+  if (!o.ownerId || !(await companyPassesGate(env, o.companyId, o.ownerId))) return { kind: "card" };
+  // Resend's slots: full means nobody's set-up starts (the owner hears it from createMailDomain)
+  const use = await resendDomainUse(env).catch(() => null);
+  if (use && use.used >= use.limit) return { kind: "unavailable", why: UNAVAILABLE };
+  // One domain waiting for its records per founder (mail-domain.ts WAITING_SQL)
+  const waiting = await env.DB.prepare(`SELECT m.domain FROM mail_domain m JOIN "company" c ON c.id = m.company_id WHERE c.user_id = ? AND m.status = 'pending' LIMIT 1`)
+    .bind(o.ownerId)
+    .first<{ domain: string }>()
+    .catch(() => null);
+  if (waiting) return { kind: "unavailable", why: `${waiting.domain} is still waiting for its email records: one at a time` };
+  return { kind: "auto" };
+}

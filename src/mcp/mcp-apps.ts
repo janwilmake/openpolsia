@@ -30,6 +30,9 @@
 //   opens the social link (social-app.ts).
 // - deleteCompany (an account tool, mcp-account.ts): what goes, Delete and
 //   Keep it, then Undo (delete-company.ts). Only its view is here.
+// - setupDomain and domainStatus (company tools, mcp-dashboard.ts): a
+//   domain's steps and their live state (domain-progress.ts), polled while
+//   open (domain-app.ts). Only its view is here.
 //
 // The MCP Apps extension (io.modelcontextprotocol/ui, spec 2026-01-26:
 // github.com/modelcontextprotocol/ext-apps, specification/2026-01-26/
@@ -109,6 +112,8 @@ import socialHTML from "./mcp-apps/social.html";
 import { SOCIAL_APP_NAME, SOCIAL_APP_TOOL, SOCIAL_URI, socialAppCall, socialView } from "../capabilities/social/social-app";
 import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
+import domainHTML from "./mcp-apps/domain.html";
+import { DOMAIN_URI } from "./domain-app";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 /** Does the client say it shows views? (its capabilities) */
@@ -154,7 +159,8 @@ const RESOURCES = [
   { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false },
   { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false },
   { uri: UNIPILE_URI, name: "connectUnipile", title: "Connect through Unipile", description: "The risk to accept, then Unipile's sign-in", html: unipileHTML, connect: false, media: false },
-  { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialView(socialHTML), connect: false, media: false }
+  { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialView(socialHTML), connect: false, media: false },
+  { uri: DOMAIN_URI, name: "domainSteps", title: "Domain steps", description: "A domain's steps and their live state, with what to copy", html: domainHTML, connect: false, media: false }
 ];
 type ViewReach = { connect: boolean; media: boolean };
 

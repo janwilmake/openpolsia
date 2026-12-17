@@ -9,7 +9,8 @@
 //   signOutUsers also signs everyone out of the app's customer login in one
 //   environment (apps.ts signOutUsers: a new session key, app-auth.ts).
 // - listRepos: the repos the dashboard's documents pane listed (GET /repos).
-// - domainSteps: the domain page's steps and status of one domain, as text
+// - domainSteps: the domain page's steps and status of one domain, as text,
+//   and as `progress` (domain-progress.ts) for the steps view (domain-app.ts)
 //   (status route, domain-setup.ts and domain-guide.ts): its addresses, the
 //   records to add, what DNS shows now, "*" and email on it; the Connect
 //   with Cloudflare and share links.
@@ -34,8 +35,8 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { companyPassesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
-import { addRecordCall, ownDns } from "../capabilities/domains/domain-own-dns";
-import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHere, otherAddress, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { addRecordCall, ownDns, ownDnsStatus } from "../capabilities/domains/domain-own-dns";
+import { BOUGHT_SETTLE_MS, MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, getAppDomain, liveHere, otherAddress, previewHere, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { moveText } from "../capabilities/domains/domain-move";
 import { releaseDomain } from "../capabilities/domains/domains";
@@ -50,7 +51,10 @@ import { mailDomainOfHost, ownDomainAddress, replyCopyList, setReplyCopy, verifi
 import { companyAddress } from "../platform/hosts";
 import { companyBrand, linkSite } from "../platform/brand";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
-import { mailRecordsForBought } from "../capabilities/domains/domain-sales";
+import { companyReg, mailRecordsForBought, regView } from "../capabilities/domains/domain-sales";
+import { applyMailRecords } from "../capabilities/domains/domain-cloudflare";
+import { edgeAccount, zoneOwner } from "../capabilities/domains/domain-catchall";
+import { domainProgress, mailStartOf, platformProgress, type AddressFacts, type MailFacts, type ProgressRecord } from "../capabilities/domains/domain-progress";
 import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
@@ -177,13 +181,20 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     .all<{ app_name: string; env: string; n: number; main: string }>();
   const mainOf = (r: DomainRow) => (counts || []).find((c) => c.app_name === r.app_name && c.env === r.env && c.n > 1)?.main;
   const addresses = [];
+  // The same, for the steps view (domain-progress.ts)
+  const facts: AddressFacts[] = [];
   for (const row of results || []) {
     const s = await domainStatus(env, row, { refresh: eligible });
     if (!s) continue;
     const main = mainOf(row);
     const role = main ? { main: main === row.hostname } : {};
     const bought = await boughtHere(ctx.db, ctx.companyId, row);
+    const fact: AddressFacts = { hostname: s.hostname, app: s.app, env: s.env, live: s.live };
+    facts.push(fact);
     if (bought) {
+      fact.boughtHere = true;
+      if (!s.live) fact.settling = row.active_at ? "stopped" : Date.now() > Date.parse(bought.at) + BOUGHT_SETTLE_MS ? "late" : "wait";
+      if (!s.live) fact.status = boughtSettling(s.hostname, bought.at, !!row.active_at);
       // Bought here: its records are ours, there are no steps for anyone
       const v = addressView(s, {});
       addresses.push({
@@ -208,16 +219,26 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     const now = (await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(row.hostname).first<DomainRow>()) || row;
     const preview = s.live ? null : await previewHere(env, now);
     if (preview) {
+      Object.assign(fact, { dnsHere: true, hereDone: HERE_DONE.has(preview.status) });
       addresses.push({ ...addressView(s, {}), ...role, dnsHere: true, ...preview, dns: undefined, problem: undefined });
       continue;
     }
     const v = addressView(s, {});
     const here = s.live ? null : await liveHere(env, now, v.steps || "");
     if (here) {
+      Object.assign(fact, { dnsHere: true, hereDone: !!here.status });
       addresses.push({ ...v, ...role, dnsHere: true, ...here, ...(here.status ? { dns: undefined, problem: undefined } : {}) });
       continue;
     }
     const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env, host: s.hostname });
+    Object.assign(fact, {
+      problem: s.problem,
+      provider: s.provider.name,
+      moving: !!s.move,
+      records: recordRows(s),
+      recordOk: !!s.diagnosis?.recordOk && s.verified,
+      connectWithCloudflare: cf && !s.live && s.provider.key === "cloudflare" ? `${origin}/api/domains/cloudflare/start?${q}` : undefined
+    });
     addresses.push({
       ...addressView(s, {
         cloudflare: cf && !s.live && s.provider.key === "cloudflare" ? `${origin}/api/domains/cloudflare/start?${q}` : undefined,
@@ -264,8 +285,10 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       companyDomains: (own || []).map((r) => r.hostname)
     };
   }
+  const progress = await progressOf(ctx, { host, zone: getDomain(host) || host, facts, mailRow: m ?? null, mailFacts: mail ? mailFactsOf(m!, mail, cf && origin) : null, dnsMove: moveRow && moveRow.company_id === ctx.companyId ? moveRow : null });
   return {
     domain: host,
+    progress,
     addresses,
     ...(wildcards.length ? { wildcard: wildcards } : {}),
     ...(catchAll ? { catchAll } : {}),
@@ -281,6 +304,114 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
           "Connect with Cloudflare adds them in one click: the founder opens the link in the browser where they are signed in to OpenPolsia. " +
           (share ? "The share link shows only the steps (nothing about the company) to whoever manages the domain." : "share: true gives a link with only the steps, for whoever manages the domain."))
   };
+}
+
+// ---------- The steps view (domain-progress.ts) ----------
+
+/** A preview's record here that is in place: only the certificate is left */
+const HERE_DONE = new Set([ownDnsStatus({ hostname: "", zone: "", state: "there" }), ownDnsStatus({ hostname: "", zone: "", state: "catchall" })]);
+
+/** The records the founder adds at their provider, each as DNS shows it now */
+function recordRows(s: DomainStatus): ProgressRecord[] {
+  return s.guide.table.map((r) => ({
+    type: r.type,
+    name: r.name,
+    value: r.value,
+    ok: s.live ? true : r.type === "TXT" ? s.verified || null : r.fqdn === s.hostname ? (s.diagnosis ? s.diagnosis.recordOk : null) : r.fqdn === s.bare.hostname ? s.bare.ok : null
+  }));
+}
+
+function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>, cfOrigin: string | false): MailFacts {
+  const status = v.status.startsWith("paused") ? "paused" : row.status;
+  return {
+    domain: v.domain,
+    address: v.address,
+    status,
+    receiving: v.receiving,
+    records: (v.records || []).map((r) => ({ type: r.type, name: r.name, value: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}), ok: r.ok })),
+    ...(cfOrigin && status === "pending" && row.resend_domain_id ? { connectWithCloudflare: `${cfOrigin}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: row.company_id, domain: row.domain })}` } : {})
+  };
+}
+
+/** The domain's steps: what domainSteps found, how the domain is set up
+ *  (bought here, moved here, at a provider) and whether email can start. */
+async function progressOf(
+  ctx: ToolContext,
+  o: { host: string; zone: string; facts: AddressFacts[]; mailRow: MailDomainRow | null; mailFacts: MailFacts | null; dnsMove: { state: string; name_servers: string } | null }
+) {
+  const env = ctx.env!;
+  const reg = await companyReg(ctx.db, ctx.companyId, o.zone).catch(() => null);
+  const registration = reg && ["paid", "registering", "registered"].includes(reg.state) ? reg : null;
+  const owner = await zoneOwner(ctx.db, o.zone).catch(() => null);
+  const ns = (() => {
+    try {
+      return o.dnsMove ? (JSON.parse(o.dnsMove.name_servers) as string[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+  const base = {
+    domain: o.zone,
+    addresses: o.facts,
+    registration: registration
+      ? { state: registration.state, registeredAt: registration.registered_at, expiresAt: registration.expires_at, autoRenew: registration.auto_renew === null ? null : registration.auto_renew === 1, renewal: regView(registration).renewal, error: registration.error }
+      : null,
+    dnsMove: o.dnsMove ? { state: o.dnsMove.state, nameServers: ns } : null,
+    zoneOurs: !!owner && owner.companyId === ctx.companyId,
+    mail: o.mailFacts
+  };
+  const first = domainProgress(base);
+  if (o.mailRow || !first.steps.some((x) => x.key === "mail")) return first;
+  // No email on it yet: may it start by itself (read only: the view or the AI starts it)
+  const company = await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
+  const records = first.steps.find((x) => x.key === "records" || x.key === "nameservers" || x.key === "registration");
+  const mailStart = await mailStartOf(env, {
+    companyId: ctx.companyId,
+    ownerId: company?.user_id ?? null,
+    domain: o.zone,
+    path: first.path,
+    zoneActive: base.zoneOurs && (!o.dnsMove || o.dnsMove.state === "active"),
+    registeredAt: registration?.registered_at ?? null,
+    siteRecordsDone: records?.state === "done"
+  }).catch(() => null);
+  return domainProgress({ ...base, mailStart });
+}
+
+/** The email records of a domain whose zone is the company's here: bought
+ *  here (domain-sales.ts), or moved here or granted (the zone's account).
+ *  null: its DNS isn't ours. Never over a record (planMailRecords). */
+async function mailRecordsHere(env: NonNullable<ToolContext["env"]>, companyId: string, domain: string): Promise<{ done: boolean; left: number; error?: string } | null> {
+  const bought = await mailRecordsForBought(env, companyId, domain);
+  if (bought) return bought;
+  const owner = await zoneOwner(env.DB, domain).catch(() => null);
+  const acct = owner && owner.companyId === companyId ? edgeAccount(env, owner.account) : null;
+  if (!acct) return null;
+  const r = await applyMailRecords(env, acct.token, companyId, domain);
+  return { done: r.code === "done", left: r.left, ...(r.error ? { error: r.error } : {}) };
+}
+
+/** Email on a domain, as setupEmail domain does once its checks passed
+ *  (the gate): the email domain at the mail provider, and its records
+ *  where the zone is ours. */
+async function startMail(ctx: ToolContext, domain: string, localPart?: string, makeDefault?: boolean) {
+  const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
+  const r = await createMailDomain(ctx.env!, ctx.companyId, { domain, localPart });
+  if (r.ok && makeDefault) await setDefaultMailDomain(ctx.db, ctx.companyId, r.row.domain);
+  if (!r.ok) {
+    // Another company's claim that never finished: proving the zone with Cloudflare takes it over
+    if ("takeover" in r && r.takeover && d && cloudflareConnectAvailable(ctx.env!) && (await usesCloudflare(d))) {
+      const q = new URLSearchParams({ company: ctx.companyId, domain: d, local: localPart || "" });
+      return { error: r.error, takeover: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-claim?${q}`, note: "The founder opens the takeover link in the browser where they are signed in to OpenPolsia." };
+    }
+    return { error: r.error };
+  }
+  // Its zone is ours (bought or moved here): the records are made now
+  const here = await mailRecordsHere(ctx.env!, ctx.companyId, r.row.domain);
+  const fresh = (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row;
+  const view = await mailView(ctx, fresh);
+  const apps = (await appSenders(ctx))(view.domain);
+  if (here) return { ...view, apps, recordsAdded: here.done ? "all" : here.error || `${here.left} left` };
+  return { ...view, apps };
 }
 
 /** The address the company sends from when it asks for none: its own
@@ -370,7 +501,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     domainSteps: tool({
       description:
-        "The domain page as text: each address and what is wrong, the records to add, what DNS shows. Use it after setupDomain.",
+        "A domain's steps in order (nameservers or records, website, email), each done, waiting on whom with the one thing to do, or a problem; the records to add; what DNS shows. Clients with MCP apps show them live. Without a domain: the company's addresses here. Use it after setupDomain.",
       inputSchema: z.object({
         domain: z.string().optional().describe("e.g. example.com; leave out when the company has one domain"),
         share: z.boolean().default(false).describe("Also a link with only the steps, for whoever manages the domain")
@@ -382,13 +513,16 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const { results } = await ctx.db.prepare(`SELECT DISTINCT COALESCE(zone, hostname) AS d FROM custom_domain WHERE company_id = ? AND added_by IS NULL ORDER BY 1 LIMIT 20`).bind(ctx.companyId).all<{ d: string }>();
         const zones = (results || []).map((r) => r.d);
         if (zones.length === 1) return stepsOf(ctx, zones[0], share);
-        return { error: zones.length ? `Pass domain: one of ${zones.join(", ")}.` : "This company has no domain yet: setupDomain connects one." };
+        if (zones.length) return { error: `Pass domain: one of ${zones.join(", ")}.` };
+        // No own domain: its addresses here, nothing to set up (the steps view's "platform" path)
+        const site = ctx.apps?.list(ctx.companySlug).find((a) => a.main)?.liveUrl ?? null;
+        return { domain: null, note: "This company has no domain yet: setupDomain connects one.", progress: platformProgress({ website: site, mail: await ownDomainAddressOf(ctx) }) };
       }
     }),
 
     setupDomain: tool({
       description:
-        'www, the bare domain, "*", email and a preview: a switch each. Answers with the records the founder adds at their provider. More: readSkill start-my-business, file domains-and-email.md.',
+        'www, the bare domain, "*", email and a preview: a switch each. Answers with the domain\'s steps and the records the founder adds at their provider. Email starts by itself when its records are ours to add and no mail runs elsewhere (mailStarted). More: readSkill start-my-business, file domains-and-email.md.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
         domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
@@ -427,7 +561,21 @@ export function mcpDashboardTools(ctx: ToolContext) {
         if (r.limited) return { error: `Nothing was set up: ${r.limited}`, zone: r.zone, ...(r.errors.length > 1 ? { notSetUp: r.errors } : {}) };
         await ctx.apps?.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
-        return { zone: r.zone, ...(r.notice ? { notice: r.notice } : {}), ...(r.errors.length ? { notSetUp: r.errors } : {}), ...(await stepsOf(ctx, version === "preview" ? domain : r.zone, false)) };
+        let steps = await stepsOf(ctx, version === "preview" ? domain : r.zone, false);
+        // Its zone is ours and nothing is in the way (domain-progress.ts mailStartOf): email starts now
+        const auto = "progress" in steps && steps.progress?.steps.find((x) => x.key === "mail")?.action?.auto && !(await getMailDomain(ctx.db, ctx.companyId, r.zone));
+        let mailStarted: Record<string, unknown> | null = null;
+        if (auto && (await mailGate(ctx)).eligible) {
+          mailStarted = await startMail(ctx, r.zone);
+          steps = await stepsOf(ctx, r.zone, false);
+        }
+        return {
+          zone: r.zone,
+          ...(r.notice ? { notice: r.notice } : {}),
+          ...(r.errors.length ? { notSetUp: r.errors } : {}),
+          ...(mailStarted ? ("error" in mailStarted ? { mailNotStarted: mailStarted.error } : { mailStarted: `email on ${r.zone} (${mailStarted.address})` }) : {}),
+          ...steps
+        };
       }
     }),
 
@@ -488,7 +636,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Once the founder adds the records at their provider (emailSetupStatus checks), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
+        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves, also when asked again for a waiting domain), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),
@@ -501,7 +649,13 @@ export function mcpDashboardTools(ctx: ToolContext) {
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
         if (mine && mine.status !== "failed") {
-          if (localPart === undefined && !makeDefault) return { error: `Email on ${mine.domain} is already set up (emailSetupStatus shows it).` };
+          if (localPart === undefined && !makeDefault) {
+            // Waiting for its records, in a zone that is ours: they are made now (the steps view's button)
+            const here = mine.status === "pending" && mine.resend_domain_id ? await mailRecordsHere(ctx.env, ctx.companyId, mine.domain) : null;
+            if (!here) return { error: `Email on ${mine.domain} is already set up (emailSetupStatus shows it).` };
+            const view = await mailView(ctx, (await getMailDomain(ctx.db, ctx.companyId, mine.domain)) || mine);
+            return { ...view, apps: (await appSenders(ctx))(view.domain), recordsAdded: here.done ? "all" : here.error || `${here.left} left` };
+          }
           if (localPart !== undefined) {
             const r = await setLocalPart(ctx.db, ctx.companyId, localPart, mine.domain);
             if (!r.ok) return { error: r.error };
@@ -514,23 +668,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
           const view = await mailView(ctx, now);
           return { ...(localPart !== undefined ? { localPartChanged: true } : {}), ...(makeDefault ? { madeDefault: true } : {}), ...view, apps: (await appSenders(ctx))(view.domain) };
         }
-        const r = await createMailDomain(ctx.env, ctx.companyId, { domain, localPart });
-        if (r.ok && makeDefault) await setDefaultMailDomain(ctx.db, ctx.companyId, r.row.domain);
-        if (!r.ok) {
-          // Another company's claim that never finished: proving the zone with Cloudflare takes it over
-          if ("takeover" in r && r.takeover && d && cloudflareConnectAvailable(ctx.env) && (await usesCloudflare(d))) {
-            const q = new URLSearchParams({ company: ctx.companyId, domain: d, local: localPart || "" });
-            return { error: r.error, takeover: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-claim?${q}`, note: "The founder opens the takeover link in the browser where they are signed in to OpenPolsia." };
-          }
-          return { error: r.error };
-        }
-        // A domain bought here: its zone is ours, the records are made now (domain-sales.ts)
-        const bought = await mailRecordsForBought(ctx.env, ctx.companyId, r.row.domain);
-        const fresh = (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row;
-        const view = await mailView(ctx, fresh);
-        const apps = (await appSenders(ctx))(view.domain);
-        if (bought) return { ...view, apps, recordsAdded: bought.done ? "all" : bought.error || `${bought.left} left` };
-        return { ...view, apps };
+        return startMail(ctx, domain, localPart, makeDefault);
       }
     }),
 

@@ -160,6 +160,7 @@ import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_E
 import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { UNIPILE_URI } from "../src/capabilities/social/unipile-app";
 import { SIGN_UP, SOCIAL_URI } from "../src/capabilities/social/social-app";
+import { DOMAIN_URI } from "../src/mcp/domain-app";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, pruneMcpSecretLinks, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { instructionsHTML, safeLink, MAX_INSTRUCTIONS } from "../src/mcp/pages/secret-instructions";
@@ -5994,12 +5995,59 @@ function runView(html: string) {
   return { sent, byId, fromHost: (m: unknown) => listeners.forEach((f) => f({ source: parent, data: m })) };
 }
 
+await test("the domain steps view: shows setupDomain's progress, starts email once by itself when its step says auto, then asks domainStatus steps for the company the answer named; a check answer asks for its steps; another answer shows nothing", async () => {
+  const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: DOMAIN_URI } })).json()) as any).result.contents[0].text as string;
+  const start = async () => {
+    const v = runView(text);
+    await tick();
+    v.fromHost({ jsonrpc: "2.0", id: v.sent[0].id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "h", version: "1" }, hostCapabilities: {}, hostContext: {} } });
+    await tick();
+    return v;
+  };
+  const calls = (v: any) => v.sent.filter((m: any) => m.method === "tools/call");
+  const progress = {
+    domain: "example.com",
+    path: "moved",
+    waitingOn: "Waiting on us: email",
+    done: false,
+    steps: [
+      { key: "nameservers", name: "Nameservers", state: "done", who: "us", todo: "DNS runs here" },
+      { key: "site", name: "Website", state: "done", who: "us", todo: "Live", address: "https://example.com" },
+      { key: "mail", name: "Email", state: "waiting", who: "us", todo: "Starts by itself", action: { label: "Set up email", tool: "setupEmail", args: { action: "domain", domain: "example.com" }, auto: true } }
+    ]
+  };
+  const result = (d: unknown) => ({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: JSON.stringify(d) }], _meta: { "com.openpolsia/company": "co_1" } } });
+  const v = await start();
+  v.fromHost(result({ zone: "example.com", progress }));
+  await tick();
+  assert.deepEqual(calls(v).map((m: any) => [m.params.name, m.params.arguments, m.params._meta]), [["setupEmail", { action: "domain", domain: "example.com", company: "co_1" }, { "com.openpolsia/view": true }]]);
+  // Its answer: the steps again, from domainStatus
+  v.fromHost({ jsonrpc: "2.0", id: calls(v)[0].id, result: { content: [{ type: "text", text: JSON.stringify({ domain: "example.com", address: "hello@example.com" }) }] } });
+  await tick();
+  assert.deepEqual(calls(v).slice(1).map((m: any) => [m.params.name, m.params.arguments]), [["domainStatus", { action: "steps", domain: "example.com", company: "co_1" }]]);
+  assert.ok(v.sent.some((m: any) => m.method === "ui/update-model-context"), "the model hears what the view did");
+  // The same progress again: email is not started a second time
+  v.fromHost({ jsonrpc: "2.0", id: calls(v)[1].id, result: { content: [{ type: "text", text: JSON.stringify({ progress }) }] } });
+  await tick();
+  assert.equal(calls(v).filter((m: any) => m.params.name === "setupEmail").length, 1);
+  // A check answer: the view asks for that address's steps
+  const c = await start();
+  c.fromHost(result({ hostname: "www.example.com", connected: true, live: false }));
+  await tick();
+  assert.deepEqual(calls(c).map((m: any) => [m.params.name, m.params.arguments]), [["domainStatus", { action: "steps", domain: "www.example.com", company: "co_1" }]]);
+  // A price or list answer: nothing to show, nothing asked
+  const n = await start();
+  n.fromHost(result({ name: "example.com", available: true }));
+  await tick();
+  assert.deepEqual(calls(n), []);
+});
+
 await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, uploadFiles, deleteCompany) that do the handshake in the spec's order; the tools name them", async () => {
   const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [DELETE_URI, MCP_APP_MIME], [UNIPILE_URI, MCP_APP_MIME], [SOCIAL_URI, MCP_APP_MIME], [DOMAIN_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
     // The approvals view shows a post card's video and images from the platform host
     const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
@@ -6010,7 +6058,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI, DOMAIN_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -6043,7 +6091,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   // The handshake as the spec has it (and the SDK's App.connect): only
   // ui/initialize until the host answers, then ui/notifications/initialized,
   // then the sizes. Each view's script runs here against a fake host.
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, DELETE_URI, UNIPILE_URI, SOCIAL_URI, DOMAIN_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     const v = runView(text);
     await tick();
@@ -6073,6 +6121,10 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.equal(byName.listApprovals._meta["ui/resourceUri"], APPROVALS_URI, "the older key too");
   assert.equal(byName.companyOverview._meta.ui.resourceUri, OVERVIEW_URI);
   assert.equal(byName.connectSocial._meta.ui.resourceUri, SOCIAL_URI);
+  // The domain steps view: on setupDomain and domainStatus (their first actions' tools), not on buyDomain
+  assert.equal(byName.setupDomain._meta.ui.resourceUri, DOMAIN_URI);
+  assert.equal(byName.domainStatus._meta.ui.resourceUri, DOMAIN_URI);
+  assert.equal(byName.buyDomain._meta, undefined);
   // No diagnostic view (viewTest left the list): unknown now
   assert.equal(byName.viewTest, undefined);
   assert.equal((await rpc(T, { jsonrpc: "2.0", id: 6, method: "resources/read", params: { uri: "ui://openpolsia/test" } }).then((r) => r.json()) as any).error.code, -32002);
