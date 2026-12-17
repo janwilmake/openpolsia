@@ -450,42 +450,23 @@ await test("list bombing: at most 3 confirmations a day to one address across al
 
 // ---------- Turnstile ----------
 
-await test("Turnstile: only our widget, only for a ticked box on an apps domain; the sign-up is always saved; the founder's own widget is never checked", async () => {
+await test("Turnstile with a card: keys on or off, no token is asked or checked (re-review of #704: old forms and handleSignup don't show the widget, so turning it on must not stop their confirmations); the sign-up is always saved", async () => {
   const t = await withSite();
   try {
-    // Off: no token needed, none checked
     await signup(t, { email: "a@example.com", newsletter: "yes" });
-    assert.equal(turnstile.calls, 0);
     assert.equal(t.rows().length, 1);
     t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
     t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
     const missing = await signup(t, { email: "b@example.com", newsletter: "yes" });
-    assert.equal(missing.status, 200, "the sign-up is saved");
-    assert.match(missing.text, /For the newsletter, tick "I'm not a robot" and send the form again/);
-    const bad = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "forged" });
-    assert.equal(bad.status, 200);
-    assert.equal(t.rows().length, 1, "no subscriber");
-    assert.equal(sent.single.length, 1, "no email");
-    const good = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
-    assert.match(good.text, /Check your inbox/);
-    assert.equal(t.rows().length, 2);
-    // A token solved on another host isn't this form's
-    turnstile.hostname = "evil.openpolsia.app";
-    await signup(t, { email: "c@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
-    assert.equal(t.rows().length, 2);
-    turnstile.hostname = "acme.openpolsia.app";
-    // A form without the box: its token (the founder's own widget) is never checked
-    const calls = turnstile.calls;
-    const own = await signup(t, { email: "e@example.com", "cf-turnstile-response": "the-founders-own-token" });
-    assert.equal(own.status, 200);
-    assert.match(own.text, /You're on the list/);
-    assert.equal(turnstile.calls, calls, "not sent to Cloudflare");
-    // The company's own domain isn't in our widget: no token needed or checked there
+    assert.equal(missing.status, 200);
+    assert.match(missing.text, /Check your inbox/, "keys on: still confirmed");
+    const own = await signup(t, { email: "e@example.com", newsletter: "yes", "cf-turnstile-response": "the-founders-own-token" });
+    assert.match(own.text, /Check your inbox/);
     t.db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, verified_at, cf_id, status, ssl_status) VALUES ('www.acme.example', 'c1', 'site', 'production', '2026-01-01', 'cf1', 'active', 'active')`).run();
-    const custom = await signup(t, { email: "f@example.com", newsletter: "yes", "cf-turnstile-response": "the-founders-own-token" }, { host: "www.acme.example" });
+    const custom = await signup(t, { email: "f@example.com", newsletter: "yes" }, { host: "www.acme.example" });
     assert.match(custom.text, /Check your inbox/);
-    assert.equal(turnstile.calls, calls);
-    assert.equal(t.rows().length, 3);
+    assert.equal(turnstile.calls, 0, "nothing sent to Cloudflare");
+    assert.equal(t.rows().length, 4);
     const o = await t.tool("listSubscribers");
     assert.equal(o.turnstile.siteKey, "0x4AAA_site");
   } finally {
@@ -494,8 +475,10 @@ await test("Turnstile: only our widget, only for a ticked box on an apps domain;
 });
 
 await test("verifyHuman: the app's own check of our Turnstile widget; a token is sent to Cloudflare once (subscribe on the same request uses the pass); a forged pass is refused; no check in the preview", async () => {
-  const t = await setup({ postal: true });
+  // (without a card: the list asks for the check only there, re-review of #704)
+  const t = await setup({ postal: true, paid: false });
   try {
+    (t.c.apps as any).paidCache = { value: false, at: Date.now() };
     t.c.write(
       "apps/site/index.js",
       `import { DurableObject } from "cloudflare:workers";
@@ -545,15 +528,29 @@ export class App extends DurableObject {
 
 // ---------- Review of #704: the list's host, the old table, the files ----------
 
-await test("without a card a ticked box always needs our Turnstile check, on the company's own address: a free app that names another host gets no confirmation sent (review of #704)", async () => {
+await test("without a card a ticked box needs our Turnstile check, on the company's own address; while the widget has no keys: no-check (nothing sent, the sign-up saved, no word of a robot) and no nudge off a static form with a newsletter box (review and re-review of #704)", async () => {
   const t = await withSite({ paid: false });
   try {
     (t.c.apps as any).paidCache = { value: false, at: Date.now() };
     const gw = t.gateway("production");
     const list = (body: object) =>
       gw.fetch(new Request(`https://${LIST_API_HOST}/subscribe`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ newsletter: true, email: "victim@example.org", ...body }) })).then((r) => r.json() as Promise<any>);
-    // No widget keys: nothing can pass the check, so nothing is sent
-    assert.deepEqual(await list({ host: "acme.openpolsia.app" }), { newsletter: "robot" });
+    // No widget keys (prod today): nothing can pass the check, so nothing is sent, and the recipe says so plainly
+    assert.deepEqual(await list({ host: "acme.openpolsia.app" }), { newsletter: "no-check" });
+    assert.deepEqual(await list({ host: "example.com" }), { newsletter: "robot" }, "not its address: as before");
+    const quiet = await signup(t, { email: "ann@example.com", newsletter: "yes" });
+    assert.equal(quiet.status, 200);
+    assert.match(quiet.text, /Thanks! You're on the list\./);
+    assert.doesNotMatch(quiet.text, /robot/);
+    assert.equal(((await t.c.apps.queryDb({ name: "site", env: "production", sql: "SELECT email FROM signups" })) as any).rows.length, 1, "the sign-up is saved");
+    assert.equal(t.rows().length, 0);
+    assert.equal(sent.single.length, 0, "nothing sent");
+    // The nudge off the static /signup: held back for a form with a newsletter box (its confirmations would stop)
+    const BOX = '<form method="post" action="/signup"><input name="email"><input type="checkbox" name="newsletter" value="yes"></form>';
+    t.c.write("apps/boxed/index.html", BOX);
+    assert.equal((await t.c.apps.deploy({ name: "boxed" }, "acme") as any).signupForm, undefined);
+    t.c.write("apps/plain/index.html", '<form method="post" action="/signup"><input name="email"></form>');
+    assert.match(String((await t.c.apps.deploy({ name: "plain" }, "acme") as any).signupForm), /being phased out/);
     t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
     t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
     // A host that is no address of ours (no widget there): no way around the check
@@ -569,8 +566,11 @@ await test("without a card a ticked box always needs our Turnstile check, on the
     assert.deepEqual(await list({ host: "www.acme.example" }), { newsletter: "robot" });
     assert.equal(t.rows().length, 0);
     assert.equal(sent.single.length, 0, "nothing sent");
+    // Keys on: the nudge for the boxed form too
+    t.c.write("apps/boxed/index.html", BOX + " ");
+    assert.match(String((await t.c.apps.deploy({ name: "boxed" }, "acme") as any).signupForm), /being phased out/);
     // The recipe on its own address with a token that passes: the confirmation
-    const ok = await signup(t, { email: "ann@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
+    const ok = await signup(t, { email: "bob@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
     assert.match(ok.text, /Check your inbox/);
     assert.equal(sent.single.length, 1);
     // A paid company's app can't name another company's own domain either
@@ -642,9 +642,11 @@ await test("the recipe: a malformed Referer is no error (no ?ref); the pages are
     assert.ok(!t.c.apps.promote("site", "acme").error);
     const rec = await (t.c.apps as any).record("site", "production");
     const gate = (path: string, method = "GET") => visitGate(rec, { url: new URL("https://acme.openpolsia.app" + path), method, via: "subdomain" });
-    assert.deepEqual(gate("/"), { counted: false });
-    assert.deepEqual(gate("/style.css"), { counted: false });
-    assert.deepEqual(gate("/signup", "POST"), { counted: true });
+    assert.deepEqual(gate("/"), { counted: false, shared: false });
+    assert.deepEqual(gate("/style.css"), { counted: false, shared: false });
+    assert.deepEqual(gate("/signup", "POST"), { counted: true, shared: true });
+    // A path the folder hasn't: the code runs, for this company only (re-review of #704)
+    assert.deepEqual(gate("/wp-login.php"), { counted: true, shared: false });
     const page = await t.c.apps.serve("site", "production", new Request("https://acme.openpolsia.app/"));
     assert.match(await page.response.text(), /<h1>Acme<\/h1>/);
   } finally {

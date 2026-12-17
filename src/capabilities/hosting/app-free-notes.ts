@@ -1,7 +1,9 @@
 // What deployApp and AppGateway say about the free limits (small worker
 // apps without a saved card, 16 Dec 2026; review of #704): words only, so
 // in the second part (late.ts), not where every app is served.
+import { ALL_BRANDS } from "../../platform/brand";
 import type { Env } from "../../platform/types";
+import { turnstileKeys } from "../email/list-door";
 import { companySink, sendReport } from "../../platform/usage";
 import { APP_DAILY_REQUESTS, APP_FREE_CPU_MS, APP_OBJECT_LIMITS, type AppEnv, type CapturedLog } from "./app-serve";
 
@@ -45,8 +47,17 @@ const SIGNUP_FORM = /<form\b[^>]*\baction\s*=\s*["']?(?:https?:\/\/[^"'\s>\/]+)?
 export function postsToSignup(files: { path: string; content: string }[]): boolean {
   return files.some((f) => /\.html?$/i.test(f.path) && SIGNUP_FORM.test(f.content));
 }
-/** deployApp's nudge for a static site whose form posts to /signup */
-export const signupNudge = (files: { path: string; content: string }[]): { signupForm?: string } => (postsToSignup(files) ? { signupForm: STATIC_SIGNUP_NUDGE } : {});
+const NEWSLETTER_BOX = /<input\b[^>]*\bname\s*=\s*["']?newsletter\b/i;
+/** deployApp's nudge for a static site whose form posts to /signup. Held
+ *  back for a form with a newsletter box while our Turnstile widget has no
+ *  keys: without a card the recipe's box needs that check, so the move
+ *  would stop its confirmations. */
+export function signupNudge(files: { path: string; content: string }[], env: Partial<Env> | undefined): { signupForm?: string } {
+  if (!postsToSignup(files)) return {};
+  const checkOn = ALL_BRANDS.some((b) => !!turnstileKeys(env ?? {}, b));
+  if (!checkOn && files.some((f) => /\.html?$/i.test(f.path) && NEWSLETTER_BOX.test(f.content))) return {};
+  return { signupForm: STATIC_SIGNUP_NUDGE };
+}
 
 /** A worker app's code that fetches a web address: without a saved card
  *  that part answers 403 (AppGateway); deployApp says so at once. */

@@ -220,11 +220,14 @@ async function companyHost(env: Env, companyId: string, host: string): Promise<b
  *  - POST /subscribe {email, newsletter: true, form, page, ref, consent,
  *    host, token | pass}: subscribe (and older apps' handleSignup), for a
  *    ticked newsletter box. Answers {newsletter: "pending" | "confirmed" |
- *    "off" | "robot" | "unavailable"}; the sign-up itself is never refused
- *    here.
- *  The host must be this company's (companyHost). Where our widget is on
- *  it, and always without a saved card (tier free: then only on our apps
- *  domains), a pass for that email or a token that passes. */
+ *    "off" | "robot" | "no-check" | "unavailable"}; the sign-up itself is
+ *    never refused here.
+ *  The host must be this company's (companyHost). Without a saved card (the
+ *  free worker apps of #704) a pass for that email or a token that passes,
+ *  so only on our apps domains; while our widget has no keys ("no-check")
+ *  nothing is asked of the list. With a card, as before the keys existed:
+ *  no token asked (old forms and handleSignup don't show the widget; the
+ *  list's own limits hold), so turning Turnstile on changes nothing there. */
 export async function handleListApi(request: Request, env: Env, p: ListCaller): Promise<Response> {
   const u = new URL(request.url);
   if (request.method !== "POST" || (u.pathname !== "/subscribe" && u.pathname !== "/verify")) return Response.json({ error: "Only POST /verify and /subscribe (verifyHuman and subscribe do it)." }, { status: 404 });
@@ -251,9 +254,10 @@ export async function handleListApi(request: Request, env: Env, p: ListCaller): 
   if (!email) return Response.json({ error: "Not a valid email address." }, { status: 400 });
   if (!(await companyHost(env, p.companyId, host))) return Response.json({ newsletter: "robot" });
   // Without a card: always a person's check, so no free app makes us mail
-  // whoever it likes
-  if ((free || turnstileRequired(env, host)) && !(await takePass(env, p, b.pass, email.toLowerCase())) && (await verifyTurnstile(env, token, host)) !== "ok") {
-    return Response.json({ newsletter: "robot" });
+  // whoever it likes; none possible yet (no keys): nothing asked
+  if (free) {
+    if (!turnstileKeys(env, appsBrandOf(host.split(":")[0]) || DEFAULT_BRAND)) return Response.json({ newsletter: "no-check" });
+    if (!(await takePass(env, p, b.pass, email.toLowerCase())) && (await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ newsletter: "robot" });
   }
   const ref = clean(b.ref, 40).toLowerCase();
   try {

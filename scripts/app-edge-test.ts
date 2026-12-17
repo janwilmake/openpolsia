@@ -993,11 +993,21 @@ await test("a small worker app without a card runs (16 Dec 2026): the free CPU l
   try {
     const out = await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>" });
     assert.equal(out.kind, "worker");
+    // What each request's entrypoint is limited to
+    const runs: any[] = [];
+    const loader = t.env.LOADER;
+    t.env.LOADER = {
+      get: (id: string, cb: () => any) => {
+        const w = loader.get(id, cb);
+        return { ...w, getEntrypoint: (name: any, o: any) => (runs.push(o?.limits), w.getEntrypoint(name, o)) };
+      }
+    };
     const res = await t.visit(MAIN_APP, "/x");
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "<h1>api /x</h1>");
     const load = t.edgeLoader.calls.at(-1)!;
-    assert.deepEqual(load.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS, subRequests: APP_FREE_SUB_REQUESTS }, "a tenth of the default CPU, 20 calls out of a run");
+    assert.deepEqual(load.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS }, "a tenth of the default CPU (the code's own limits: its Durable Objects too)");
+    assert.deepEqual(runs.at(-1), { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS, subRequests: APP_FREE_SUB_REQUESTS }, "20 calls out of one stateless request (review of #704: never a facet's whole life)");
     assert.equal(load.code.globalOutbound.gateway.tier, "free", "the gateway knows: no outgoing requests");
     // Past the day's limit: the website's pages from its files, its code waits
     const day = new Date().toISOString().slice(0, 10);
@@ -1043,6 +1053,40 @@ await test("without a card the free daily requests hold per owner account: anoth
     const post = await t.visit(MAIN_APP, "/x", { init: { method: "POST", body: "a=1" } });
     assert.equal(post.status, 429);
     await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("without a card a page load of a path the assets folder hasn't counts for that company only, not for the owner's shared free requests: junk on one site can't stop the others' forms (re-review of #704)", async () => {
+  const t = setup({ paid: false });
+  try {
+    await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>", "openpolsia.json": '{"assets": {"directory": "."}}' });
+    const old = t.c.workerEnv.DB;
+    const added: number[] = [];
+    t.c.workerEnv.DB = {
+      prepare: (q: string) => ({
+        bind: (...a: unknown[]) => ({
+          run: async () => ({}),
+          all: async () => old.prepare(q).bind(...a).all(),
+          first: async () => {
+            if (/SELECT user_id FROM "company"/.test(q)) return { user_id: "owner-1" };
+            if (/INSERT INTO daily_cap/.test(q) && String(a[1]).startsWith("app_request_acct:")) {
+              added.push(Number(a[2]));
+              return { n: 1 };
+            }
+            return old.prepare(q).bind(...a).first();
+          }
+        })
+      })
+    };
+    for (let i = 0; i < 3; i++) assert.equal((await t.visit(MAIN_APP, `/wp-login${i}.php`)).status, 200, "the code answers it");
+    await t.settle();
+    assert.deepEqual(added, [], "nothing for the account");
+    assert.ok((t.c.apps as any).requestsToday() >= 3, "the company counts them");
+    assert.equal((await t.visit(MAIN_APP, "/x", { init: { method: "POST", body: "a=1" } })).status, 200);
+    await t.settle();
+    assert.deepEqual(added, [1], "a form post does count for the account");
   } finally {
     t.cleanup();
   }

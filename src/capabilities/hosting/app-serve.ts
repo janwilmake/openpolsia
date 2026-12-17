@@ -52,9 +52,9 @@ export const APP_LIMITS = { cpuMs: 1_000, subRequests: 1_000 } as const;
  *  and APP_DAILY_REQUESTS.free. What else waits for the card:
  *  freeWorkerNeeds (apps.ts). */
 export const APP_FREE_CPU_MS = 100;
-/** ... and this many calls out of one run (the platform's doors: the list,
- *  env.AI, images; anything else is refused without a card): a loop in
- *  one request can't hammer them */
+/** ... and this many calls out of one stateless request (runLimits; the
+ *  platform's doors: the list, env.AI, images; anything else is refused
+ *  without a card): a loop in one request can't hammer them */
 export const APP_FREE_SUB_REQUESTS = 20;
 /** What an app without a saved card can't start by itself: work that runs
  *  with no visitor (alarms) or keeps running between requests (WebSockets),
@@ -96,11 +96,13 @@ export const cpuPart = (c: SandboxCpu): SandboxCpu => ({ ...(c.cpuMs ? { cpuMs: 
 
 /** The limits one run gets. Both the sandbox's code and getEntrypoint take
  *  them, and Cloudflare uses the lower of the two: always pass both. */
-export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({
-  ...APP_LIMITS,
-  ...(c?.cpuMs && !c.cut ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}),
-  ...(c?.free ? { subRequests: APP_FREE_SUB_REQUESTS } : {})
-});
+export const appLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({ ...APP_LIMITS, ...(c?.cpuMs && !c.cut ? { cpuMs: Math.min(c.cpuMs, APP_CPU_MAX_MS) } : {}) });
+/** ... for one stateless request (getEntrypoint): without a saved card at
+ *  most APP_FREE_SUB_REQUESTS calls out. Not in the code's own limits: a
+ *  Durable Object facet built from the same code counts its subrequests
+ *  over its whole life (app-host.ts spent), so there the daily counters
+ *  hold instead (the list's calls, the AI cap, the requests a day). */
+export const runLimits = (c?: SandboxCpu): { cpuMs: number; subRequests: number } => ({ ...appLimits(c), ...(c?.free ? { subRequests: APP_FREE_SUB_REQUESTS } : {}) });
 
 /** The CPU limit of one run of a sandbox outside a Durable Object: its own,
  *  or the default past APP_CPU_RATE_LIMIT (also when the limiter doesn't
@@ -681,6 +683,9 @@ export function missingRecord(app: string, env: AppEnv): AppRecord {
  *  text, masked in the DO) and analytics hits (visitor already hashed). */
 export interface EdgeReport {
   requests: number;
+  /** ... of which this many count for the company only, not for its
+   *  owner's free requests across companies (visitGate shared: false) */
+  own?: number;
   logs: { app: string; env: AppEnv; lines: CapturedLog[] }[];
   errors: { app: string; env: AppEnv; message: string }[];
   hits: unknown[];
@@ -861,7 +866,7 @@ export function isNoindex(rec: AppRecord, noindex?: boolean): boolean {
 export function visitGate(
   rec: AppRecord,
   req: { url: URL; method: string; via: string; token?: string | null; noindex?: boolean }
-): { response: Response } | { counted: boolean } {
+): { response: Response } | { counted: boolean; shared: boolean } {
   if (!rec.found) return { response: rec.main ? websiteNotLive() : notFound() };
   // A preview is only reachable with its secret token (or on the preview
   // custom domain the founder connected)
@@ -873,7 +878,13 @@ export function visitGate(
   const read = req.method === "GET" || req.method === "HEAD";
   const paused = codePaused(rec, read);
   const fromFiles = !!v && (v.kind === "static" || (isImagePath(req.url.pathname) && !!fileAt(v, req.url.pathname)) || paused || (read && !!assetPath(v, req.url.pathname)));
-  return { counted: !(rec.main && read && fromFiles) };
+  const counted = !(rec.main && read && fromFiles);
+  // A page load of a path its assets folder hasn't (junk, a scanner): it
+  // counts for this company, not for the free requests its owner's
+  // companies share, so junk on one site can't stop the others' forms
+  const decoded = read && v?.kind === "worker" && v.assets ? safeDecode(req.url.pathname) : null;
+  const missing = decoded !== null && !!v?.assets && !workerFirst(v.assets, decoded);
+  return { counted, shared: counted && !missing };
 }
 
 // ---------- Serving ----------

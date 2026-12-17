@@ -235,6 +235,7 @@ import {
   APP_LIMITS,
   APP_FREE_CPU_MS,
   appLimits,
+  runLimits,
   cpuPart,
   plainStop,
   runCpu,
@@ -4272,7 +4273,7 @@ export class CompanyApps {
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         ...this.withheldNote(this.version(current.id)!, by, vouched),
-        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
+        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
       if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
@@ -4360,7 +4361,7 @@ export class CompanyApps {
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
       ...configNote(config, configNotes, deployedVersion ? this.cpuOf(deployedVersion) : {}),
-      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files) : {}),
+      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
       ...(kind === "worker" && tier !== "paid" ? (await late()).fetchNote(files) : {}),
       ...scriptsNote(scripts),
       ...payments,
@@ -6177,6 +6178,8 @@ export class CompanyApps {
     });
     const extra = metered.reduce((n, u) => n + usageCost(u.m).total, 0);
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
+    // (the company's own: not its owner's shared free requests)
+    const shared = k - Math.min(Math.max(Math.floor(Number(r?.own) || 0), 0), k);
     const filesDelta = Number(r?.files);
     const grew = Number.isFinite(filesDelta) && filesDelta !== 0;
     // Its id and its counts in one synchronous step: a report sent again
@@ -6204,7 +6207,7 @@ export class CompanyApps {
     // Here, not after the rest of the report: that may throw
     if (!wait || grew) this.writeHeld();
     else this.armHeld();
-    if (tier !== "paid" && k > 0) await this.countAccountRequests(k).catch((e) => console.error("apps: account requests not counted", String(e).slice(0, 200)));
+    if (tier !== "paid" && shared > 0) await this.countAccountRequests(shared).catch((e) => console.error("apps: account requests not counted", String(e).slice(0, 200)));
     const n = this.requestsToday();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     const said = new Set<string>();
@@ -6307,7 +6310,7 @@ export class CompanyApps {
     const daily = APP_DAILY_REQUESTS[rec.tier];
     this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
-    if (gate.counted && rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return tooManyVisits();
+    if (gate.shared && rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return tooManyVisits();
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
     const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
@@ -6739,7 +6742,7 @@ export class CompanyApps {
         ran = (!v.has_app_class || this.entryDefault(v)) && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       },
-      forms: (html, page) => withSavedForms(async (h, p) => (await late()).saveOldForms(h, p), this.o.env, env, html, page),
+      forms: (html, page) => withSavedForms(async (h, p) => (await late()).saveOldForms(h, p), html, page),
       // A sign-up on a site served from files (static-signups.ts)
       signup: async (req) =>
         handleStaticSignup(req, {
@@ -6824,7 +6827,7 @@ export class CompanyApps {
       });
       const run = await runCpu(this.o.env, companyId, cpu);
       res = await worker
-        .getEntrypoint(null, { limits: appLimits(run) })
+        .getEntrypoint(null, { limits: runLimits(run) })
         .fetch(request)
         .catch((e) => {
           throw plainStop(e, run);

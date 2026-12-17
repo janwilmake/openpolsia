@@ -411,7 +411,7 @@ await test("visitorNet: an IPv6 visitor by its /64, IPv4 as it is", () => {
   assert.equal(visitorNet("198.51.100.7"), "198.51.100.7");
 });
 
-await test("handleStaticSignup: with our widget on the host every live sign-up passes Turnstile (once: the newsletter box goes straight to the list); own domains and previews without; 4 KB of extra fields", async () => {
+await test("handleStaticSignup: no Turnstile, keys on or not (re-review of #704: these forms don't show our widget); the newsletter box goes straight to the list; 4 KB of extra fields", async () => {
   const stored: StaticSignup[] = [];
   const tokens: string[] = [];
   const realFetch = globalThis.fetch;
@@ -443,23 +443,18 @@ await test("handleStaticSignup: with our widget on the host every live sign-up p
   const post = (body: string, host = "acme.openpolsia.app", appEnv: "production" | "preview" = "production") =>
     handleStaticSignup(new Request(`https://${host}/signup`, { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } }), deps(appEnv));
   try {
-    const robot = await post("email=a%40x.co&cf-turnstile-response=bad");
-    assert.equal(robot.status, 400);
-    assert.match(await robot.text(), /I&#39;m not a robot|I'm not a robot/);
-    assert.equal((await post("email=a%40x.co")).status, 400, "no token where our widget is on: refused (a bot can't fill the list)");
-    assert.equal(stored.length, 0);
-    // A good token, with the newsletter box: checked once, then straight to the list
-    const nl = await post("email=c%40x.co&cf-turnstile-response=good&newsletter=yes&consent=News%20now%20and%20then&form=home");
+    assert.equal((await post("email=a%40x.co")).status, 200, "no token, keys on: saved, as before the keys");
+    assert.equal((await post("email=b%40x.co&cf-turnstile-response=bad")).status, 200, "a token is never checked");
+    assert.equal(stored.length, 2);
+    // The newsletter box: straight to the list
+    const nl = await post("email=c%40x.co&newsletter=yes&consent=News%20now%20and%20then&form=home");
     assert.equal(nl.status, 200);
     assert.match(await nl.text(), /Check your inbox and confirm your subscription/);
-    assert.deepEqual(tokens.filter((t) => t === "good"), ["good"], "the token is verified once");
     assert.deepEqual(subscribed, [{ app: "site", appEnv: "production", email: "c@x.co", form: "home", page: null, ref: null, consent: "News now and then" }]);
     assert.equal(nl.headers.get("x-openpolsia-signup"), "1");
-    // On an own domain the widget isn't ours; a preview (testAppWrite) has none
-    const n = tokens.length;
     assert.equal((await post("email=b%40x.co", "www.acme.com")).status, 200);
     assert.equal((await post("email=p%40x.co", "site--preview-t--acme.openpolsia.app", "preview")).status, 200);
-    assert.equal(tokens.length, n, "no check there");
+    assert.deepEqual(tokens, [], "nothing sent to Cloudflare");
     // Only the field kept as the name (or message) is left out of the others
     await post("business_name=Kites%20Ltd&name=Ann&last_name=Lee&email=n%40x.co&message=Hi&comments=Later&email_updates=no", "www.acme.com");
     assert.deepEqual([stored.at(-1)!.name, stored.at(-1)!.message, stored.at(-1)!.fields], ["Ann", "Hi", { business_name: "Kites Ltd", last_name: "Lee", comments: "Later", email_updates: "no" }]);

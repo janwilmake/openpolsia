@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
-import { APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
+import { APP_FREE_CPU_MS, APP_LIMITS, APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
@@ -608,6 +608,8 @@ await test("without a saved card an object sets no alarm (FREE_REFUSED.alarms) a
     (t.c.apps as any).paidCache = null;
     const set = await t.text("/alarm");
     assert.ok(set.status >= 500, `${set.status} ${set.body}`);
+    // Its facet's code keeps the default calls out: a facet counts them over its whole life, so 20 would stop a busy App "main" (review of #704)
+    assert.deepEqual(t.c.calls.at(-1)!.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS });
     await t.settle();
     const lines = readAppLogs(t.c.sql as any, { app: "objs", env: "preview" }).map((r) => r.text);
     assert.ok(lines.some((l) => l.includes(FREE_REFUSED.alarms)), lines.join("\n"));

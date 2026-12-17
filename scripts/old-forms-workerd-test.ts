@@ -373,20 +373,14 @@ await test("the limits are /signup's: honeypots, a bad address, a repeat, 5 a vi
   assert.equal((await s.saved()).rows.length, 5);
 });
 
-await test("Turnstile: the widget where /signup asks for its token (a live site on an apps domain), once in each form, its script once; not on an own domain, in a preview, or when off", async () => {
+await test("Turnstile keys on change nothing for old forms (re-review of #704): no widget is added, /signup asks for no token and checks none; the honeypot and the per-visitor limit hold", async () => {
   const two = FORM('method="post"') + FORM('method="post" action="#b"');
   const on = await site(two, {}, { "x-turnstile": "1" });
-  const html = await on.page();
-  assert.equal(html.match(/<div class="cf-turnstile" data-sitekey="0xSITE" data-appearance="interaction-only"><\/div>/g)?.length, 2);
-  assert.equal(html.match(/turnstile\/v0\/api\.js/g)?.length, 1);
-  assert.match(html, /<\/button><input type="text" name="website_url"[^>]*><div class="cf-turnstile"/, "inside the form");
-  assert.equal((await on.send({ email: "a@example.com" })).status, 400, "no token");
-  assert.equal((await on.send({ email: "a@example.com" }, { token: "bad" })).status, 400);
-  assert.equal((await on.saved()).rows.length, 0);
-  assert.equal((await on.send({ email: "a@example.com" }, { token: "good" })).status, 200);
+  assert.doesNotMatch(await on.page(), /turnstile/);
+  assert.equal((await on.send({ email: "a@example.com" })).status, 200, "no token");
   assert.equal((await on.saved()).rows.length, 1);
-  assert.deepEqual(await (await on.go("/.tokens")).json(), ["bad", "good"]);
-  // A widget that is there already isn't added twice
+  assert.deepEqual(await (await on.go("/.tokens")).json(), [], "nothing sent to Cloudflare");
+  // The founder's own widget stays as it is
   const own = await site(FORM('method="post"', '<input type="email" name="email"><div class="cf-turnstile" data-sitekey="0xSITE"></div>') + '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>', {}, { "x-turnstile": "1" });
   const kept = await own.page();
   assert.equal(kept.match(/cf-turnstile/g)?.length, 1);

@@ -1,5 +1,5 @@
 // Frozen app runtime r39: wrapperSource, runtimeModuleSource and
-// cachesModuleSource of app-runtime.ts as released (on top of 9cde51d1), written by scripts/runtime-freeze.mjs.
+// cachesModuleSource of app-runtime.ts as released (on top of 83607e91), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r39 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/files/image-types.ts
@@ -3370,8 +3370,9 @@ export async function verifyHuman(request, token, email) {
  *  confirmation link (double opt-in) once the company's list is on. o:
  *  { email, consent (the box's words), form (a name for the form), ref }.
  *  Answers "pending" (a confirmation is on its way), "confirmed", "off"
- *  (the list isn't on yet), "robot" (no verifyHuman on our apps domain) or
- *  "unavailable". Never throws. */
+ *  (the list isn't on yet), "robot" (no verifyHuman on our apps domain),
+ *  "no-check" (without a card, while that check can't be made yet: nothing
+ *  sent) or "unavailable". Never throws. */
 export async function subscribe(request, o) {
   o = o || {};
   const url = new URL(request.url);

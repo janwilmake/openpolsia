@@ -4,7 +4,7 @@
 // ends up in the URL). A site served from files takes one post, POST
 // /signup (static-signups.ts), so those visitors were lost. When such a page
 // is served, its form is pointed at /signup: there is one way to save, with
-// its honeypots, limits, Turnstile and double opt-in. The founder's file
+// its honeypots, limits and double opt-in. The founder's file
 // never changes, and a page without such a form goes out untouched.
 //
 // Only for a company whose owner we told, and who didn't say no
@@ -41,11 +41,9 @@
 // page decides. Behind late(): a server loads it with the first page that
 // may have such a form, of a company that takes part (withSavedForms,
 // static-signups.ts).
-import { escapeHtml } from "../../platform/types";
 import { OLD_FORM_ACTION } from "./app-serve";
 
 const MAX_FIELDS = 10;
-const TURNSTILE_JS = "https://challenges.cloudflare.com/turnstile/v0/api.js";
 
 const PLAIN = ["", "text", "email", "tel", "url", "checkbox", "radio", "hidden"];
 const BUTTONS = ["submit", "image", "button", "reset"];
@@ -121,14 +119,12 @@ type Attrs = Record<string, string>;
 type Field = Attrs & { type: string };
 /** text: every word in it but its buttons'; bare: fields with no words of
  *  their own; outside: the heading or paragraph just before it */
-interface Form { a: Attrs; fields: Field[]; bare: Field[]; text: string; outside: string; described: string[]; buttons: string[]; submits: boolean; odd: boolean; closed: boolean; widget: boolean }
+interface Form { a: Attrs; fields: Field[]; bare: Field[]; text: string; outside: string; described: string[]; buttons: string[]; submits: boolean; odd: boolean; closed: boolean }
 
 export interface OldFormPage {
   url: URL;
   /** Whether a path of this site is one of its HTML pages */
   isPage(pathname: string): boolean;
-  /** Our Turnstile widget, where /signup asks for its token */
-  siteKey?: string | null;
 }
 
 /** Text as it is compared: entities of letters read (others are a gap), lower case, without accents. */
@@ -218,7 +214,7 @@ async function read(html: string, p: OldFormPage): Promise<{ forms: Form[]; chan
         // A form in a form: what belongs to which isn't ours to guess
         if (open) return void (leave = true);
         const a = attrs(el);
-        const form: Form = { a, fields: [], bare: [], text: "", outside: block, described: (a["aria-describedby"] || "").trim().split(/\s+/).filter(Boolean), buttons: [], submits: false, odd: false, closed: false, widget: false };
+        const form: Form = { a, fields: [], bare: [], text: "", outside: block, described: (a["aria-describedby"] || "").trim().split(/\s+/).filter(Boolean), buttons: [], submits: false, odd: false, closed: false };
         forms.push((open = form));
         before = "";
         button = false;
@@ -249,7 +245,6 @@ async function read(html: string, p: OldFormPage): Promise<{ forms: Form[]; chan
         el.onEndTag(() => void hidden--);
       }
     })
-    .on("form .cf-turnstile", { element: () => void (open && (open.widget = true)) })
     // A picture can be a field's label; an option's words can be an attribute
     .on("form img, form svg, form [label]", { element: (el) => void (open && (open.text += ` ${el.tagName === "img" ? el.getAttribute("alt") ?? "picture" : el.getAttribute("label") ?? el.getAttribute("aria-label") ?? ""} `)) })
     .on("label[for]", {
@@ -329,7 +324,6 @@ function isOldSignup(f: Form, p: OldFormPage, cancels: boolean, readsQuery: bool
 async function write(html: string, p: OldFormPage, forms: Form[], change: Set<Form>): Promise<string> {
   let n = 0;
   let open: Form | null = null;
-  let js = html.includes(TURNSTILE_JS);
   return new HTMLRewriter()
     .on("form", {
       element(el) {
@@ -344,10 +338,6 @@ async function write(html: string, p: OldFormPage, forms: Form[], change: Set<Fo
         // A field for bots, as in our recipes: out of the page's flow, so nothing moves
         let more = `<input type="text" name="website_url" tabindex="-1" autocomplete="off" aria-hidden="true" style="${OUT_OF_SIGHT}">`;
         // Shown only when the visitor has to do something: the page keeps its looks
-        if (p.siteKey && !form.widget) {
-          more += `<div class="cf-turnstile" data-sitekey="${escapeHtml(p.siteKey)}" data-appearance="interaction-only"></div>` + (js ? "" : `<script src="${TURNSTILE_JS}" async defer></script>`);
-          js = true;
-        }
         el.append(more, { html: true });
       }
     })
