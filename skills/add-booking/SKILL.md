@@ -29,7 +29,7 @@ Paid bookings take real money only once `stripeStatus` says live payments are re
 
 ## Busy times from the founder's calendar
 
-Optional: times in their own calendar aren't offered. It needs the calendar's secret iCal address (Google Calendar: the calendar's settings, "Secret address in iCal format"; Outlook: publish the calendar, the ICS link; Apple: a public link of a shared calendar). It's a key: get it with `uploadSecretLink` named BUSY_ICAL_URL, never in chat. Then add "secrets": ["BUSY_ICAL_URL"] to openpolsia.json, deploy, and check /api/slots again. The app reads it every 10 minutes; `appLogs` says "busy times not read" when the address doesn't work.
+Optional: times in their own calendar aren't offered. It needs the calendar's secret iCal address (Google Calendar: the calendar's settings, "Secret address in iCal format"; Outlook: publish the calendar, the ICS link; Apple: a public link of a shared calendar). It's a key: get it with `uploadSecretLink` named BUSY_ICAL_URL, never in chat; its `instructions` say where their calendar shows the address. Then add "secrets": ["BUSY_ICAL_URL"] to openpolsia.json, deploy, and check /api/slots again. The app reads it every 10 minutes; `appLogs` says "busy times not read" when the address doesn't work.
 
 ## A video room per booking
 

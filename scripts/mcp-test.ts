@@ -161,7 +161,9 @@ import { DELETE_META, DELETE_URI } from "../src/mcp/delete-company";
 import { UNIPILE_URI } from "../src/capabilities/social/unipile-app";
 import { SIGN_UP, SOCIAL_URI } from "../src/capabilities/social/social-app";
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
-import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
+import { receiveSecret, readCapped, pruneMcpSecretLinks, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
+import { instructionsHTML, safeLink, MAX_INSTRUCTIONS } from "../src/mcp/pages/secret-instructions";
+import { SECRET_PAGE_HEADERS, secretFormHTML } from "../src/mcp/pages/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
@@ -295,6 +297,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0048_mcp_client_dedupe.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0010_alert_log.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
+// The AI's steps on a link's page (uploadSecretLink instructions)
+main.exec(readFileSync(join(ROOT, "migrations/0173_secret_link_instructions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0076_mcp_token_link.sql"), "utf8"));
 // The store a connection came from (?ref= on the MCP address)
@@ -3072,6 +3076,115 @@ await test("refused: an expired link, an unknown one, a cross-site post, other m
   assert.equal(await c1Secret("ROOM_KEY"), SECRET_VALUE);
 });
 
+await test("uploadSecretLink instructions: the AI's steps above the paste field, a small safe markdown subset in a box marked as the AI's, at most 2000 characters, only for whoever may open the link; without them the page is as before", async () => {
+  // The renderer: lists, bold, code, links with their host, opened in a new tab
+  const STEPS = "1. Open [App Store Connect → Integrations](https://appstoreconnect.apple.com/access/integrations/api)\n2. Click **Generate API Key**, role `App Manager`\n3. Download the key and paste its text below";
+  assert.equal(
+    instructionsHTML(STEPS),
+    '<ol><li>Open <a href="https://appstoreconnect.apple.com/access/integrations/api" target="_blank" rel="noopener noreferrer">App Store Connect → Integrations</a> <span class="host">(appstoreconnect.apple.com)</span></li><li>Click <strong>Generate API Key</strong>, role <code>App Manager</code></li><li>Download the key and paste its text below</li></ol>'
+  );
+  assert.equal(instructionsHTML("Two steps:\nthe first line\n\n- a\n  more of a\n- b\n\n3. c"), '<p>Two steps:<br>the first line</p>\n<ul><li>a<br>more of a</li><li>b</li></ul>\n<ol start="3"><li>c</li></ol>');
+  assert.equal(instructionsHTML("  \n\n "), "");
+  // https only, no userinfo: anything else stays text, as written
+  for (const bad of [
+    "javascript:alert(1)", "JavaScript:alert`1`", "data:text/html;base64,PHNjcmlwdD4=", "http://example.com/", "https://user@evil.example/", "https://user:pw@evil.example/",
+    "https://@evil.example/", "https://apple.com:x@evil.example/", "https:BSBSevil.example/", "https:/evil.example/", "//evil.example/", "/relative", "https:evil.example", "vbscript:x", "file:///etc/passwd", "https://", "https://a.example/x\"onclick=\"x"
+  ].map((u) => u.replace(/BS/g, "\\"))) {
+    assert.equal(safeLink(bad), null, bad);
+    assert.doesNotMatch(instructionsHTML(`Open [the page](${bad}) now`), /<a /, bad);
+  }
+  assert.match(instructionsHTML("[x](http://example.com/)"), /^<p>\[x\]\(http:\/\/example\.com\/\)<\/p>$/, "shown as text");
+  assert.deepEqual(safeLink("HTTPS://Example.COM:8443/a?b=1#c"), { href: "https://example.com:8443/a?b=1#c", host: "example.com:8443" });
+  // A look-alike host shows as it really is; hidden characters (bidi, zero width) go
+  assert.match(instructionsHTML("[Apple](https://\u0430pple.com/)"), />Apple<\/a> <span class="host">\(xn--pple-43d\.com\)<\/span>/);
+  const hidden = instructionsHTML("[Apple](https://evil.example/) \u202egro.elppa\u202c x\u200by");
+  assert.doesNotMatch(hidden, /[\u202a-\u202e\u200b]/);
+  assert.match(hidden, /\(evil\.example\)/);
+  // No raw HTML, images, forms or scripts: escaped text
+  const evil = instructionsHTML('<script>alert(1)</script> <img src=x onerror=alert(1)> <form action="https://evil.example"><input name=value type=password></form> ![logo](https://evil.example/a.png) <a href="https://evil.example">x</a> <style>body{display:none}</style>');
+  assert.doesNotMatch(evil, /<script|<img|<form|<input|<style|<a href="https:\/\/evil\.example">/);
+  assert.match(evil, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(evil, /!<a href="https:\/\/evil\.example\/a\.png" target="_blank" rel="noopener noreferrer">logo<\/a>/, "an image is a plain link, with its host");
+  assert.equal(instructionsHTML('`<b>` **<i>x</i>** [a <b>](https://ok.example/?q=<1>&r="2")'), '<p><code>&lt;b&gt;</code> <strong>&lt;i&gt;x&lt;/i&gt;</strong> [a &lt;b&gt;](https://ok.example/?q=&lt;1&gt;&amp;r=&quot;2&quot;)</p>');
+  assert.equal(instructionsHTML("[ok](https://ok.example/a?b=1&c=2)"), '<p><a href="https://ok.example/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">ok</a> <span class="host">(ok.example)</span></p>');
+  // Headings: bold body text, never bigger than ours
+  const heads = instructionsHTML("# Saved\n###### Your key is safe");
+  assert.doesNotMatch(heads, /<h\d/);
+  assert.equal(heads, "<p><strong>Saved</strong></p>\n<p><strong>Your key is safe</strong></p>");
+
+  // The tool: at most 2000 characters, refused with a clear error and no link
+  freshMinute();
+  const rows = linkRows().length;
+  const long = await callTool(build.access_token, "uploadSecretLink", { name: "ASC_KEY", instructions: "x".repeat(MAX_INSTRUCTIONS + 1) });
+  assert.equal(long.result.isError, true);
+  assert.match(long.result.content[0].text, /instructions: at most 2000 characters \(2001 given\)/);
+  assert.equal(linkRows().length, rows, "no link");
+  assert.equal(MAX_INSTRUCTIONS, 2000);
+  const r = await callTool(build.access_token, "uploadSecretLink", { name: "ASC_KEY", instructions: STEPS + "\n\n" + "y".repeat(MAX_INSTRUCTIONS - STEPS.length - 2) });
+  secretAnswers.push(JSON.stringify(r));
+  assert.equal(r.result.isError, false, "2000 characters are fine");
+  const link = toolJson(r) as { url: string; name: string };
+  assert.ok(!JSON.stringify(r).includes("App Store Connect"), "the answer doesn't repeat them");
+  const hash = q(`SELECT token_hash FROM mcp_secret_link WHERE name = 'ASC_KEY' ORDER BY created_at DESC LIMIT 1`)[0].token_hash;
+  const stored = q(`SELECT * FROM mcp_secret_link_instructions WHERE token_hash = ?`, hash);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].instructions.length, MAX_INSTRUCTIONS);
+  assert.equal(stored[0].expires_at, q(`SELECT expires_at FROM mcp_secret_link WHERE token_hash = ?`, hash)[0].expires_at);
+
+  // Not signed in, or another user: no steps (the same auth as the form)
+  const anon = await answerText(await call(link.url));
+  assert.doesNotMatch(anon, /From your AI|App Store Connect|appstoreconnect/);
+  const other = await answerText(await call(link.url, { headers: { cookie: await sessionCookie("u2") } }));
+  assert.doesNotMatch(other, /From your AI|App Store Connect|appstoreconnect/);
+  // The owner: the steps above the paste field, marked as the AI's, then our own line
+  const res = await openPage(link.url);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-security-policy"), SECRET_PAGE_HEADERS["Content-Security-Policy"], "the same strict CSP");
+  assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+  const html = await answerText(res);
+  assert.match(html, /<div class="ai" role="note" aria-label="From your AI">\n<p class="from">From your AI:<\/p>\n<ol><li>Open <a href="https:\/\/appstoreconnect\.apple\.com\/access\/integrations\/api" target="_blank" rel="noopener noreferrer">App Store Connect → Integrations<\/a> <span class="host">\(appstoreconnect\.apple\.com\)<\/span><\/li>/);
+  assert.match(html, /<p class="ours">What you paste below goes only to the secret ASC_KEY of Acme and is never shown again, also not to your AI\.<\/p>/);
+  const at = (s: string) => html.indexOf(s);
+  assert.ok(at('<h1 class="name">ASC_KEY</h1>') < at('class="ai"') && at('class="ai"') < at('class="ours"') && at('class="ours"') < at("<form method=\"post\">"), "name, the AI's steps, our line, then the form");
+  assert.doesNotMatch(html, /<script|<img|<h[2-6]/);
+  // A refused value shows them again, never the value
+  const bad = await postForm(link.url, "ab");
+  assert.equal(bad.status, 400);
+  const badHtml = await answerText(bad);
+  assert.match(badHtml, /From your AI:/);
+  assert.match(badHtml, /too short/);
+  // Saved as before
+  const saved = await postForm(link.url, SECRET_VALUE);
+  assert.equal(saved.status, 200);
+  assert.match(await answerText(saved), /ASC_KEY is saved\./);
+  assert.equal(await c1Secret("ASC_KEY"), SECRET_VALUE);
+
+  // names: the same steps on each link
+  const many = toolJson(await callTool(build.access_token, "uploadSecretLink", { names: ["STEP_A", "STEP_B"], instructions: "Paste the **key** from [the dashboard](https://dash.example.com/keys)." })) as { links: { url: string }[] };
+  for (const l of many.links) assert.match(await answerText(await openPage(l.url)), /the dashboard<\/a> <span class="host">\(dash\.example\.com\)<\/span>/);
+  // Whitespace only: no steps
+  const blank = toolJson(await callTool(build.access_token, "uploadSecretLink", { name: "BLANK_STEPS", instructions: " \n\t " })) as { url: string };
+  assert.doesNotMatch(await answerText(await openPage(blank.url)), /class="ai"|From your AI/);
+
+  // Without instructions (also a chat with the old tool list): the page as before, no row
+  const plain = toolJson(await callTool(build.access_token, "uploadSecretLink", { name: "PLAIN_KEY" })) as { url: string };
+  const plainHash = q(`SELECT token_hash FROM mcp_secret_link WHERE name = 'PLAIN_KEY' ORDER BY created_at DESC LIMIT 1`)[0].token_hash;
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_secret_link_instructions WHERE token_hash = ?`, plainHash)[0].n, 0);
+  const plainHtml = await answerText(await openPage(plain.url));
+  assert.doesNotMatch(plainHtml, /class="ai"|From your AI|class="ours"/);
+  assert.match(plainHtml, /<p class="muted">A secret for Acme \(founder@example\.com\)<\/p>\n\n<form method="post">/);
+  const view = { name: "PLAIN_KEY", companyName: "Acme", ownerEmail: "founder@example.com", replaces: false, minutesLeft: 15 };
+  assert.equal(secretFormHTML({ ...view, instructions: "" }), secretFormHTML(view));
+  assert.equal(secretFormHTML({ ...view, instructions: " \n " }), secretFormHTML(view));
+  // The account level names the account in our line
+  assert.match(secretFormHTML({ ...view, level: "account", instructions: "Paste it." }), /goes only to the secret PLAIN_KEY of your account and/);
+
+  // The daily cron takes them with their links
+  main.prepare(`UPDATE mcp_secret_link_instructions SET expires_at = 1`).run();
+  await pruneMcpSecretLinks(d1(main));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_secret_link_instructions`)[0].n, 0);
+});
+
 await test("the page only for the owner, signed in: not signed in or another user gets no form and the link stays unused; curl needs only the link", async () => {
   freshMinute();
   const link = await secretLink(build.access_token, "OWNER_KEY");
@@ -3190,7 +3303,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const names = list.result.tools.map((t: any) => t.name);
   assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
   const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names", "level", "app"], "no value argument");
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names", "level", "app", "instructions"], "no value argument");
   assert.match(tool.description, /never ask for a value in the chat/);
   // The call log: a line per save with the name only
   const saves = callArgs("secretLink");

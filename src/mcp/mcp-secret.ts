@@ -38,6 +38,12 @@
 // error, and never put back into the page. The call log gets one line
 // ("secretLink", the name only); the company chat one note.
 //
+// instructions (optional, at most MAX_INSTRUCTIONS characters): markdown
+// the founder's AI wrote to help them get the key (the page where it's made,
+// the steps, what to paste), shown on the page above the paste field, as a
+// small safe subset in a box marked as the AI's (pages/secret-instructions.ts),
+// stored per link (migration 0173) and gone with it.
+//
 // The same links carry a Claude routine's API token (setRoutineTrigger,
 // routine-triggers.ts): the row's routine_events is set (migration 0044)
 // and its name is the routine's trig_ id. The page asks for the token, the
@@ -76,6 +82,7 @@ import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL } from "./mcp-note";
 import { noteValue, type McpDeps } from "./mcp-tools";
 import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML } from "./pages/mcp-secret";
+import { MAX_INSTRUCTIONS, cleanInstructions, instructionsError } from "./pages/secret-instructions";
 import type { ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
@@ -106,10 +113,14 @@ const PAGE_ONLY = "This link replaces a secret that exists, or sets the owner's 
 export async function createSecretLink(
   db: D1Database,
   origin: string,
-  l: { grantId: string; companyId: string; name: string; replace?: boolean; routineEvents?: string[]; level?: SecretLevel }
+  l: { grantId: string; companyId: string; name: string; replace?: boolean; routineEvents?: string[]; level?: SecretLevel; instructions?: string }
 ): Promise<{ url: string; expiresAt: string; curl: string }> {
   const token = "opsl_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + SECRET_LINK_TTL_MS;
+  // The AI's steps for the page (migration 0173), before the link exists
+  if (l.instructions) {
+    await db.prepare(`INSERT INTO mcp_secret_link_instructions (token_hash, instructions, expires_at) VALUES (?, ?, ?)`).bind(await hashOf(token), l.instructions, expires).run();
+  }
   // The level only when it isn't the company's (its column: migration 0100)
   const level = l.level && l.level !== "company" ? l.level : null;
   await db
@@ -131,15 +142,25 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       "Add an API key (a secret) for the apps, or replace one, with a one-time link; never ask for a value in the chat or put one in a tool call. " +
       "The founder opens it signed in (as the owner) and pastes the value, or, for a new name only, your shell sends it with the answer's curl command, the value from stdin (a replacement or an account secret: only the page). " +
       `One use, ${MINUTES} minutes. The value is never shown again, also not to you. level: "company" (default), "app" with app, or "account" (the owner's own, for all their companies); the most specific wins. ` +
-      `names: up to ${SECRET_LINKS_PER_CALL} links at once (also for the move kit, ${MOVE_KIT_INSTALL}). More: readSkill start-my-business account-and-team.md.`,
+      `names: up to ${SECRET_LINKS_PER_CALL} links at once (also for the move kit, ${MOVE_KIT_INSTALL}). ` +
+      "instructions: for a key from another site, short markdown the page shows above the paste field: a link to the exact page where the key is made, the steps, and what to paste. More: readSkill start-my-business account-and-team.md.",
     inputSchema: z.object({
       name: z.string().optional().describe("Capital letters, digits and _, e.g. OPENAI_API_KEY"),
       names: z.array(z.string()).optional().describe(`Several names (one link each), at most ${SECRET_LINKS_PER_CALL}`),
       level: z.string().optional().describe('"company" (default), "app" (with app) or "account"'),
-      app: z.string().optional().describe('The app, for level "app"')
+      app: z.string().optional().describe('The app, for level "app"'),
+      instructions: z
+        .string()
+        .optional()
+        .describe(
+          `Optional: markdown for the page, at most ${MAX_INSTRUCTIONS} characters, one step per line, e.g. "1. Open [App Store Connect → Integrations](https://appstoreconnect.apple.com/access/integrations/api)", "2. Click Generate API Key", "3. Paste the key below". Lists, **bold**, \`code\` and https links only`
+        )
     }),
-    execute: async ({ name: raw, names: many, level: rawLevel, app }) => {
+    execute: async ({ name: raw, names: many, level: rawLevel, app, instructions: rawSteps }) => {
       if (!ctx.mcp) return { error: "Secret links are for connected agents (MCP) only." };
+      const badSteps = rawSteps === undefined ? null : instructionsError(rawSteps);
+      if (badSteps) return { error: badSteps };
+      const instructions = rawSteps === undefined ? undefined : cleanInstructions(rawSteps) || undefined;
       const level = parseLevel(rawLevel, app);
       if (typeof level !== "string") return level;
       // The owner's own account: their link only (tool-roles.ts toolRole too)
@@ -189,7 +210,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
           if (!links.length) return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.${payLifts(ctx.mcp.origin, ctx.mcp.chatgpt)}` };
           break;
         }
-        const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists, level });
+        const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists, level, instructions });
         links.push({ name: w.name, url: link.url, replaces: w.exists, curl: link.curl });
         expiresAt = link.expiresAt;
       }
@@ -409,6 +430,10 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
       return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined, routine: !!routineEvents }), session ? 403 : 401);
     }
   }
+  // The AI's steps for this link, if any (none before migration 0173)
+  const instructions = routineEvents || !page
+    ? null
+    : ((await env.DB.prepare(`SELECT instructions FROM mcp_secret_link_instructions WHERE token_hash = ?`).bind(hash).first<{ instructions: string }>().catch(() => null))?.instructions ?? null);
   const form = (status: number, error?: string) =>
     html(
       secretFormHTML({
@@ -419,6 +444,7 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
         minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000),
         routineEvents: routineEvents ?? undefined,
         level: link.level ? levelText(link.level as SecretLevel) : undefined,
+        instructions: instructions ?? undefined,
         error
       }, brandOfHost(url.hostname)),
       status
@@ -520,7 +546,10 @@ async function secretLink(request: Request, env: Env, ctx: Pick<ExecutionContext
 
 /** The daily cron: links a day after they expired. */
 export async function pruneMcpSecretLinks(db: D1Database): Promise<void> {
-  await db.prepare(`DELETE FROM mcp_secret_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
+  const before = Date.now() - 86400_000;
+  await db.prepare(`DELETE FROM mcp_secret_link WHERE expires_at < ?`).bind(before).run();
+  // ... and their instructions (none before migration 0173)
+  await db.prepare(`DELETE FROM mcp_secret_link_instructions WHERE expires_at < ?`).bind(before).run().catch(() => {});
 }
 
 // ---------- The link: the company DO's side ----------
