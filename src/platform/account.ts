@@ -756,6 +756,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM mcp_session WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_token WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM routine_trigger WHERE grant_id IN ${grantsOf}`,
+    `DELETE FROM mcp_secret_link_instructions WHERE token_hash IN (SELECT token_hash FROM mcp_secret_link WHERE grant_id IN ${grantsOf})`,
     `DELETE FROM mcp_secret_link WHERE grant_id IN ${grantsOf}`,
     `DELETE FROM mcp_code WHERE user_id = ?`,
     `DELETE FROM company_delete_code WHERE user_id = ?`,

@@ -31,7 +31,7 @@ const STYLE = `
   .ai ol, .ai ul { padding-left: 20px; }
   .ai strong { font-weight: 600; }
   .ai code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
-  .ai .host { color: var(--muted); }
+  .ai .host { color: inherit; font-weight: 600; }
   .ours { color: var(--muted); font-size: 14px; margin: 0 0 16px; }`;
 
 /** Headers of every page here: the consent page's, and the form may only

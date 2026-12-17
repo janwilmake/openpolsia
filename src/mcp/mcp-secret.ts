@@ -119,7 +119,8 @@ export async function createSecretLink(
   const expires = Date.now() + SECRET_LINK_TTL_MS;
   // The AI's steps for the page (migration 0173), before the link exists
   if (l.instructions) {
-    await db.prepare(`INSERT INTO mcp_secret_link_instructions (token_hash, instructions, expires_at) VALUES (?, ?, ?)`).bind(await hashOf(token), l.instructions, expires).run();
+    // Without the table (migration not applied yet) the link still works, without its steps
+    await db.prepare(`INSERT INTO mcp_secret_link_instructions (token_hash, instructions, expires_at) VALUES (?, ?, ?)`).bind(await hashOf(token), l.instructions, expires).run().catch(() => {});
   }
   // The level only when it isn't the company's (its column: migration 0100)
   const level = l.level && l.level !== "company" ? l.level : null;
