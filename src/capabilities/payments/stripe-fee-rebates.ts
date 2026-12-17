@@ -58,8 +58,8 @@
 // again every 6 hours), never twice.
 //
 // A company that sells, or sold, through its founder's own Stripe account
-// (stripe-owner.ts) has its payments there read too: those with its tag and
-// a link of its own. Both accounts' payments are one month of the company,
+// (stripe-owner.ts) has its payments there read too: those with its tag, or
+// placed as its own by an event. Both accounts' payments are one month of the company,
 // with the brackets once; another company's on the same account are never
 // counted or refunded here.
 //
@@ -743,13 +743,15 @@ export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBAT
       )
         .bind(m, iso(monthRange(m).end * 1000 + limits.graceMs), mode)
         .run();
-      // ... and per company with a link on its founder's account that month (deleted since, too: the fee is the founder's)
+      // ... and per company that sold through its founder's account that
+      // month, or had a link there (deleted since, too: the fee is the founder's)
       if (mode !== "live") continue;
       await sharedRead(
         () =>
           env.DB.prepare(
-            `INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at) SELECT DISTINCT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_link
-             WHERE link_id IS NOT NULL AND created_at < ?3 AND (off_at IS NULL OR off_at >= ?4)
+            `INSERT INTO stripe_fee_month (company_id, mode, month, state, due_at)
+             SELECT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_link WHERE link_id IS NOT NULL AND created_at < ?3 AND (off_at IS NULL OR off_at >= ?4)
+             UNION SELECT company_id, 'live', ?1, 'due', ?2 FROM stripe_shared_company WHERE confirmed_at < ?3 AND (ended_at IS NULL OR ended_at >= ?4)
              ON CONFLICT(company_id, mode, month) DO NOTHING`
           )
             .bind(m, iso(monthRange(m).end * 1000 + limits.graceMs), iso(monthRange(m).end * 1000), iso(monthRange(m).start * 1000))

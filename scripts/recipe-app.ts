@@ -80,7 +80,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const body = new URLSearchParams(req.method === "POST" ? await req.text() : "");
     stripeCalls.push({ method: req.method, path: u.pathname + u.search, body, auth: req.headers.get("authorization") });
     const out: any = await stripeFake(req.method, u.pathname + u.search, body);
-    return Response.json(out?.error ? { error: out.error } : out, { status: out?.error ? Number(out.status) || 400 : 200 });
+    const { headers, ...answer } = out ?? {};
+    return Response.json(answer?.error ? { error: answer.error } : answer, { status: answer?.error ? Number(answer.status) || 400 : 200, headers });
   }
   throw new Error("no internet in tests: " + u.hostname);
 }) as typeof fetch;

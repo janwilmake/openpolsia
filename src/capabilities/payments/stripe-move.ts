@@ -109,7 +109,7 @@ export async function planPaymentsMove(
   if (!srcTest && !srcLive) {
     const shared = await isSharing(db, from.id);
     return err(
-      `${from.slug} has no Stripe account of its own, so there are no payments to move${shared ? " (its payment links are on the founder's own Stripe account, which serves every company only they are in)" : ""}: move it without withPayments.`
+      `${from.slug} has no Stripe account of its own, so there are no payments to move${shared ? " (its live payments are on the founder's own Stripe account, which serves every company only they are in)" : ""}: move it without withPayments.`
     );
   }
   if (o.staying.length) {
@@ -125,7 +125,7 @@ export async function planPaymentsMove(
       );
     }
     if (await isSharing(db, to.id)) {
-      return err(`${to.slug} sells through the founder's own Stripe account, and two Stripe accounts can't be merged. Switch its payment links off first (stripeStatus there), or move without withPayments.`);
+      return err(`${to.slug} sells through the founder's own Stripe account, and two Stripe accounts can't be merged. Move without withPayments (the app then uses ${to.slug}'s payments).`);
     }
     if (srcLive.created_for_email || srcLive.onboarding_for_email || srcLive.onboarded_by_email) {
       return err(`${from.slug}'s live Stripe account is in a client's name (setupPayments for): it goes with that company's handover, not to another company of the founder.`);

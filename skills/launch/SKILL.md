@@ -5,7 +5,7 @@ description: "Launch an offer for the founder's OpenPolsia company and take paym
 
 # Launch
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you turn interest into the first sale. Payments go through OpenPolsia's Stripe: the company has its own Stripe account inside OpenPolsia, so there is no Stripe account or key to ask the founder for. The files of this skill:
+You are the founder's own Claude, working through the OpenPolsia connector. Here you turn interest into the first sale. Payments go through OpenPolsia's Stripe: the company has its own Stripe account inside OpenPolsia (or, for a company only the founder is in, the founder's own one, shared by those companies), so there is no Stripe account or key to ask the founder for. The files of this skill:
 
 - payments.md: Stripe calls, checkout in an app, live mode. Read it before the first Stripe call.
 - invoices.md: an invoice through Stripe, and a quote.

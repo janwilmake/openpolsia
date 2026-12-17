@@ -368,7 +368,7 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
       .prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT company_id, ?2, role, invited_by, ?5 FROM company_invite WHERE token_hash = ?1 AND ${ours}`)
       .bind(tokenHash, user.id, now, null, at)
   ];
-  // Its owner started selling through their own Stripe account just now
+  // Its owner's first live payment write through their own Stripe account just now
   // (migration 0115's trigger): nobody joined
   const [took] = await db.batch(batch).catch((e) => {
     if (refusedBySharing(e)) return [];

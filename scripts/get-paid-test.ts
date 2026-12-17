@@ -146,7 +146,7 @@ await test("Stripe once per founder, on for everyone: alone and no account for a
   main.exec(`DELETE FROM stripe_account WHERE company_id = 'c-gus'`);
   company("c-gus2", "gus", "Gus Two");
   const shared = await at("gus", "?company=c-gus2");
-  assert.ok(/Gus Two<\/b> takes payments through your own Stripe account \(sold by Gus Ltd\), by payment link\./.test(shared) && !/Open Stripe|Opening Stripe/.test(shared) && /make%20something%20people%20can%20buy/.test(shared), shared);
+  assert.ok(/Gus Two<\/b> takes payments through your own Stripe account \(sold by Gus Ltd\), with nothing to set up\./.test(shared) && !/Open Stripe|Opening Stripe/.test(shared) && /make%20something%20people%20can%20buy/.test(shared), shared);
   shots("get-paid-shared.html", shared);
   // Off for it: as before, its own form
   assert.match(await body("gus", "?company=c-gus2"), /Opening Stripe(&#39;|')s form/);

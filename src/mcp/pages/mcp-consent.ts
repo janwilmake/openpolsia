@@ -279,24 +279,8 @@ export function ownerAccountPageHTML(v: { companyName: string; seller: string; p
     "One Stripe account for your companies",
     `<h1>Use this Stripe account for all your companies?</h1>
 <p class="muted">The verified account of ${escapeHtml(v.companyName)}, with no sales yet.</p>
-<ul class="gone"><li>Customers buy from <strong>${escapeHtml(v.seller)}</strong>, by payment link.</li>${v.phone ? `<li>Support phone they see: ${escapeHtml(v.phone)}</li>` : ""}<li>Only for companies nobody else is in. You confirm each one.</li><li>${escapeHtml(v.companyName)} has no account of its own afterwards.</li><li>Stripe sees them as one seller: a problem with one can pause payments for all.</li></ul>
+<ul class="gone"><li>Customers buy from <strong>${escapeHtml(v.seller)}</strong>, with nothing to set up per company: checkouts, payment links, subscriptions, coupons, refunds.</li>${v.phone ? `<li>Support phone they see: ${escapeHtml(v.phone)}</li>` : ""}<li>Only for companies nobody else is in. Each one's sales are marked with its name; they can see each other's data there.</li><li>Before someone joins a company, it needs its own Stripe account. What was sold stays on this one.</li><li>${escapeHtml(v.companyName)} has no account of its own afterwards.</li><li>Stripe sees them as one seller: a problem with one can pause payments for all.</li></ul>
 <form method="post" action="${escapeHtml(action)}">
-<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
-</form>`
-  );
-}
-
-/** A payment link on the founder's own account. confirm: the company's
- *  first one, where they say it is theirs (stripe-owner.ts confirmText; the
- *  server checks the box). */
-export function sharedLinkPageHTML(v: { companyName: string; what: string[]; makes: boolean; confirm: string | null }, action: string): string {
-  return page(
-    v.makes ? "Make a payment link" : "Switch a payment link off",
-    `<h1>${v.makes ? "Make this payment link" : "Switch this payment link off"}?</h1>
-<p class="muted">For ${escapeHtml(v.companyName)}, on your own Stripe account.${v.makes ? " Real money." : ""}</p>
-<ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
-<form method="post" action="${escapeHtml(action)}">
-${v.confirm ? `<div class="box"><label><input type="checkbox" name="mine" value="yes"> ${escapeHtml(v.confirm)}</label><br>Nobody can join it while it sells this way.</div>` : ""}
 <div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
 </form>`
   );

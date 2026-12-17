@@ -50,7 +50,7 @@ import {
 } from "./stripe-connect";
 import { BIG_VOLUME_TEXT, FEE_BPS, flatFeeOn, feeText, feeTextNow } from "./fee";
 import { BRACKETS_TEXT, bracketNote } from "./fee-tiers";
-import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
+import { handleStripeApi, stripeError, whyNotLive, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "../files/images";
 import { filePathError } from "../files/files";
 import { moneyText as money } from "./stripe-connect";
@@ -59,7 +59,7 @@ import type { CompanyStripe } from "./stripe-apps";
 import { DEFAULT_BRAND, companyBrand, linkSite } from "../../platform/brand";
 import { localMethodsNote, localMethodsOn } from "./stripe-local-methods";
 import { isSharing, sharingBlocker } from "./stripe-sharing";
-import { makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, ownerAccountFor, runSharedRequest, sellerError, sharedOn, sharedRequest, sharedView, supportPhoneOf } from "./stripe-owner";
+import { liveAccountIdOf, makeOwnerAccount, onlyItsOwner, ownerAccountCandidate, sellerError, sharedOn, sharedView, supportPhoneOf } from "./stripe-owner";
 import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
 import { countryName, stripeCountryFor, stripeCountryRefusal } from "./stripe-countries";
 
@@ -67,9 +67,11 @@ export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
 export const STRIPE_BRANDING_ACTION = "stripe_branding_live";
 export const STRIPE_APP_RULE_ACTION = "stripe_app_rule";
-/** This company's verified, unused account becomes the founder's own, and a
- *  payment link on it made or switched off (stripe-owner.ts) */
+/** This company's verified, unused account becomes the founder's own
+ *  (stripe-owner.ts) */
 export const STRIPE_OWNER_ACCOUNT_ACTION = "stripe_owner_account";
+/** A payment link on it made or switched off, the old way (before 17 Dec
+ *  2026): a card still open closes; live requests go as any other now */
 export const STRIPE_SHARED_LINK_ACTION = "stripe_shared_link";
 /** Every card that touches the live Stripe account, which is the owner's
  *  identity (members.ts): only the owner approves or edits these; anyone
@@ -205,8 +207,8 @@ export async function holdLiveRequest(
   });
   if (same) return { cardId: same.id, existing: true };
   if (held.body.length + held.query.length > 3000) return { error: "This live request is too large to ask the founder about. Split it up.", status: 400 };
-  const live = await getAccount(c.env.DB, c.companyId, "live");
-  const { lines: what, currency } = await describeHeldWithCurrency(c.env, live?.account_id || null, held);
+  const live = await liveAccountIdOf(c.env, c.companyId, () => onlyItsOwner(c.env.DB, c.sql, c.companyId));
+  const { lines: what, currency } = await describeHeldWithCurrency(c.env, live, held);
   const who = via === "mcp" ? "Your connected agent" : holder.startsWith("app:") ? `Your app ${holder.split(":")[1]}` : "The AI";
   const out = createCard(
     c.sql,
@@ -310,8 +312,8 @@ async function askKindApproval(c: ApprovalContext, held: HeldRequest, holder: st
     } catch {}
     return answer(`A card asks them (${open.id}).`);
   }
-  const live = await getAccount(c.env.DB, c.companyId, "live");
-  const example = await describeHeld(c.env, live?.account_id || null, held);
+  const live = await liveAccountIdOf(c.env, c.companyId, () => onlyItsOwner(c.env.DB, c.sql, c.companyId));
+  const example = await describeHeld(c.env, live, held);
   const out = appRuleCard(c, { app, kind: kind.kind, allows, example: `${held.method} ${held.path}${held.query}\n${example.join("\n")}` });
   if ("error" in out) return answer(`No card can be added now (${out.error}).`);
   return answer(`A card now asks them (${out.cardId}).`);
@@ -384,7 +386,7 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
           body: h.method === "POST" ? h.body : undefined
         }),
         o.env,
-        { via: holder.startsWith("app:") ? "app" : "ai", companyId, approved: true, ...(p._via === "mcp" ? { logAs: "mcp_live" } : {}) }
+        { via: holder.startsWith("app:") ? "app" : "ai", companyId, approved: true, alone: () => onlyItsOwner(o.env.DB, o.sql, companyId), ...(p._via === "mcp" ? { logAs: "mcp_live" } : {}) }
       );
       const j = (await res.json().catch(() => ({}))) as any;
       if (!res.ok) return { error: `Not done: ${String(j?.error?.message || res.status).slice(0, 300)}`, close: true };
@@ -398,13 +400,10 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       if (!owner?.email) return { error: "The company's owner isn't known here.", close: true };
       const r = await makeOwnerAccount(o.env, { companyId, userId: owner.id, seller: String(p._seller || ""), supportEmail: owner.email, supportPhone: supportPhoneOf(p._phone) || null });
       if ("error" in r) return { error: r.error, close: true };
-      return { result: `Done: every company only you are in can take payments by payment link, with ${String(p._seller)} as the seller. You confirm each company once, on its first link.${r.phone ? ` Customers see support phone ${r.phone}.` : ""}` };
+      return { result: `Done: every company only you are in takes real payments on this account now, with ${String(p._seller)} as the seller and nothing to set up.${r.phone ? ` Customers see support phone ${r.phone}.` : ""}` };
     },
-    // A payment link on it, made or switched off
-    [STRIPE_SHARED_LINK_ACTION]: async (p) => {
-      const r = await runSharedRequest(o.env, o.sql, await company(), { path: String(p._path || ""), form: String(p._form || ""), ref: String(p._ref || "") });
-      return "error" in r ? { error: r.error, close: true } : r;
-    },
+    // Made before 17 Dec 2026: live requests on it are ordinary ones now
+    [STRIPE_SHARED_LINK_ACTION]: async () => ({ error: "This kind of card is gone: ask your agent to send the request again (stripeWrite live).", close: true }),
     // Open Stripe's verification for live payments
     [STRIPE_ONBOARD_ACTION]: async (p) => {
       const companyId = await company();
@@ -636,26 +635,14 @@ async function sendStripeRequest(
   if (!c.env || !stripe?.available()) return { error: "Payments aren't available here." };
   if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
   if (body !== undefined && method !== "POST") return { error: "body is for POST only: a DELETE sends none." };
-  if (mode === "live") {
-    // Through the founder's own account (stripe-owner.ts), when that is the company's way
-    const s = await sharedRequest(c.env, c.sql, c.companyId, { method, path, form: body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString() });
-    if (s && "hold" in s) {
-      const title = s.hold.link ? "Live payments: switch off a payment link" : "Live payments: make a payment link";
-      const card = ownerAccountCard(c, STRIPE_SHARED_LINK_ACTION, title, `Your connected agent asks for it, on your own Stripe account. It runs once when you confirm it on ${linkSite(c.linkOrigin).host}.`, {
-        what: s.hold.what.map(oneLine).join("\n"),
-        _path: path,
-        _form: s.hold.form
-      });
-      return "error" in card ? card : waitsForFounder(c, card, `${method} ${path}`);
-    }
-    if (s) return "error" in s ? s : { status: s.status, mode, body: s.body };
-  }
   const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
-  if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
+  if (!key) return { error: mode === "live" ? await whyNotLive(c.env, c.companyId, "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card).") : "Payments aren't set up for this company yet. Try again in a minute." };
   const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
   // A live write: held for the founder (a card), never sent from here
   const holds = mode === "live" && method !== "GET";
   let held: { cardId: string; existing: boolean } | null = null;
+  // The founder's own account for a company only they are in (stripe-owner.ts): the company's own record of who was in it
+  const alone = () => onlyItsOwner(c.env!.DB, c.sql, c.companyId);
   const res = await handleStripeApi(
     new Request(`https://${STRIPE_API_HOST}${path}`, {
       method,
@@ -673,6 +660,7 @@ async function sendStripeRequest(
           companyId: c.companyId,
           logAs: "mcp_live",
           holdLiveWrites: true,
+          alone,
           approve: async (h, holder) => {
             const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card"), linkOrigin: c.linkOrigin }, h, holder, "mcp");
             if ("error" in out) return stripeError(out.status, out.error);
@@ -680,7 +668,7 @@ async function sendStripeRequest(
             return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
           }
         }
-      : { via: "ai", companyId: c.companyId, logAs: `mcp_${mode}` }
+      : { via: "ai", companyId: c.companyId, logAs: `mcp_${mode}`, alone }
   );
   if (held) {
     const { cardId, existing } = held as { cardId: string; existing: boolean };
@@ -711,13 +699,17 @@ async function sendStripeRequest(
 }
 
 const STRIPE_NOT_THERE = "Not there: accounts, transfers, payouts, application fees, webhook endpoints.";
+/** The founder's own account, shared by their solo companies (stripe-owner.ts):
+ *  a prompt rule, no check (Jan, 17 Dec 2026: it is all the founder's) */
+const STRIPE_SHARED_RULE =
+  "Live mode may be the founder's own Stripe account, shared by their other solo companies: only read and change this company's objects (metadata openpolsia_company), and limit coupons to this company's products (applies_to), since promotion codes work across the whole account.";
 
 /** stripeRead (MCP only): GET on Stripe's API, test or live, at once. No
  *  method parameter, and no other keys (strict): a POST or a body is
  *  refused, never sent as a read. */
 export function stripeReadTool(c: StripeToolsContext) {
   return tool({
-    description: `See anything in the company's Stripe account (payments, customers, products): a GET on the Stripe API (https://docs.stripe.com/api), its paths and query. Test or live, at once; changes nothing. ${STRIPE_NOT_THERE}`,
+    description: `See anything in the company's Stripe account (payments, customers, products): a GET on the Stripe API (https://docs.stripe.com/api), its paths and query. Test or live, at once; changes nothing. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE}`,
     inputSchema: z
       .object({
         mode: z.enum(["test", "live"]),
@@ -733,7 +725,7 @@ export function stripeReadTool(c: StripeToolsContext) {
  *  tool for both methods: both are writes with the same safeguard. */
 export function stripeWriteTool(c: StripeToolsContext) {
   return tool({
-    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency.`,
+    description: `Create, change or delete in the company's Stripe account (products, prices, payment links, coupons, refunds): a POST or DELETE on the Stripe API (https://docs.stripe.com/api). Test mode runs at once. A live write never runs here: it waits for the founder's click on the confirm link in the answer (one use, 15 minutes). Give them the link, say what it does, don't send it again. ${STRIPE_NOT_THERE} ${STRIPE_SHARED_RULE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day and about €500 a day per currency, per company (on the founder's own Stripe account: for all their companies on it together).`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["POST", "DELETE"]),
@@ -811,7 +803,7 @@ export function stripeTools(c: StripeToolsContext) {
         // iDEAL and the like that aren't on, and why (stripe-local-methods.ts)
         const offMethods: string[] = [];
         for (const mode of STRIPE_MODES) {
-          const id = (await getAccount(env.DB, c.companyId, mode))?.account_id || (mode === "live" && shared?.sharing ? (await ownerAccountFor(env.DB, c.companyId))?.account_id : null);
+          const id = mode === "live" ? await liveAccountIdOf(env, c.companyId, () => onlyItsOwner(env.DB, c.sql, c.companyId)) : (await getAccount(env.DB, c.companyId, mode))?.account_id;
           if (id && localMethodsOn(env, mode)) offMethods.push(...(await localMethodsNote(env.DB, id)).map((l) => `${mode}: ${l}`));
         }
         await c.apps!.settleTrust();
@@ -827,7 +819,7 @@ export function stripeTools(c: StripeToolsContext) {
                   : `${client.email}: we emailed them the link to Stripe's verification; not done yet. setupPayments with for {"email": "${client.email}"} sends it again.`
               }
             : {}),
-          keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
+          keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" || shared?.text ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           ...(offMethods.length ? { localPaymentMethods: offMethods } : {}),
           apps: c.apps!.stripeApps(),
           // Live versions put there by someone who isn't an admin or the owner: no live key (apps.ts trusted)
@@ -876,7 +868,7 @@ export function stripeTools(c: StripeToolsContext) {
                 .optional()
                 .describe('Once: make this verified, unused Stripe account the founder\'s own for all their solo companies. The name customers buy from (ask). A confirm link. Never for a client\'s company'),
               supportPhone: z.string().optional().describe("With seller: the support phone customers see, like +31612345678 (ask)"),
-              own: z.boolean().optional().describe("This company's own Stripe account instead of the founder's (more than payment links, or before someone joins)")
+              own: z.boolean().optional().describe("This company's own Stripe account instead of the founder's (needed before someone joins)")
             }
           : {})
       }),
@@ -895,7 +887,7 @@ export function stripeTools(c: StripeToolsContext) {
           const name = seller.trim();
           const phone = supportPhoneOf(supportPhone);
           if (supportPhone && !phone) return { error: "supportPhone: with the country code, like +31612345678." };
-          const card = ownerAccountCard(c, STRIPE_OWNER_ACCOUNT_ACTION, "Use this Stripe account for all your companies", `Customers of every company only you are in then buy from ${name}, by payment link. This company has no account of its own afterwards.`, { seller: name, ...(phone ? { supportPhone: phone } : {}), _seller: name, _phone: phone });
+          const card = ownerAccountCard(c, STRIPE_OWNER_ACCOUNT_ACTION, "Use this Stripe account for all your companies", `Every company only you are in then takes real payments on it, with nothing to set up; customers buy from ${name}. This company has no account of its own afterwards.`, { seller: name, ...(phone ? { supportPhone: phone } : {}), _seller: name, _phone: phone });
           return "error" in card ? card : waitsForFounder(c, card, "Use this Stripe account for all the founder's companies");
         }
         // The country: as said (checked before any card: one Stripe doesn't take failed only after the founder's yes before),
@@ -961,7 +953,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account. Its payment links move there by themselves, at the same prices; then people can join. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. ${say.replace(/ Say so if that's wrong\.$/, "").replace(/: Stripe's form opens where you left off\.$/, ".")} OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
+            body: `${(await isSharing(env.DB, c.companyId)) ? "The company gets its own account: new payments go there once Stripe verified it, then people can join. What was sold stays on your own Stripe account, and running subscriptions keep charging there. " : ""}Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. ${say.replace(/ Say so if that's wrong\.$/, "").replace(/: Stripe's form opens where you left off\.$/, ".")} OpenPolsia's fee is ${feeTextNow(env)}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",

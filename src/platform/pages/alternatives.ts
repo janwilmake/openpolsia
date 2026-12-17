@@ -69,7 +69,7 @@ const OURS = {
   hosting: "Website and apps at name.openpolsia.app or your domain: preview, rollback, a database per app",
   domain: "Buy one (Cloudflare's price + 10%) or bring yours; site, email and SSL set up",
   email: "A company inbox your AI reads and answers, email from your apps, a newsletter to sign-ups",
-  payments: "A Stripe account per company, in your name; every live change waits for your click",
+  payments: "A Stripe account in your name, per company or one for all you run alone; every live change waits for your click",
   phone: "A business number forwarded to your mobile, voicemail by email (Twilio's price + 10%)",
   ads: "Opening soon: Google, Meta, Microsoft, Snapchat from our ad accounts; spend + 10%; you approve each campaign",
   social: "From your own accounts (LinkedIn, X, Bluesky, Threads and more); each post waits for your OK",

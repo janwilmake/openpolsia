@@ -69,7 +69,9 @@ function swap(code: string, from: string | RegExp, to: string): string {
 
 const emails: any[] = [];
 const stripeCalls: { method: string; path: string; body: URLSearchParams }[] = [];
-const customers = [{ id: "cus_ada", email: "ada@example.com" }];
+const customers: { id: string; email: string; metadata?: Record<string, string> }[] = [{ id: "cus_ada", email: "ada@example.com" }];
+/** The founder's own Stripe account, shared by their solo companies: the company the proxy names */
+let sharedAs: string | null = null;
 /** The app's gateway (the platform's sign-in API), as globalOutbound would route it */
 let gateway: AppGateway | null = null;
 globalThis.fetch = (async (input: any, init?: any) => {
@@ -83,7 +85,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (u.hostname === STRIPE_API_HOST) {
     const body = new URLSearchParams(req.method === "POST" ? await req.text() : "");
     stripeCalls.push({ method: req.method, path: u.pathname + u.search, body });
-    if (u.pathname === "/v1/customers") return Response.json({ data: customers.filter((c) => c.email === u.searchParams.get("email")) });
+    if (u.pathname === "/v1/customers") return Response.json({ data: customers.filter((c) => c.email === u.searchParams.get("email")) }, { headers: sharedAs ? { "openpolsia-company": sharedAs } : {} });
     if (u.pathname === "/v1/invoices") {
       if (u.searchParams.get("customer") !== "cus_ada") return Response.json({ data: [] });
       return Response.json({
@@ -674,6 +676,27 @@ await test("portal: Stripe invoices (no drafts, only Stripe's links) and the bil
     await login(t, "cy@example.com");
   } finally {
     customers.pop();
+    t.c.cleanup();
+  }
+});
+
+await test("portal on the founder's own Stripe account, shared by their solo companies: another company's customer with the same email is never found, shown or billed; its own is", async () => {
+  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: true, stripe: true }) }, { stripe: true });
+  try {
+    sharedAs = "co_acme";
+    customers[0].metadata = { openpolsia_company: "co_beta" };
+    stripeCalls.length = 0;
+    const cookie = await login(t, "ada@example.com");
+    const page = await (await t.req("/account", { cookie })).text();
+    assert.doesNotMatch(page, /<h2>Invoices<\/h2>|Payment details and subscriptions/);
+    assert.ok(!stripeCalls.some((c) => c.path.startsWith("/v1/invoices")), "no invoices of another company's customer");
+    assert.equal((await t.req("/account/billing", { method: "POST", cookie })).headers.get("location"), `https://${PREVIEW_HOST("shop")}/account`);
+    assert.ok(!stripeCalls.some((c) => c.path === "/v1/billing_portal/sessions"), "no billing portal for it");
+    customers[0].metadata = { openpolsia_company: "co_acme" };
+    assert.match(await (await t.req("/account", { cookie })).text(), /<h2>Invoices<\/h2>/, "its own customer: shown");
+  } finally {
+    sharedAs = null;
+    delete customers[0].metadata;
     t.c.cleanup();
   }
 });

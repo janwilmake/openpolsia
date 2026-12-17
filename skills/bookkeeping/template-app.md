@@ -204,7 +204,7 @@ ${ex.map((r) => `<tr><td>${r.date}</td><td>${esc(r.supplier)}</td><td>${esc(r.de
     let newest = Math.max(after, Number(meta("resume_newest") || 0));
     let added = 0;
     for (let i = 0; i < PAGES_PER_SYNC; i++) {
-      const qs = new URLSearchParams({ limit: "100", "created[gte]": String(after) });
+      const qs = new URLSearchParams({ limit: "100", "created[gte]": String(after), "expand[]": "data.source" });
       if (start) qs.set("starting_after", start);
       const res = await fetch(`https://${this.env.STRIPE_API_HOST}/v1/balance_transactions?${qs}`, { headers: { Authorization: "Bearer " + this.env.STRIPE_KEY } });
       const list = await res.json().catch(() => null);
@@ -212,8 +212,14 @@ ${ex.map((r) => `<tr><td>${r.date}</td><td>${esc(r.supplier)}</td><td>${esc(r.de
         console.error("Stripe balance transactions failed", res.status, JSON.stringify(list?.error?.message || list).slice(0, 200));
         return { error: true, added };
       }
+      // On the founder's own Stripe account, shared by their solo companies
+      // (this header names the company), only this company's: OpenPolsia
+      // marks each row with whose payment it is (openpolsia_company; a
+      // refund's or dispute's by its payment). Payouts are the founder's.
+      const company = res.headers.get("openpolsia-company");
       for (const b of list.data) {
         newest = Math.max(newest, b.created);
+        if (company && b.openpolsia_company !== company) continue;
         const kind = KINDS[b.reporting_category] || KINDS[b.type] || "other";
         const fresh = !this.sql.exec("SELECT 1 FROM stripe_tx WHERE id = ?", b.id).toArray().length;
         this.sql.exec(`INSERT INTO stripe_tx (id, date, kind, type, amount, fee, net, currency, description, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

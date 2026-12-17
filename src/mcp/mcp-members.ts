@@ -123,7 +123,7 @@ import { completeOwnerInvite, completeTransfer, transferBlockers, transferCarrie
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { isPaidCompany, payLifts } from "../platform/paid-limits";
-import { isSharing, sharedRead } from "../capabilities/payments/stripe-sharing";
+import { isSharing, SHARED_WARNING, sharedRead } from "../capabilities/payments/stripe-sharing";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { POST_RULE_ACTION, forgetPostRule } from "../capabilities/social/post-rule";
@@ -354,8 +354,8 @@ async function holdInvite(db: D1Database, v: { id: string; companyId: string; or
   ]);
 }
 
-/** The 15-minute cron: invites whose company no longer sells through its
- *  owner's Stripe account go out, each once, with a new link. One that was
+/** The 15-minute cron: invites whose company no longer shares its owner's
+ *  Stripe account (its own is verified) go out, each once, with a new link. One that was
  *  withdrawn or ran out doesn't. */
 export async function sendHeldInvites(env: Env, now = Date.now()): Promise<number> {
   const db = env.DB;
@@ -673,8 +673,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (made && billing) await db.prepare(`UPDATE company_invite SET billing = 1 WHERE id = ?`).bind(id).run();
       if (!made) return fail(full());
       await saveInviteWhy(db, id, { why, task });
-      // It sells through its owner's own Stripe account (stripe-owner.ts):
-      // the invite waits and goes out by itself (its link isn't given out)
+      // Its live payments run on its owner's own Stripe account
+      // (stripe-owner.ts): the invite waits for the company's own account
+      // and goes out by itself (its link isn't given out)
       if (await isSharing(db, c.id)) {
         // (An evaluation's invite never goes out)
         if (!isEvalGrant(state.grant)) await holdInvite(db, { id, companyId: c.id, origin: state.origin });
@@ -682,7 +683,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
           invited: email,
           role: r,
           waiting: true,
-          note: `Not sent yet: "${c.name}" takes payments through the founder's own Stripe account, and nobody can join while it does. We email ${email} by ourselves, within 15 minutes after one of these: its own account is ready (setupPayments with own; its payment links move there), or its payment links are off (stripeStatus lists them). Ask the founder which. revoke withdraws the invite.`
+          warning: SHARED_WARNING,
+          note: `Not sent yet. Tell the founder the warning in your own words. We email ${email} by ourselves within 15 minutes after "${c.name}"'s own Stripe account is verified (setupPayments with own: about 5 minutes for the founder). revoke withdraws the invite.`
         });
       }
       const url = state.origin + INVITE_PATH + token;
@@ -1241,7 +1243,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
         button: { label: `Join ${r.name}`, action: url.pathname }
       });
     }
-    if (await isSharing(env.DB, r.company_id)) return pageOf("Not yet", `${r.name} takes payments through its owner's own Stripe account. They sort that out first; then this link works.`, 409);
+    if (await isSharing(env.DB, r.company_id)) return pageOf("Not yet", `${r.name} first gets its own Stripe account (its payments run on its owner's own now). Then this link works.`, 409);
     if (!(await acceptInvite(env.DB, hash, user))) {
       const again = await read();
       if (again?.accepted_by === user.id) return onward(user.id);

@@ -240,9 +240,9 @@ export const CAPABILITIES: Capability[] = [
     ic: "pay",
     colors: ["#b3aaff", "#5b4fd6", "#140f3d"],
     title: "Stripe payments your AI sets up, you approve | OpenPolsia",
-    description: "Each company gets its own Stripe account: checkouts, payment links and prices set up by your AI, test mode first, every live Stripe write waits for your click.",
+    description: "A Stripe account in your name: checkouts, payment links and prices set up by your AI, test mode first, every live Stripe write waits for your click.",
     h1: "Take payments with Stripe. You hold the switch.",
-    bullets: ["A Stripe account per company, in your name", "Test mode first; live writes wait for your click", "Checkouts, payment links, prices, refunds"],
+    bullets: ["A Stripe account in your name, per company or one for all you run alone", "Test mode first; live writes wait for your click", "Checkouts, payment links, prices, refunds"],
     mock: {
       ask: "Add a €29 checkout for the starter pack.",
       rows: [
@@ -253,7 +253,7 @@ export const CAPABILITIES: Capability[] = [
       ]
     },
     can: [
-      ["Set up Stripe", "The company's own Stripe account, its live set-up and Checkout branding.", ["setupPayments", "stripeStatus"]],
+      ["Set up Stripe", "The company's own Stripe account, or yours for all companies you run alone; its live set-up and Checkout branding.", ["setupPayments", "stripeStatus"]],
       ["Prices and checkouts", "Products, prices, payment links and checkouts in your site, test mode first.", ["stripeWrite", "stripeRead"]],
       ["Test it end to end", "Test events and the event log, before real money moves.", ["testAppWrite", "appLogs"]],
       ["Rules for apps", "Which live Stripe requests your apps may make on their own.", ["decideApproval"]]
@@ -265,7 +265,7 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Plan", "A saved card with auto-recharge (payments in your apps)"],
-      ["Account", "Each company has its own Stripe account in your name; Stripe pays out to your bank"],
+      ["Account", "Each company has its own Stripe account in your name, or the companies you run alone share one of yours; Stripe pays out to your bank"],
       ["Safety", "Every live Stripe write waits for your click on a confirmation link; live refunds are capped per day"],
       ["Fee on sales", "<!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? Talk to us for a lower rate<!--/if:flat-->"]
     ],

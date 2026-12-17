@@ -198,8 +198,13 @@ ${pays.length ? `<h2>Payments</h2><table>${pays.map((x) => `<tr><td>${day(x.at)}
         console.error("Stripe charges failed", res.status, JSON.stringify(list?.error?.message || list).slice(0, 200));
         return { error: true, added };
       }
+      // On the founder's own Stripe account, shared by their solo companies
+      // (this header names the company), only this company's payments
+      // (OpenPolsia marks each with openpolsia_company)
+      const company = res.headers.get("openpolsia-company");
       for (const c of list.data) {
         newest = Math.max(newest, c.created);
+        if (company && c.openpolsia_company !== company) continue;
         if (c.status !== "succeeded" || !c.paid) continue;
         const email = String(c.billing_details?.email || c.receipt_email || "").trim().toLowerCase();
         if (!EMAIL.test(email)) continue;

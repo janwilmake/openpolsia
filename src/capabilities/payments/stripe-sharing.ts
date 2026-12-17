@@ -19,9 +19,14 @@ export const refusedBySharing = (e: unknown) => /stripe_shared: /.test(String((e
 export const isSharing = async (db: D1Database, companyId: string): Promise<boolean> =>
   !!(await sharedRead(() => db.prepare(`SELECT 1 AS x FROM stripe_shared_company WHERE company_id = ? AND ended_at IS NULL`).bind(companyId).first(), null));
 
+/** What the founder reads wherever an invite waits for the company's own
+ *  account (manageTeam, the dashboard, the emails). */
+export const SHARED_WARNING =
+  "Payments here run on your own Stripe account. Before someone joins, this company needs its own Stripe account (setupPayments with own). What was sold stays on your account, and running subscriptions keep charging there: Stripe doesn't move customers or subscriptions between accounts.";
+
 /** Why nobody can join, and the company can't change hands, in words for
  *  its owner; null when it doesn't share. */
 export async function sharingBlocker(db: D1Database, companyId: string): Promise<string | null> {
   if (!(await isSharing(db, companyId))) return null;
-  return "This company takes payments through its owner's own Stripe account, which is only for companies nobody else is in and stays with them. Switch its payment links off first (stripeStatus lists them).";
+  return SHARED_WARNING;
 }
