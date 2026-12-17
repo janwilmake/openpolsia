@@ -8,6 +8,7 @@
 
 import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../platform/brand";
+import { instructionsHTML } from "./secret-instructions";
 
 // The consent page's look (pages/mcp-consent.ts), with a text field
 const STYLE = `
@@ -23,7 +24,15 @@ const STYLE = `
   input[type="password"], input[type="text"] { width: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; margin: 0 0 12px; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--fg); border-radius: 6px; background: var(--fg); color: var(--bg); cursor: pointer; }
   a { color: inherit; }
-  .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }`;
+  .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }
+  .ai { border: 1px dashed var(--line); border-left: 3px solid var(--muted); border-radius: 6px; padding: 8px 12px; margin: 0 0 8px; font-size: 14px; overflow-wrap: anywhere; }
+  .ai .from { color: var(--muted); font-size: 13px; font-style: italic; margin: 0 0 4px; }
+  .ai p, .ai ol, .ai ul { margin: 0 0 6px; }
+  .ai ol, .ai ul { padding-left: 20px; }
+  .ai strong { font-weight: 600; }
+  .ai code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .ai .host { color: inherit; font-weight: 600; }
+  .ours { color: var(--muted); font-size: 14px; margin: 0 0 16px; }`;
 
 /** Headers of every page here: the consent page's, and the form may only
  *  post back here. */
@@ -57,6 +66,8 @@ export interface SecretFormView {
   routineEvents?: string[];
   /** The secret's level when not the company's: "account" or "app <name>" */
   level?: string;
+  /** Markdown the founder's AI wrote to help get the key (uploadSecretLink instructions) */
+  instructions?: string;
   error?: string;
 }
 
@@ -76,13 +87,25 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <p class="can">The token is on the routine's API trigger at claude.ai/code/routines (shown once; Regenerate makes a new one). This link works once, for ${left} more minute${left === 1 ? "" : "s"}. Nobody can read the token back: ${escapeHtml(brand.name)} only uses it to start this routine.</p>`
     );
   }
+  // The AI's steps, marked as theirs, then our own line on where the value goes
+  const steps = v.instructions ? instructionsHTML(v.instructions) : "";
+  const where = v.level === "account" ? "your account" : `${v.level ? `${escapeHtml(v.level)} of ` : ""}${escapeHtml(v.companyName)}`;
   return page(
     `Secret ${v.name}`,
     `<h1 class="name">${name}</h1>
 <p class="muted">${
       v.level === "account" ? `A secret of your account (${escapeHtml(v.ownerEmail)}), for every company you own` : `A secret for ${v.level ? `${escapeHtml(v.level)} of ` : ""}${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)})`
     }${v.replaces ? ". Saving replaces its current value" : ""}</p>
-${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
+${
+  steps
+    ? `<div class="ai" role="note" aria-label="From your AI">
+<p class="from">From your AI:</p>
+${steps}
+</div>
+<p class="ours">What you paste below goes only to the secret ${name} of ${where} and is never shown again, also not to your AI.</p>
+`
+    : ""
+}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="password" name="value" aria-label="Value of ${name}" placeholder="Value" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
 <button type="submit">Save</button>
