@@ -786,13 +786,13 @@ await test("Cloudflare refuses the hostname: no record is made, so nobody else c
   }
 });
 
-await test("a live version in a zone that is here: we make no record; the usual steps (proof, move, bare domain), with where the records go in on top; MX and TXT stay", async () => {
+await test("a live version in a zone that is here: we make no record but the domain itself's when it has none (no \"*\" covers it); the usual steps (proof, move, www), with where the records go in on top; MX and TXT stay", async () => {
   const { db, t } = boughtHereDb();
-  // The bare domain was another company's before: its proof is in the steps
+  // The bare domain was another company's before: the zone here proves it
   db.prepare(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('bought.com', 'c1', ?)`).run(new Date().toISOString());
   const free = await t.setupDomain.execute({ ...setupArgs, domain: "bought.com" });
-  // No record for the website (email's records, when it starts, are the mail provider's)
-  assert.deepEqual(siteRecs("bought.com"), []);
+  // Only the domain itself's record (email's records, when it starts, are the mail provider's)
+  assert.deepEqual(siteRecs("bought.com"), ["CNAME bought.com fallback.openpolsia.com"]);
   const w = free.addresses.find((x: any) => x.hostname === "bought.com");
   assert.equal(w.dnsHere, true);
   // A domain bought here: www goes to it, its record in the same steps
@@ -800,7 +800,8 @@ await test("a live version in a zone that is here: we make no record; the usual 
   assert.match(w.steps, /CNAME \| [^\n]*www[^\n]*fallback\.openpolsia\.com/);
   assert.equal(w.connectWithCloudflare, undefined);
   assert.match(w.steps, /^bought\.com's DNS is here, not at a provider: put the records below in with setupDomain addRecord[\s\S]*leave the MX and TXT records that are there alone/);
-  assert.match(w.steps, /TXT \| [^\n]*_openpolsia[^\n]*/, "the bare domain's proof");
+  assert.doesNotMatch(w.steps, /_openpolsia\.bought\.com/, "no TXT proof: the zone here proves it");
+  assert.deepEqual(q(db, `SELECT verified_at IS NOT NULL AS proven, cf_id IS NOT NULL AS made FROM custom_domain WHERE hostname = 'bought.com'`), [{ proven: 1, made: 1 }]);
   assert.doesNotMatch(free.note, /at the domain's provider/);
   // A site elsewhere: the two steps of a move
   const m = boughtHereDb();
@@ -920,6 +921,130 @@ await test("the steps view: a pending move shows the 2 nameservers; once active,
   const other = await toolsOf(d1, env)("c2", "other").domainSteps.execute({ domain: "example.com", share: false });
   assert.equal(other.progress, undefined);
   publicDns();
+});
+
+/** As socialmedialetter.com (18 Dec 2026): www.example.com connected and live
+ *  while the DNS was at a provider without ALIAS (stored provider "other",
+ *  no bare domain), then the DNS moved here; a resolver still answers the old
+ *  nameservers (their TTL). `apex`: what the bare domain has at the old DNS,
+ *  copied in by the move: our fallback's address (a CNAME to it here), an
+ *  old host's address, or nothing. */
+async function movedAfterWww(apex: "fallback" | "old" | "none") {
+  resetCf();
+  publicDns();
+  saas.clear();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
+  const acme = toolsOf(d1, env)("c1", "acme");
+  dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "ns1.old-host.nl." }]);
+  if (apex === "fallback") a("example.com", "104.18.0.1");
+  if (apex === "none") dns.delete("example.com|A");
+  const first = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(first.error, undefined, first.error);
+  assert.deepEqual(q(db, `SELECT hostname, provider FROM custom_domain WHERE zone = 'example.com'`), [{ hostname: "www.example.com", provider: "other" }]);
+  assert.equal(q(db, `SELECT * FROM domain_alias`).length, 0, "the old provider can't point the bare domain");
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE custom_domain SET verified_at = ?1, status = 'active', ssl_status = 'active', active_at = ?1, updated_at = ?1 WHERE hostname = 'www.example.com'`).run(now);
+  assert.equal(((await startDnsMove(env, "c1", "example.com")) as any).ok, true);
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  assert.deepEqual(q(db, `SELECT provider FROM custom_domain WHERE hostname = 'www.example.com'`), [{ provider: "cloudflare" }], "the move's activation: our provider");
+  // Moved before that was so (as socialmedialetter.com): the old provider stays stored
+  db.prepare(`UPDATE custom_domain SET provider = 'other' WHERE hostname = 'www.example.com'`).run();
+  return { db, env, acme };
+}
+
+await test("a www address connected before its DNS moved here (stored provider: the old one's; the resolver still answers the old nameservers): the steps say Cloudflare, and connect attaches the bare domain, as the redirect to www or as an address of its own", async () => {
+  const { db, acme } = await movedAfterWww("fallback");
+  // The steps of the live address: no old provider's (domainStatus stores ours)
+  const steps = await acme.domainSteps.execute({ domain: "example.com", share: false });
+  assert.equal(steps.addresses[0].hostname, "www.example.com");
+  assert.equal(steps.addresses[0].provider, "Cloudflare");
+  assert.equal(steps.progress.path, "moved");
+  assert.deepEqual(q(db, `SELECT provider FROM custom_domain WHERE hostname = 'www.example.com'`), [{ provider: "cloudflare" }]);
+  db.prepare(`UPDATE custom_domain SET provider = 'other' WHERE hostname = 'www.example.com'`).run();
+  // The default (www and bare): the bare domain comes along, made at Cloudflare at once (its record here leads to us)
+  const out = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.notSetUp, undefined, JSON.stringify(out.notSetUp));
+  assert.deepEqual(q(db, `SELECT hostname, primary_hostname, verified_at IS NOT NULL AS proven, cf_id IS NOT NULL AS made FROM domain_alias`), [{ hostname: "example.com", primary_hostname: "www.example.com", proven: 1, made: 1 }]);
+  assert.deepEqual(q(db, `SELECT provider FROM custom_domain WHERE hostname = 'www.example.com'`), [{ provider: "cloudflare" }], "stored: ours");
+  assert.deepEqual(out.addresses[0].bareDomain && [out.addresses[0].bareDomain.hostname, out.addresses[0].bareDomain.added], ["example.com", true]);
+  assert.equal(recs("example.com").filter((r) => / example\.com fallback/.test(r)).length, 1, "its record as it was");
+  // The bare domain alone (www unticked): never "Your provider can't point example.com itself to us"
+  const exact = await movedAfterWww("fallback");
+  const bare = await exact.acme.setupDomain.execute({ ...setupArgs, www: false, domain: "example.com" });
+  assert.equal(bare.error, undefined, bare.error);
+  assert.equal(bare.notSetUp, undefined, JSON.stringify(bare.notSetUp));
+  assert.deepEqual(q(exact.db, `SELECT hostname, provider, verified_at IS NOT NULL AS proven, cf_id IS NOT NULL AS made FROM custom_domain WHERE hostname = 'example.com'`), [{ hostname: "example.com", provider: "cloudflare", proven: 1, made: 1 }]);
+});
+
+await test("the bare domain in a zone moved here: no record at all, we make it (a CNAME at the apex, after its hostname); an old host's address stays, the bare domain waits for the founder's AI", async () => {
+  const none = await movedAfterWww("none");
+  assert.deepEqual(siteRecs("example.com").filter((r) => / example\.com /.test(r) && /^(A|AAAA|CNAME) /.test(r)), []);
+  const out = await none.acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(out.error, undefined, out.error);
+  assert.ok(recs("example.com").includes("CNAME example.com fallback.openpolsia.com"), JSON.stringify(recs("example.com")));
+  assert.deepEqual(q(none.db, `SELECT hostname, cf_id IS NOT NULL AS made FROM domain_alias`), [{ hostname: "example.com", made: 1 }]);
+  // Again: no second record
+  await none.acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(recs("example.com").filter((r) => r.startsWith("CNAME example.com ")).length, 1);
+  const old = await movedAfterWww("old");
+  const before = recs("example.com");
+  assert.ok(before.includes("A example.com 192.0.2.10"));
+  const kept = await old.acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+  assert.equal(kept.error, undefined, kept.error);
+  assert.deepEqual(recs("example.com"), before, "an address there: left as it is");
+  assert.deepEqual(q(old.db, `SELECT hostname, cf_id FROM domain_alias`), [{ hostname: "example.com", cf_id: null }], "added, waiting for its record");
+});
+
+await test("the bare domain's record fails once (Cloudflare refuses the POST): said in the answer; the next connect makes it, its hostname already there", async () => {
+  const { db, acme } = await movedAfterWww("none");
+  const net = globalThis.fetch;
+  let refused = 0;
+  globalThis.fetch = (async (i: any, n: any) => {
+    const req = new Request(i, n);
+    if (req.method === "POST" && /\/dns_records$/.test(new URL(req.url).pathname) && !refused++) return err(400, 81053, "An A, AAAA, or CNAME record with that host already exists.");
+    return net(i, n);
+  }) as any;
+  try {
+    const first = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+    assert.equal(first.error, undefined, first.error);
+    assert.equal(refused, 1);
+    assert.match(String(first.notSetUp), /example\.com's record here couldn't be made \(.*already exists.*\): run setupDomain again/);
+    assert.ok(!recs("example.com").some((r) => r.startsWith("CNAME example.com ")));
+    assert.deepEqual(q(db, `SELECT cf_id IS NOT NULL AS made FROM domain_alias WHERE hostname = 'example.com'`), [{ made: 1 }], "its hostname made");
+    const hostnames = saas.size;
+    const again = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+    assert.equal(again.notSetUp, undefined, JSON.stringify(again.notSetUp));
+    assert.ok(recs("example.com").includes("CNAME example.com fallback.openpolsia.com"));
+    assert.equal(saas.size, hostnames, "no second hostname");
+  } finally {
+    globalThis.fetch = net;
+  }
+});
+
+await test("a name below a zone here that DNS shows delegated elsewhere (a stale answer): not ours, so no bare domain and no record that would take it from the \"*\"", async () => {
+  resetCf();
+  publicDns();
+  saas.clear();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
+  const acme = toolsOf(d1, env)("c1", "acme");
+  starIp = "192.0.2.99";
+  await startDnsMove(env, "c1", "example.com");
+  starIp = null;
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  assert.ok(recs("example.com").includes("A *.example.com 192.0.2.99"));
+  dns.set("blog.example.com|NS", [{ name: "blog.example.com", type: T.NS, data: "ns1.old-host.nl." }]);
+  const before = recs("example.com");
+  const out = await acme.setupDomain.execute({ ...setupArgs, domain: "blog.example.com" });
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(q(db, `SELECT hostname, zone, provider FROM custom_domain WHERE hostname LIKE '%blog.example.com'`), [{ hostname: "www.blog.example.com", zone: "blog.example.com", provider: "other" }]);
+  assert.equal(q(db, `SELECT * FROM domain_alias`).length, 0);
+  assert.deepEqual(recs("example.com"), before, "nothing written in the zone");
+  dns.delete("blog.example.com|NS");
 });
 
 await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), deleteRecord of the copied *; the owner only; no renewals or transfers", async () => {

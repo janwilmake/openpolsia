@@ -333,13 +333,15 @@ await test("setupDomain in our zone whose records lead to us already: each hostn
   assert.equal(dnsWrites().length, 0, "no record written or changed");
 });
 
-await test("setupDomain in our zone with no record for the bare domain: its hostname waits (nothing at Cloudflare for a name that doesn't lead here)", async () => {
-  zoneOf("bakery-one.com", [cname("www.bakery-one.com", false)]);
+await test("setupDomain in our zone with no record for the bare domain: its hostname first, then we make its record (DNS only); nothing else is written", async () => {
+  const z = zoneOf("bakery-one.com", [cname("www.bakery-one.com", false)]);
   const r = await setupDomain(env, "c1", "site", "bakery-one.com", { www: true, bare: true });
   assert.ok(r.ok, JSON.stringify(r));
-  assert.deepEqual([...hostnames.values()].map((h) => h.hostname), ["www.bakery-one.com"]);
-  assert.equal(alias("bakery-one.com")?.cf_id, null);
-  assert.equal(dnsWrites().length, 0);
+  assert.deepEqual([...hostnames.values()].map((h) => h.hostname), ["www.bakery-one.com", "bakery-one.com"]);
+  assert.ok(alias("bakery-one.com")?.cf_id);
+  assert.equal(dnsWrites().length, 1);
+  assert.match(dnsWrites()[0], /^POST /);
+  assert.deepEqual(z.dns.filter((x: any) => x.name === "bakery-one.com").map((x: any) => [x.type, x.content, x.proxied]), [["CNAME", "fallback.openpolsia.com", false]]);
 });
 
 await test("a bare domain (domain_alias) proxied in our zone: connected, live, never dropped after 7 days", async () => {

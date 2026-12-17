@@ -78,6 +78,7 @@ import {
 } from "./domains";
 import { cnamesToUs, findZone, hasTxt } from "./domain-dns";
 import { catchallTarget } from "./host-routes";
+import { providerOf } from "./domain-own-dns";
 import { detectProvider, nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
@@ -508,7 +509,7 @@ export interface WildcardStatus {
 
 export async function wildcardStatus(env: Env, row: WildcardRow, opts: { refresh?: boolean; force?: boolean } = {}): Promise<WildcardStatus> {
   const r = opts.refresh && !wildcardLive(row) ? await checkWildcard(env, row, !!opts.force) : row;
-  const provider = detectProvider((await findZone(r.zone)).nameservers);
+  const provider = await providerOf(env, r.company_id, r.zone, detectProvider((await findZone(r.zone)).nameservers));
   const p = PROVIDERS[provider] || PROVIDERS.other;
   return {
     zone: r.zone,
@@ -620,7 +621,7 @@ export async function assignSubdomain(
     if (counts) await giveBack();
     return { ok: false, error: r.error };
   }
-  const provider = detectProvider((await findZone(w.zone)).nameservers);
+  const provider = await providerOf(env, companyId, w.zone, detectProvider((await findZone(w.zone)).nameservers));
   await env.DB.prepare(`UPDATE custom_domain SET zone = ?, provider = ?, setup_method = 'wildcard' WHERE hostname = ? AND company_id = ?`)
     .bind(w.zone, provider, hostname, companyId)
     .run();
