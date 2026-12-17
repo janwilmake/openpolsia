@@ -56,7 +56,7 @@ export function cloudflarePage(footer: FooterLinks): string {
   const faq: [string, string][] = [
     ["Do I lose my Durable Objects?", "No. Classes and bindings work as they are. Their data moves with the move kit (firmkit-move) on the old Worker: each object exports itself, then, after you freeze writes, a second pass copies what changed."],
     ["What about my domain and www?", 'It stays yours. You switch one hostname at a time, certificate first, while the old Worker still serves. One address is the main one, bare or www; the other redirects to it, path and query kept. Rules on your own zone stop applying: put them in the app\'s settings as a "block" list.'],
-    ["What does it cost?", 'Companies are free. Usage above {{FREE_ALLOWANCE_USD}} a month is paid from one wallet at cost + 10%; apps with code need a saved card. A Worker with lots of bot traffic costs more than on your own account: block bots first. See <a href="/pricing">pricing</a>.'],
+    ["What does it cost?", 'Companies are free. Usage above {{FREE_ALLOWANCE_USD}} a month is paid from one wallet at cost + 10%; small apps with code run free; email, payments, outgoing requests and scheduled jobs need a saved card. A Worker with lots of bot traffic costs more than on your own account: block bots first. See <a href="/pricing">pricing</a>.'],
     ["What isn't supported yet?", "Service bindings, Node built-ins (nodejs_compat), .wasm imports, npm modules over 1.5 MB, Containers, Workflows, Vectorize and Hyperdrive. An app is at most 10 MB and 300 files."],
     ["Does my repo come along?", "Yes, with every branch, tag and commit. Keep a popular GitHub repo where it is if people link to it."]
   ];

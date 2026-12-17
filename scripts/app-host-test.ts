@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
-import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
+import { APP_FREE_CPU_MS, APP_LIMITS, APP_OBJECT_LIMITS, FREE_REFUSED, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, D1_CLASS, KV_CLASS, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
@@ -591,6 +591,36 @@ await test("an alarm that can't run now (no plan, turned off) comes back in an h
     await tick(20);
     await host.alarm({ retryCount: 0 });
     assert.equal(await storage.getAlarm(), null, "dropped");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("without a saved card an object sets no alarm (FREE_REFUSED.alarms) and opens no WebSocket; an alarm set while it had one waits (review of #704)", async () => {
+  const t = await setup();
+  try {
+    await t.text("/alarm");
+    const id = "c1:objs:preview:App:main";
+    const host = t.c.hosts.hosts.get(id);
+    const storage = t.c.hosts.storages.get(id);
+    // The card is gone
+    (t.c.apps as any).o.isPaid = async () => false;
+    (t.c.apps as any).paidCache = null;
+    const set = await t.text("/alarm");
+    assert.ok(set.status >= 500, `${set.status} ${set.body}`);
+    // Its facet's code keeps the default calls out: a facet counts them over its whole life, so 20 would stop a busy App "main" (review of #704)
+    assert.deepEqual(t.c.calls.at(-1)!.code.limits, { ...APP_LIMITS, cpuMs: APP_FREE_CPU_MS });
+    await t.settle();
+    const lines = readAppLogs(t.c.sql as any, { app: "objs", env: "preview" }).map((r) => r.text);
+    assert.ok(lines.some((l) => l.includes(FREE_REFUSED.alarms)), lines.join("\n"));
+    const ws = await t.text("/plainws", "preview", { headers: { upgrade: "websocket" } });
+    assert.equal(ws.status, 403);
+    assert.equal(ws.body, FREE_REFUSED.websockets);
+    // The alarm from before: not run, again in a while
+    const before = Date.now();
+    await host.alarm({ retryCount: 0 });
+    assert.ok(Number(await storage.getAlarm()) >= before + HOST_LIMITS.alarmRetryMs - 1000, "waits");
+    assert.deepEqual(JSON.parse((await t.text("/fired")).body), { fired: 0 }, "it didn't run");
   } finally {
     t.c.cleanup();
   }

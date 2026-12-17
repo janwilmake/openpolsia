@@ -1,85 +1,59 @@
 # A sign-up form that saves sign-ups
 
-Let every form post to /signup. On a static site (index.html, no index.js) OpenPolsia saves the sign-ups itself, on every plan, the free one included: nothing else to add. The form, in plain HTML (no JavaScript needed; the visitor gets a thank-you page):
+The website is a small worker app with its own /signup: it runs on every plan, without a card. Three files in apps/site/:
+
+- index.html (landing-page.md), with the form below.
+- index.js: `readSkill` start-my-business file signup-index.js (or the resource skill://start-my-business/signup-index.js), written as it is. Change only LANG, CONSENT and TEXT: the page's language, the newsletter box's label word for word, and the answers in the page's words.
+- openpolsia.json: `{"assets": {"directory": "."}}`, so the pages, CSS and images are served before the code and never count toward the free daily limit; only a form post runs it.
+
+The form posts to /signup; keep the hidden _gotcha field (it catches bots):
 
 ```html
 <form method="post" action="/signup">
   <input type="email" name="email" required placeholder="you@example.com">
   <input type="text" name="name" placeholder="Your name">
+  <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px">
   <button type="submit">Get early access</button>
 </form>
 ```
 
-Optional fields such as name and message are kept, with the page and ref (the ?ref= tag the visitor came with). One sign-up per email, at most 5 per visitor a day. A company keeps up to 500 live sign-ups (50 a day), 5,000 (500 a day) with a saved card; test sign-ups in the preview don't count. `changeAppData` deleteSignups deletes some (by address, or all before a date) when the founder asks.
+One row per address in the signups table, at most 5 sign-ups per visitor a day. `whoami` counts them; the founder hears of new ones. Another field: add its column to the CREATE TABLE and the INSERT.
 
-Turnstile: when `listSubscribers` shows `turnstile.siteKey`, every form on the apps-domain address must have the widget, or its sign-ups are refused: add `<div class="cf-turnstile" data-sitekey="SITE_KEY"></div>` inside the form and `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` to the page. On the company's own domain leave it out. Without a site key, leave out both.
+A newsletter box (grow skill, list.md): `subscribe` hands it to OpenPolsia, which checks Turnstile and emails the confirmation link. The sign-up is always saved.
 
-Test it after `deployApp`: `testAppWrite` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb` (app "site", env preview or production): on a static site it lists the sign-ups, newest first, whatever the SQL.
-
-## With a saved card: the app's own database
-
-A worker app keeps sign-ups in its own database instead, and can email each new sign-up. Make the app a worker app with exactly this apps/<app>/index.js:
-
-```js
-import { DurableObject } from "cloudflare:workers";
-import { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";
-
-// Serves the files of this folder as they are, and saves forms posted to
-// /signup in the signups table of this app's own database.
-export class App extends DurableObject {
-  async fetch(request) {
-    if (isSignup(request)) return handleSignup(request, this.ctx.storage.sql);
-    return serveFiles(request);
-  }
-}
-```
-
-The other files of the folder (index.html, CSS, images) are served as they are, and the same form works. Sign-ups land in the signups table of the app's database: email, name, message, fields (the other fields as JSON), page, ref, created_at. One row per email, at most 5 per visitor a day. Sign-ups saved while the site was static aren't moved into that database: read them with `queryAppDb` before the switch. Read the database's with SQL:
+Test after `deployApp`: `testAppWrite` POST /signup, contentType application/x-www-form-urlencoded, body email=test%40example.com; then `queryAppDb` (env preview):
 
 ```sql
 SELECT email, name, ref, created_at FROM signups ORDER BY id DESC LIMIT 50
 ```
 
+## A site that was static
+
+On a static site (no index.js) OpenPolsia still saves the sign-ups, but that is being phased out (`deployApp` says so). Move it, with the founder's yes:
+
+1. `queryAppDb` app "site", env production lists the saved sign-ups (200 at a time).
+2. Add index.js and openpolsia.json above, `deployApp`, test, `promoteApp`.
+3. apps/site/scripts/copy-signups.sql: the CREATE TABLE line from index.js, then `INSERT OR IGNORE INTO signups (email, name, ref, created_at) VALUES (...);` per sign-up. `changeAppData script` env preview, then production.
+4. `changeAppData` deleteSignups env production with those addresses (100 at a time); until then `whoami` counts both. More than 200: again from step 1.
+
 ## A confirmation email to each new sign-up
 
-Worker apps can send email from the company address. Add apps/<app>/openpolsia.json (or firmkit.json: the same settings file):
+App email needs a saved card. In apps/site/openpolsia.json:
 
 ```json
-{"email": true}
+{"assets": {"directory": "."}, "email": true}
 ```
 
-and send the email in index.js when the sign-up saved a new address (the from address is the company's: any address on its verified own email domains, e.g. hello@its-domain, is used as written; none or any other goes out from the app's own mail domain, else the default. The name before it is yours to choose):
+In index.js, after the INSERT:
 
 ```js
-import { DurableObject } from "cloudflare:workers";
-import { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";
-
-export class App extends DurableObject {
-  async fetch(request) {
-    if (isSignup(request)) {
-      const form = await request.clone().formData().catch(() => null);
-      const res = await handleSignup(request, this.ctx.storage.sql);
-      const email = form ? String(form.get("email") || "") : "";
-      // Only for a new sign-up (not a repeat of the same address)
-      if (email && res.headers.get("x-openpolsia-signup") === "1") {
-        await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${this.env.RESEND_KEY}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            from: "Company Name <hello@example.com>",
-            to: email,
-            subject: "You're on the list",
-            html: "<p>Thanks for signing up! We'll write when it's ready.</p>"
-          })
-        }).catch(() => null);
-      }
-      return res;
-    }
-    return serveFiles(request);
-  }
-}
+if (added) await fetch("https://api.resend.com/emails", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${this.env.RESEND_KEY}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ from: "Company Name <hello@example.com>", to: email, subject: "You're on the list", html: "<p>Thanks for signing up! We'll write when it's ready.</p>" })
+}).catch(() => null);
 ```
 
-Write the email with the founder: what they signed up for and what happens next, in the company's own words. Only what the person asked for: no newsletter or offers in it. A newsletter needs its own consent: the newsletter box and OpenPolsia's double opt-in (the grow skill's list.md).
+From: an address on the company's verified own email domains is used as written; any other goes out from the app's mail domain, else the default. Write it with the founder, in the page's language: what they signed up for, what happens next. A newsletter needs its own consent (the box above).
 
-The preview emails the address in the form too (at most 20 a day); one on example.com is logged, not sent. After `testAppWrite` on /signup, `appLogs emails` with env preview shows it (with an id: its full text). Each address gets at most 3 emails an hour and 10 a day from the company's apps, and an address that bounced, complained or unsubscribed is never emailed again.
+The preview emails the address in the form (20 a day; example.com is only logged: `appLogs emails`). An address gets at most 3 emails an hour and 10 a day from the company's apps; one that bounced, complained or unsubscribed never again.

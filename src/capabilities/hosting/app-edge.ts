@@ -100,6 +100,7 @@ import { OneAtATime } from "../../platform/one-at-a-time";
 import type { Env } from "../../platform/types";
 import {
   appLimits,
+  runLimits,
   cpuPart,
   plainStop,
   runCpu,
@@ -314,6 +315,8 @@ class ByteCache<V> {
 
 interface Batch {
   requests: number;
+  /** ... of which for the company only (EdgeReport own) */
+  own: number;
   /** usage.ts metrics per app environment */
   usage: Map<string, { app: string; env: AppEnv; m: Record<string, number> }>;
   logs: Map<string, { app: string; env: AppEnv; lines: CapturedLog[] }>;
@@ -646,7 +649,7 @@ export class AppEdge {
     });
     const cpu = await runCpu(env, companyId, cpuPart(v));
     try {
-      return await worker.getEntrypoint(null, { limits: appLimits(cpu) }).fetch(request);
+      return await worker.getEntrypoint(null, { limits: runLimits(cpu) }).fetch(request);
     } catch (e) {
       // Stopped at a limit: it loaded and ran
       const stop = plainStop(e, cpu);
@@ -839,7 +842,7 @@ export class AppEdge {
             crashed = res.headers.has(FRONT_CRASHED);
             return res;
           },
-          forms: (html, page) => withSavedForms(this.saveOldForms, env, target.env, html, page),
+          forms: (html, page) => withSavedForms(this.saveOldForms, html, page),
           signup: (req) =>
             handleStaticSignup(req, {
               env,
@@ -888,7 +891,7 @@ export class AppEdge {
       );
     }
     ctx.waitUntil(
-      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs, crashed, front }).catch((e) =>
+      this.after(env, target, { counted: gate.counted, shared: gate.shared, out, request: appRequest, response, country, cpuMs, crashed, front }).catch((e) =>
         console.error("app edge: not counted", String(e).slice(0, 200))
       )
     );
@@ -898,7 +901,7 @@ export class AppEdge {
   /** The company's batch, waiting to be sent. */
   private batch(companyId: string): Batch {
     let b = this.batches.get(companyId);
-    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [], blocked: new Map() }));
+    if (!b) this.batches.set(companyId, (b = { requests: 0, own: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [], blocked: new Map() }));
     return b;
   }
 
@@ -907,7 +910,7 @@ export class AppEdge {
   private async after(
     env: Env,
     target: AppTarget,
-    s: { counted: boolean; out: ServeOutcome; request: Request; response: Response; country: string; cpuMs?: number; crashed?: boolean; front?: boolean }
+    s: { counted: boolean; shared?: boolean; out: ServeOutcome; request: Request; response: Response; country: string; cpuMs?: number; crashed?: boolean; front?: boolean }
   ): Promise<void> {
     const { companyId, app } = target;
     const appEnv = target.env;
@@ -916,6 +919,7 @@ export class AppEdge {
     // Synchronous from here: the batch can't be sent in between
     const b = this.batch(companyId);
     if (s.counted) b.requests++;
+    if (s.counted && s.shared === false) b.own++;
     const uk = app + SEP + appEnv;
     let u = b.usage.get(uk);
     if (!u) b.usage.set(uk, (u = { app, env: appEnv, m: { requests: 0, cpu_ms: 0 } }));
@@ -1008,6 +1012,7 @@ export class AppEdge {
     this.lastFlush.set(companyId, this.now());
     const report: EdgeReport = {
       requests: b.requests,
+      ...(b.own ? { own: b.own } : {}),
       logs: [...b.logs.values()].filter((g) => g.lines.length),
       errors: b.errors,
       hits: b.hits,

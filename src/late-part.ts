@@ -49,6 +49,9 @@ export { passMaterial, passWrite, profilePath } from "./platform/context-pass";
 // The document "Business Profile" becomes FIRM.md, once per company (firm-md.ts)
 export { firmMdOnce } from "./platform/firm-md";
 
+// What deployApp and AppGateway say about the free limits (apps.ts)
+export { FREE_PLAN_NOTE, fetchNote, sayFreeRefused, signupNudge } from "./capabilities/hosting/app-free-notes";
+
 // The app builder (apps.ts): a deploy, and an app's scripts
 export { badImports, buildApp, missingImports, moduleGraph, scriptSource } from "./capabilities/hosting/app-build";
 

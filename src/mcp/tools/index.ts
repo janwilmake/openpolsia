@@ -11,8 +11,8 @@
 // for the founder's click on a confirm link, stripe-approval-link.ts; the live
 // refund caps still apply). repoCloneLink for the founder only; testApp
 // (GET, HEAD) and testAppWrite (POST, PUT, PATCH, DELETE) on previews;
-// callApp as the founder on an app (live by default; app-call.ts). Each tool's own plan checks apply (a free company
-// deploys static apps only). Never here: deciding a card (the MCP has its
+// callApp as the founder on an app (live by default; app-call.ts). Each tool's own plan checks apply (a free company's
+// worker apps stay within the free limits). Never here: deciding a card (the MCP has its
 // own, mcp-apps.ts), and setting a secret's value in a call.
 import { appTools } from "../../capabilities/hosting/apps-tools";
 import { liveRuleBlock } from "../../platform/members";

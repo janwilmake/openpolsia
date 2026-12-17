@@ -5,12 +5,16 @@
 // postalAddress: every newsletter's footer needs it). Before that a ticked
 // box is only kept with the sign-up, as it always was.
 //
-// Sign-ups: a form that posts to /signup (handleSignup, app-runtime.ts)
-// with a newsletter checkbox (name="newsletter", and its wording in
-// name="consent") asks for consent. The runtime hands the address to
-// AppGateway (apps.ts) at LIST_API_HOST, which checks Cloudflare Turnstile
-// (only for a ticked box on an apps domain with our widget: never the
-// founder's own) and asks the company DO for a pending subscriber.
+// Sign-ups: a form that posts to /signup with a newsletter checkbox
+// (name="newsletter", and its wording in name="consent") asks for consent.
+// The app's own /signup (the signup-form recipe) calls the runtime's
+// verifyHuman(request, token) and subscribe(request, {email, consent, form,
+// ref}) (app-runtime.ts; older apps: handleSignup), which go to AppGateway
+// (apps.ts) at LIST_API_HOST. /verify checks Cloudflare Turnstile where our
+// widget is (an apps domain, live: never the founder's own domain) and
+// answers a pass for this app; /subscribe takes that pass or a token (only
+// for a ticked box on an apps domain with our widget) and asks the company
+// DO for a pending subscriber.
 // OpenPolsia sends the confirmation itself, a fixed email from the company
 // address through app email (app-mail.ts: its limits, suppression, pause
 // and breaker; in a preview too, with the preview's cap), so no app can
@@ -54,6 +58,11 @@ import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayNam
 import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { appsBrandOf, brandOf, companyBrand, DEFAULT_BRAND, type Brand } from "../../platform/brand";
+import { appAuthDoor } from "../hosting/app-auth";
+import { parseAppHost, parseTrialAppHost } from "../hosting/company-host";
+import { siteLabel } from "../../platform/hosts";
+import { isServable } from "../domains/hostname";
+import type { CustomDomainRow } from "../domains/domains";
 import { CONSENT_CHARS, listDoor, turnstileKeys, turnstileRequired, verifyTurnstile, type SubscribeAnswer, type SubscribeInput } from "./list-door";
 import { wrapUntrusted, tagSiteLinks, createCard, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
 
@@ -158,14 +167,70 @@ export function isListApiRequest(request: Request): boolean {
 
 const clean = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "");
 
-/** POST /subscribe from handleSignup, for a ticked newsletter box: {email,
- *  newsletter: true, form, page, ref, consent, host, token}. Answers
- *  {newsletter: "pending" | "confirmed" | "off" | "robot" | "unavailable"};
- *  the sign-up itself is never refused here. The token is checked only
- *  where our widget is on the host (never the founder's own widget). */
-export async function handleListApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv }): Promise<Response> {
+/** How long verifyHuman's pass lets subscribe skip the token (a token
+ *  works once at Cloudflare, so a form checked by verifyHuman can't send it
+ *  again). A pass is for one address (verifyHuman's email) and is taken
+ *  once (the company DO, as sign-in's tokens). */
+export const HUMAN_PASS_MS = 10 * 60_000;
+type ListCaller = { companyId: string; app: string; env: AppEnv; tier?: Tier };
+const passText = (p: ListCaller, exp: number, email: string) => `human-pass\n${p.companyId}\n${p.app}\n${p.env}\n${exp}\n${email}`;
+async function humanPass(secret: string, p: ListCaller, email: string, now = Date.now()): Promise<string> {
+  const exp = now + HUMAN_PASS_MS;
+  return `${exp}.${await sign(secret, passText(p, exp, email))}`;
+}
+/** A pass of this app for this address, not used before (taken now). */
+async function takePass(env: Env, p: ListCaller, pass: unknown, email: string, now = Date.now()): Promise<boolean> {
+  const secret = env.BETTER_AUTH_SECRET || "";
+  const m = typeof pass === "string" ? pass.match(/^(\d{13})\.([A-Za-z0-9_-]{16,64})$/) : null;
+  if (!m || !secret || !email) return false;
+  const exp = Number(m[1]);
+  if (exp < now || exp > now + HUMAN_PASS_MS) return false;
+  if (!timingSafeEqual(m[2], await sign(secret, passText(p, exp, email)))) return false;
+  try {
+    return await appAuthDoor(env, p.companyId).appAuthConsume(`human-pass|${m[2]}`, exp);
+  } catch (e) {
+    console.error("list: pass not taken", String(e).slice(0, 120));
+    return false;
+  }
+}
+
+/** Whether a form's host is this company's: its address on an apps domain
+ *  (any app, either environment) or an own domain of it that serves. The
+ *  host comes from the app, which could name any: never trusted as is. */
+async function companyHost(env: Env, companyId: string, host: string): Promise<boolean> {
+  const h = host.split(":")[0];
+  if (!h || !env.DB) return false;
+  const app = parseAppHost(h) || parseTrialAppHost(h);
+  const slug = app ? app.slug : siteLabel(h);
+  try {
+    if (slug) return !!(await env.DB.prepare(`SELECT 1 AS ok FROM "company" WHERE id = ? AND slug = ?`).bind(companyId, slug).first());
+    const row = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(h, companyId).first<CustomDomainRow>();
+    return !!row && isServable(row);
+  } catch (e) {
+    console.error("list: host not checked", String(e).slice(0, 120));
+    return false;
+  }
+}
+
+/** The runtime's calls (app-runtime.ts):
+ *  - POST /verify {host, token, email?}: verifyHuman. {human: "ok", pass}
+ *    when the Turnstile token passed (the pass: for subscribe of that
+ *    email, once), "off" where our widget isn't (an own domain, a
+ *    preview, no keys), "failed" otherwise.
+ *  - POST /subscribe {email, newsletter: true, form, page, ref, consent,
+ *    host, token | pass}: subscribe (and older apps' handleSignup), for a
+ *    ticked newsletter box. Answers {newsletter: "pending" | "confirmed" |
+ *    "off" | "robot" | "no-check" | "unavailable"}; the sign-up itself is
+ *    never refused here.
+ *  The host must be this company's (companyHost). Without a saved card (the
+ *  free worker apps of #704) a pass for that email or a token that passes,
+ *  so only on our apps domains; while our widget has no keys ("no-check")
+ *  nothing is asked of the list. With a card, as before the keys existed:
+ *  no token asked (old forms and handleSignup don't show the widget; the
+ *  list's own limits hold), so turning Turnstile on changes nothing there. */
+export async function handleListApi(request: Request, env: Env, p: ListCaller): Promise<Response> {
   const u = new URL(request.url);
-  if (request.method !== "POST" || u.pathname !== "/subscribe") return Response.json({ error: "Only POST /subscribe (handleSignup does it)." }, { status: 404 });
+  if (request.method !== "POST" || (u.pathname !== "/subscribe" && u.pathname !== "/verify")) return Response.json({ error: "Only POST /verify and /subscribe (verifyHuman and subscribe do it)." }, { status: 404 });
   const raw = await request.text().catch(() => "");
   if (raw.length > 16_384) return Response.json({ error: "too large" }, { status: 413 });
   let b: Record<string, unknown> = {};
@@ -173,13 +238,26 @@ export async function handleListApi(request: Request, env: Env, p: { companyId: 
     const j = JSON.parse(raw);
     if (j && typeof j === "object" && !Array.isArray(j)) b = j;
   } catch {}
-  if (b.newsletter !== true) return Response.json({ newsletter: "off" });
+  const free = p.tier !== "paid";
   const host = clean(b.host, 255).toLowerCase();
+  const token = typeof b.token === "string" ? b.token.trim() : "";
+  if (u.pathname === "/verify") {
+    // As on a static site: the preview (testAppWrite) isn't asked
+    if (p.env === "preview" || !turnstileRequired(env, host)) return Response.json({ human: "off" });
+    if (!(await companyHost(env, p.companyId, host))) return Response.json({ human: "failed" });
+    if ((await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ human: "failed" });
+    const email = singleAddress(clean(b.email, 254))?.toLowerCase() || "";
+    return Response.json({ human: "ok", ...(email ? { pass: await humanPass(env.BETTER_AUTH_SECRET || "", p, email) } : {}) });
+  }
+  if (b.newsletter !== true) return Response.json({ newsletter: "off" });
   const email = singleAddress(clean(b.email, 254));
   if (!email) return Response.json({ error: "Not a valid email address." }, { status: 400 });
-  if (turnstileRequired(env, host)) {
-    const token = typeof b.token === "string" ? b.token.trim() : "";
-    if ((await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ newsletter: "robot" });
+  if (!(await companyHost(env, p.companyId, host))) return Response.json({ newsletter: "robot" });
+  // Without a card: always a person's check, so no free app makes us mail
+  // whoever it likes; none possible yet (no keys): nothing asked
+  if (free) {
+    if (!turnstileKeys(env, appsBrandOf(host.split(":")[0]) || DEFAULT_BRAND)) return Response.json({ newsletter: "no-check" });
+    if (!(await takePass(env, p, b.pass, email.toLowerCase())) && (await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ newsletter: "robot" });
   }
   const ref = clean(b.ref, 40).toLowerCase();
   try {

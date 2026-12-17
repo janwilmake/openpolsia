@@ -24,6 +24,7 @@
 import { sha256Hex } from "../platform/encode";
 import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "../platform/brand";
 import { SKILL_NAMES, type SkillName } from "./mcp-stage";
+import { SIGNUP_WORKER_TEMPLATE } from "../capabilities/hosting/signup-template";
 import startSkill from "../../skills/start-my-business/SKILL.md";
 import startSignupForm from "../../skills/start-my-business/signup-form.md";
 import startAiInApps from "../../skills/start-my-business/ai-in-apps.md";
@@ -110,6 +111,14 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "compliance-pack": { "SKILL.md": complianceSkill, "templates.md": complianceTemplates }
 };
 
+/** Files made from the code, served with a skill's own (in the brand's
+ *  words, like them; the helper's import ./__openpolsia.js is kept): a
+ *  recipe's code is then the code the checks run. */
+export const SKILL_CODE_FILES: Partial<Record<SkillName, Record<string, string>>> = {
+  "start-my-business": { "signup-index.js": SIGNUP_WORKER_TEMPLATE }
+};
+const mimeOf = (path: string) => (path.endsWith(".js") ? "text/javascript" : "text/markdown");
+
 export interface SkillFile {
   uri: string;
   path: string;
@@ -164,7 +173,7 @@ export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[
         const frontmatter = parseFrontmatter(brandText(sources["SKILL.md"] ?? "", brand));
         if (!frontmatter || frontmatter.name !== name || !frontmatter.description) throw new Error(`skill ${name}: bad frontmatter`);
         const files = await Promise.all(
-          Object.entries(sources).map(async ([path, source]) => {
+          [...Object.entries(sources), ...Object.entries(SKILL_CODE_FILES[name] ?? {})].map(async ([path, source]) => {
             const text = brandText(source, brand);
             const bytes = new TextEncoder().encode(text);
             return { uri: skillUri(name, path), path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
@@ -207,7 +216,7 @@ export async function skillsRequest(method: string, params: any, brand: Brand = 
 export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer> {
   for (const s of await servedSkills(brand)) {
     const f = s.files.find((x) => x.uri === uri);
-    if (f) return { result: { contents: [{ uri: f.uri, mimeType: "text/markdown", text: f.text }], ...CACHE } };
+    if (f) return { result: { contents: [{ uri: f.uri, mimeType: mimeOf(f.path), text: f.text }], ...CACHE } };
   }
   return invalid(`Unknown resource: ${short(uri)}`);
 }
@@ -219,7 +228,7 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Reco
     s.files.map((f) =>
       f.path === "SKILL.md"
         ? { uri: f.uri, name: s.name, description: s.frontmatter.description, mimeType: "text/markdown", size: f.size }
-        : { uri: f.uri, name: `${s.name}/${f.path}`, mimeType: "text/markdown", size: f.size }
+        : { uri: f.uri, name: `${s.name}/${f.path}`, mimeType: mimeOf(f.path), size: f.size }
     )
   );
 }

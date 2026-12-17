@@ -1113,7 +1113,7 @@ await test("a free website that gets another name: the dry run says which limits
   const w = world();
   try {
     await staticSite(w, "c1", "acme");
-    const says = /at most 2 MB at its next deploy \(the website: 8 MB\), and 2,000 visits a day/;
+    const says = /at most 2 MB at its next deploy \(the website: 8 MB\), and 5,000 visits a day/;
     assert.doesNotMatch((await w.move({ name: "site", as: "brand", dryRun: true })).text, says, "a paid company");
     (w.companies.c2.apps as any).tier = async () => "free";
     assert.match((await w.move({ name: "site", as: "brand", dryRun: true })).text, says);

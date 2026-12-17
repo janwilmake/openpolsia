@@ -175,7 +175,7 @@ export async function oldFormsDryRun(env: GateEnv, save: SaveOldForms, o: { afte
             }
             const html = await edge.appEdgeFile(v.filesId, path);
             if (!html) continue;
-            const out = await save(html, { url: new URL("/" + path.replace(/(^|\/)index\.html$/, "$1"), url), isPage, siteKey: null });
+            const out = await save(html, { url: new URL("/" + path.replace(/(^|\/)index\.html$/, "$1"), url), isPage });
             const forms = count(out) - count(html);
             if (forms > 0) pages.push({ app, env: appEnv, path, forms });
           }

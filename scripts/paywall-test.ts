@@ -185,9 +185,10 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
     co.write("apps/db/scripts/fix.sql", "UPDATE x SET y = 1;");
     assert.equal((await call("deployApp", { app: "db" }, true)).error, undefined);
     setTier(false);
+    // (its crons wait for the card, so its code and database do too)
     const cases: [string, Record<string, unknown>, string][] = [
-      ["queryAppDb", { app: "db", env: "preview", sql: "SELECT 1" }, "database"],
-      ["runAppScript", { app: "db", script: "fix.sql", env: "preview" }, "database"],
+      ["queryAppDb", { app: "db", env: "preview", sql: "SELECT 1" }, "crons"],
+      ["runAppScript", { app: "db", script: "fix.sql", env: "preview" }, "crons"],
       ["runAppCron", { app: "db", name: "daily", env: "preview" }, "crons"]
     ];
     for (const [tool, args, feature] of cases) {
@@ -196,21 +197,34 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
       assert.equal(out.error, PAYWALL_WHY[feature as keyof typeof PAYWALL_WHY], tool);
     }
     // deployApp on the free plan (the website: other apps meet more_apps
-    // first): what the app needs the plan for
-    const deploys: [string, Record<string, string>, string][] = [
-      ["code", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": "{}" }, "server_code"],
-      ["data", { "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {}', "openpolsia.json": "{}" }, "database"],
+    // first): a small worker app runs free; what it needs the card for
+    const deploys: [string, Record<string, string>, string | null][] = [
+      ["code", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": "{}" }, null],
+      ["data", { "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {}', "openpolsia.json": "{}" }, null],
+      ["fetches", { "index.js": "export default { async fetch() { return fetch('https://api.example.com/x') } }", "openpolsia.json": "{}" }, null],
       ["shop", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": JSON.stringify({ stripe: { webhook: "/stripe/webhook", events: ["checkout.session.completed"] } }) }, "payments"],
-      ["jobs", { "index.js": "export default { scheduled() {} }", "openpolsia.json": JSON.stringify({ crons: [{ name: "a", schedule: "0 9 * * *" }] }) }, "crons"]
+      ["jobs", { "index.js": "export default { scheduled() {} }", "openpolsia.json": JSON.stringify({ crons: [{ name: "a", schedule: "0 9 * * *" }] }) }, "crons"],
+      ["mail", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": JSON.stringify({ email: true }) }, "server_code"],
+      ["kv", { "index.js": "export default { fetch() { return new Response('hi') } }", "openpolsia.json": "{}", "wrangler.json": JSON.stringify({ kv_namespaces: [{ binding: "CACHE", id: "x" }] }) }, "database"]
     ];
     for (const [name, files, feature] of deploys) {
       for (const [p, c] of Object.entries(files)) co.write(`apps/site/${p}`, c);
       const out = await call("deployApp", { app: "site" });
+      co.sql.exec("DELETE FROM document WHERE title = 'apps/site/wrangler.json'");
+      if (!feature) {
+        assert.equal(out.error, undefined, `${name}: ${JSON.stringify(out)}`);
+        assert.equal(out.kind, "worker");
+        assert.match(out.plan, /a small worker app runs free/, "the free limits, said once");
+        // Code that fetches a web address: told at once that it gets a 403 (review of #704)
+        if (name === "fetches") assert.match(String(out.fetchRefused), /fetches web addresses: without a saved card .* gets a 403/);
+        else assert.equal(out.fetchRefused, undefined, name);
+        continue;
+      }
       if (out.paywall !== feature) {
         // A settings file this check got wrong is refused before the plan: say so
         assert.fail(`${name}: ${JSON.stringify(out)}`);
       }
-      assert.match(out.error, /needs? a saved card with a monthly top-up or auto-recharge\. Without a card, make it a static app \(index\.html, without index\.js\): a form that posts to \/signup still saves sign-ups/);
+      assert.match(out.error, /needs? a saved card with a monthly top-up or auto-recharge\. This app uses .+\. Without a card, leave that out: a small worker app runs free \(100 ms of CPU per request, one database, no outgoing requests\)\.$/);
     }
     // More apps than the free plan's three (db counts already, and the website)
     for (const p of ["index.js", "openpolsia.json"]) co.sql.exec("DELETE FROM document WHERE title = ?", `apps/site/${p}`);
@@ -397,7 +411,7 @@ await test("visitorNet: an IPv6 visitor by its /64, IPv4 as it is", () => {
   assert.equal(visitorNet("198.51.100.7"), "198.51.100.7");
 });
 
-await test("handleStaticSignup: with our widget on the host every live sign-up passes Turnstile (once: the newsletter box goes straight to the list); own domains and previews without; 4 KB of extra fields", async () => {
+await test("handleStaticSignup: no Turnstile, keys on or not (re-review of #704: these forms don't show our widget); the newsletter box goes straight to the list; 4 KB of extra fields", async () => {
   const stored: StaticSignup[] = [];
   const tokens: string[] = [];
   const realFetch = globalThis.fetch;
@@ -429,23 +443,18 @@ await test("handleStaticSignup: with our widget on the host every live sign-up p
   const post = (body: string, host = "acme.openpolsia.app", appEnv: "production" | "preview" = "production") =>
     handleStaticSignup(new Request(`https://${host}/signup`, { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } }), deps(appEnv));
   try {
-    const robot = await post("email=a%40x.co&cf-turnstile-response=bad");
-    assert.equal(robot.status, 400);
-    assert.match(await robot.text(), /I&#39;m not a robot|I'm not a robot/);
-    assert.equal((await post("email=a%40x.co")).status, 400, "no token where our widget is on: refused (a bot can't fill the list)");
-    assert.equal(stored.length, 0);
-    // A good token, with the newsletter box: checked once, then straight to the list
-    const nl = await post("email=c%40x.co&cf-turnstile-response=good&newsletter=yes&consent=News%20now%20and%20then&form=home");
+    assert.equal((await post("email=a%40x.co")).status, 200, "no token, keys on: saved, as before the keys");
+    assert.equal((await post("email=b%40x.co&cf-turnstile-response=bad")).status, 200, "a token is never checked");
+    assert.equal(stored.length, 2);
+    // The newsletter box: straight to the list
+    const nl = await post("email=c%40x.co&newsletter=yes&consent=News%20now%20and%20then&form=home");
     assert.equal(nl.status, 200);
     assert.match(await nl.text(), /Check your inbox and confirm your subscription/);
-    assert.deepEqual(tokens.filter((t) => t === "good"), ["good"], "the token is verified once");
     assert.deepEqual(subscribed, [{ app: "site", appEnv: "production", email: "c@x.co", form: "home", page: null, ref: null, consent: "News now and then" }]);
     assert.equal(nl.headers.get("x-openpolsia-signup"), "1");
-    // On an own domain the widget isn't ours; a preview (testAppWrite) has none
-    const n = tokens.length;
     assert.equal((await post("email=b%40x.co", "www.acme.com")).status, 200);
     assert.equal((await post("email=p%40x.co", "site--preview-t--acme.openpolsia.app", "preview")).status, 200);
-    assert.equal(tokens.length, n, "no check there");
+    assert.deepEqual(tokens, [], "nothing sent to Cloudflare");
     // Only the field kept as the name (or message) is left out of the others
     await post("business_name=Kites%20Ltd&name=Ann&last_name=Lee&email=n%40x.co&message=Hi&comments=Later&email_updates=no", "www.acme.com");
     assert.deepEqual([stored.at(-1)!.name, stored.at(-1)!.message, stored.at(-1)!.fields], ["Ann", "Hi", { business_name: "Kites Ltd", last_name: "Lee", comments: "Later", email_updates: "no" }]);
@@ -492,7 +501,7 @@ await test("a free company's static site: testAppWrite on /signup saves the sign
   }
 });
 
-await test("sign-ups saved on the free plan stay listed after the upgrade to an app with its own database (queryAppDb savedWhileStatic, whoami); reading them on Free is no paywall hit", async () => {
+await test("sign-ups saved on the free plan stay listed after the upgrade to an app with its own database (queryAppDb savedWhileStatic, whoami); on Free a small worker's database is read, one that sends email is served as files (no paywall hit)", async () => {
   const co = fakeCompany({ paid: false, companyId: "c8" });
   const apps = co.apps as any;
   const ctx = (paid: boolean) => mcpContext({ sql: co.sql, db: d1(mainDb()), apps: co.apps, companyId: "c8", companySlug: "acme", companyName: "Acme", paid }, { userId: "u8", grantId: "g8", client: "x" });
@@ -508,12 +517,21 @@ await test("sign-ups saved on the free plan stay listed after the upgrade to an 
     assert.equal(q.savedWhileStatic.total, 1, JSON.stringify(q).slice(0, 300));
     assert.match(q.savedWhileStatic.rows[0].email, /UNTRUSTED[\s\S]*early@x\.co/);
     assert.equal((await co.apps.signupSummary("site"))?.total, 1, "whoami counts them");
-    // Back on Free: the database app is served as files; reading the sign-ups is no paywall
+    // Back on Free: a small worker app runs free, its own database is read
     apps.paidCache = { value: false, at: Date.now() };
-    const free = textOf(await mcpRunTool(ctx(false), "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" }));
-    assert.equal(free.total, 1);
-    assert.equal(free.paywall, undefined);
-    assert.match(free.note, /its own database needs a saved card with a monthly top-up or auto-recharge/);
+    const free = textOf(await mcpRunTool(ctx(false), "queryAppDb", { app: "site", env: "production", sql: "SELECT 1 AS one" }));
+    assert.equal(free.paywall, undefined, JSON.stringify(free).slice(0, 300));
+    assert.deepEqual(free.rows, [{ one: 1 }]);
+    assert.equal(free.savedWhileStatic.total, 1);
+    // One that sends email waits for the card: served as files, the saved sign-ups listed, no paywall
+    apps.paidCache = { value: true, at: Date.now() };
+    co.write("apps/site/openpolsia.json", '{"email": true}');
+    assert.equal(textOf(await mcpRunTool(ctx(true), "deployApp", { app: "site", goLive: true })).error, undefined);
+    apps.paidCache = { value: false, at: Date.now() };
+    const paused = textOf(await mcpRunTool(ctx(false), "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" }));
+    assert.equal(paused.total, 1);
+    assert.equal(paused.paywall, undefined);
+    assert.match(paused.note, /it uses email \("email"\), which needs a saved card with a monthly top-up or auto-recharge/);
   } finally {
     co.cleanup?.();
   }

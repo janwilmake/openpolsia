@@ -76,7 +76,7 @@ export const CAPABILITIES: Capability[] = [
       ["See it like a visitor", "Screenshots on a desktop or a phone, so your AI checks the layout too.", ["screenshotPage"]],
       ["Live and back", "Putting it live is a separate step; a rollback is one step.", ["promoteApp"]],
       ["Sign-ups", "A form on your website saves each sign-up, also without a card.", ["testAppWrite", "queryAppDb"]],
-      ["Apps with data", "A database per app with restore, scheduled jobs and scripts (with a saved card).",["queryAppDb", "changeAppData", "runAppCron"]],
+      ["Apps with data", "A database per app with restore and scripts, free for small apps; scheduled jobs with a saved card.",["queryAppDb", "changeAppData", "runAppCron"]],
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
       ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]],
       ["Traffic rules", 'A "block" list in openpolsia.json: requests by header, user agent, country, path or IP get a 403 before your app runs. Blocked requests show in the logs.', ["deployApp", "appLogs"]],
@@ -90,11 +90,11 @@ export const CAPABILITIES: Capability[] = [
     facts: [
       [
         "Without a card",
-        "The website at name.openpolsia.app with a sign-up form (up to 500 sign-ups), and one static app; {{FREE_ALLOWANCE_USD}} of usage a month, shared by your companies"
+        "The website at name.openpolsia.app with a sign-up form, and small apps with code and a database (three apps in all); {{FREE_ALLOWANCE_USD}} of usage a month, shared by your companies"
       ],
       [
         "With a card",
-        "Apps besides the website, with code, a database and scheduled jobs; usage above the free amount at cost + 10%, no monthly fee"
+        "More apps, and apps that send email, take payments, call other sites or run scheduled jobs; usage above the free amount at cost + 10%, no monthly fee"
       ],
       ["Files", "100 MB without a card; with one no fixed limit, storage billed per MB per day at cost + 10%"],
       ["Analytics", "Cookie-free visitor stats on every website"]

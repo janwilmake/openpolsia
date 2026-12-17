@@ -416,12 +416,12 @@ await test("the hold: the whole prompt and max_tokens at the catalog's dearest p
   const out = ((16_384 * 2.5) / 1e6) * 1.05 / NEURON_USD;
   assert.ok(p.holds[0] > out && p.holds[0] < out + ((100 * 0.5) / 1e6) * 1.05 / NEURON_USD, String(p.holds[0]));
   assert.equal(p.sent[0].body.max_tokens, 16_384, "capped");
-  // A free company's day can't hold a call that big: refused before it runs
+  // Without a saved card: no gateway model at all (review of #704), refused before it runs
   const free = platform({ frontier: () => assert.fail("must not run") });
   const req = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": APP_AI_KEY }, body: JSON.stringify({ ...body, model: "claude-sonnet-5-5" }) });
   const res = await handleAppAiApi(req, {} as any, { ...P, tier: "free" }, () => {}, free.deps);
   assert.equal(res.status, 402);
-  assert.match(((await res.json()) as any).error.message, /could cost up to .* more than this company's daily AI limit of 10,000/);
+  assert.match(((await res.json()) as any).error.message, /runs through AI Gateway .*needs a saved card .*use a Workers AI model \(its id starts with @cf\/\)/);
 });
 
 await test("Workers AI through the libraries: the neurons in the raw answer's header; none: its tokens at the catalog's price, never the hold", async () => {

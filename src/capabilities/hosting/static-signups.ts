@@ -1,19 +1,27 @@
+// FROZEN (Jan, 16 December 2026): no new features here. Free companies run
+// small worker apps now, and a sign-up form is the app's own code (the
+// signup-form recipe, skills/start-my-business/signup-form.md: verifyHuman
+// and subscribe are all it asks of the platform). Static sites with a form
+// keep working unchanged; deployApp nudges each one to move
+// (STATIC_SIGNUP_NUDGE, app-free-notes.ts). Remove this file, its table and the
+// edge's path once no company has had a static sign-up in the last 30 days
+// (SELECT MAX(created_at) FROM static_signup WHERE env = 'production', per
+// company DO; TODO.md in the Firmkit company files).
+//
 // Sign-up forms on static sites (Jan, 6 December 2026: on every plan,
 // the free one included). A form on a static app (or on the website while
 // it is served as files: a worker website without the plan) that posts to
 // /signup is answered by OpenPolsia itself, as handleSignup (app-runtime.ts)
 // answers it in a worker app: the same fields, honeypots, ?ref tag, thank-you
-// page or JSON, and the newsletter box with its double opt-in and Turnstile
-// (newsletter.ts, unchanged). The sign-up is stored in the company DO
+// page or JSON, and the newsletter box with its double opt-in
+// (newsletter.ts). The sign-up is stored in the company DO
 // (static_signup), not in an app database: queryAppDb and whoami read it
 // from there (apps.ts).
 //
 // Limits, against spam and abuse (a static site has no code of its own):
 // - honeypot fields (_gotcha, _hp, hp, honeypot, website_url): thanked, not stored;
-// - Turnstile: on a live site on an apps domain where OpenPolsia's widget is on, every
-//   sign-up must carry a token that passes (the form has the widget: the
-//   signup-form recipe); on own domains (the widget isn't theirs) the
-//   limits below hold;
+// - no Turnstile (#704: the forms here don't show our widget, so its keys
+//   would refuse every sign-up): the limits below hold;
 // - 5 sign-ups per visitor (IP, an IPv6 address by its /64, hashed with the
 //   day and a secret) and day;
 // - live sign-ups per company and UTC day: 50 on the free plan, 500 on a
@@ -23,7 +31,7 @@
 // - the extra fields of one sign-up: at most 4 KB.
 // One row per email address per app and environment; a repeat is thanked
 // and not counted. The newsletter box goes straight to the company's list
-// (the token was checked here once: Turnstile tokens work once).
+// (no token: as above).
 // The founder deletes sign-ups with deleteSignups (by address or date).
 // A page whose form posts to itself is served with that form pointed here
 // (old-forms.ts, withSavedForms).
@@ -31,7 +39,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import { isSignupRequest, type AppEnv, type Tier } from "./app-serve";
-import { CONSENT_CHARS, listDoor, turnstileRequired, turnstileSiteKey, verifyTurnstile } from "../email/list-door";
+import { CONSENT_CHARS, listDoor } from "../email/list-door";
 import type { OldFormPage } from "./old-forms";
 import { singleAddress } from "../email/address";
 
@@ -205,13 +213,12 @@ export async function oldFormsOn(db: D1Database, companyId: string, now = Date.n
 export const OLD_FORM_PAGE_CHARS = 1_000_000;
 
 export type SaveOldForms = typeof import("./old-forms").saveOldForms;
-/** A page's old sign-up forms pointed at /signup (old-forms.ts), with the
- *  Turnstile widget where handleStaticSignup asks for its token. Whatever
+/** A page's old sign-up forms pointed at /signup (old-forms.ts). Whatever
  *  goes wrong, the page is served as it is. */
-export async function withSavedForms(save: SaveOldForms, env: Partial<Env>, appEnv: AppEnv, html: string, page: Pick<OldFormPage, "url" | "isPage">): Promise<string> {
+export async function withSavedForms(save: SaveOldForms, html: string, page: Pick<OldFormPage, "url" | "isPage">): Promise<string> {
   if (html.length > OLD_FORM_PAGE_CHARS || !/<form\b/i.test(html) || !/mail|correo|courriel/i.test(html)) return html;
   try {
-    return await save(html, { ...page, siteKey: appEnv === "production" ? turnstileSiteKey(env, page.url.host) : null });
+    return await save(html, page);
   } catch (e) {
     console.error("old forms: page served as it is", String(e).slice(0, 200));
     return html;
@@ -273,11 +280,10 @@ export async function handleStaticSignup(request: Request, d: StaticSignupDeps):
     if (JSON.stringify(next).length > STATIC_SIGNUP_LIMITS.fieldsBytes) break;
     Object.assign(extra, next);
   }
-  // OpenPolsia's Turnstile widget on our apps domain: every sign-up passes it
-  const token = String(fields[TURNSTILE_FIELD] || "").trim();
-  if (d.appEnv === "production" && turnstileRequired(d.env, url.host) && (await verifyTurnstile(d.env, token, url.host)) !== "ok") {
-    return answer(false, "Please tick \"I'm not a robot\" and send the form again.");
-  }
+  // No Turnstile here (#704): the founders' forms that post to /signup
+  // don't show our widget, so turning its keys on would refuse every
+  // sign-up; the honeypot and the per-visitor limit below hold, as they
+  // did while the keys were unset
   const day = new Date().toISOString().slice(0, 10);
   const visitor = (await sha256Hex(`static-signup|${d.env.BETTER_AUTH_SECRET || ""}|${day}|${visitorNet(request.headers.get("cf-connecting-ip") || "")}`)).slice(0, 32);
   const ref = tag && /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(tag) ? tag.toLowerCase() : null;

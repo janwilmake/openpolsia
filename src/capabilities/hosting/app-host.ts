@@ -85,6 +85,8 @@ import {
   type EdgeReport,
   type ReportAnswer,
   plainStop,
+  FREE_REFUSED,
+  isWebSocketRequest,
   type HostSpec,
   type ObjectsProps,
   type SandboxCode,
@@ -562,6 +564,8 @@ export class AppHost extends DurableObject<Env> {
       await this.host.storage.deleteAlarm();
       return null;
     }
+    // Without a saved card an app runs only when a visitor asks
+    if (s.tier !== "paid") throw new Error(FREE_REFUSED.alarms);
     const t = Number(time);
     if (!Number.isFinite(t)) throw new Error("setAlarm needs a time (ms since 1970, or a Date).");
     await this.host.storage.setAlarm(t);
@@ -583,6 +587,11 @@ export class AppHost extends DurableObject<Env> {
       return;
     }
     const spec = got.spec;
+    // Set while it had a saved card: it waits for one (setAlarm is refused without)
+    if (spec.tier !== "paid") {
+      await this.host.storage.setAlarm(Date.now() + HOST_LIMITS.alarmRetryMs);
+      return;
+    }
     // Frozen for a move: the alarm runs after it (on the new company's
     // object once the app moved: this one is gone then)
     if (this.frozen()) {
@@ -828,6 +837,9 @@ export class AppHost extends DurableObject<Env> {
       // Again after the wait, synchronously with taking a place
       if (this.inFlight >= HOST_LIMITS.maxInFlight) return busy();
     }
+    // Without a saved card: no WebSockets (hibernated ones keep the object
+    // running between requests)
+    if (spec.tier !== "paid" && isWebSocketRequest(request)) return new Response(FREE_REFUSED.websockets, { status: 403, headers: { "content-type": "text/plain;charset=utf-8" } });
     this.inFlight++;
     try {
       // An object besides App "main" without the card gate (after it was lost):

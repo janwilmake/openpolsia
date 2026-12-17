@@ -8,14 +8,12 @@ Every newsletter's footer shows the company's postal address (the law asks for i
 
 ## 2. The form asks
 
-The form must post to /signup (start-my-business, signup-form.md), on a static site or a worker app. Add the box to its form; `newsletter` is the field name OpenPolsia reads, `consent` keeps the words the visitor agreed to, `form` names the form:
+The form must post to the site's own /signup (start-my-business, signup-form.md: its `subscribe` hands a ticked box to OpenPolsia). Add the box to its form (`newsletter` is the field name it reads) and put the label's exact words in index.js's CONSENT:
 
 ```html
 <form method="post" action="/signup">
   <input type="email" name="email" required placeholder="you@example.com">
   <label><input type="checkbox" name="newsletter" value="yes"> Email me when it launches, and news now and then. Unsubscribe any time.</label>
-  <input type="hidden" name="consent" value="Email me when it launches, and news now and then. Unsubscribe any time.">
-  <input type="hidden" name="form" value="home-waitlist">
   <!-- Turnstile: only when listSubscribers gives a site key -->
   <div class="cf-turnstile" data-sitekey="SITE_KEY"></div>
   <button type="submit">Join the waitlist</button>
@@ -23,11 +21,11 @@ The form must post to /signup (start-my-business, signup-form.md), on a static s
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 ```
 
-- The box is never ticked in advance, and the label says what they get. `consent` has the label's exact words.
-- Turnstile: `listSubscribers` shows `turnstile.siteKey` when it is on; put it in `data-sitekey`. On the company's own domain leave the widget out (it only works on the apps domain). Without a site key, leave out the div and the script. A missing check never loses the sign-up: only the newsletter waits.
+- The box is never ticked in advance, and the label says what they get. CONSENT has its exact words.
+- Turnstile: `listSubscribers` shows `turnstile.siteKey` when it is on; put it in `data-sitekey`. On the company's own domain leave the widget out (it only works on the apps domain). Without a site key, leave out the div and the script. A missing check never loses the sign-up: only the newsletter waits. Without a saved card every ticked box needs the check, so the box works only on the apps-domain address with the widget; while there is no site key it does nothing yet (`subscribe` answers "no-check", the visitor sees the thanks text).
 - A ticked box: OpenPolsia emails a confirmation link from the company address (now, or a few minutes later when a limit is reached). Only those who click it are on the list. The visitor sees "Check your inbox and confirm your subscription (the email may take a few minutes)."
 
-Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.com&newsletter=yes`. Mail to example.com is logged, not sent (`appLogs emails` env preview shows it).
+Test after `deployApp`: `testAppWrite` POST /signup with `email=test%40example.com&newsletter=yes`. Mail to example.com is logged, not sent (`appLogs emails` env preview shows it). Without a saved card the test answers the robot text (no site key yet: the thanks text): a person ticks the widget on the live page.
 
 ## 3. Write, test, send
 

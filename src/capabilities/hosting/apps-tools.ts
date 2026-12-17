@@ -52,7 +52,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     deployApp: tool({
       description:
         "Make a new preview of the website or an app from its folder (default apps/<app>/; the website is \"site\") and get its secret preview address. " +
-        "index.js or index.ts (or wrangler.toml's main) makes a worker app: it needs the founder's saved card with a monthly top-up or auto-recharge (whoami autoCharge); else index.html makes a static app. " +
+        "index.js or index.ts (or wrangler.toml's main) makes a worker app: a small one runs free (one database, no outgoing requests); email, payments, crons and the rest need the founder's saved card with a monthly top-up or auto-recharge (whoami autoCharge). Else index.html makes a static app. " +
         "App email, from a preview too, only to people who signed up, bought or wrote: never cold email; test with an example.com address (logged, not sent). env.APP_ENV is \"preview\" or \"production\". Settings (openpolsia.json), Cloudflare bindings, email, AI and limits: readSkill start-my-business, file apps.md. " +
         "The live version changes only with goLive: true (a small fix, or after the founder agreed; an admin or the owner); else testApp, then promoteApp. A member's preview runs without the company's secrets. Files are copied: an edit needs another deploy.",
       inputSchema: z.object({

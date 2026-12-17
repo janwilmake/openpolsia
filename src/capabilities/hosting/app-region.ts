@@ -104,7 +104,7 @@ export interface RegionDoor {
 }
 
 /** Says no to visitors, and can end without a push (a new day or month). */
-const stops = (r: AppRecord) => r.overLimit || !!r.budget || !!r.full || (r.tier === "free" && r.version?.kind === "worker");
+const stops = (r: AppRecord) => r.overLimit || !!r.budget || !!r.full || (r.version?.kind === "worker" && !r.version.loaderId);
 
 /** a is from before b. */
 const before = (a: Numbered, b: Numbered) => a.n !== undefined && b.n !== undefined && a.n < b.n;

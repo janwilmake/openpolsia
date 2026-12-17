@@ -125,7 +125,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains, appMailRows, appMayHaveOwnSender, senderRow } from "../email/mail";
 import { BLOCKED_DAYS, BLOCKED_KIND, MAX_BLOCK_RULES, blockedKind } from "./app-traffic";
-import { DailyCounter, reserveDailyLimit } from "../../platform/caps";
+import { DailyCounter, addDailyAmount, capDay, freeKey, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { WINDOW_MS, WritePace } from "../../platform/write-pace";
 import { knownPaidCompany, PAID_TTL_MS, payLifts } from "../../platform/paid-limits";
@@ -233,7 +233,9 @@ import {
   MAIN_APP,
   APP_COMPAT_DATE,
   APP_LIMITS,
+  APP_FREE_CPU_MS,
   appLimits,
+  runLimits,
   cpuPart,
   plainStop,
   runCpu,
@@ -370,7 +372,7 @@ import {
   type ScriptRunRow
 } from "./app-scripts";
 import { b64url, sha256Hex } from "../../platform/encode";
-import { paywall, paywallError } from "../../platform/paywall";
+import { paywall, paywallError, type PaywallFeature } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, oldFormsOn, readStaticSignups, staticSignupCount, storeStaticSignup, withSavedForms, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
@@ -511,10 +513,52 @@ function aiAliasNote(files: { path: string; content: string }[]): { aiModels?: s
   return found.length ? { aiModels: `Cloudflare no longer lists ${found.length > 1 ? "these models" : "this model"}, so another runs in its place, at its own price: ${found.join("; ")}. Name the new one in the code.` } : {};
 }
 
-/** deployApp without the card gate: what a saved card adds, before the
- *  agent works around a limit it read about */
-export const FREE_PLAN_NOTE =
-  "Without a saved card (a monthly top-up or auto-recharge): static files (HTML, CSS, JS) only. A saved card adds code on the server (index.js), a database, AI in the app (env.AI: every model in Cloudflare's catalog, Claude, GPT and Gemini too, text and images, no API key) and payments. If the app needs one of these, ask the founder once to add one (whoami autoCharge; walletSettings monthlyTopUp) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
+
+
+
+/** What a worker app asks for (its settings file and wrangler config). */
+export interface FreeWorkerUses {
+  stripe?: boolean;
+  crons?: boolean;
+  email?: boolean;
+  auth?: boolean;
+  phone?: boolean;
+  meet?: boolean;
+  browser?: boolean;
+  places?: boolean;
+  domains?: boolean;
+  queues?: boolean;
+  kv?: boolean;
+  d1?: boolean;
+  r2?: boolean;
+}
+const FREE_WORKER_NEEDS: [keyof FreeWorkerUses, PaywallFeature, string][] = [
+  ["stripe", "payments", 'payments ("stripe")'],
+  ["crons", "crons", "scheduled jobs (crons)"],
+  ["email", "server_code", 'email ("email")'],
+  ["auth", "server_code", 'sign-in ("auth")'],
+  ["phone", "server_code", 'a phone number ("phone")'],
+  ["meet", "server_code", 'video calls ("meet")'],
+  ["browser", "server_code", 'PDFs and screenshots ("browser")'],
+  ["places", "server_code", 'Google Places ("places")'],
+  ["domains", "server_code", 'its users\' own domains ("domains")'],
+  ["queues", "server_code", "queues"],
+  ["kv", "database", "KV namespaces"],
+  ["d1", "database", "D1 databases"],
+  ["r2", "database", "R2 buckets"]
+];
+/** What a worker app uses that a company without a saved card can't have
+ *  (Jan, 16 Dec 2026: free companies run small worker apps): each costs
+ *  money, runs without a visitor, or speaks from our accounts and
+ *  addresses. Null: it runs free, within APP_FREE_CPU_MS,
+ *  APP_DAILY_REQUESTS.free, one database (APP_OBJECT_LIMITS.free: no other
+ *  Durable Objects), no outgoing requests (AppGateway) and env.AI within
+ *  the free allowance (AI_DAILY_NEURONS.free and the usage budget). The
+ *  first one names deployApp's paywall. */
+export function freeWorkerNeeds(u: FreeWorkerUses): { feature: PaywallFeature; what: string } | null {
+  for (const [k, feature, what] of FREE_WORKER_NEEDS) if (u[k]) return { feature, what };
+  return null;
+}
 /** deployApp and listApps while an app has no live version */
 export const NOT_LIVE_NOTE =
   "Nothing is live yet: the preview address is secret and for the founder only (its emails do reach real recipients). To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
@@ -716,6 +760,16 @@ export function ownHostRequest(request: Request, hops: number, max: number): Req
  * checked again). How many fetches one request may make is the app's
  * subRequests limit.
  */
+/** An app of a company without a saved card sends nothing out (Jan, 16 Dec
+ *  2026): proxying, scraping and spam from our addresses are what free code
+ *  would be worth to an abuser. Only the platform's own doors answer it:
+ *  the list (verifyHuman, subscribe), env.AI's libraries (its own limits)
+ *  and the images API. */
+const FREE_OUTBOUND_BLOCKED = "Blocked by OpenPolsia: outgoing requests (fetch) from an app need a saved card with a monthly top-up or auto-recharge.";
+/** The list's calls (verifyHuman, subscribe) per company and UTC day:
+ *  each may touch D1 and the company DO */
+export const LIST_API_DAILY: Record<Tier, number> = { free: 200, paid: 5_000 };
+
 export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
   /** One of the company's outgoing requests of today (APP_DAILY_FETCHES):
    *  null, or why not. Paid: nothing waits for D1, and the app's log says it
@@ -772,6 +826,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isStripeApiUrl(request.url)) {
       log("stripe");
       if (!props.companyId) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      if (props.tier !== "paid") return new Response(FREE_OUTBOUND_BLOCKED, { status: 403 });
       const companyId = props.companyId;
       return handleStripeApi(request, this.env, {
         via: "app",
@@ -790,6 +845,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isAppMailRequest(request)) {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      if (props.tier !== "paid") return Response.json({ statusCode: 403, name: "card_needed", message: FREE_OUTBOUND_BLOCKED }, { status: 403 });
       // Every call counts as one of the company's outgoing requests, refused or not
       let full = await this.takeFetch(props);
       if (!full && props.tier === "paid" && !fetchCounter.take(this.env.DB, `app_mail_call:${props.companyId}`, APP_DAILY_MAIL_CALLS, (p) => this.ctx?.waitUntil?.(p)))
@@ -817,6 +873,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     // normal fetch below. Its own limits; not an outgoing request
     if (isAppPlacesRequest(request)) {
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      // Before anything reads D1 (review of #704)
+      if (props.tier !== "paid") return Response.json({ error: { code: 403, message: FREE_OUTBOUND_BLOCKED, status: "PERMISSION_DENIED" } }, { status: 403 });
       const caller = { companyId: props.companyId, app: String(props.app), env: (props.env === "production" ? "production" : "preview") as AppEnv };
       const { handleAppPlacesApi, placesDeps } = await late();
       const res = await handleAppPlacesApi(request, caller, placesDeps(this.env, caller));
@@ -829,6 +887,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     // fetch below. Each call counts as one of the company's outgoing requests
     if (isAppDomainsRequest(request)) {
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      if (props.tier !== "paid") return Response.json({ success: false, errors: [{ code: 10403, message: FREE_OUTBOUND_BLOCKED }], messages: [], result: null }, { status: 403 });
       const full = await this.takeFetch(props);
       if (full) return Response.json({ success: false, errors: [{ code: 10429, message: full[0].toUpperCase() + full.slice(1) }], messages: [], result: null }, { status: 429 });
       const res = await late()
@@ -837,13 +896,20 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       log(`domains:${res.status}`);
       return res;
     }
-    // A sign-up form's newsletter consent (handleSignup, app-runtime.ts):
-    // Turnstile checked here, the double opt-in in the company DO
-    // (newsletter.ts). Its own limits; not an outgoing request
+    // A sign-up form's Turnstile check and newsletter consent (verifyHuman
+    // and subscribe, older apps' handleSignup; app-runtime.ts): Turnstile
+    // checked here, the double opt-in in the company DO (newsletter.ts).
+    // Its own limits; not an outgoing request, also without a card
     if (isListApiRequest(request)) {
       log("list");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
-      return handleListApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
+      const tier: Tier = props.tier === "paid" ? "paid" : "free";
+      // Counted in memory (one D1 write per batch): a loop in an app can't
+      // hammer D1 or the company DO through it
+      if (!fetchCounter.take(this.env.DB, `list_api:${props.companyId}`, LIST_API_DAILY[tier], (p) => this.ctx?.waitUntil?.(p))) {
+        return Response.json({ error: `The daily limit of ${LIST_API_DAILY[tier].toLocaleString("en-US")} calls to verifyHuman and subscribe is reached.`, human: "failed", newsletter: "unavailable" }, { status: 429 });
+      }
+      return handleListApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier });
     }
     // Sign-in (app-auth.ts): the broker's token checked here, only for this
     // app environment, and taken once; an email's role in this company
@@ -851,6 +917,8 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isAppAuthApiRequest(request)) {
       log("auth");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      // Sign-in needs a saved card (freeWorkerNeeds): refused before /link writes D1
+      if (props.tier !== "paid") return Response.json({ error: "Blocked by OpenPolsia: sign-in in an app needs a saved card with a monthly top-up or auto-recharge." }, { status: 403 });
       const companyId = props.companyId;
       return handleAppAuthApi(request, this.env, {
         companyId,
@@ -872,6 +940,12 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (blocked) {
       log("blocked");
       return new Response(`Blocked by OpenPolsia: ${blocked}.`, { status: 403 });
+    }
+    if (props.tier !== "paid") {
+      log("free");
+      const wait = (p: Promise<unknown>) => this.ctx?.waitUntil?.(p);
+      wait(late().then((l) => l.sayFreeRefused(this.env, props, host, wait)).catch(() => {}));
+      return new Response(FREE_OUTBOUND_BLOCKED, { status: 403 });
     }
     const full = await this.takeFetch(props);
     if (full || !props.companyId) {
@@ -1606,7 +1680,7 @@ function importAnswer(app: string, env: AppEnv, binding: string, r: { imported: 
 }
 
 /** deployApp's note on what a config (app-config.ts) set up. */
-function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<string, unknown> {
+function configNote(c: AppConfig, notes: string[], run: SandboxCpu): Record<string, unknown> {
   const a = c.assets;
   const env = [
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
@@ -1625,7 +1699,10 @@ function configNote(c: AppConfig, notes: string[], cpuWaits: boolean): Record<st
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
     : null;
   const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
-  const cpu = c.cpuMs ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : "."}` : null;
+  const free = !!run.free;
+  const cpu = c.cpuMs
+    ? `Up to ${c.cpuMs.toLocaleString("en-US")} ms of CPU time per request (limits.cpu_ms)${run.cpuWaits ? `, but ${APP_LIMITS.cpuMs.toLocaleString("en-US")} for now: more isn't on for this company yet.${payLifts()}` : free ? `, but ${APP_FREE_CPU_MS} for now: more needs a saved card with a monthly top-up or auto-recharge.` : "."}`
+    : null;
   const n = c.block?.length || 0;
   const block = n ? `${n} traffic rule${n === 1 ? "" : "s"}: a matching request gets a 403 before the app runs (still metered as one request, no app CPU). appLogs shows how many each blocked per day.` : null;
   const r = c.redirects?.length || 0;
@@ -3194,6 +3271,34 @@ export class CompanyApps {
     return f ? runtimeSettings(f.content).meet : null;
   }
 
+  /** What a worker version uses that needs the card gate
+   *  (freeWorkerNeeds), or null: it runs without a card. */
+  private freeNeedsOf(v: VersionRow): ReturnType<typeof freeWorkerNeeds> {
+    if (v.kind !== "worker") return null;
+    const c = this.configOf(v);
+    return freeWorkerNeeds({
+      stripe: !!this.stripeOf(v),
+      crons: this.cronsOf(v).length > 0,
+      email: this.emailOf(v),
+      auth: this.authOn(v),
+      phone: !!this.phoneOf(v),
+      meet: !!this.meetOf(v),
+      browser: !!this.usesOf(v).browser,
+      places: this.placesOf(v),
+      domains: this.domainsOf(v),
+      queues: !!c?.queues,
+      kv: !!c?.kv?.length,
+      d1: !!c?.d1?.length,
+      r2: !!c?.r2 && Object.keys(c.r2).length > 0
+    });
+  }
+
+  /** Whether a worker version's code may run for this plan: always with a
+   *  saved card; without one, when it needs nothing the card adds. */
+  private codeMayRun(v: VersionRow, tier: Tier): boolean {
+    return v.kind === "worker" && (tier === "paid" || !this.freeNeedsOf(v));
+  }
+
   // ----- Logs (app-logs.ts) -----
 
   /** What log text goes through before it is kept: the company's secret
@@ -4016,13 +4121,25 @@ export class CompanyApps {
     let build: Awaited<ReturnType<typeof buildApp>> | null = null;
     if (kind === "worker") {
       if (tier !== "paid") {
-        // Which paywall (paywall.ts): what the app needs the card gate for
-        const code = byPath.get(entry!) || "";
-        const feature = appStripe ? "payments" : /\bclass\s+App\b/.test(code) ? "database" : appCrons.length ? "crons" : "server_code";
-        return paywallError(
-          feature,
-          "Without a card, make it a static app (index.html, without index.js): a form that posts to /signup still saves sign-ups (the signup-form recipe)."
-        );
+        // A small worker app runs free; what it asks for beyond that waits
+        // for the card gate (freeWorkerNeeds; crons from the wrangler
+        // config too, below, at run time)
+        const needs = freeWorkerNeeds({
+          stripe: !!appStripe,
+          crons: appCrons.length > 0 || !!config.crons?.length,
+          email: appEmail,
+          auth: appAuth,
+          phone: !!appPhone,
+          meet: !!appMeet,
+          browser: !!appUses.browser,
+          places: appPlaces,
+          domains: appDomains,
+          queues: !!config.queues,
+          kv: !!config.kv?.length,
+          d1: !!config.d1?.length,
+          r2: !!config.r2 && Object.keys(config.r2).length > 0
+        });
+        if (needs) return paywallError(needs.feature, `This app uses ${needs.what}. Without a card, leave that out: a small worker app runs free (${APP_FREE_CPU_MS} ms of CPU per request, one database, no outgoing requests).`);
       }
       const cjs = files.filter((f) => /\.cjs$/i.test(f.path)).map((f) => f.path);
       if (cjs.length) return { error: `CommonJS files (.cjs) don't run: apps are ES modules (import/export). Rewrite or remove: ${cjs.join(", ")}.` };
@@ -4156,6 +4273,7 @@ export class CompanyApps {
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         ...this.withheldNote(this.version(current.id)!, by, vouched),
+        ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
       };
       if (input.goLive) return { ...out, ...this.promote(name, slug, undefined, by) };
@@ -4242,7 +4360,9 @@ export class CompanyApps {
       kind,
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
-      ...configNote(config, configNotes, !!deployedVersion && !!this.cpuOf(deployedVersion).cpuWaits),
+      ...configNote(config, configNotes, deployedVersion ? this.cpuOf(deployedVersion) : {}),
+      ...(kind === "static" && !input.filesOnly ? (await late()).signupNudge(files, this.o.env) : {}),
+      ...(kind === "worker" && tier !== "paid" ? (await late()).fetchNote(files) : {}),
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote(name) } : {}),
@@ -4252,7 +4372,7 @@ export class CompanyApps {
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...secretsMissing,
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): every model in Cloudflare's catalog, Workers AI's and other makers' (Claude, GPT, Gemini, ...): text (stream: true, tools), images ({ image, contentType }), speech, embeddings (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): every model in Cloudflare's catalog, Workers AI's and other makers' (Claude, GPT, Gemini, ...): text (stream: true, tools), images ({ image, contentType }), speech, embeddings (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md). The openai, @anthropic-ai/sdk and ai-sdk libraries work with env.OPENAI_API_KEY and env.ANTHROPIC_API_KEY, which are set here. Billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).${tier !== "paid" ? ` Without a saved card: Workers AI's own models only (ids starting with @cf/), at most ${AI_DAILY_NEURONS.free.toLocaleString("en-US")} neurons a day for all the owner's free companies.` : ""}` }
         : {}),
       ...(appUses.ai ? aiAliasNote(files) : {}),
       ...(appPlaces
@@ -4271,7 +4391,7 @@ export class CompanyApps {
     };
     // Free: say what the trial adds before the agent builds around it (an
     // AI model in the visitor's browser, a key in the page)
-    const plan = (await this.tier()) === "free" ? { plan: FREE_PLAN_NOTE } : {};
+    const plan = (await this.tier()) === "free" ? { plan: (await late()).FREE_PLAN_NOTE } : {};
     const withheld = this.withheldNote(this.version(id)!, by);
     if (input.goLive) return { ...out, ...plan, ...withheld, ...this.promote(name, slug, undefined, by) };
     const live = this.app(name)?.production_version;
@@ -5266,8 +5386,10 @@ export class CompanyApps {
 
   /** The CPU limit a version runs with (limits.cpu_ms of its wrangler
    *  config): more than the default only for a company that has paid, like
-   *  other limits paying lifts. */
+   *  other limits paying lifts. Without a saved card (the plan as last
+   *  read: tier() runs first) APP_FREE_CPU_MS, whatever it asks for. */
   private cpuOf(v: VersionRow): SandboxCpu {
+    if (this.paidCache && !this.paidCache.value) return { cpuMs: APP_FREE_CPU_MS, free: true };
     const asked = this.configOf(v)?.cpuMs;
     if (!asked || asked <= APP_LIMITS.cpuMs) return {};
     return this.pays() ? { cpuMs: asked } : { cpuWaits: true };
@@ -5454,7 +5576,7 @@ export class CompanyApps {
     } catch {
       // No counts table (it comes with the company DO): nothing counted
     }
-    const overLimit = used >= APP_DAILY_REQUESTS[tier];
+    const overLimit = used >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());
     let budget: string | undefined;
     try {
       const st = await this.usageStatus();
@@ -5486,7 +5608,7 @@ export class CompanyApps {
       if (v) {
         const meta = this.metaOf(v);
         const database = v.kind === "worker" && !!v.has_app_class;
-        const runs = v.kind === "worker" && tier === "paid" && !a.disabled_at;
+        const runs = this.codeMayRun(v, tier) && !a.disabled_at;
         // Payments: the key is made on first use, in the background
         // (stripe-apps.ts); once it is there the sandbox id changes
         const payments = runs ? this.stripeOf(v) : null;
@@ -5812,7 +5934,7 @@ export class CompanyApps {
     // Moved here, the old copy not put away yet: usually seconds
     const ms = await this.moveIn.waits(name);
     if (ms) return { wait: "The app is still moving here.", ms };
-    if ((await this.tier()) !== "paid") return { wait: "Worker apps need a saved card with a monthly top-up or auto-recharge." };
+    if (!this.codeMayRun(v, await this.tier())) return { wait: `This app uses ${this.freeNeedsOf(v)?.what || "code"}, which needs a saved card with a monthly top-up or auto-recharge.` };
     if ((await this.usageStatus()).reached) return { wait: "The company's monthly budget for apps is reached." };
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
@@ -6045,7 +6167,7 @@ export class CompanyApps {
     // A report sent again (its sender didn't hear back) is counted once
     if (this.usage.isSeen(r?.id) || this.usage.wasSent(r?.retryId)) {
       const st = await this.usageStatus();
-      return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+      return { overLimit: this.requestsToday() >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver()), ...this.budgetAnswer(st) };
     }
     const wait = this.pace.wait();
     const now = Date.now();
@@ -6056,6 +6178,8 @@ export class CompanyApps {
     });
     const extra = metered.reduce((n, u) => n + usageCost(u.m).total, 0);
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
+    // (the company's own: not its owner's shared free requests)
+    const shared = k - Math.min(Math.max(Math.floor(Number(r?.own) || 0), 0), k);
     const filesDelta = Number(r?.files);
     const grew = Number.isFinite(filesDelta) && filesDelta !== 0;
     // Its id and its counts in one synchronous step: a report sent again
@@ -6083,6 +6207,7 @@ export class CompanyApps {
     // Here, not after the rest of the report: that may throw
     if (!wait || grew) this.writeHeld();
     else this.armHeld();
+    if (tier !== "paid" && shared > 0) await this.countAccountRequests(shared).catch((e) => console.error("apps: account requests not counted", String(e).slice(0, 200)));
     const n = this.requestsToday();
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     const said = new Set<string>();
@@ -6124,13 +6249,44 @@ export class CompanyApps {
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 || grew ? "report" : false);
     this.mirrorLater();
-    const overLimit = n >= APP_DAILY_REQUESTS[tier];
+    const overLimit = n >= APP_DAILY_REQUESTS[tier] || (tier !== "paid" && this.acctOver());
     if (overLimit !== this.wasOverLimit) this.near.changed();
     this.wasOverLimit = overLimit;
     return { overLimit, ...this.budgetAnswer(st) };
   }
 
   private wasOverLimit = false;
+  /** Without a saved card the daily requests hold per owner account too
+   *  (an account can make many free companies; review of #704): the UTC
+   *  day its companies together reached APP_DAILY_REQUESTS.free */
+  private acctOverDay = "";
+  private acctOver(): boolean {
+    return this.acctOverDay === capDay();
+  }
+  /** The account's key, or null when D1 doesn't say whose company this is
+   *  (then the company's own count holds) */
+  private async acctKey(): Promise<string | null> {
+    const db = this.o.env?.DB;
+    if (!db) return null;
+    const key = await freeKey(db, "app_request", await this.o.companyId());
+    return key.includes("_acct:") ? key : null;
+  }
+  /** What the edge counted, added to the account's day (one D1 write per report) */
+  private async countAccountRequests(k: number): Promise<void> {
+    const key = k > 0 ? await this.acctKey() : null;
+    if (!key) return;
+    const total = await addDailyAmount(this.o.env!.DB, key, k, capDay());
+    if (total !== null && total >= APP_DAILY_REQUESTS.free) this.acctOverDay = capDay();
+  }
+  /** One request served here: counted in memory, batched to D1 */
+  private async takeAccountRequest(): Promise<boolean> {
+    if (this.acctOver()) return false;
+    const key = await this.acctKey();
+    if (!key) return true;
+    if (fetchCounter.take(this.o.env!.DB, key, APP_DAILY_REQUESTS.free)) return true;
+    this.acctOverDay = capDay();
+    return false;
+  }
 
   /** The budget part of a report's answer: reached (until when) and which
    *  stop it is (an AppHost closes its facet once per stop). */
@@ -6154,6 +6310,7 @@ export class CompanyApps {
     const daily = APP_DAILY_REQUESTS[rec.tier];
     this.writeRequests();
     if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
+    if (gate.shared && rec.tier !== "paid" && !(await this.takeAccountRequest().catch(() => true))) return tooManyVisits();
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
     const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
@@ -6585,7 +6742,7 @@ export class CompanyApps {
         ran = (!v.has_app_class || this.entryDefault(v)) && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       },
-      forms: (html, page) => withSavedForms(async (h, p) => (await late()).saveOldForms(h, p), this.o.env, env, html, page),
+      forms: (html, page) => withSavedForms(async (h, p) => (await late()).saveOldForms(h, p), html, page),
       // A sign-up on a site served from files (static-signups.ts)
       signup: async (req) =>
         handleStaticSignup(req, {
@@ -6670,7 +6827,7 @@ export class CompanyApps {
       });
       const run = await runCpu(this.o.env, companyId, cpu);
       res = await worker
-        .getEntrypoint(null, { limits: appLimits(run) })
+        .getEntrypoint(null, { limits: runLimits(run) })
         .fetch(request)
         .catch((e) => {
           throw plainStop(e, run);
@@ -6788,16 +6945,19 @@ export class CompanyApps {
     }
     // A site served from files: the sign-ups OpenPolsia saved for it
     // (static-signups.ts), whatever the SQL; no database of its own
-    const free = (await this.tier()) !== "paid";
-    if (!input.className && !input.objectName && (!v.has_app_class || free)) {
+    const tier = await this.tier();
+    const free = tier !== "paid";
+    const paused = !this.codeMayRun(v, tier);
+    if (!input.className && !input.objectName && (!v.has_app_class || paused)) {
       const s = readStaticSignups(this.sql, a.name, env);
       if (!v.has_app_class || s.total) {
         const cap = STATIC_SIGNUP_LIMITS.total[free ? "free" : "paid"];
+        const needs = this.freeNeedsOf(v);
         return {
           app: a.name,
           env,
           table: "signups",
-          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs a saved card with a monthly top-up or auto-recharge)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
+          note: `${a.name} is served as files${v.has_app_class && needs ? ` (it uses ${needs.what}, which needs a saved card with a monthly top-up or auto-recharge; its own database waits for that)` : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; changeAppData deleteSignups deletes some.`,
           total: s.total,
           ...(staticSignupCount(this.sql) >= cap ? { full: true } : {}),
           rows: s.rows
@@ -6806,7 +6966,7 @@ export class CompanyApps {
     }
     const obj = this.objectOf(a, env, v, input.className, input.objectName);
     if ("error" in obj) return obj;
-    if (free) return paywallError("database");
+    if (paused) return paywallError(this.freeNeedsOf(v)?.feature || "database");
     const req = new Request("https://openpolsia.internal/__openpolsia/query", {
       method: "POST",
       headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
@@ -6890,7 +7050,9 @@ export class CompanyApps {
     if ("error" in obj) return obj;
     const objTag = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT ? null : `${obj.cls}/${obj.name}`;
     const tier = await this.tier();
-    if (tier !== "paid") return paywallError("database");
+    // Without a card: App "main" of a version that runs free (scripts copy
+    // a static site's sign-ups in, the signup-form recipe)
+    if (!this.codeMayRun(v, tier) || (tier !== "paid" && objTag)) return paywallError(this.freeNeedsOf(v)?.feature || "database");
 
     let statements: string[] = [];
     if (p.kind === "sql") {
@@ -7283,7 +7445,8 @@ export class CompanyApps {
     const obj: ObjectRef = tag.includes("/") ? { cls: tag.split("/")[0], name: tag.slice(tag.indexOf("/") + 1) } : { cls: MAIN_CLASS, name: MAIN_OBJECT };
     const main = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT;
     if (!v || !(main ? v.has_app_class : this.metaOf(v).classes.includes(obj.cls))) return { error: "This app has no live database now.", close: true };
-    if ((await this.tier()) !== "paid") return { ...paywallError("database"), close: true };
+    const tier = await this.tier();
+    if (!this.codeMayRun(v, tier) || (tier !== "paid" && !main)) return { ...paywallError(this.freeNeedsOf(v)?.feature || "database"), close: true };
     const key = `${a.name}:production:${obj.cls}:${obj.name}`;
     if (this.scriptBusy.has(key)) return { error: "A script is running on this database right now. Try again in a minute." };
     const token = `restore:${run.id}`;
@@ -9338,7 +9501,7 @@ export class CompanyApps {
     const v = a && this.version(a.production_version);
     if (!a || !v || a.disabled_at) return null;
     // Served from files: the sign-ups OpenPolsia saved (static-signups.ts)
-    if (!v.has_app_class || (await this.tier()) !== "paid") {
+    if (!v.has_app_class || !this.codeMayRun(v, await this.tier())) {
       const s = readStaticSignups(this.sql, name, "production", 50);
       if (s.total || !v.has_app_class) return s.total || a.name === MAIN_APP ? { total: s.total, recent: s.rows.map((r) => ({ email: String(r.email || ""), created_at: String(r.created_at || "") })) } : null;
     }
