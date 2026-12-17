@@ -575,7 +575,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/onboarding" && method === "GET") {
     await audit(env, actor, request);
     const rows = await onboardingRows(env.DB, adminEmails(env)).catch(() => null);
-    return rows ? json({ people: rows }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
+    return rows ? json({ people: rows.map((r) => (r.profile ? { ...r, profile: { ...r.profile, photo: r.profile.photo ? `${r.profile.photo.length} characters (on the page)` : null } } : r)) }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
   }
   const profileMatch = path.match(/^\/admin\/api\/onboarding\/([A-Za-z0-9_-]{1,64})$/);
   if (profileMatch && method === "POST") {

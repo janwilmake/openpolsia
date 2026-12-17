@@ -68,7 +68,7 @@ user("ev", "Eval", "x@trial.invalid", daysAgo(1));
 db.exec(`INSERT INTO company (id, user_id, name) VALUES ('c1', 'u1', 'Olive Grove')`);
 db.exec(`INSERT INTO founder_step (user_id, step, since, reason, stuck, milestones, updated_at) VALUES ('u1', 'live', '${daysAgo(1)}', 'the page is not live', 1, '{}', '${daysAgo(0)}')`);
 db.exec(`INSERT INTO mcp_grant (id, user_id, client_name, created_at) VALUES ('g1', 'u1', 'Claude', '${daysAgo(1)}')`);
-db.exec(`INSERT INTO founder_intro (user_id, links) VALUES ('u2', '["https://dave.example/"]')`);
+db.exec(`INSERT INTO founder_intro (user_id, links) VALUES ('u2', '["https://dave.example/", "javascript:alert(1)"]')`);
 db.exec(`INSERT INTO waitlist_contact (user_id, phone) VALUES ('u2', '+31600000000')`);
 
 const TOKEN = "opa_onboarding_test_token";
@@ -142,6 +142,7 @@ async function main() {
     assert.equal(row.updated_by.startsWith("token:"), true, row.updated_by);
     await call("POST", "/admin/api/onboarding/u1", { photo: PHOTO });
     assert.equal((await call("POST", "/admin/api/onboarding/nobody", { niche: "x" })).status, 404);
+    assert.equal((await call("POST", "/admin/api/onboarding/ev", { niche: "x" })).status, 404, "never for an eval or trial account");
     assert.equal((await call("POST", "/admin/api/onboarding/u1", { fit: "great" })).status, 400);
     assert.equal((await call("POST", "/admin/api/onboarding/old2", { niche: "coaching", fit: "maybe" })).status, 200);
     const audits = db.prepare(`SELECT method, path, detail FROM admin_audit WHERE path LIKE '/admin/api/onboarding/%'`).all() as any[];
@@ -160,6 +161,7 @@ async function main() {
     assert.equal(olive.ai, "Claude");
     assert.equal(olive.companies, "Olive Grove");
     assert.equal(olive.profile.fit, "fit");
+    assert.ok(!JSON.stringify(r.data).includes("base64"), "no photo bytes in the JSON");
     const dave = r.data.people.find((p: any) => p.id === "u2");
     assert.equal(dave.phone, true);
     assert.ok(!JSON.stringify(dave).includes("+31600000000"), "the phone number itself isn't shown");
@@ -173,6 +175,7 @@ async function main() {
     const csp = r.headers.get("content-security-policy") || "";
     assert.match(csp, /default-src 'none'/);
     assert.doesNotMatch(csp, /script-src/);
+    assert.match(csp, /img-src data: https:\/\/\*\.googleusercontent\.com;/);
     assert.ok(!r.text.includes("<script>alert"), "the headline is escaped");
     assert.ok(r.text.includes("Olive &lt;b&gt;Grower&lt;/b&gt;"), "the name is escaped");
     assert.ok(r.text.includes(`src="${PHOTO}"`), "our own photo first");

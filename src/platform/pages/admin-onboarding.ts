@@ -13,6 +13,8 @@ import { notEvalUser } from "../evals";
 import { escapeHtml as esc } from "../types";
 
 const DAY = 86_400_000;
+/** At most this many people (the researched ones first) */
+export const ROWS_MAX = 1000;
 export const FITS = ["fit", "maybe", "low", "competitor", "risk"] as const;
 export type Fit = (typeof FITS)[number];
 /** A photo as a data: URL, at most this long (about 48 KB of image) */
@@ -123,8 +125,8 @@ const linksOf = (s: string | null | undefined): string[] => {
 
 /** Saves a change to one person's profile. 404: no such account. */
 export async function saveProfile(db: D1Database, userId: string, change: Partial<Profile>, by: string, now = new Date()): Promise<{ ok: true; profile: Profile } | { error: string; status: number }> {
-  const user = await db.prepare(`SELECT id FROM "user" WHERE id = ?`).bind(userId).first<{ id: string }>();
-  if (!user) return { error: "No such account", status: 404 };
+  const user = await db.prepare(`SELECT id FROM "user" WHERE id = ? AND ${notEvalUser("id")}`).bind(userId).first<{ id: string }>();
+  if (!user) return { error: "No such account (or an eval or trial account)", status: 404 };
   const row = await db.prepare(`SELECT * FROM founder_profile WHERE user_id = ?`).bind(userId).first<Record<string, any>>();
   const p: Profile = { ...profileOf(row), ...change, updatedAt: now.toISOString() };
   await db
@@ -172,11 +174,12 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
          LEFT JOIN user_billing b ON b.user_id = u.id
          LEFT JOIN founder_profile p ON p.user_id = u.id
         WHERE ${notEvalUser("u.id")} AND (u."createdAt" >= ? OR p.user_id IS NOT NULL)
-        ORDER BY u."createdAt" DESC LIMIT 500`
+        ORDER BY (p.user_id IS NOT NULL) DESC, u."createdAt" DESC LIMIT ${ROWS_MAX}`
     )
     .bind(from)
     .all<Record<string, any>>();
   return (results ?? [])
+    .sort((a, b) => String(b.joined ?? "").localeCompare(String(a.joined ?? "")))
     .filter((r) => !leaveOut.includes(String(r.email || "").toLowerCase()))
     .map((r) => ({
       id: r.id,
@@ -194,7 +197,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
       companies: r.companies ?? null,
       phone: !!r.phone,
       plan: r.plan ?? null,
-      signupLinks: linksOf(r.signup_links),
+      signupLinks: linksOf(r.signup_links).map((l) => httpsUrl(l)).filter((l): l is string => !!l),
       profile: r.has_profile ? profileOf(r) : null
     }));
 }
@@ -286,7 +289,7 @@ small{color:#777}
 .facts{color:#555}.links a{margin-right:8px;color:#2f5d46}
 </style></head><body><main>
 <h1>Onboarding</h1>
-<p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched. The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>
+<p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched.${rows.length >= ROWS_MAX ? ` Cut at ${ROWS_MAX}: the oldest sign-ups without research are left out.` : ""} The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>
 <div class="chips"><span>Niche</span>${chips(count(nicheOf), filter.niche, (v) => q(v, filter.fit))}</div>
 <div class="chips"><span>Fit</span>${chips(count(fitOf), filter.fit, (v) => q(filter.niche, v))}</div>
 <div class="grid">${shown.map(card).join("") || '<p class="note">Nobody here.</p>'}</div>
@@ -302,7 +305,7 @@ export async function adminOnboardingResponse(db: D1Database, leaveOut: string[]
     headers: {
       "Content-Type": "text/html;charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data: https://*.googleusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer"
     }
   });
