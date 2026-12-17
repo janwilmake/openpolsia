@@ -75,6 +75,7 @@ import { backfillSocialData } from "../capabilities/social/social-retention";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { mailRecordOverview } from "../capabilities/email/mail-numbers";
 import { fieldCounts, waitlistForAdmin } from "./waitlist";
+import { adminOnboardingResponse, onboardingRows, profileChange, saveProfile } from "./pages/admin-onboarding";
 import { oldFormsDryRun } from "./old-forms-gate";
 import type { SaveOldForms } from "../capabilities/hosting/static-signups";
 import { late } from "../late";
@@ -564,6 +565,27 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const r = await stuckReport(env.DB, adminEmails(env)).catch(() => null);
     return r ? json(r) : json({ error: "Not available (migration 0164 not applied, or the query failed)." }, 503);
+  }
+  // Who signs up and what we found out about them (pages/admin-onboarding.ts):
+  // the page, the JSON, and the founder research's write per person
+  if (path === "/admin/onboarding" && method === "GET") {
+    await audit(env, actor, request);
+    return adminOnboardingResponse(env.DB, adminEmails(env), url);
+  }
+  if (path === "/admin/api/onboarding" && method === "GET") {
+    await audit(env, actor, request);
+    const rows = await onboardingRows(env.DB, adminEmails(env)).catch(() => null);
+    return rows ? json({ people: rows }) : json({ error: "Not available (migration 0172 not applied, or the query failed)." }, 503);
+  }
+  const profileMatch = path.match(/^\/admin\/api\/onboarding\/([A-Za-z0-9_-]{1,64})$/);
+  if (profileMatch && method === "POST") {
+    await audit(env, actor, request, null, { user: profileMatch[1] });
+    const raw = await cappedText(request, 100_000);
+    if (raw === null) return json({ error: "The body is too large (100 KB at most)." }, 413);
+    const checked = profileChange(jsonObject(raw));
+    if ("error" in checked) return json(checked, 400);
+    const out = await saveProfile(env.DB, profileMatch[1], checked.change, actor.label).catch((e) => ({ error: `Not saved (migration 0172 not applied?): ${String((e as Error)?.message || e).slice(0, 120)}`, status: 503 }));
+    return "error" in out ? json({ error: out.error }, out.status) : json({ ok: true, profile: { ...out.profile, photo: out.profile.photo ? `${out.profile.photo.length} characters` : null } });
   }
   // Every company's context fields (company-context.ts): what it is, its stage, KPIs, momentum
   if (path === "/admin/context" && method === "GET") {
