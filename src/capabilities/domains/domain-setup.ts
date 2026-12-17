@@ -265,27 +265,39 @@ export async function connectAppDomain(
   // own checks (in use elsewhere, TXT proof when it was another company's).
   // When it can't, the domain page says so in one line.
   const alias = row ? await getAlias(env.DB, row.hostname) : null;
+  // The record we made or couldn't make here (OwnDns), for the answer
+  let own: OwnDns | null = null;
   if (opts.other === false) {
     if (alias) await releaseAlias(env, alias, true);
-  } else if (opts.other !== "keep" && row && (alias ? !alias.cf_id : bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
-    // (One added before and not made yet: checked again)
+  } else if (opts.other !== "keep" && row && (alias ? !isLive(alias) : bareCanPoint(row) || (await wwwOffer(env.DB, row)))) {
+    // (One added before and not live yet: checked again, its record too)
     const b = await addAlias(env, row);
     if (!b.ok) console.log(`${bareOf(row) ? "bare domain with www" : "www with the bare domain"} skipped`, b.status);
+    else if (b.own?.state === "failed") own = b.own;
   }
   const now = row && (await getRow(env.DB, row.hostname));
   // A preview's address, or the domain itself, in a zone that is here: its
   // record too, by every way in (the domain page, ticks, the AI)
-  return { ok: true, row: now, own: now && (domainEnv === "preview" || now.hostname === now.zone) ? await pointPreview(env, now) : null };
+  if (now && (domainEnv === "preview" || now.hostname === now.zone)) own = await pointPreview(env, now);
+  return { ok: true, row: now, own };
 }
 
 /** The bare domain that redirects to www, in a zone that is the company's
- *  here, with no record at all: its Cloudflare hostname, then its record
- *  (a CNAME at the apex, flattened). One with records stays as it is. */
-async function pointBare(env: Env, alias: AliasRow | null, primary: DomainRow): Promise<AliasRow | null> {
-  if (!alias?.verified_at || alias.cf_id || !bareOf(primary) || (await ownDns(env, alias))?.state !== "missing") return alias;
-  const made = await refreshAlias(env, alias, primary, true, { pointed: true });
-  if (made?.cf_id && (await makeOwnRecord(env, made))?.state === "made") await checkNow(env, [made.hostname]);
-  return made;
+ *  here, with no record at all: its Cloudflare hostname (unless made
+ *  already), then its record (a CNAME at the apex, flattened). Tried again
+ *  on every connect while it has none. One with records stays as it is.
+ *  Only the domain itself (the zone, as registered): a name DNS once showed
+ *  delegated below it isn't, and a "*" may serve it. */
+async function pointBare(env: Env, alias: AliasRow | null, primary: DomainRow): Promise<{ alias: AliasRow | null; own?: OwnDns | null }> {
+  const zone = bareOf(primary);
+  if (!alias?.verified_at || !zone || alias.hostname !== zone) return { alias };
+  const d = await ownDns(env, { ...alias, zone });
+  if (d?.state !== "missing") return { alias };
+  const made = alias.cf_id ? alias : await refreshAlias(env, alias, primary, true, { pointed: true });
+  const own = made?.cf_id ? await makeOwnRecord(env, { ...made, zone }) : { ...d, state: "failed" as const, why: "its hostname isn't made at Cloudflare yet" };
+  if (own?.state === "made") await checkNow(env, [zone]);
+  else console.log("bare domain: record not made", String(own?.why || own?.state).slice(0, 120));
+  return { alias: made, own };
 }
 
 /** A production www address whose provider can point the bare domain to us
@@ -340,8 +352,11 @@ export async function setupDomain(
   let tried = 0;
   let failed = 0;
   let limit: string | null = null;
-  const note = (r: { ok: boolean; error?: string; status?: number }) => {
+  const note = (r: { ok: boolean; error?: string; status?: number; own?: OwnDns | null }) => {
     tried++;
+    // Set up, but its record here couldn't be made: said, not counted as failed
+    const o = r.ok ? r.own : null;
+    if (o?.state === "failed") errors.push(`${o.hostname}'s record here couldn't be made${o.why ? ` (${o.why.slice(0, 200)})` : ""}: run setupDomain again in a minute.`);
     if (r.ok) return;
     failed++;
     if (r.status === 429 && r.error && limit === null) limit = r.error;
@@ -472,12 +487,12 @@ export async function addAlias(
   env: Env,
   primary: DomainRow,
   opts: { verified?: boolean; pointed?: boolean } = {}
-): Promise<{ ok: true; alias: AliasRow | null } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; alias: AliasRow | null; own?: OwnDns | null } | { ok: false; error: string; status: number }> {
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
   // In a zone that is here, a bare domain without a record gets ours (pointBare)
-  const point = async (a: AliasRow | null) => (opts.pointed ? a : pointBare(env, a, primary));
+  const point = async (a: AliasRow | null) => ({ ok: true as const, ...(opts.pointed ? { alias: a } : await pointBare(env, a, primary)) });
   const added = await getAlias(env.DB, primary.hostname);
-  if (added) return { ok: true, alias: await point(await refreshAlias(env, added, primary, true, { pointed: opts.pointed })) };
+  if (added) return point(await refreshAlias(env, added, primary, true, { pointed: opts.pointed }));
   const other = bareOf(primary) || (await wwwOffer(env.DB, primary));
   if (!other) return { ok: false, error: "Only a www address has a bare domain to add.", status: 400 };
   if (await getAliasByHostname(env.DB, other)) return { ok: false, error: `${other} is already connected to another website.`, status: 409 };
@@ -498,7 +513,7 @@ export async function addAlias(
     throw e;
   }
   const alias = (await getAliasByHostname(env.DB, other))!;
-  return { ok: true, alias: await point(await refreshAlias(env, alias, primary, true, { pointed: opts.pointed })) };
+  return point(await refreshAlias(env, alias, primary, true, { pointed: opts.pointed }));
 }
 
 /** Mark the bare domain as proven (Connect with Cloudflare). */

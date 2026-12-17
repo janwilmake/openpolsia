@@ -998,6 +998,55 @@ await test("the bare domain in a zone moved here: no record at all, we make it (
   assert.deepEqual(q(old.db, `SELECT hostname, cf_id FROM domain_alias`), [{ hostname: "example.com", cf_id: null }], "added, waiting for its record");
 });
 
+await test("the bare domain's record fails once (Cloudflare refuses the POST): said in the answer; the next connect makes it, its hostname already there", async () => {
+  const { db, acme } = await movedAfterWww("none");
+  const net = globalThis.fetch;
+  let refused = 0;
+  globalThis.fetch = (async (i: any, n: any) => {
+    const req = new Request(i, n);
+    if (req.method === "POST" && /\/dns_records$/.test(new URL(req.url).pathname) && !refused++) return err(400, 81053, "An A, AAAA, or CNAME record with that host already exists.");
+    return net(i, n);
+  }) as any;
+  try {
+    const first = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+    assert.equal(first.error, undefined, first.error);
+    assert.equal(refused, 1);
+    assert.match(String(first.notSetUp), /example\.com's record here couldn't be made \(.*already exists.*\): run setupDomain again/);
+    assert.ok(!recs("example.com").some((r) => r.startsWith("CNAME example.com ")));
+    assert.deepEqual(q(db, `SELECT cf_id IS NOT NULL AS made FROM domain_alias WHERE hostname = 'example.com'`), [{ made: 1 }], "its hostname made");
+    const hostnames = saas.size;
+    const again = await acme.setupDomain.execute({ ...setupArgs, domain: "example.com" });
+    assert.equal(again.notSetUp, undefined, JSON.stringify(again.notSetUp));
+    assert.ok(recs("example.com").includes("CNAME example.com fallback.openpolsia.com"));
+    assert.equal(saas.size, hostnames, "no second hostname");
+  } finally {
+    globalThis.fetch = net;
+  }
+});
+
+await test("a name below a zone here that DNS shows delegated elsewhere (a stale answer): not ours, so no bare domain and no record that would take it from the \"*\"", async () => {
+  resetCf();
+  publicDns();
+  saas.clear();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas" });
+  const acme = toolsOf(d1, env)("c1", "acme");
+  starIp = "192.0.2.99";
+  await startDnsMove(env, "c1", "example.com");
+  starIp = null;
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  assert.ok(recs("example.com").includes("A *.example.com 192.0.2.99"));
+  dns.set("blog.example.com|NS", [{ name: "blog.example.com", type: T.NS, data: "ns1.old-host.nl." }]);
+  const before = recs("example.com");
+  const out = await acme.setupDomain.execute({ ...setupArgs, domain: "blog.example.com" });
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(q(db, `SELECT hostname, zone, provider FROM custom_domain WHERE hostname LIKE '%blog.example.com'`), [{ hostname: "www.blog.example.com", zone: "blog.example.com", provider: "other" }]);
+  assert.equal(q(db, `SELECT * FROM domain_alias`).length, 0);
+  assert.deepEqual(recs("example.com"), before, "nothing written in the zone");
+  dns.delete("blog.example.com|NS");
+});
+
 await test("the domains tool on a zone moved here: dns, addRecord (SRV, CAA), deleteRecord of the copied *; the owner only; no renewals or transfers", async () => {
   resetCf();
   const { db, d1 } = freshDb();

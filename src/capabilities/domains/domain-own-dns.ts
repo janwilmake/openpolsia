@@ -88,11 +88,13 @@ export async function ownDns(env: Env, row: Row): Promise<OwnDns | null> {
 /** The provider to go by for a company's zone: Cloudflare (ours) while the
  *  zone is the company's here and in use, whatever DNS showed (`shown`):
  *  after a move a resolver can answer the old nameservers for a day or two
- *  (their TTL), and a stored provider is from before. */
+ *  (their TTL), and a stored provider is from before. Only the domain as
+ *  registered: a zone DNS shows delegated below it isn't ours. Cloudflare
+ *  not answering (failed) keeps it ours: our table says the zone is. */
 export async function providerOf(env: Env, companyId: string, zone: string, shown: ProviderKey): Promise<ProviderKey> {
   if (shown === "cloudflare") return shown;
-  const z = await zoneHere(env, { hostname: zone, company_id: companyId }).catch(() => null);
-  return z && !("failed" in z) ? "cloudflare" : shown;
+  const z = await zoneHere(env, { hostname: zone, zone, company_id: companyId }).catch(() => null);
+  return z ? "cloudflare" : shown;
 }
 
 /** Make the missing record of a preview's address, only once its hostname
