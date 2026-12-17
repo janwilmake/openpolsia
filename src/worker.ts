@@ -121,7 +121,7 @@ import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
-import { passkeyLine } from "./platform/stepup";
+import { PASSKEY_RP_ID, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
@@ -266,7 +266,7 @@ function wwwSiteOf(hostname: string): string | null {
  *  OAuth server and its metadata (firmkit.cc is its own issuer: tokens are
  *  bound to https://firmkit.cc/mcp), Better Auth with the sign-in callbacks
  *  registered at Google and Microsoft, the API and webhooks, the admin
- *  (passkeys are bound to the host), the social networks' callbacks (TikTok
+ *  (its passkeys are bound to the host), the social networks' callbacks (TikTok
  *  is registered on firmkit.cc only), the apps' sign-in broker, trials. */
 const FORMER_SITE_KEPT = ["/mcp", "/.well-known/", "/oauth/", "/api/", "/webhooks/", "/admin", "/connect/", "/app-auth/", "/trial"];
 const keptOnFormerSite = (path: string): boolean =>
@@ -677,6 +677,9 @@ const worker = {
         headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
       });
     }
+    // The origins that may use firmkit.ai's passkeys: openpolsia.com too, so
+    // one passkey works on both sites (stepup.ts, Related Origin Requests)
+    if (url.pathname === WEBAUTHN_WELL_KNOWN_PATH && hostname === PASSKEY_RP_ID && (request.method === "GET" || request.method === "HEAD")) return webauthnWellKnown();
     // The live status and the incident history (status.ts), on both brands
     if ((url.pathname === STATUS_PATH || url.pathname === STATUS_JSON_PATH) && (request.method === "GET" || request.method === "HEAD")) {
       return handleStatus(env, url.pathname, brandOfHost(hostname));
