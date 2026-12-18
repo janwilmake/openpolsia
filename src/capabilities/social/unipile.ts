@@ -128,7 +128,7 @@ export const UNIPILE_OFF = "Not available: accounts can't be connected with thei
 /** A login that stopped, in words for the AI: it can only be made again while
  *  the switch is on (off: the account goes after the grace, uncharged) */
 export const unipileAgain = (env: Partial<Env> | undefined, then = ""): string =>
-  unipileConnectOn(env) ? `the founder connects it again (connectUnipile)${then}` : "it can't be connected again here; connectSocial connects the network officially";
+  unipileConnectOn(env) ? `the founder connects it again (connectUnipile)${then}` : "it can't be connected again here; connectSocial shows the networks it connects officially";
 export const unipileAvailable = (env: Partial<Env> | undefined, n: UnipileNetwork): boolean => unipileConfigured(env) && UNIPILE_OFFERED.includes(n);
 export function unipileNotAvailable(env: Partial<Env> | undefined, n: UnipileNetwork): string {
   return unipileConfigured(env) ? `Not available yet: Unipile doesn't offer ${UNIPILE_LABEL[n]} now.` : `Not available yet: connecting ${UNIPILE_LABEL[n]} through Unipile isn't set up.`;
@@ -565,12 +565,13 @@ async function deleteAtUnipile(env: Env, unipileId: string): Promise<boolean> {
 
 /** Disconnect one account: disconnected here (nothing more is charged),
  *  deleted at Unipile (retried by the cron when Unipile doesn't answer, or
- *  isn't set up). false: it was gone already. */
-export async function disconnectUnipile(env: Env, row: Pick<UnipileRow, "account_key">, now = Date.now()): Promise<boolean> {
+ *  isn't set up). stoppedBy: only while its login is still stopped since
+ *  then (it may work again by now). false: it was gone already, or works. */
+export async function disconnectUnipile(env: Env, row: Pick<UnipileRow, "account_key">, now = Date.now(), stoppedBy: string | null = null): Promise<boolean> {
   const gone = await env.DB.prepare(
-    `UPDATE unipile_account SET status = 'disconnected', disconnected_at = ?, updated_at = ?, last_error = NULL WHERE account_key = ? AND status IN ('pending', 'connected', 'reconnect', 'unpaid') RETURNING *`
+    `UPDATE unipile_account SET status = 'disconnected', disconnected_at = ?, updated_at = ?, last_error = NULL WHERE account_key = ? AND status IN ('pending', 'connected', 'reconnect', 'unpaid') AND (? IS NULL OR reconnect_since <= ?) RETURNING *`
   )
-    .bind(iso(now), iso(now), row.account_key)
+    .bind(iso(now), iso(now), row.account_key, stoppedBy, stoppedBy)
     .first<UnipileRow>()
     .catch(() => null);
   if (!gone) return false;
@@ -622,15 +623,10 @@ export async function unipileTick(env: Env, now = Date.now()): Promise<{ charged
     }
   }
   for (const row of due) {
-    // Its login stopped and can't be made again (the switch is off): never
-    // another month charged, gone now instead
-    if (row.status === "reconnect" && env.UNIPILE_CONNECT !== "on") {
-      if (await disconnectUnipile(env, row, now)) {
-        await companyNote(env, row.company_id, `disconnected the ${UNIPILE_LABEL[row.network]} account through Unipile (${unipileChannel(row)}): its login stopped and its month was over; nothing more was charged`);
-        out.disconnected++;
-      }
-      continue;
-    }
+    // Its login stopped and the founder can't make it again (the switch is
+    // off): no month charged. Unipile says it works again: the next run
+    // charges it; still stopped after the grace: disconnected, below
+    if (row.reconnect_since && env.UNIPILE_CONNECT !== "on") continue;
     const from = Date.parse(String(row.paid_until));
     const r = await chargeMonth(env, row, from, now);
     if (r === "gone") {
@@ -649,19 +645,20 @@ export async function unipileTick(env: Env, now = Date.now()): Promise<{ charged
     } else {
       // Charged now (or before: the same month's ref): the month moves on
       await db
-        .prepare(`UPDATE unipile_account SET paid_until = ?, status = CASE status WHEN 'unpaid' THEN 'connected' ELSE status END, unpaid_since = NULL, updated_at = ? WHERE account_key = ? AND paid_until = ?`)
+        .prepare(`UPDATE unipile_account SET paid_until = ?, status = CASE WHEN status <> 'unpaid' THEN status WHEN reconnect_since IS NULL THEN 'connected' ELSE 'reconnect' END, unpaid_since = NULL, updated_at = ? WHERE account_key = ? AND paid_until = ?`)
         .bind(iso(addMonth(from)), iso(now), row.account_key, row.paid_until)
         .run();
       out.charged++;
     }
   }
   // Waiting to be connected again for the grace: disconnected (nothing more charged)
+  const stoppedBy = iso(now - UNIPILE.graceDays * DAY_MS);
   const { results: stuck } = await db
-    .prepare(`SELECT * FROM unipile_account WHERE status = 'reconnect' AND reconnect_since IS NOT NULL AND reconnect_since <= ? LIMIT 200`)
-    .bind(iso(now - UNIPILE.graceDays * DAY_MS))
+    .prepare(`SELECT * FROM unipile_account WHERE status IN ('reconnect', 'unpaid') AND reconnect_since <= ? LIMIT 200`)
+    .bind(stoppedBy)
     .all<UnipileRow>();
   for (const row of stuck || []) {
-    if (await disconnectUnipile(env, row, now)) {
+    if (await disconnectUnipile(env, row, now, stoppedBy)) {
       await companyNote(env, row.company_id, `disconnected the ${UNIPILE_LABEL[row.network]} account through Unipile (${unipileChannel(row)}): its login stayed stopped for ${UNIPILE.graceDays} days`);
       out.disconnected++;
     }

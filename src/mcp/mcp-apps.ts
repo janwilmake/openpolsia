@@ -146,7 +146,8 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals-10.html": APPROVALS_URI,
   "ui://openpolsia/overview-7.html": OVERVIEW_URI,
   "ui://openpolsia/delete-company-1.html": DELETE_URI,
-  "ui://openpolsia/domain-1.html": DOMAIN_URI
+  "ui://openpolsia/domain-1.html": DOMAIN_URI,
+  "ui://openpolsia/social-1.html": SOCIAL_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------

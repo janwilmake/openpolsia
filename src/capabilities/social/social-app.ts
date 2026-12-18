@@ -29,7 +29,7 @@ import { UNIPILE_LABEL, UNIPILE_OFFERED, unipileConnectOn, unipileMonthly } from
 import { SIMPLE_ICONS } from "../../platform/pages/brand-icons";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
-export const SOCIAL_URI = "ui://openpolsia/social-1.html";
+export const SOCIAL_URI = "ui://openpolsia/social-2.html";
 /** The working tool (listed as connectSocial show, or connectSocial alone) */
 export const SOCIAL_APP_NAME = "socialAccountsApp";
 /** The rows: the networks a post card goes out on, as the MCP instructions name them */

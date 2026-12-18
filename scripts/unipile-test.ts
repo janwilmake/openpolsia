@@ -39,7 +39,7 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { connectedChannels, socialPublisher } from "../src/capabilities/social/social";
-import { UNIPILE, UNIPILE_MONTH_MICROS, UNIPILE_WARNING, notifySignature, unipileTick } from "../src/capabilities/social/unipile";
+import { UNIPILE, UNIPILE_MONTH_MICROS, UNIPILE_WARNING, disconnectUnipile, notifySignature, unipileTick } from "../src/capabilities/social/unipile";
 import { handleUnipileHook } from "../src/capabilities/social/unipile-connect";
 import { runAppTool } from "../src/mcp/mcp-apps";
 import { argsSummary } from "../src/mcp/mcp";
@@ -966,7 +966,7 @@ await test("never a secret in a panel's answer, a note, the activity or the call
   leakFree("everything", r.text, JSON.stringify(r.data), JSON.stringify(r.meta), JSON.stringify(seen.map((s) => [s.url.toString(), s.json, s.form])));
 });
 
-await test("UNIPILE_CONNECT off: a connected account keeps its month and its sends; one whose login stopped is never charged another month, only disconnected, and nobody is sent to connectUnipile", async () => {
+await test("UNIPILE_CONNECT off: a connected account keeps its month; a stopped login is never charged (also when its month was unpaid), kept for the grace in case it works again, then disconnected, and nobody is sent to connectUnipile", async () => {
   const key = await connect("telegram", "acc-off");
   env.UNIPILE_CONNECT = undefined;
   try {
@@ -987,6 +987,28 @@ await test("UNIPILE_CONNECT off: a connected account keeps its month and its sen
     await unipileTick(env, Date.now() + 86400_000 + 1000);
     assert.equal(charged(), before + 1, "no month charged for a login that can't be made again");
     assert.equal(balance(), keep);
+    assert.equal(acct(key).status, "reconnect", "kept for the grace: a short stop loses no account");
+    // It works again: the next run charges its month, and the old stop no longer counts
+    await hook({ AccountStatus: { account_id: "acc-off", message: "OK" } });
+    assert.equal(acct(key).status, "connected");
+    assert.equal(await disconnectUnipile(env, { account_key: key }, Date.now(), new Date().toISOString()), false, "a run that read it as stopped doesn't remove it once it works");
+    await unipileTick(env, Date.now() + 86400_000 + 1000);
+    assert.equal(charged(), before + 2, "works again: charged");
+    // Unpaid, then its login stops too: credit comes back, still nothing charged
+    main.prepare("UPDATE unipile_account SET status = 'unpaid', unpaid_since = ?, paid_until = ? WHERE account_key = ?").run(new Date().toISOString(), new Date(Date.now() - 3 * 86400_000).toISOString(), key);
+    await hook({ AccountStatus: { account_id: "acc-off", message: "CREDENTIALS" } });
+    assert.equal(acct(key).status, "unpaid");
+    assert.ok(acct(key).reconnect_since, "the stop is noted");
+    await unipileTick(env, Date.now());
+    assert.equal(charged(), before + 2, "unpaid and stopped: not charged");
+    // With the switch on the founder can connect it again: paid, it still says so
+    env.UNIPILE_CONNECT = "on";
+    await unipileTick(env, Date.now());
+    assert.equal(charged(), before + 3);
+    assert.equal(acct(key).status, "reconnect", "a paid month doesn't make a stopped login connected");
+    env.UNIPILE_CONNECT = undefined;
+    await unipileTick(env, Date.now() + 8 * 86400_000);
+    assert.equal(charged(), before + 3);
     assert.equal(acct(key).status, "disconnected");
     assert.equal(accounts.has("acc-off"), false, "deleted at Unipile");
   } finally {

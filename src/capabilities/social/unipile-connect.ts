@@ -111,7 +111,8 @@ async function jsonBody(request: Request): Promise<any> {
 }
 
 /** account_status: a login that stopped is marked to connect again (and
- *  back when Unipile says it works); deleted at Unipile: disconnected here. */
+ *  back when Unipile says it works); one whose month is unpaid stays unpaid,
+ *  with the stop noted; deleted at Unipile: disconnected here. */
 async function accountStatus(env: Env, s: any): Promise<void> {
   const id = typeof s.account_id === "string" ? s.account_id : "";
   if (!id) return;
@@ -120,12 +121,12 @@ async function accountStatus(env: Env, s: any): Promise<void> {
   const message = String(s.message || "");
   const now = new Date().toISOString();
   if (["CREDENTIALS", "ERROR", "STOPPED", "PERMISSIONS"].includes(message)) {
-    const r = await env.DB.prepare(`UPDATE unipile_account SET status = 'reconnect', reconnect_since = ?, last_error = ?, updated_at = ? WHERE account_key = ? AND status = 'connected' RETURNING account_key`)
+    const r = await env.DB.prepare(`UPDATE unipile_account SET status = CASE status WHEN 'connected' THEN 'reconnect' ELSE status END, reconnect_since = ?, last_error = ?, updated_at = ? WHERE account_key = ? AND (status = 'connected' OR (status = 'unpaid' AND reconnect_since IS NULL)) RETURNING account_key`)
       .bind(now, message.toLowerCase(), now, row.account_key)
       .first();
     if (r) await note(env, row.company_id, `the ${UNIPILE_LABEL[row.network]} login through Unipile stopped (${row.network}:${row.account_key}): ${unipileAgain(env)}${unipileConnectOn(env) ? " within 7 days, or it is disconnected" : ". It is disconnected within 7 days"}`);
   } else if (["OK", "RECONNECTED", "SYNC_SUCCESS"].includes(message)) {
-    await env.DB.prepare(`UPDATE unipile_account SET status = 'connected', reconnect_since = NULL, last_error = NULL, updated_at = ? WHERE account_key = ? AND status = 'reconnect'`).bind(now, row.account_key).run();
+    await env.DB.prepare(`UPDATE unipile_account SET status = CASE status WHEN 'reconnect' THEN 'connected' ELSE status END, reconnect_since = NULL, last_error = NULL, updated_at = ? WHERE account_key = ? AND status IN ('reconnect', 'unpaid')`).bind(now, row.account_key).run();
   } else if (message === "DELETED") {
     // Gone at Unipile (deleted there, or by our own disconnect): nothing more to charge
     const r = await env.DB.prepare(`UPDATE unipile_account SET status = 'disconnected', disconnected_at = ?, updated_at = ? WHERE account_key = ? AND status IN ('connected', 'reconnect', 'unpaid') RETURNING account_key`)
