@@ -761,7 +761,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "security", "dpa", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     const own = src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));

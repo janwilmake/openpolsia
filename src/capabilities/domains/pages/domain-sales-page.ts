@@ -147,7 +147,7 @@ function buySection(companyId: string, b: BuyView): string {
 <li>Price: ${MARGIN_TEXT}, the same each year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
-<li>WHOIS privacy where the registry allows it. The registrar emails the registrant to confirm their address: click its link within 15 days.</li>
+<li>WHOIS privacy where the registry allows it. The registrar emails the registrant to confirm their address: click its link within 15 days. <a href="/domain-data" target="_blank" rel="noopener">How we handle these details</a>.</li>
 </ul>
 <label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.</label>`;
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
