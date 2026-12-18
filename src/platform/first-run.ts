@@ -51,6 +51,7 @@ import { readStanding, seenWaiting, WAITLIST_CALL_PATH } from "./waitlist";
 import { BY_NAME, LINKS } from "./pages/routines-button";
 import { IN_BROWSER, claudeAddUrl, urlFor } from "./pages/site-kit";
 import { connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML } from "./pages/first-run-pages";
+import { countStart, fromOurPage, humanPage } from "./start-flow";
 import { DEFAULT_LANG, browserLang, chosenLang, fill, langSwitch, stringsOf, type Lang } from "./strings";
 import type { Env } from "./types";
 import { planAddress } from "./plan-mail";
@@ -537,7 +538,12 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   const switched = langSwitch(request, url);
   if (switched) return switched;
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session) return signInRedirect(request, go ? FIRST_RUN_PATH : p);
+  if (!session) {
+    // Start pressed where the home page's sign-in window can't open
+    // (start-flow.ts countPressed counts it where it can)
+    if (p === FIRST_RUN_PATH && fromOurPage(request) && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { brand, lang: langFor(request), request }));
+    return signInRedirect(request, go ? FIRST_RUN_PATH : p);
+  }
   const userId = session.user.id;
   const lang = langFor(request);
 

@@ -22,13 +22,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setClock } from "./test-clock";
 import worker from "../src/worker";
-import { BUILT_TOOLS, CARRY_MINUTES, CARRY_PER_IP_HOUR, deviceOf, inAppOf, startFunnel } from "../src/platform/start-flow";
+import { BUILT_TOOLS, CARRY_MINUTES, CARRY_PER_IP_HOUR, deviceOf, inAppOf, startFunnel, systemOf } from "../src/platform/start-flow";
 import { classifyAgent } from "../src/capabilities/analytics/analytics";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
 import { aiPageHTML, connectPageHTML, donePageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { START_DRAFT, type StartDraftHooks } from "../src/platform/start-hooks";
-import { SIGNUP_WORDS, TIP_CSS, brandSection, moneyByWeek, moneySection, onboardingSection, signupFunnelSection } from "../src/platform/pages/admin-metrics";
+import { SIGNUP_WORDS, TIP_CSS, brandSection, moneyByWeek, moneySection, onboardingSection, pieHTML, signupFunnelSection, sourceSlices, whoComesSection } from "../src/platform/pages/admin-metrics";
 import { SIGNUP_STEPS, signupFunnel } from "../src/platform/signup-funnel";
 import { WAYS, brandReport, cameIn, onboarding, onboardingRows, type Person } from "../src/platform/ways-in";
 import type { Milestones } from "../src/platform/founder-step";
@@ -689,7 +689,7 @@ await test("the sign-in window: the sign-in page's own choices, on the home page
   }
   assert.ok(!(await (await new Browser().get("/pricing")).text()).includes('<dialog class="si"'), "only where the form is");
   // The script: what it fetches, only in the handlers
-  assert.deepEqual([...JOIN_SCRIPT.matchAll(/fetch\("([^"]+)"/g)].map((m) => m[1]), ["/api/auth/get-session", "/waitlist"]);
+  assert.deepEqual([...JOIN_SCRIPT.matchAll(/fetch\("([^"]+)"/g)].map((m) => m[1]), ["/api/auth/get-session", "/api/start/pressed", "/waitlist"]);
   new Function(JOIN_SCRIPT);
   // Its rule for an app's browser is the server's
   const app = new RegExp(IN_APP_SOURCE);
@@ -1609,6 +1609,93 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   assert.ok(/↳ <span class="tip" tabindex="0">Connect clicked.*?<td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>60%<\/td>/.test(html) && /↳ <span class="tip" tabindex="0">Plan emailed.*?<td>40%<\/td>/.test(html), "the branches: of Interview opened");
   assert.ok(/>AI read it<span.*?<td><strong>2<\/strong><\/td><td>1<\/td><td>1<\/td><td>40%<\/td>/.test(html), "AI read it: of Interview opened");
   assert.ok(/>Connected<span class="tipbox"[^>]*>[^<]*<\/span><\/span><\/td><td><strong>3<\/strong><\/td><td>2<\/td><td>1<\/td><td>100%<\/td>/.test(html), "connected: of Connect clicked");
+});
+
+await test("who comes: Start on the home page counted (its window, or the link where there is none), each step per system, no user agent kept", async () => {
+  main.exec("DELETE FROM start_count; DELETE FROM start_device");
+  const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1";
+  const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36";
+  assert.deepEqual(
+    [IPHONE, ANDROID, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "Mozilla/5.0 (X11; Linux x86_64)", "", null].map(systemOf),
+    ["iphone", "android", "windows", "mac", "other", "other", "other"]
+  );
+  const same = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" };
+  const press = (b: Browser, headers: Record<string, string> = same) => b.req("/api/start/pressed", { method: "POST", headers });
+  const phone = new Browser(IPHONE);
+  await phone.get("/");
+  assert.equal((await press(phone)).status, 204);
+  // Not ours, a bot, or a GET: nothing
+  await press(phone, { "sec-fetch-site": "cross-site" });
+  await press(phone, {});
+  await press(new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"));
+  assert.equal((await phone.get("/api/start/pressed")).status, 405);
+  // No window there: the link itself, from our page only (not from an email)
+  const android = new Browser(ANDROID);
+  const link = await android.req("/start/interview", { headers: { "sec-fetch-site": "same-origin" } });
+  assert.ok(link.headers.get("location")?.includes("/sign-in?next=%2Fstart%2Finterview"));
+  await android.req("/start/interview", { headers: { "sec-fetch-site": "none" } });
+  await android.req("/start/interview", { headers: { "sec-fetch-site": "cross-site" } });
+  await android.post("/sign-in", { next: "/start/interview", via: "email", email: "droid@example.com" });
+  assert.deepEqual([count("seen", "Typed in or not sent"), count("start"), count("signin", "email")], [1, 2, 1]);
+  const rows = q("SELECT step, device, SUM(n) AS n FROM start_device GROUP BY step, device ORDER BY step, device").map((r) => ({ ...r }));
+  assert.deepEqual(rows, [
+    { step: "os:seen", device: "iphone", n: 1 },
+    { step: "os:signin", device: "android", n: 1 },
+    { step: "os:start", device: "android", n: 1 },
+    { step: "os:start", device: "iphone", n: 1 },
+    { step: "seen", device: "phone", n: 1 },
+    { step: "start", device: "phone", n: 2 }
+  ]);
+  assert.ok(!/Mozilla|203\.0\.113/.test(JSON.stringify(q("SELECT * FROM start_device"))));
+  // The old report per kind of browser is as it was
+  assert.deepEqual((await startFunnel(DB, 7)).byDevice, [{ device: "phone", seen: 1, start: 2, in: 0, ai: 0 }]);
+});
+
+await test("who comes, the numbers and the pies: people by their first sign-in's device, the same people as the funnel; every source in one slice", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt TEXT, brand TEXT);
+    CREATE TABLE "session" (id TEXT, "userId" TEXT, "createdAt" TEXT, "userAgent" TEXT);
+    CREATE TABLE company_invite (id TEXT, company_id TEXT, email TEXT, created_at TEXT, accepted_at INTEGER, accepted_by TEXT, revoked_at INTEGER);
+    CREATE TABLE signup_source (user_id TEXT PRIMARY KEY, referrer_host TEXT, utm_source TEXT, mcp_client TEXT);
+    CREATE TABLE start_count (day TEXT, step TEXT, detail TEXT, brand TEXT, lang TEXT, n INTEGER);
+    CREATE TABLE start_device (day TEXT, step TEXT, device TEXT, brand TEXT, n INTEGER);
+    CREATE TABLE funnel_event (user_id TEXT, kind TEXT, feature TEXT, company_id TEXT, first_at TEXT, last_at TEXT, hits INTEGER);
+    CREATE TABLE first_plan (user_id TEXT PRIMARY KEY, summary TEXT, plan TEXT, created_at TEXT, updated_at TEXT, source TEXT);
+    CREATE TABLE mcp_grant (id TEXT, user_id TEXT, created_at TEXT, ref TEXT);
+    CREATE TABLE mcp_call (at TEXT, grant_id TEXT, tool TEXT, ok INTEGER);`);
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const at = "2026-12-18T09:00:00.000Z";
+  const then = "2026-12-18T10:00:00.000Z";
+  db.exec(`INSERT INTO "user" VALUES ('ann', 'ann@example.com', '${at}', 'firmkit'), ('bob', 'bob@example.com', '${at}', NULL), ('cat', 'cat@example.com', '${at}', NULL), ('own', 'admin@example.com', '${at}', NULL);
+    INSERT INTO "session" VALUES ('s2', 'ann', '${then}', 'Mozilla/5.0 (Windows NT 10.0)'), ('s1', 'ann', '${at}', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)'), ('s3', 'bob', '${at}', 'Mozilla/5.0 (Macintosh)'), ('s4', 'own', '${at}', 'Mozilla/5.0 (Macintosh)');
+    INSERT INTO start_device VALUES ('2026-12-17', 'os:seen', 'iphone', 'firmkit', 6), ('2026-12-18', 'os:seen', 'windows', 'firmkit', 2), ('2026-12-18', 'os:start', 'iphone', 'openpolsia', 3), ('2026-12-18', 'os:signin', 'iphone', 'openpolsia', 1), ('2026-12-18', 'seen', 'phone', 'firmkit', 9), ('2026-12-01', 'os:seen', 'mac', 'firmkit', 50);
+    INSERT INTO funnel_event VALUES ('ann', 'interview_ai', 'claude', NULL, '${then}', '${then}', 1), ('ann', 'interview_ai', 'grok-bot', NULL, '${then}', '${then}', 1), ('cat', 'start_ai', 'chatgpt', NULL, '${then}', '${then}', 1), ('own', 'interview_ai', 'grok-bot', NULL, '${then}', '${then}', 1);
+    INSERT INTO mcp_grant VALUES ('g1', 'bob', '${then}', NULL);
+    INSERT INTO mcp_call VALUES ('${then}', 'g1', 'whoami', 1);`);
+  const r = await signupFunnel(d1(db), new Map(), 7, now, ["admin@example.com"]);
+  const none = { seen: 0, start: 0, signin: 0, signedUp: 0, claude: 0, grokBot: 0, otherAi: 0, connected: 0, firstCall: 0 };
+  assert.deepEqual(r.bySystem, [
+    { system: "iphone", ...none, seen: 6, start: 3, signin: 1, signedUp: 1, claude: 1, grokBot: 1 },
+    { system: "android", ...none },
+    { system: "windows", ...none, seen: 2 },
+    { system: "mac", ...none, signedUp: 1, connected: 1, firstCall: 1 },
+    { system: "other", ...none, signedUp: 1, otherAi: 1 }
+  ]);
+  assert.equal(r.systemsFrom, "2026-12-17");
+  assert.equal(r.bySystem.reduce((a, s) => a + s.signedUp, 0), r.steps.find((s) => s.step === "signedUp")!.n, "the funnel's people, each once");
+  assert.ok(!/@|Mozilla/.test(JSON.stringify(r)));
+  const source = (name: string, n: number) => ({ source: name, views: { openpolsia: 9, firmkit: 9 }, signups: { openpolsia: n, firmkit: 1 } });
+  const slices = sourceSlices([source("Google", 2), source("Bing", 4), source("DuckDuckGo", 0), source("Other search", 3), source("Reddit", 0), source("Invite", 1), source("Typed in or not sent", 2), source("Not known", 0)]);
+  assert.deepEqual(slices.map((s) => [s.name, s.n]), [["Google", 3], ["Bing", 5], ["Other search", 5], ["An AI", 0], ["Social", 1], ["Other sites, invites", 2], ["Typed in or not known", 4]]);
+  assert.equal(new Set(slices.map((s) => s.colour)).size, slices.length);
+  const pie = pieHTML("Sign-ups by source", slices);
+  assert.equal((pie.match(/<path /g) ?? []).length, 6, "no slice for a source without sign-ups");
+  assert.ok(pie.includes("<title>Bing: 5 (25%)</title>") && !pie.includes("An AI") && !pie.includes("NaN"));
+  assert.ok(pieHTML("One", [{ name: "Only <b>", n: 4, colour: "#000" }]).includes("<circle") && !pieHTML("One", [{ name: "Only <b>", n: 4, colour: "#000" }]).includes("<b>"));
+  assert.ok(pieHTML("Empty", []).includes("None yet"));
+  const html = whoComesSection(r, { weeks: [], sources: [source("Google", 2)] });
+  assert.ok(html.includes("Landing page views by device") && html.includes("iPhone, iPad <strong>75%</strong>") && html.includes("counted per device since 2026-12-17") && !html.includes("@"));
+  assert.ok(whoComesSection(null, null).includes("Not available") && whoComesSection(r, null).includes("<table>"));
 });
 
 await test("the onboarding table adds up: came in is the sum of its ways, each person in one; every step per brand is its number, never more than came in", () => {

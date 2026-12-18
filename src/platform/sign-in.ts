@@ -226,8 +226,8 @@ export async function handleSignIn(request: Request, env: Env, ctx: Pick<Executi
     if (!inAppOf(request)) return new Response(signInPage(request, env, at, { email: String(form?.get("email") || "").trim().slice(0, 254), fromField }), { status: 200, headers: CONSENT_HEADERS });
     via = "email";
   }
-  // From "Get started" (start-flow.ts): the step counted, no one named
-  if (next === START_PATH && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang }));
+  // From Start (start-flow.ts): the step counted, no one named
+  if ((next === START_PATH || next === FIRST_RUN_PATH) && (via === "google" || via === "microsoft" || via === "email")) ctx.waitUntil(countStart(env.DB, "signin", { detail: via, brand: brandOfHost(url.hostname), lang, request }));
   // Under the line about the terms: kept with the sign-in, stored when it completes
   if (form?.get(AGREED) === "1" && (via === "google" || via === "microsoft")) auth = signInPageAuth(env, url);
   if (via === "google") return (await googleSignInRedirect(auth, request, next, { selectAccount: form?.get("switch") === "1", newUserURL: firstStop(env, next) }).catch(() => null)) || say(at, "cant", "cantUse", 503, { provider: "Google" }, again);

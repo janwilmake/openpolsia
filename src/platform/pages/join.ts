@@ -156,7 +156,10 @@ export const JOIN_SCRIPT = `(function () {
         if (s && s.user) return go();
         gone = true;
         a.focus();
-        open(a.getAttribute("data-next") || "/dashboard");
+        var next = a.getAttribute("data-next") || "/dashboard";
+        // Start: counted here (start-flow.ts START_PRESSED_PATH), no one named
+        if (next === "${FIRST_RUN}") fetch("/api/start/pressed", { method: "POST", credentials: "same-origin", keepalive: true }).catch(function () {});
+        open(next);
       }).catch(function () { clearTimeout(t); go(); });
     });
   });

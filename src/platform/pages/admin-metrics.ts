@@ -12,9 +12,9 @@ import { feeFlatFrom, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from
 import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics } from "../../mcp/mcp-trial";
 import { BRANDS, type PerBrand } from "../brand";
-import { NONE, campaignReport, signupSources, type CampaignReport, type CampaignRow, type SignupSourceReport } from "../signup-source";
+import { NONE, NO_SOURCE, campaignReport, signupSources, type CampaignReport, type CampaignRow, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
-import { SIGNUP_BEFORE, SIGNUP_BRANCHES, SIGNUP_STEPS, signupFunnel, type SignupFunnelReport, type SignupStep } from "../signup-funnel";
+import { SIGNUP_BEFORE, SIGNUP_BRANCHES, SIGNUP_STEPS, signupFunnel, type SignupFunnelReport, type SignupStep, type SystemRow } from "../signup-funnel";
 import { WAYS, brandReport, onboarding, type BrandReport, type OnboardingRow, type OnboardingStep, type Way } from "../ways-in";
 import { founders } from "../founder-step";
 import { FUNNEL_WEEKS, IDEAS_STEPS, ideasFunnel, type IdeasFunnel, type IdeasFunnelRow } from "../ideas/funnel";
@@ -284,7 +284,7 @@ export const SIGNUP_WORDS: Record<SignupStep, [name: string, how: string, short?
     "Page seen",
     "start_count step 'seen': a person's page load (GET, navigate, not a bot or prefetch) of a landing page, not from one of our own pages, summed per UTC day of the 7 and the host's brand. Page loads, not people: a visitor who comes back the same day counts twice."
   ],
-  start: ["Start", "start_count step 'start': Get started clicked signed out, summed per UTC day and brand. Clicks, not people."],
+  start: ["Start", "start_count step 'start': Start pressed signed out, summed per UTC day and brand. Clicks, not people. Until 18 Dec only /start opened signed out was counted, so the home page's button was missed; from 19 Dec its window counts too."],
   signedUp: [
     "Signed up",
     "\"user\" rows made in the 7 UTC days, each once, by the day of the account. Steps below: via /start, the website (no signup_source.mcp_client, so also with no source cookie); left out: the AI sign-in (counted apart), accounts that joined by an invite made before them, eval and agent-trial accounts, and the admins."
@@ -356,6 +356,92 @@ export function signupFunnelSection(r: SignupFunnelReport | null, days = PERIOD)
 <div class="box tips"><table><thead><tr><th></th><th>All</th>${brandHeads}<th>${tip("%", "Of the step before; the branches (↳): of Interview opened.", true)}</th></tr></thead><tbody>${rows}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th>${ths}</tr></thead><tbody>${perDay}</tbody></table></div>
 <p class="note">Per day: by the day of the account (Page seen, Start: of the visit; + clicked signed out). Hover or tap a step above for how it is measured. JSON: /admin/api/signup-funnel</p>`;
+}
+
+const SYSTEM_WORDS: Record<SystemRow["system"], string> = { iphone: "iPhone, iPad", android: "Android", windows: "Windows", mac: "Mac", other: "Other or not known" };
+/** Each slice keeps its colour and its place, whatever its size. The order
+ *  passes the colour-blind check between neighbours; the names and numbers
+ *  stand next to the pie, so no slice is told by its colour alone. */
+const PIE_COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"];
+const PIE_REST = "#b8b8b8";
+export const PIE_CSS = `.pies{display:flex;flex-wrap:wrap;gap:24px 48px;margin:12px 0 20px}
+.pie{margin:0;flex:1 1 340px;min-width:0}.pie figcaption{font-weight:600;font-size:14px;margin-bottom:10px}
+.pie>div{display:flex;align-items:center;gap:20px}.pie svg{flex:none;width:148px;height:148px}
+.pie ul{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.75}
+.pie i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:8px}.pie li small{color:#555}`;
+
+interface Slice {
+  name: string;
+  n: number;
+  colour: string;
+}
+/** A pie with its names and numbers next to it; each slice says its own on hover */
+export function pieHTML(title: string, slices: Slice[]): string {
+  const total = slices.reduce((a, s) => a + s.n, 0);
+  const pct = (n: number) => `${Math.round((100 * n) / total)}%`;
+  let body = '<p class="note">None yet</p>';
+  if (total) {
+    const at = (share: number) => {
+      const a = 2 * Math.PI * share - Math.PI / 2;
+      return `${(50 + 48 * Math.cos(a)).toFixed(2)} ${(50 + 48 * Math.sin(a)).toFixed(2)}`;
+    };
+    let sum = 0;
+    const shown = slices.filter((s) => s.n > 0);
+    const parts = shown.map((s) => {
+      const from = sum / total;
+      sum += s.n;
+      const say = `<title>${esc(s.name)}: ${s.n} (${pct(s.n)})</title>`;
+      if (s.n === total) return `<circle cx="50" cy="50" r="48" fill="${s.colour}">${say}</circle>`;
+      return `<path d="M50 50L${at(from)}A48 48 0 ${s.n / total > 0.5 ? 1 : 0} 1 ${at(sum / total)}Z" fill="${s.colour}" stroke="#fff" stroke-width="1.4" stroke-linejoin="round">${say}</path>`;
+    });
+    body = `<svg viewBox="0 0 100 100" role="img" aria-label="${esc(`${title}: ${shown.map((s) => `${s.name} ${s.n}`).join(", ")}`)}">${parts.join("")}</svg><ul>${shown
+      .map((s) => `<li><i style="background:${s.colour}"></i>${esc(s.name)} <strong>${pct(s.n)}</strong> <small>${s.n}</small></li>`)
+      .join("")}</ul>`;
+  }
+  return `<figure class="pie"><figcaption>${esc(title)}</figcaption><div>${body}</div></figure>`;
+}
+
+/** The sources of signup-source.ts in a few groups, for the pie (each by
+ *  name in the table of "Firmkit or OpenPolsia"); one not named here: Other */
+const SOURCE_GROUPS: [group: string, sources: string[]][] = [
+  ["Google", ["Google"]],
+  ["Bing", ["Bing"]],
+  ["Other search", ["DuckDuckGo", "Other search"]],
+  ["An AI", ["ChatGPT", "Perplexity", "AI chat", "Straight from their AI"]],
+  ["Social", ["X", "LinkedIn", "Reddit", "Hacker News", "TikTok", "Instagram", "Facebook", "Threads", "Bluesky", "YouTube", "Product Hunt"]],
+  ["Other sites, invites", []]
+];
+const UNKNOWN_SOURCES = [NO_SOURCE, "Not known"];
+export function sourceSlices(sources: BrandReport["sources"]): Slice[] {
+  const slices = SOURCE_GROUPS.map(([name], i): Slice => ({ name, n: 0, colour: PIE_COLOURS[i] }));
+  const rest: Slice = { name: "Typed in or not known", n: 0, colour: PIE_REST };
+  for (const s of sources) {
+    const group = SOURCE_GROUPS.findIndex(([, names]) => names.includes(s.source));
+    const to = UNKNOWN_SOURCES.includes(s.source) ? rest : slices[group < 0 ? slices.length - 1 : group];
+    to.n += Object.values(s.signups).reduce((a, n) => a + n, 0);
+  }
+  return [...slices, rest];
+}
+
+/** Who comes and on what: visits by system and sign-ups by source as two
+ *  pies, then the steps per system (signup-funnel.ts bySystem). */
+export function whoComesSection(r: SignupFunnelReport | null, brands: BrandReport | null, days = PERIOD): string {
+  const head = `<h2>Who comes, last ${days} days</h2>`;
+  const pies = [
+    r ? pieHTML("Landing page views by device", r.bySystem.map((s, i) => ({ name: SYSTEM_WORDS[s.system], n: s.seen, colour: s.system === "other" ? PIE_REST : PIE_COLOURS[i] }))) : "",
+    brands ? pieHTML("Sign-ups by source", sourceSlices(brands.sources)) : ""
+  ].join("");
+  if (!pies) return head + '<p class="note">Not available (the queries failed: see the logs).</p>';
+  const cols: [keyof Omit<SystemRow, "system">, string][] = [["seen", "Page seen"], ["start", "Start"], ["signin", "Sign-in chosen"], ["signedUp", "Signed up"], ["claude", "Claude"], ["grokBot", "Grok Bot"], ["otherAi", "Other AI"], ["connected", "Connected"], ["firstCall", "First message"]];
+  const table = r
+    ? `<div class="box"><table><thead><tr><th>Device</th>${cols.map(([, name]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${r.bySystem
+        .map((s) => `<tr><td>${SYSTEM_WORDS[s.system]}</td>${cols.map(([k]) => `<td>${s[k]}</td>`).join("")}</tr>`)
+        .join("")}</tbody></table></div>
+<p class="note">Page seen, Start and Sign-in chosen: visits and clicks, daily totals${r.systemsFrom ? `, counted per device since ${esc(r.systemsFrom)}` : ""}. From Signed up on: the people of the sign-up funnel, by the device of their first sign-in (most iPads say they are a Mac). Claude, Grok Bot, Other AI: who opened it from our page. Without us, except in visits and clicks.</p>`
+    : "";
+  return `${head}
+<div class="pies">${pies}</div>
+${table}`;
 }
 
 /** Which of the two names brings people in (ways-in.ts). */
@@ -696,6 +782,7 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
 details{border-top:1px solid #e0e0e0;padding:12px 0}details:first-of-type{margin-top:40px}summary{cursor:pointer;font-weight:600}
 ${TIP_CSS}
+${PIE_CSS}
 </style></head><body><main>
 ${webhookWarningsHTML(webhooks ?? [])}
 ${feeReturnWarningsHTML(feeProblems ?? [])}
@@ -703,6 +790,7 @@ ${feeRebateWarningsHTML(rebateProblems ?? [])}
 ${feeOverRateWarningsHTML(overRate ?? [])}
 ${gscPoolWarningHTML(gscPool)}
 <h1>Metrics</h1>
+${whoComesSection(signup, brands)}
 ${signupFunnelSection(signup)}
 ${onboardingSection(steps?.[0] ?? null, steps?.[1] ?? null)}
 ${brandSection(brands)}
