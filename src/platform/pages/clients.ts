@@ -212,11 +212,11 @@ export const CLIENTS: ClientGuide[] = [
       <p><strong>On your phone</strong>: it can't be added there ("web only", says OpenAI).</p>
       <p><strong>Codex in the ChatGPT desktop app</strong> has its own list: <a href="/codex">Codex guide</a>.</p>
       <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code>, <code>wallet</code> and <code>walletSettings</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>
-      <p class="note">Also not in ChatGPT, by OpenAI's rules: adding API keys and passwords (<code>uploadSecretLink</code>; Bluesky, Telegram and Discord accounts), buying a domain, a phone number or ads, registering for US texting, and making an account token. Do those from <a href="/claude">Claude</a> or <a href="/agents">another AI</a>; after that they work in ChatGPT too.</p>`,
+      <p class="note">Also not in ChatGPT, by OpenAI's rules: adding API keys and passwords (<code>uploadSecretLink</code>; Bluesky, Telegram and Discord accounts), buying a domain, a phone number or ads, registering for US texting, making an account token, working in your app as you (<code>useAppAsFounder</code>) and moving in an app's data from Cloudflare (<code>importAppData</code>). Do those from <a href="/claude">Claude</a> or <a href="/agents">another AI</a>; after that they work in ChatGPT too.</p>`,
     works: [
       ["Tools", "Websites and apps, files, Git repos, email, your own domain, analytics, approvals", "yes"],
       ["Payments", "Not in ChatGPT: stripeRead, stripeWrite, wallet and walletSettings. Use openpolsia.com or Claude for those", "no"],
-      ["Keys and buying", "Not in ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads. Use Claude or another AI", "no"],
+      ["Keys, buying, apps as you", "Not in ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads; working in your app as you; moving in an app's data. Use Claude or another AI", "no"],
       ["Where", "ChatGPT on the web; workspaces need an admin's OK for plugins with MCPs", "part"]
     ],
     uses: [
@@ -426,7 +426,7 @@ export const CLIENTS: ClientGuide[] = [
     works: [
       ["Tools", "Websites and apps, files, email, domains, analytics, approvals", "yes"],
       ["Payments and billing", "Not inside ChatGPT, so not in a dot either: use openpolsia.com or Claude", "no"],
-      ["Keys and buying", "Not inside ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads", "no"],
+      ["Keys, buying, apps as you", "Not inside ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads; working in your app as you; moving in an app's data", "no"],
       ["Plans", "Business, Enterprise and Edu; not Plus or Pro yet", "part"]
     ],
     uses: [
