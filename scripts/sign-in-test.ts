@@ -13,7 +13,7 @@
 // account as a first Google sign-in makes one; the rate limits (per IP and
 // per address, a minute and a day); same-origin POSTs only; how each
 // session started (session.sign_in) and the admin pages taking only
-// Google's; the line about the terms under every way in, in each language,
+// Google's; the store reviewers' password login (review-login.ts); the line about the terms under every way in, in each language,
 // and the acceptance stored when such a sign-in completes, only then.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { MICROSOFT_CONSUMER_TENANT, microsoftNonce, microsoftUserInfo, microsoftVerifiedEmail } from "../src/platform/auth";
 import { SIGN_IN_EMAILS_PER_ADDRESS_DAY, SIGN_IN_EMAILS_PER_ADDRESS_IP_DAY, SIGN_IN_EMAILS_PER_IP_DAY, ipPrefix, linkNext, safeNext } from "../src/platform/sign-in";
+import { REVIEW_TRIES_PER_IP_DAY } from "../src/platform/review-login";
 import { DAILY_CAPS } from "../src/platform/caps";
 import { googleSession } from "../src/platform/admin";
 import { LANGS, LANG_CODES } from "../src/platform/strings";
@@ -965,6 +966,112 @@ await test("emails: no line or box about them at sign-in, in any language or bra
   assert.equal((await post("/sign-in/link", `token=${link.searchParams.get("token")}&next=%2Fdashboard&agreed=1&mail_line=en&mail_no=1`)).status, 303);
   assert.equal(usersOf("steps-mail@example.com").length, 1);
   assert.deepEqual(mailSteps("steps-mail@example.com"), []);
+});
+
+await test("store reviewers (REVIEW_LOGIN): off without the secret; with it one address gets a password field, no email; a right password signs in once and goes on, also to an AI's consent", async () => {
+  const address = "review@firmkit.example";
+  const password = "Zk4".repeat(12);
+  const hash = createHash("sha256").update(password).digest("hex");
+  const next = "/oauth/authorize?client_id=x&state=y";
+  const ask = (email = address) => post("/sign-in", `via=email&email=${encodeURIComponent(email)}&next=${encodeURIComponent(next)}&agreed=1`);
+  const enter = (pw: string, email = address, cookie?: string, to = next) => post("/sign-in", `via=review&email=${encodeURIComponent(email)}&password=${encodeURIComponent(pw)}&next=${encodeURIComponent(to)}&agreed=1`, cookie);
+  const sessions = () => q(`SELECT COUNT(*) AS n FROM session`)[0].n;
+  try {
+    // Off: an address like any other, and its button starts nothing. A secret of another form: off too
+    for (const off of [undefined, "", address, `${address} ${password}`, hash]) {
+      env.REVIEW_LOGIN = off;
+      freshLimits();
+      mails.length = 0;
+      const res = await ask("review-off@example.com");
+      assert.doesNotMatch(await res.text(), /type="password"/, String(off));
+      assert.equal(mails.length, 1, "the emailed link as always");
+      const n = sessions();
+      assert.equal(sessionTokenOf(await enter(password)), null);
+      assert.equal(sessions(), n);
+    }
+    env.REVIEW_LOGIN = `${address} ${hash}`;
+    freshLimits();
+    mails.length = 0;
+    // The sign-in page itself says nothing about it
+    assert.doesNotMatch(await (await call(ORIGIN + "/sign-in")).text(), /type="password"|value="review"|reviewer/);
+    const page = await ask();
+    const html = await page.text();
+    assert.equal(page.status, 200);
+    assert.match(html, /type="password"/);
+    assert.ok(html.includes("By signing in you accept our"), "the line about the terms");
+    assert.match(page.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
+    assert.equal(mails.length, 0, "no email");
+    assert.doesNotMatch(await (await ask("someone@example.com")).text(), /type="password"/, "only that address");
+    // Wrong password, another account's address with the right one: refused, no session, no account made
+    const before = sessions();
+    for (const [pw, email] of [["nope", address], ["", address], [hash, address], [password, "lena@example.com"], [password, "olive@example.com"]] as const) {
+      freshLimits();
+      const res = await enter(pw, email);
+      assert.equal(res.status, 403, `${pw} ${email}`);
+      assert.equal(sessionTokenOf(res), null);
+      assert.ok(!(await res.text()).includes(password), "the password never comes back");
+    }
+    assert.equal(sessions(), before);
+    assert.equal(usersOf(address).length, 0);
+    // Another site's form: refused
+    assert.equal((await call(ORIGIN + "/sign-in", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "cross-site" }, body: `via=review&email=${address}&password=${password}` })).status, 403);
+    // Right: that account, the old session ended, on to the AI's consent; the token used up
+    freshLimits();
+    const lena = await sessionCookie("u2", "email-link");
+    const made = links();
+    const ok = await enter(password, address, lena.cookie);
+    assert.equal(ok.status, 303);
+    assert.equal(locOf(ok), ORIGIN + next);
+    const token = sessionTokenOf(ok);
+    assert.ok(token && token !== lena.token);
+    const user = usersOf(address);
+    assert.equal(user.length, 1);
+    assert.equal(q(`SELECT userId FROM session WHERE token = ?`, token)[0].userId, user[0].id);
+    assert.equal(q(`SELECT 1 FROM session WHERE token = ?`, lena.token).length, 0, "the session the browser had ended");
+    assert.equal(links(), made, "no link left");
+    // Again: the same account. Never off this site
+    assert.equal(locOf(await enter(password, address, undefined, "//evil.example")), ORIGIN + "/dashboard");
+    assert.equal(usersOf(address).length, 1);
+    // No admin page, as for any session that isn't Google's
+    const s = q(`SELECT id FROM session WHERE token = ?`, token)[0].id;
+    assert.equal(await googleSession(DB, s), false);
+    // An address that signs in with Google: never by a password
+    env.REVIEW_LOGIN = `olive@example.com ${hash}`;
+    freshLimits();
+    const google = await enter(password, "olive@example.com");
+    assert.equal(google.status, 403);
+    assert.equal(sessionTokenOf(google), null);
+  } finally {
+    delete env.REVIEW_LOGIN;
+    freshLimits();
+  }
+});
+
+await test("store reviewers: the tries of one IP, a minute and a day; no limiter: refused", async () => {
+  const password = "Zk4".repeat(12);
+  env.REVIEW_LOGIN = `review@firmkit.example ${createHash("sha256").update(password).digest("hex")}`;
+  const enter = (pw: string, ip: string) => post("/sign-in", `via=review&email=review%40firmkit.example&password=${pw}&next=%2Fdashboard`, undefined, ORIGIN, ip);
+  const limiter = env.SIGNIN_RATE;
+  try {
+    freshLimits();
+    for (let i = 0; i < 5; i++) assert.equal((await enter("nope", "198.51.100.7")).status, 403);
+    assert.equal((await enter(password, "198.51.100.7")).status, 429, "a minute's are used up, also for the right one");
+    assert.equal((await enter(password, "198.51.100.8")).status, 303, "another IP isn't kept out");
+    rateHits.clear();
+    for (let i = 5; i < REVIEW_TRIES_PER_IP_DAY; i++) {
+      rateHits.clear();
+      assert.equal((await enter("nope", "198.51.100.7")).status, 403, String(i));
+    }
+    rateHits.clear();
+    assert.equal((await enter(password, "198.51.100.7")).status, 429, "the day's");
+    freshLimits();
+    delete env.SIGNIN_RATE;
+    assert.equal((await enter(password, "198.51.100.7")).status, 429);
+  } finally {
+    env.SIGNIN_RATE = limiter;
+    delete env.REVIEW_LOGIN;
+    freshLimits();
+  }
 });
 
 await test("admin: only a session that started with Google; one from before sessions said how (NULL), Microsoft's or an emailed link's goes to Google", async () => {
