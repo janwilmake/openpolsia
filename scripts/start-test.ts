@@ -856,7 +856,8 @@ await test("/dashboard: Turn on daily ideas for the signed-in founder, in their 
   const en = await page();
   assert.ok(en.includes('<details class="rt">') && en.includes("<span>Claude</span>") && en.includes("https://cursor.com/link/prompt?text="), en.slice(en.indexOf('class="head"'), en.indexOf('class="head"') + 900));
   assert.ok((await page({ "accept-language": "nl" })).includes(encodeURIComponent("Zet mijn dagelijkse ideeën van OpenPolsia aan.")));
-  assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com"));
+  // (cursor.com/grok-bot/… is Grok Bot's own link, in the delete menu)
+  assert.ok(!(await page({ "user-agent": IPHONE })).includes("cursor.com/link/prompt"));
   main.prepare(`UPDATE mcp_grant SET revoked_at = 'x' WHERE user_id = ?`).run(userId("rita@example.com"));
   assert.ok((await page()).includes('href="/start/ai">Turn on daily ideas</a>'));
   main.prepare(`DELETE FROM company WHERE id = 'c9'`).run();
