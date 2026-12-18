@@ -191,7 +191,13 @@ await test("the message the buttons fill in: only start.md's address, in every l
     for (const brand of [BRANDS.openpolsia, BRANDS.firmkit]) {
       const m = interviewMessage(brand, lang);
       assert.ok(m.includes(`https://${brand.siteDomain}/start.md`) && !/\{\w+\}/.test(m), lang);
-      for (const ai of ["claude", "grok-bot"] as const) assert.ok(openIn(ai, m).length < 1000, `${lang} ${ai}`);
+      assert.ok(m.includes(`https://${brand.siteDomain}/start/ai`), `${lang}: the copied message connects through the guide`);
+      for (const ai of ["claude", "grok-bot"] as const) {
+        const mine = interviewMessage(brand, lang, ai);
+        // The connect step in the founder's own words, not only in start.md (Claude held back, 18 Dec)
+        assert.ok(mine.includes(ai === "claude" ? `https://${brand.siteDomain}/start/add/claude` : `https://${brand.siteDomain}/mcp?ref=interview`) && mine.includes(brand.name) && !/\{\w+\}/.test(mine), `${lang} ${ai}`);
+        assert.ok(openIn(ai, mine).length < 1500, `${lang} ${ai}`);
+      }
     }
   }
   assert.equal(openIn("claude", "hi"), "https://claude.ai/new?q=hi");
@@ -231,11 +237,12 @@ await test("the two buttons: the AI's own link with the message filled in, count
   const { b } = await signIn("buttons@example.com");
   const c = await b.get("/start/interview/go/claude");
   assert.equal(c.status, 303);
-  assert.equal(c.headers.get("location"), "https://claude.ai/new?q=" + encodeURIComponent(interviewMessage(BRANDS.openpolsia, "en")));
+  assert.equal(c.headers.get("location"), "https://claude.ai/new?q=" + encodeURIComponent(interviewMessage(BRANDS.openpolsia, "en", "claude")));
   const g = await new Browser(FIRMKIT).get("/start/interview/go/grok-bot");
   assert.match(g.headers.get("location")!, /\/sign-in\?next=%2Fstart%2Finterview$/, "signed out: sign in, back to the page");
   const g2 = await b.get("/start/interview/go/grok-bot");
-  assert.ok(g2.headers.get("location")!.startsWith("https://cursor.com/grok-bot/link/v1/prompt?text=") && !g2.headers.get("location")!.includes("buttons"));
+  assert.equal(g2.headers.get("location"), "https://cursor.com/grok-bot/link/v1/prompt?text=" + encodeURIComponent(interviewMessage(BRANDS.openpolsia, "en", "grok-bot")));
+  assert.ok(!g2.headers.get("location")!.includes("buttons"));
   await b.get("/start/interview/go/claude");
   assert.deepEqual(q(`SELECT feature, hits FROM funnel_event WHERE user_id = ? AND kind = 'interview_ai' ORDER BY feature`, idOf("buttons@example.com")), [{ feature: "claude", hits: 2 }, { feature: "grok-bot", hits: 1 }]);
   assert.equal((await b.get("/start/interview/go/chatgpt")).status, 404);

@@ -1710,7 +1710,8 @@ await test("inside an app: the sign-in step says how to open it in Safari, carri
   assert.ok(!html.includes('value="google"') && !html.includes('value="microsoft"') && !html.includes("intent://"));
   assert.ok(html.includes(`name="next" value="${path}"`) && html.includes('value="email"'));
   // Nothing of the source in any address, and none stored in the clear but in the row
-  for (const x of b.seen) assert.ok(!/instagram|bio/i.test(decodeURIComponent(x).replace("utm_source=instagram&utm_campaign=bio", "")), x);
+  // (the random code left out: it can hold "bio" by chance)
+  for (const x of b.seen) assert.ok(!/instagram|bio/i.test(decodeURIComponent(x).replace("utm_source=instagram&utm_campaign=bio", "").replace(/\/start\/open\/[A-Za-z0-9_-]{32}/g, "")), x);
   const row = q(`SELECT * FROM start_carry`).at(-1);
   assert.equal(JSON.parse(row.data).a, undefined, "no answer of the questions of before");
   assert.match(row.code_hash, /^[0-9a-f]{64}$/);

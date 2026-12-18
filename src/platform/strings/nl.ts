@@ -307,6 +307,8 @@ Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "
     claudeHint: "Web, desktop of telefoon-app",
     grokBotHint: "De app van Grok Bot",
     message: "Lees {url} en volg het: interview me over mijn bedrijf en maak mijn 7-dagenplan. Kun je geen links openen, zeg het dan, dan plak ik het.",
+    connectLink: "Aan het eind, om het plan te bewaren en dag 1 te bouwen, geef me deze link om {brand} te koppelen: {link}",
+    connectSelf: "Aan het eind, om het plan te bewaren en dag 1 te bouwen, voeg de {brand} MCP-server voor me toe: {link}",
     send: "Hij opent met het eerste bericht al ingevuld. Druk op verzenden.",
     other: "Een andere AI? Kopieer dit bericht",
     whole: "Kan hij geen links openen? Kopieer het hele interview",

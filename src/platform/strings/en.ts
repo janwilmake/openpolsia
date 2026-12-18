@@ -328,6 +328,8 @@ Jan is still a member of your company, to help. To end that, click "Remove Jan":
     claudeHint: "Web, desktop or phone app",
     grokBotHint: "Grok Bot's app",
     message: "Read {url} and follow it: interview me about my business and make my 7-day plan. If you can't open links, tell me and I'll paste it.",
+    connectLink: "At the end, to save the plan and build day 1, give me this link to connect {brand}: {link}",
+    connectSelf: "At the end, to save the plan and build day 1, add the {brand} MCP server for me: {link}",
     send: "It opens with the first message filled in. Press send.",
     other: "Another AI? Copy this message",
     whole: "Can't it open links? Copy the whole interview",

@@ -307,6 +307,8 @@ Jan ist noch Mitglied deiner Firma, um zu helfen. Wenn du das nicht mehr möchte
     claudeHint: "Web, Desktop oder Handy-App",
     grokBotHint: "Die App von Grok Bot",
     message: "Lies {url} und folge der Anleitung: Interview mich zu meinem Unternehmen und mach meinen 7-Tage-Plan. Wenn du keine Links öffnen kannst, sag es mir, dann füge ich den Text ein.",
+    connectLink: "Am Ende, um den Plan zu speichern und Tag 1 zu bauen, gib mir diesen Link, um {brand} zu verbinden: {link}",
+    connectSelf: "Am Ende, um den Plan zu speichern und Tag 1 zu bauen, füge für mich den {brand}-MCP-Server hinzu: {link}",
     send: "Sie öffnet sich mit der ersten Nachricht schon ausgefüllt. Tippe auf Senden.",
     other: "Eine andere KI? Kopiere diese Nachricht",
     whole: "Öffnet sie keine Links? Kopiere das ganze Interview",

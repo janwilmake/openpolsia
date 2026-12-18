@@ -307,6 +307,8 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     claudeHint: "Web, escritorio o app del móvil",
     grokBotHint: "La app de Grok Bot",
     message: "Lee {url} y síguelo: entrevístame sobre mi negocio y haz mi plan de 7 días. Si no puedes abrir enlaces, dímelo y lo pego.",
+    connectLink: "Al final, para guardar el plan y construir el día 1, dame este enlace para conectar {brand}: {link}",
+    connectSelf: "Al final, para guardar el plan y construir el día 1, añade por mí el servidor MCP de {brand}: {link}",
     send: "Se abre con el primer mensaje ya escrito. Pulsa enviar.",
     other: "¿Otra IA? Copia este mensaje",
     whole: "¿No abre enlaces? Copia la entrevista entera",
