@@ -41,7 +41,7 @@ import { cleanZone } from "./domain-catchall";
 import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
 import { addRecords, keyOf, type CopyRecord } from "./domain-admin";
 import { activationCheck, createZone, deleteZone, findRegistrarZone, getZone, listDns, registrarConfigured } from "./registrar";
-import { applyMailDns } from "../email/mail-dns";
+import { applyMailDns, knownRegisteredAt } from "../email/mail-dns";
 
 const DAY = 86_400_000;
 export const DNS_MOVES_PER_DAY = 3;
@@ -403,6 +403,8 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   const add = pointAtFallback(zone, scan.records, ours).filter((r) => !haveKeys.has(keyOf(r)));
   const { added, failed } = await addRecords(env, zoneId, add);
   await env.DB.prepare(`UPDATE dns_move SET copied = ? WHERE zone = ?`).bind(JSON.stringify(added), zone).run();
+  // When it was registered, looked up once: its mail waits out a new domain's first day
+  await knownRegisteredAt(env.DB, zone, true).catch(() => null);
   const row = (await getDnsMove(env.DB, zone))!;
   return {
     ok: true,

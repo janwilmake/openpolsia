@@ -45,8 +45,7 @@ import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/
 import { dnsMoveView, getDnsMove, startDnsMove } from "../capabilities/domains/domain-dns-move";
 import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
-import { applyMailDns, type MailDnsResult } from "../capabilities/email/mail-dns";
-import { registeredAt } from "../capabilities/domains/domain-dns";
+import { applyMailDns, knownRegisteredAt, type MailDnsResult } from "../capabilities/email/mail-dns";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, mailRemoveOn, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
 import { mailDomainOfHost, ownDomainAddress, replyCopyList, setReplyCopy, verifiedMailDomains } from "../capabilities/email/mail";
@@ -377,8 +376,8 @@ async function progressOf(
     domain: o.zone,
     path: first.path,
     zoneActive: base.zoneOurs && (!o.dnsMove || o.dnsMove.state === "active"),
-    // Moved here: its registry says when it was registered (a new domain's first day)
-    registeredAt: registration?.registered_at ?? (first.path === "moved" ? await registeredAt(o.zone) : null),
+    // Moved here: when it was registered, as looked up once (never from this polled view)
+    registeredAt: registration?.registered_at ?? (first.path === "moved" ? await knownRegisteredAt(ctx.db, o.zone) : null),
     siteRecordsDone: records?.state === "done"
   }).catch(() => null);
   return domainProgress({ ...base, mailStart });
@@ -426,10 +425,12 @@ async function startMail(ctx: ToolContext, domain: string, localPart?: string, m
 }
 
 /** setupEmail domain on a domain set up already: its records checked, and
- *  put right where its DNS is ours (Resend's missing ones, DMARC, SPF). */
+ *  put right where its DNS is ours (Resend's missing ones, DMARC, SPF). The
+ *  founder's own ask: our DMARC goes in again even after they removed it
+ *  (force). emailSetupStatus only reads. */
 async function fixMail(ctx: ToolContext, row: MailDomainRow) {
   const here = await mailRecordsHere(ctx.env!, ctx.companyId, row.domain);
-  const dns = await applyMailDns(ctx.env!, ctx.companyId, row.domain);
+  const dns = await applyMailDns(ctx.env!, ctx.companyId, row.domain, { force: true });
   const view = await mailView(ctx, (await getMailDomain(ctx.db, ctx.companyId, row.domain)) || row);
   return {
     ...view,
@@ -460,7 +461,7 @@ async function autoMail(ctx: ToolContext, zone: string): Promise<Record<string, 
       domain: zone,
       path: reg ? "bought" : "moved",
       zoneActive: true,
-      registeredAt: reg?.registered_at ?? (await registeredAt(zone))
+      registeredAt: reg?.registered_at ?? (await knownRegisteredAt(ctx.db, zone, true))
     });
     if (s.kind !== "ready" || !(await mailGate(ctx)).eligible) return null;
     const r = await startMail(ctx, zone);
@@ -690,7 +691,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it; neither: its records checked and, with its DNS here, put right (DMARC, SPF).",
+        "Once the founder adds the records at their provider (emailSetupStatus checks; in DNS here they go in by themselves), the company sends and receives at every address there. A company can have several email domains. Each app sends from its own domain when it has one set up for mail, else from the default domain; set `from` for any other address. The first is the default unless only another app is on it; without a default the company sends from its shared address until makeDefault. apps: the live apps that send from it. Set up: localPart, makeDefault change it; neither: its records checked and, with its DNS here, put right (DMARC, SPF; emailSetupStatus only reads).",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The default address, before the @ (default "hello")'),

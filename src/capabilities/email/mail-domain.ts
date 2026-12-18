@@ -134,6 +134,10 @@ export interface MailDomainRow {
   /** Mail to an address without a rule (mail-routes.ts) */
   catch_all: string;
   catch_all_forward: string | null;
+  /** When we wrote its DMARC policy, once (mail-dns.ts) */
+  dmarc_set_at?: string | null;
+  /** The daily mail record check's cursor (mail-dns.ts) */
+  mail_dns_checked_at?: string | null;
 }
 
 /** Own email domains a company may have (MAIL_DOMAINS_PER_COMPANY). */
