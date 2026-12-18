@@ -19,10 +19,10 @@
 //   (POST /admin/api/terms); nothing publishes by itself.
 // - user_terms, per user and version:
 //   - accepted, how "consent": Allow on the MCP consent page, under "By
-//     allowing, you agree to the Terms, the Privacy policy and the DPA" (mcp-oauth.ts):
+//     allowing, you accept the Terms, Privacy policy and DPA" (mcp-oauth.ts):
 //     the version in force at that moment.
 //   - accepted, how "sign-in": a sign-in that completed from a page of ours
-//     with the line "By signing in you agree to ..." (sign-in.ts): Google
+//     with the line "By signing in you accept ..." (sign-in.ts): Google
 //     and Microsoft from /sign-in's buttons (the sign-in's own state says so,
 //     auth.ts signInPageAuth), an emailed link by its own page's button.
 //     New and existing accounts. A sign-in from anywhere else (an invite's

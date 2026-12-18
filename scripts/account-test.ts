@@ -387,7 +387,7 @@ await test("emails with the next step (mail-steps.ts): the account page's switch
   assert.equal((await api('{"on":"yes"}')).status, 400);
   assert.equal(q(`SELECT COUNT(*) AS n FROM mail_steps WHERE user_id = 'u2'`)[0].n, 0);
   assert.deepEqual(await (await api('{"on":true}')).json(), { ok: true });
-  assert.deepEqual(q(`SELECT choice, via, lang, text FROM mail_steps WHERE user_id = 'u2'`), [{ choice: "yes", via: "account", lang: "en", text: "[Emails with your next step] At most one a week, sometimes with a short story about OpenPolsia." }]);
+  assert.deepEqual(q(`SELECT choice, via, lang, text FROM mail_steps WHERE user_id = 'u2'`), [{ choice: "yes", via: "account", lang: "en", text: "[Emails with your next step] Plus OpenPolsia news, max once a week." }]);
   assert.ok((await page()).includes("checked"));
   await api('{"on":false}');
   assert.equal(q(`SELECT choice FROM mail_steps WHERE user_id = 'u2'`)[0].choice, "no");

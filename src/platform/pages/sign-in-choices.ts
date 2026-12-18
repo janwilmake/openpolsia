@@ -34,7 +34,7 @@ export const AGREED_FIELD = `<input type="hidden" name="${AGREED}" value="1">`;
 export const MAIL_LINE = "mail_line";
 export const MAIL_NO = "mail_no";
 
-/** "We email you your next step ... No thanks" in a language and a brand
+/** "We email your next step ... No thanks" in a language and a brand
  *  (its name: a page put through brandText says OpenPolsia); no: the box
  *  ticked already (a no said before: never a yes on someone's behalf) */
 export function mailLineHTML(lang: Lang, brand = "OpenPolsia", no = false): string {

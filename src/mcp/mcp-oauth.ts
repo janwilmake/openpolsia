@@ -1085,7 +1085,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     return consentPage(env, session.user.id, r, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp) first.` });
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
-  // Allow sits under "you agree to the Terms, the Privacy policy and the DPA": the
+  // Allow sits under "you accept the Terms, Privacy policy and DPA": the
   // version in force is accepted (terms-versions.ts); never in the way
   await recordAccepted(env.DB, session.user.id, "consent").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // The founder's own browser: their country, when none is stored yet

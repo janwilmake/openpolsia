@@ -535,7 +535,7 @@ await test("the link: opening it shows whom it signs in and uses nothing; its bu
   assert.match(html, /<h1>Sign in\?<\/h1>/);
   assert.match(html, /As lena@example\.com\./);
   const raw = new URL(lenaLink).searchParams.get("token")!;
-  assert.match(html, new RegExp(`<form method="post" action="/sign-in/link"><input type="hidden" name="token" value="${raw}"><input type="hidden" name="next" value="/dashboard/c1"><input type="hidden" name="agreed" value="1"><div class="actions"><button type="submit" class="primary">Sign in</button></div></form>\\s*<p class="agree">By signing in you agree`));
+  assert.match(html, new RegExp(`<form method="post" action="/sign-in/link"><input type="hidden" name="token" value="${raw}"><input type="hidden" name="next" value="/dashboard/c1"><input type="hidden" name="agreed" value="1"><div class="actions"><button type="submit" class="primary">Sign in</button></div></form>\\s*<p class="agree">By signing in you accept`));
   assert.equal(links(), before, "nothing used by opening it (a mail scanner)");
   // The button, in a browser with no cookies at all (not the one that asked): signs in
   const res = await post("/sign-in/link", `token=${raw}&next=%2Fdashboard%2Fc1`);
@@ -915,7 +915,7 @@ await test("the terms: an emailed link, opened in another browser: its own page 
   mails.length = 0;
   await post("/sign-in", "via=email&email=mail-new%40example.com&next=%2Fwaitlist%2Fthanks");
   const link = linkIn(mails[0].text)!;
-  assert.match(await (await call(link)).text(), /By signing in you agree to the <a href="\/terms"/);
+  assert.match(await (await call(link)).text(), /By signing in you accept the <a href="\/terms"/);
   assert.equal(usersOf("mail-new@example.com").length, 0, "asked for and opened: no account, nothing accepted");
   const raw = new URL(link).searchParams.get("token")!;
   assert.equal((await post("/sign-in/link", `token=${raw}&next=%2Fdashboard&agreed=1`)).status, 303);

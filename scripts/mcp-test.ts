@@ -847,7 +847,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="btn full">Allow<\/button>/);
-  assert.match(html, /By allowing, you agree to the <a href="\/terms"[^>]*>Terms<\/a>, the <a href="\/privacy"[^>]*>Privacy policy<\/a> and the <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you are 18 or older\./, "the terms, privacy, DPA and age under the buttons");
+  assert.match(html, /By allowing, you accept the <a href="\/terms"[^>]*>Terms<\/a>, <a href="\/privacy"[^>]*>Privacy policy<\/a> and <a href="\/dpa"[^>]*>DPA<\/a>, and confirm you're 18\+\./, "the terms, privacy, DPA and age under the buttons");
   assert.match(html, /For all your companies, it can:<\/p><ul class="can">(<li>[^<]+<\/li>){4}<\/ul>/);
   assert.match(html, /<details><summary>Everything it can do<\/summary><ul class="can"><li>Start companies and switch between them<\/li>/);
   assert.doesNotMatch(html, /<script|name="step"|name="page"/, "nothing but Allow and Cancel");
@@ -4041,7 +4041,7 @@ await test("connecting without a company: Allow at once, as for everyone, in Eng
   const u = new URL(ORIGIN + "/oauth/authorize");
   for (const [k, v] of Object.entries({ response_type: "code", client_id: stepClient, redirect_uri: REDIRECT, code_challenge: await s256("l".repeat(50)), code_challenge_method: "S256" })) u.searchParams.set(k, v);
   const nl = await (await call(String(u), { headers: { ...sameSite(five), "accept-language": "nl-NL,nl;q=0.9", cookie: five + "; op_lang=nl" } })).text();
-  assert.ok(nl.includes('<html lang="en">') && nl.includes("confirm you are 18 or older") && !nl.includes('name="step"'));
+  assert.ok(nl.includes('<html lang="en">') && nl.includes("confirm you're 18+") && !nl.includes('name="step"'));
   // Claude, Claude Code, ChatGPT and Cursor, on a phone and a computer: the same page, Allow, no script
   const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1";
   const DESKTOP = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
