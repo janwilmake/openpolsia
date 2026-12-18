@@ -58,6 +58,23 @@ export const ACCESS_ITEMS = [
  *  on the saved card: agent-spend.ts; what a restore doesn't bring back:
  *  company-trash.ts notBack. */
 export const ACCESS_NOTE = ["Live Stripe charges and refunds it makes itself wait for your approval. Apps it builds can charge your customers.", "With your card saved, it can buy within your spending limits. Most of a deleted company can be restored for 7 days."];
+/** The same for a ChatGPT connection (mcp-chatgpt.ts): no payments or
+ *  refunds of its own, no adding of keys, no buying. OpenAI's reviewers read
+ *  this page next to the tools ChatGPT has. */
+export const CHATGPT_ACCESS = {
+  short: ["Start companies, run sites and apps", "Read and send your company's email", "Set up Stripe payments for your sites and apps", "Set up your domain, manage files"],
+  items: [
+    "Start companies and switch between them",
+    "Build, deploy and run websites and apps, with databases and scheduled jobs",
+    "Read and send email from your company's address",
+    "Set up payments for your customers, in your own Stripe account",
+    "Put your sites and email on your own domain",
+    "Keep documents, files and Git repos",
+    "Move or delete keys your apps use, without seeing them",
+    "Show your numbers and what waits for your approval"
+  ],
+  note: ["It can't charge or refund in your Stripe account itself, add keys, or buy domains, phone numbers or ads. Apps it builds can charge your customers, and refund them where you allowed that app to.", "What it runs can use your credit, and your saved card if auto-recharge is on, within your limits. Most of a deleted company can be restored for 7 days."]
+};
 /** Under the buttons: the terms' own conditions (terms: 18 or older;
  *  Firmkit company files: research/promises-check.md). Relative links: the page is on the brand's
  *  own site. */
@@ -76,6 +93,8 @@ export interface ConsentView {
   /** Signed for Allow */
   hidden: Hidden;
   error?: string;
+  /** ChatGPT (allowPageIsChatGpt): what it can do is less */
+  chatgpt?: boolean;
   /** Their companies that hold customer data (customer-data.ts): one box
    *  each, the sentence to tick; unticked, this AI is refused there */
   attest?: { id: string; text: string }[];
@@ -89,6 +108,7 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
   const host = esc(v.redirectHost);
   const sub = v.known ? "Known app (Claude)" : v.verifiedHost ? `Name from ${esc(v.verifiedHost)}` : "Name chosen by the app, not checked";
   const list = (items: string[]) => `<ul class="can">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
+  const access = v.chatgpt ? CHATGPT_ACCESS : { short: ACCESS_SHORT, items: ACCESS_ITEMS, note: ACCESS_NOTE };
   const title = `Connect ${v.clientName}`;
   return shell(
     view(brand),
@@ -98,9 +118,9 @@ export function consentPageHTML(v: ConsentView, brand: Brand): string {
 <p class="to">Sends you back to <strong>${host}</strong></p>
 ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</strong>. Only allow it if you just connected an app on that site.</div>` : ""}
 ${v.error ? `<div class="box" role="alert">${esc(v.error)}</div>` : ""}
-<p>${esc(ACCESS_INTRO)}</p>${list(ACCESS_SHORT)}
-<details><summary>Everything it can do</summary>${list(ACCESS_ITEMS)}</details>
-<p class="note">${ACCESS_NOTE.map(esc).join("<br>")}</p>
+<p>${esc(ACCESS_INTRO)}</p>${list(access.short)}
+<details><summary>Everything it can do</summary>${list(access.items)}</details>
+<p class="note">${access.note.map(esc).join("<br>")}</p>
 ${formHTML(v.hidden, `${v.attest?.length ? `<div class="box"><p>Your companies that hold customer data work with this app only if you tick their box (you can do it later):</p>${v.attest
       .map((t) => `<p><label><input type="checkbox" name="attest" value="${esc(t.id)}"> ${esc(t.text)}</label></p>`)
       .join("")}<p class="note">${esc(v.attestNote || "")}</p></div>` : ""}<button type="submit" name="decision" value="allow" class="btn full">Allow</button><button type="submit" name="decision" value="deny" class="btn plain less full">Cancel</button>`)}
