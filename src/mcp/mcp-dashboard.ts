@@ -57,7 +57,7 @@ import { companyReg, mailRecordsForBought, regView } from "../capabilities/domai
 import { applyMailRecords, mailZone } from "../capabilities/domains/domain-cloudflare";
 import { edgeAccount, zoneOwner } from "../capabilities/domains/domain-catchall";
 import { domainProgress, hostState, mailStartOf, platformProgress, type AddressFacts, type AddressState, type MailFacts, type ProgressRecord } from "../capabilities/domains/domain-progress";
-import { probeDomain, type AddressProbe, type ProbeRow } from "../capabilities/domains/domain-probe";
+import { observedState, probeDomain, type ProbeRow } from "../capabilities/domains/domain-probe";
 import { mailTestStatus, startMailTest } from "../capabilities/email/mail-test";
 import { listRepos, refreshRepos, repoPageUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
@@ -309,7 +309,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   // What the internet shows now overrules what we stored: done only when seen working
   const zoneName = getDomain(host) || host;
   const probes = probeRows.length && eligible ? await probeDomain(env, ctx.companyId, zoneName, probeRows, { wildcard: wildcards.length || catchAll ? { created_at: null } : null }).catch(() => []) : [];
-  for (const f of facts) f.hosts = f.hosts?.map((h) => observed(h, probes.find((p) => p.hostname === h.hostname)));
+  for (const f of facts) f.hosts = f.hosts?.map((h) => observedState(h, probes.find((p) => p.hostname === h.hostname)));
   // Sends but doesn't receive here: where its mail goes now
   const mx = m && m.status === "verified" && !mail?.receiving && !receivingPlanned(m) ? await mxHosts(m.domain).catch(() => null) : null;
   // Its latest round trip (mail-test.ts): what both test mails did
@@ -341,17 +341,6 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
 }
 
 // ---------- The steps view (domain-progress.ts) ----------
-
-/** An address as the probe saw it now (domain-probe.ts). A probe that saw
- *  nothing (DNS unreadable, no certificate to read) leaves the stored state. */
-function observed(h: AddressState, p: AddressProbe | undefined): AddressState {
-  if (!p || (p.dns.verdict === "unknown" && p.certificate.state === "unknown")) return h;
-  // Our own hostnames answer 522 from this worker: without Cloudflare's status (its API failed just now) the stored state stands
-  if (p.certificate.state === "unknown" && p.https?.ourNetwork) return h;
-  const kind: AddressState["kind"] =
-    p.state === "done" ? "live" : p.state === "problem" ? "failed" : p.certificate.state === "pending" && (p.dns.verdict === "here" || p.dns.verdict === "proxied") ? "certificate" : "dns";
-  return { hostname: h.hostname, state: p.state, kind, todo: p.todo, ...(h.since ? { since: h.since } : {}), checkedAt: p.checkedAt, ...(p.retryAfter ? { retryAfter: p.retryAfter } : {}) };
-}
 
 /** A preview's record here that is in place: only the certificate is left */
 const HERE_DONE = new Set([ownDnsStatus({ hostname: "", zone: "", state: "there" }), ownDnsStatus({ hostname: "", zone: "", state: "catchall" })]);

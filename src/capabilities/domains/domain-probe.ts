@@ -32,6 +32,7 @@ import { hostBlockReason } from "../../platform/net-guard";
 import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
 import { getCustomHostname } from "./domains";
 import { edgeAccount, edgeCall, edgeZone, zoneOwner, type DnsRec } from "./domain-catchall";
+import type { AddressState } from "./domain-progress";
 
 export interface DnsAnswer {
   cname: string | null;
@@ -86,6 +87,8 @@ export function judgeAddress(o: {
   now: number;
   /** "*" through a random name: no certificate of its own to read */
   anyName?: boolean;
+  /** Cloudflare was asked for its certificate (the address has one there) */
+  cfAsked?: boolean;
 }): AddressProbe {
   const checkedAt = new Date(o.now).toISOString();
   const pub = [o.cloudflare, o.google];
@@ -131,8 +134,28 @@ export function judgeAddress(o: {
   // "*": a random name that points here and that Cloudflare answers for as ours (522 from this worker) is routed here
   if (o.anyName && certificate.state === "unknown" && (verdict === "here" || verdict === "proxied") && o.https?.ourNetwork) return { ...base, state: "done", todo: "live (any name answers on our network)" };
   // Our own network's 522 without Cloudflare's status (its API didn't answer): not seen either way
-  if (certificate.state === "unknown" && o.https?.ourNetwork) return { ...base, state: "waiting", todo: "Cloudflare's status couldn't be read just now", retryAfter: 60 };
+  if (certificate.state === "unknown" && o.https?.ourNetwork) return { ...base, state: "waiting", todo: o.cfAsked ? "Cloudflare's status couldn't be read just now" : "no certificate requested yet", retryAfter: 60 };
   return { ...base, state: "waiting", todo: verdict === "unknown" ? "DNS couldn't be read just now" : "not confirmed yet", retryAfter: 60 };
+}
+
+/** An address of the steps as the probe saw it now (mcp-dashboard stepsOf). A probe that saw
+ *  nothing (DNS unreadable, no certificate to read) leaves the stored state. */
+export function observedState(h: AddressState, p: AddressProbe | undefined): AddressState {
+  if (!p || (p.dns.verdict === "unknown" && p.certificate.state === "unknown")) return h;
+  // Our own hostnames answer 522 from this worker: without Cloudflare's status (its API failed just now) the stored state stands
+  if (p.certificate.state === "unknown" && p.https?.ourNetwork) return h;
+  // DNS not (yet) pointing here, an old record included, stays a DNS matter: at the founder's provider it is theirs to change
+  const kind: AddressState["kind"] =
+    p.state === "done"
+      ? "live"
+      : p.dns.verdict === "wrong" || p.dns.verdict === "none"
+        ? "dns"
+        : p.state === "problem"
+          ? "failed"
+          : p.certificate.state === "pending" && (p.dns.verdict === "here" || p.dns.verdict === "proxied")
+            ? "certificate"
+            : "dns";
+  return { hostname: h.hostname, state: p.state, kind, todo: p.todo, ...(h.since ? { since: h.since } : {}), checkedAt: p.checkedAt, ...(p.retryAfter ? { retryAfter: p.retryAfter } : {}) };
 }
 
 // ---------- Looking ----------
@@ -261,7 +284,8 @@ export async function probeDomain(env: Env, companyId: string, zone: string, row
           https,
           startedAt: r.created_at,
           now: o.now ?? Date.now(),
-          ...(r.hostname === anyName ? { anyName: true } : {})
+          ...(r.hostname === anyName ? { anyName: true } : {}),
+          ...(r.cf_id ? { cfAsked: true } : {})
         });
       })
     );

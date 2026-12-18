@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { domainProgress, hostState, mailStartOf, pathOf, platformProgress, type AddressFacts, type ProgressFacts } from "../src/capabilities/domains/domain-progress";
 import { DOMAIN_URI, DOMAIN_VIEW_TOOLS } from "../src/mcp/domain-app";
-import { judgeAddress } from "../src/capabilities/domains/domain-probe";
+import { judgeAddress, observedState } from "../src/capabilities/domains/domain-probe";
 import { judgeTest, mailTestId, readAuth, showLatest } from "../src/capabilities/email/mail-test";
 import { listedTools, resolveCall } from "../src/mcp/tool-surface";
 import { readAppResource } from "../src/mcp/mcp-apps";
@@ -295,6 +295,25 @@ await test("the founder's own DNS: www live, the bare domain waiting for its rec
   assert.equal(next.steps.find((x) => x.key === "site")!.who, "us");
 });
 
+await test("the founder's own DNS with an old record on the bare domain (parking, the old site): a problem that is theirs, with the record to put in its place", () => {
+  const live = hostState({ hostname: "www.example.com", status: "active", ssl_status: "active", cf_id: "cf1", created_at: ago(2), active_at: ago(1) });
+  // The probe: public DNS shows the old A record, no zone of ours to compare with
+  const oldA = { cname: null, a: ["1.2.3.4"], aaaa: [], ttl: 3600, servfail: false };
+  const seen = judgeAddress({ hostname: "example.com", cloudflare: oldA, google: oldA, zone: null, ours: { a: ["104.16.1.1"], aaaa: [] }, cf: { status: "pending", ssl: "initializing" }, cfAsked: true, https: null, now: NOW });
+  assert.deepEqual([seen.dns.verdict, seen.state], ["wrong", "problem"]);
+  // ... as the steps get it: still a DNS matter (not "failed"), so the founder rules apply
+  const bare = hostState({ hostname: "example.com", status: "pending", ssl_status: "initializing", cf_id: "cf2", created_at: ago(1) });
+  const old = observedState(bare, seen);
+  assert.deepEqual([old.kind, old.state, old.todo], ["dns", "problem", "DNS points to 1.2.3.4, not here"]);
+  const apex = [{ type: "CNAME", name: "@", value: "fallback.openpolsia.com", ok: null }];
+  const p = domainProgress(facts({ addresses: [www({ live: true, hosts: [live, old], bareRecords: apex })] }));
+  const records = p.steps.find((x) => x.key === "records")!;
+  assert.deepEqual([records.state, records.who, records.todo], ["problem", "founder", "example.com: DNS points to 1.2.3.4, not here; replace it with this record at the domain's provider"]);
+  assert.deepEqual(records.records, apex);
+  assert.equal(p.steps.find((x) => x.key === "site")!.who, "founder");
+  assert.equal(p.waitingOn, "Problem: dns records");
+});
+
 await test("email is done only when it sends and receives here: receiving asked for and coming is ours (minutes); mail going elsewhere is open, with where it goes", () => {
   const base = { addresses: [www({ live: true })], zoneOurs: true, dnsMove: { state: "active", nameServers: [] } };
   const mail = { domain: "example.com", address: "hello@example.com", status: "verified" as const, records: [] };
@@ -347,7 +366,8 @@ await test("the probe: done only when seen working; a certificate being made is 
   assert.deepEqual([failed.state, failed.todo], ["problem", "certificate failed (validation timed out): CAA record blocks issuance"]);
   // Cloudflare's API didn't answer and our own hostname answers 522 here: not seen either way (the stored state stands)
   const blind = judgeAddress({ ...base, cf: null, https: { ok: false, hops: [{ url: "https://example.com/", status: 522 }], ourNetwork: true } });
-  assert.deepEqual([blind.state, blind.todo, blind.certificate.state], ["waiting", "Cloudflare's status couldn't be read just now", "unknown"]);
+  assert.deepEqual([blind.state, blind.todo, blind.certificate.state], ["waiting", "no certificate requested yet", "unknown"], "no certificate at Cloudflare: nothing was asked");
+  assert.equal(judgeAddress({ ...base, cf: null, cfAsked: true, https: { ok: false, hops: [{ url: "https://example.com/", status: 522 }], ourNetwork: true } }).todo, "Cloudflare's status couldn't be read just now");
   // "*" through a random name: pointed here (or a proxied catch-all) and answered by our network: live
   const star = judgeAddress({ ...base, hostname: "check-1a2b3c4d.example.com", zone: null, cf: null, anyName: true, https: { ok: false, hops: [{ url: "https://check-1a2b3c4d.example.com/", status: 522 }], ourNetwork: true } });
   assert.deepEqual([star.state, star.todo], ["done", "live (any name answers on our network)"]);

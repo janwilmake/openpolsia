@@ -320,8 +320,12 @@ function recordsStep(main: AddressFacts | null, zoneOurs: boolean, domain: strin
   if (main.live) {
     // The founder's DNS: the bare domain (or www) waits for its own record there
     const other = !(main.dnsHere || zoneOurs) ? main.hosts?.find((h) => h.hostname !== main.hostname && h.state !== "done" && h.kind === "dns") : undefined;
-    if (other && main.bareRecords?.length)
-      return step({ key: "records", name, state: "waiting", who: "founder", todo: `${other.hostname}: add ${main.bareRecords.length > 1 ? "these records" : "this record"} at the domain's provider`, records: main.bareRecords, ...(main.bareHowTo ? { note: main.bareHowTo } : {}) });
+    if (other && main.bareRecords?.length) {
+      const these = main.bareRecords.length > 1 ? "these records" : "this record";
+      // An old record there (parking, the old site): replace it
+      const todo = other.state === "problem" ? `${other.hostname}: ${other.todo}; replace it with ${these} at the domain's provider` : `${other.hostname}: add ${these} at the domain's provider`;
+      return step({ key: "records", name, state: other.state, who: "founder", todo, records: main.bareRecords, ...(main.bareHowTo ? { note: main.bareHowTo } : {}) });
+    }
     return step({ key: "records", name, state: "done", who: main.dnsHere || zoneOurs ? "us" : "founder", todo: "In place" });
   }
   if (main.dnsHere || zoneOurs) {
