@@ -318,7 +318,7 @@ await test("landing: one promise, the AIs, Start (then the interview), Sign in; 
 
 const intro = (id: string) => q(`SELECT intro, links FROM founder_intro WHERE user_id = ?`, id)[0];
 main.exec(readFileSync(join(ROOT, "migrations/0127_founder_intro.sql"), "utf8"));
-for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note", "0177_plan_mail", "0179_welcome_lang"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0151_waitlist_contact", "0163_waitlist_links_note", "0176_first_plan", "0177_plan_mail", "0179_welcome_lang"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const contact = (id: string) => q(`SELECT * FROM waitlist_contact WHERE user_id = ?`, id)[0];
 const mailsTo = (to: string, from = 0) => mails.slice(from).filter((m) => m.to === to);
 /** The 15-minute cron, once everyone had their ten minutes (waiting-test.ts has its tests) */
