@@ -75,6 +75,8 @@ export interface MailCheck {
   todo: string;
   /** The record to add or change at the DNS provider */
   record?: { type: string; name: string; value: string };
+  /** We put it right (a zone ours): Resend's records (setupEmail domain again), DMARC, SPF */
+  weFix?: boolean;
 }
 export interface MailFix {
   op: "create" | "update" | "delete";
@@ -158,13 +160,15 @@ const policyOf = (v: string | null): string => {
   const p = (v && isDmarc(v) ? dmarcTags(v).p || "" : "").toLowerCase();
   return STRENGTH.includes(p) ? p : "none";
 };
-/** Our DMARC value: p, and pct when the one it replaces applied it to part of the mail */
-export const ourDmarc = (p = "none", pct?: number) =>
-  `v=DMARC1; p=${STRENGTH.includes(p) ? p : "none"}${p !== "none" && pct !== undefined && pct >= 0 && pct < 100 ? `; pct=${Math.floor(pct)}` : ""}`;
-/** Ours as strict as `v`, never stricter: its p and pct */
+/** Our DMARC value: p; sp when the one it replaces set subdomains apart (sp = p says nothing);
+ *  pct when it applied to part of the mail */
+export const ourDmarc = (p = "none", pct?: number, sp?: string) =>
+  `v=DMARC1; p=${STRENGTH.includes(p) ? p : "none"}${sp && sp !== p && STRENGTH.includes(sp) ? `; sp=${sp}` : ""}${p !== "none" && pct !== undefined && pct >= 0 && pct < 100 ? `; pct=${Math.floor(pct)}` : ""}`;
+/** Ours as strict as `v`, never stricter nor weaker: its p, sp and pct */
 const asStrict = (v: string | null) => {
-  const pct = v && isDmarc(v) && /^\d+$/.test(dmarcTags(v).pct || "") ? Number(dmarcTags(v).pct) : undefined;
-  return ourDmarc(policyOf(v), pct);
+  const t = v && isDmarc(v) ? dmarcTags(v) : {};
+  const pct = /^\d+$/.test(t.pct || "") ? Number(t.pct) : undefined;
+  return ourDmarc(policyOf(v), pct, (t.sp || "").toLowerCase() || undefined);
 };
 
 /** The report addresses' domains outside `domain` (a third party gets them) */
@@ -255,7 +259,7 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
   checks.push(
     dkimOk
       ? { key: "dkim", name: "DKIM", state: "done", todo: `Every email is signed for ${d}` }
-      : { key: "dkim", name: "DKIM", state: "fix", todo: "The DKIM record isn't verified yet", ...(dkim[0] ? { record: { type: dkim[0].type, name: dkim[0].fqdn, value: dkim[0].value } } : {}) }
+      : { key: "dkim", name: "DKIM", state: "fix", todo: "The DKIM record isn't verified yet", ...(f.ours ? { weFix: true } : {}), ...(dkim[0] ? { record: { type: dkim[0].type, name: dkim[0].fqdn, value: dkim[0].value } } : {}) }
   );
 
   // MX
@@ -264,7 +268,7 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
   const others = mx.filter((h) => !ourMx || h !== ourMx.value);
   const allOurs = f.receiving && !!ourMx && mx.length > 0 && others.length === 0;
   if (f.receiving && ourMx) {
-    if (!mx.includes(ourMx.value)) checks.push({ key: "mx", name: "MX", state: "fix", todo: `Mail to ${d} doesn't come here: its MX record is missing`, record: { type: "MX", name: d, value: ourMx.value } });
+    if (!mx.includes(ourMx.value)) checks.push({ key: "mx", name: "MX", state: "fix", todo: `Mail to ${d} doesn't come here: its MX record is missing`, ...(f.ours ? { weFix: true } : {}), record: { type: "MX", name: d, value: ourMx.value } });
     else if (others.length) checks.push({ key: "mx", name: "MX", state: "fix", todo: `${others.join(", ")} also takes mail for ${d}: remove ${others.length === 1 ? "that MX record" : "those MX records"} so all of it comes here` });
     else checks.push({ key: "mx", name: "MX", state: "done", todo: `Mail to ${d} comes here` });
   } else {
@@ -278,7 +282,7 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
   const spf = apex.filter(isSpf);
   let spfCheck: MailCheck = sendOk
     ? { key: "spf", name: "SPF", state: "done", todo: spf.length === 1 ? `${valueOf(spf[0])} (mail from here passes with send.${d})` : `Mail from here passes with send.${d}` }
-    : { key: "spf", name: "SPF", state: "fix", todo: `send.${d}'s SPF record isn't verified yet`, ...(sendSpf[0] ? { record: { type: sendSpf[0].type, name: sendSpf[0].fqdn, value: sendSpf[0].value } } : {}) };
+    : { key: "spf", name: "SPF", state: "fix", todo: `send.${d}'s SPF record isn't verified yet`, ...(f.ours ? { weFix: true } : {}), ...(sendSpf[0] ? { record: { type: sendSpf[0].type, name: sendSpf[0].fqdn, value: sendSpf[0].value } } : {}) };
   // Only the previous host's (every SPF record copied in the move), only
   // when all the domain's mail comes here; the founder's stays as it is
   if (sendOk && f.ours && (!f.spfSetBefore || f.force) && allOurs && spf.length && spf.every((r) => wasCopied(r, f.copied))) {
@@ -288,7 +292,7 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
     const dropped = cleaned.flatMap((c) => c.dropped);
     if (spf.length > 1 || merged !== valueOf(spf[0])) {
       const why = dropped.length ? `the previous host's ${dropped.join(" ")} (no mail of ${d} goes there now)` : `${spf.length} SPF records (receivers then trust none)`;
-      spfCheck = { key: "spf", name: "SPF", state: "fix", todo: `One SPF record: ${merged} (${why})`, record: { type: "TXT", name: d, value: merged } };
+      spfCheck = { key: "spf", name: "SPF", state: "fix", todo: `One SPF record: ${merged} (${why})`, weFix: true, record: { type: "TXT", name: d, value: merged } };
       leftovers.push(`SPF ${dropped.length ? dropped.join(" ") : `${spf.length} records`}`);
       // The extra ones first: one failing leaves every record copied, for the next run
       const [first, ...rest] = spf;
@@ -314,7 +318,7 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
       if (f.ours && f.dmarcSeen === null) checks.push({ key: "dmarc", name: "DMARC", state: "waiting", todo: `${dmarcName} points at ${target}, the previous host's: DNS didn't answer for it, checked again later` });
       else {
         const away = seen ? foreignReports(seen, d) : [];
-        checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `${dmarcName} points at ${target}, the previous host's policy${away.length ? `, its reports go to ${away.join(", ")}` : ""}: ours instead (${value.slice(10)})`, record: { type: "TXT", name: dmarcName, value } });
+        checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `${dmarcName} points at ${target}, the previous host's policy${away.length ? `, its reports go to ${away.join(", ")}` : ""}: ours instead (${value.slice(10)})`, weFix: mayWrite, record: { type: "TXT", name: dmarcName, value } });
         if (mayWrite) {
           fixes.push({ op: "delete", group: "dmarc", id: cname.id, type: "CNAME", name: dmarcName, content: target, why: "the previous host's DMARC" });
           fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: value, why: "the previous host's DMARC" });
@@ -329,18 +333,18 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
     const v = valueOf(txts[0]);
     const away = foreignReports(v, d);
     checks.push({ key: "dmarc", name: "DMARC", state: "done", todo: `p=${policyOf(v)}${away.length ? `; its reports go to ${away.join(", ")}` : ""}` });
-  } else if (f.ours && f.dmarcPending && isDmarc(f.dmarcPending)) {
+  } else if (f.ours && f.dmarcPending && isDmarc(f.dmarcPending) && !dm.length) {
     // The old host's went, ours didn't come: the value meant, as strict as the old one
-    checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `No DMARC policy at ${dmarcName}: we add ours (${f.dmarcPending.slice(10)}), as strict as the previous host's`, record: { type: "TXT", name: dmarcName, value: f.dmarcPending } });
+    checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `No DMARC policy at ${dmarcName}: we add ours (${f.dmarcPending.slice(10)}), as strict as the previous host's`, weFix: true, record: { type: "TXT", name: dmarcName, value: f.dmarcPending } });
     fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: f.dmarcPending, why: "the previous host's DMARC" });
   } else {
-    checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `No DMARC policy at ${dmarcName}${mayWrite ? ": we add one (p=none)" : ""}`, record: { type: "TXT", name: dmarcName, value: ourDmarc() } });
+    checks.push({ key: "dmarc", name: "DMARC", state: "fix", todo: `No DMARC policy at ${dmarcName}${mayWrite ? ": we add one (p=none)" : ""}`, weFix: mayWrite, record: { type: "TXT", name: dmarcName, value: ourDmarc() } });
     if (mayWrite) fixes.push({ op: "create", group: "dmarc", type: "TXT", name: dmarcName, content: ourDmarc(), why: "no DMARC policy" });
   }
 
   // What the previous host left
   if (f.copied.length || leftovers.length)
-    checks.push(leftovers.length ? { key: "leftovers", name: "Leftovers", state: "fix", todo: `From the previous DNS host: ${leftovers.join("; ")}` } : { key: "leftovers", name: "Leftovers", state: "done", todo: "None left from the previous DNS host" });
+    checks.push(leftovers.length ? { key: "leftovers", name: "Leftovers", state: "fix", todo: `From the previous DNS host: ${leftovers.join("; ")}`, weFix: fixes.length > 0 } : { key: "leftovers", name: "Leftovers", state: "done", todo: "None left from the previous DNS host" });
 
   // A new domain's first day
   if (f.registeredAt && Number.isFinite(Date.parse(f.registeredAt))) {
@@ -359,13 +363,13 @@ export function planMailDns(f: MailDnsFacts): { checks: MailCheck[]; fixes: Mail
 /** The one thing for the founder's AI: only when there is something we
  *  write (a zone ours). Else none: what's left is the founder's to do at
  *  their provider, or their own choice (they removed our DMARC). */
-export function mailDnsAsk(domain: string, fixes: MailFix[], ours: boolean): string | undefined {
-  return ours && fixes.length ? `Fix the email records of ${domain}.` : undefined;
+export function mailDnsAsk(domain: string, checks: MailCheck[], ours: boolean): string | undefined {
+  return ours && checks.some((c) => c.state === "fix" && c.weFix) ? `Fix the email records of ${domain}.` : undefined;
 }
 
 /** Advice for a record to fix that we don't write: the first, with the record to add */
 export function mailDnsHint(checks: MailCheck[]): string | undefined {
-  const c = checks.find((x) => x.state === "fix");
+  const c = checks.find((x) => x.state === "fix" && !x.weFix);
   if (!c) return undefined;
   return `${c.name}: ${c.todo}${c.record ? ` (add ${c.record.type} ${c.record.name}: ${c.record.value})` : ""}`;
 }
@@ -517,6 +521,12 @@ export async function applyMailDns(
     const fromCf = ours && write;
     const records = fromCf ? await zoneRecords(acct!.token, zoneId!, d, spent) : await publicRecords(d, spent);
     if (!records) return { domain: d, ours, checks: [], fixed: [], failed: ["Cloudflare didn't answer: tried again later"] };
+    // The value meant stays until the zone shows a DMARC TXT, ours or the founder's (a delete
+    // that seemed to fail may have gone through); then it is never written over theirs
+    if (fromCf && row.dmarc_pending && records.some((r) => host(r.name) === `_dmarc.${d}` && r.type.toUpperCase() === "TXT" && isDmarc(valueOf(r)))) {
+      await set(`dmarc_pending = NULL`);
+      row.dmarc_pending = null;
+    }
     const move = await env.DB.prepare(`SELECT copied FROM dns_move WHERE zone = ? AND company_id = ? AND state = 'active'`)
       .bind(d, companyId)
       .first<{ copied: string | null }>()
@@ -574,7 +584,6 @@ export async function applyMailDns(
           if (x.group === "spf" && x.op === "update") await set(`spf_set_at = ?`, new Date(now).toISOString());
         } else {
           failed.push(`${line}: ${r.error}`);
-          if (x.group === "dmarc" && x.op === "delete") await set(`dmarc_pending = NULL`).catch(() => null);
           // The rest of its name waits for the next run (a delete that failed leaves the old one);
           // Cloudflare's rate limit or an outage: nothing more now
           stopped.add(r.status === 429 || r.status >= 500 || r.status === 0 ? "all" : x.group);
@@ -589,8 +598,8 @@ export async function applyMailDns(
         plan = planMailDns({ ...facts, records: after, dmarcSeen: ourTxt ? valueOf(ourTxt) : facts.dmarcSeen, dmarcSetBefore: !!fresh.dmarc_set_at, dmarcPending: fresh.dmarc_pending ?? null, spfSetBefore: !!fresh.spf_set_at });
       }
     }
-    const ask = mailDnsAsk(d, plan.fixes, ours);
-    const hint = ask ? undefined : mailDnsHint(plan.checks);
+    const ask = mailDnsAsk(d, plan.checks, ours);
+    const hint = mailDnsHint(plan.checks);
     return { domain: d, ours, checks: plan.checks, fixed, failed, ...(ask ? { ask } : {}), ...(hint ? { hint } : {}) };
   } catch (e) {
     console.log("mail dns check failed", String(e).slice(0, 120));
@@ -606,8 +615,9 @@ export const MAIL_DNS_SUBREQUESTS = 100;
 /** The cron: email domains in zones that are ours, put right. Every 15
  *  minutes those verified in the last 30 minutes; hourly (all) each other
  *  one once a day, those checked longest ago first (mail_dns_checked_at,
- *  the cursor): MAIL_DNS_BATCH and MAIL_DNS_SUBREQUESTS a run, so the
- *  shared Cloudflare token is never asked much at once. */
+ *  the cursor), and every hour one left without its DMARC (dmarc_pending)
+ *  first: MAIL_DNS_BATCH and MAIL_DNS_SUBREQUESTS a run, so the shared
+ *  Cloudflare token is never asked much at once. */
 export async function mailDnsTick(env: Env, opts: { all?: boolean; now?: number } = {}): Promise<number> {
   const now = opts.now ?? Date.now();
   const ours = `(EXISTS (SELECT 1 FROM domain_registration r WHERE r.domain = m.domain AND r.company_id = m.company_id AND r.state = 'registered' AND r.sandbox = 0)
@@ -615,8 +625,8 @@ export async function mailDnsTick(env: Env, opts: { all?: boolean; now?: number 
   const { results } = await (opts.all
     ? env.DB.prepare(
         `SELECT m.* FROM mail_domain m WHERE m.status = 'verified' AND m.resend_domain_id IS NOT NULL AND ${ours}
-           AND COALESCE(m.mail_dns_checked_at, '') < ?1
-         ORDER BY COALESCE(m.mail_dns_checked_at, '') ASC LIMIT ${MAIL_DNS_BATCH}`
+           AND (COALESCE(m.mail_dns_checked_at, '') < ?1 OR m.dmarc_pending IS NOT NULL)
+         ORDER BY m.dmarc_pending IS NULL, COALESCE(m.mail_dns_checked_at, '') ASC LIMIT ${MAIL_DNS_BATCH}`
       ).bind(new Date(now - 20 * 3600_000).toISOString())
     : env.DB.prepare(
         `SELECT m.* FROM mail_domain m WHERE m.status = 'verified' AND m.resend_domain_id IS NOT NULL AND ${ours}

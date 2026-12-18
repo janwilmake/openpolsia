@@ -327,7 +327,7 @@ function recordRows(s: DomainStatus): ProgressRecord[] {
 function mailFactsOf(row: MailDomainRow, v: Awaited<ReturnType<typeof mailView>>, cfOrigin: string | false, dns: MailDnsResult | null = null): MailFacts {
   const status = v.status.startsWith("paused") ? "paused" : row.status;
   return {
-    ...(dns?.checks.length ? { checks: dns.checks.map(({ key, name, state, todo }) => ({ key, name, state, todo })), dnsHere: dns.ours, ...(dns.ask ? { ask: dns.ask } : {}), ...(dns.hint ? { hint: dns.hint } : {}) } : {}),
+    ...(dns?.checks.length ? { checks: dns.checks.map(({ key, name, state, todo, weFix }) => ({ key, name, state, todo, ...(weFix ? { weFix } : {}) })), dnsHere: dns.ours, ...(dns.ask ? { ask: dns.ask } : {}), ...(dns.hint ? { hint: dns.hint } : {}) } : {}),
     domain: v.domain,
     address: v.address,
     status,

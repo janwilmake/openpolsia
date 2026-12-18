@@ -502,6 +502,10 @@ const worker = {
           // Just verified: its DMARC and SPF put right where the DNS is ours
           .then(() => mailDnsTick(env))
           .catch((e) => console.log("mail dns check failed", String(e).slice(0, 120)))
+          // ... then, once an hour (the :00 run), each other one once a day and those left without DMARC
+          // (after the first, in one invocation: never two runs on one domain at once)
+          .then(() => (new Date(controller.scheduledTime).getUTCMinutes() < 15 ? mailDnsTick(env, { all: true }) : 0))
+          .catch((e) => console.log("mail dns daily failed", String(e).slice(0, 120)))
       );
       // ... and email on own domains paused or back with the owner's gate
       ctx.waitUntil(mailDomainGate(env).catch((e) => console.log("mail domain gate failed", String(e).slice(0, 120))));
@@ -536,8 +540,6 @@ const worker = {
       ctx.waitUntil(pollUnipileInboxes(env).then((n) => n && console.log("unipile inbox", n, "new")).catch((e) => console.log("unipile inbox poll failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
-      // Email domains' DMARC and SPF where the DNS is ours, each once a day, a few an hour within a subrequest budget (mail-dns.ts)
-      ctx.waitUntil(mailDnsTick(env, { all: true }).catch((e) => console.log("mail dns daily failed", String(e).slice(0, 120))));
       // Events that waited out their 15 minutes start the founder's routines
       ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
       // Agent trials not claimed in time: deleted, hourly, in batches within

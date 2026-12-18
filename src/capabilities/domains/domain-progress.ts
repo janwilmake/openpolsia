@@ -79,6 +79,8 @@ export interface MailCheckView {
   name: string;
   state: "done" | "fix" | "waiting";
   todo: string;
+  /** We put it right (the DNS is ours); else advice */
+  weFix?: boolean;
 }
 
 export interface DomainProgress {
@@ -287,9 +289,10 @@ function mailStep(path: ProgressPath, f: ProgressFacts, now: number): ProgressSt
       const works = m.receiving ? `${m.address}: sends and receives` : `${m.address}: sends (mail to it stays where it is now)`;
       // Its records (mail-dns.ts): one we put right keeps the step open, with the one ask;
       // one we don't (the founder's provider, or they removed ours) is advice, the step done
-      const fix = m.checks?.find((c) => c.state === "fix");
+      const fix = m.checks?.find((c) => c.state === "fix" && c.weFix);
       const young = m.checks?.find((c) => c.key === "age" && c.state === "waiting");
-      const more = { address: m.address, checks: m.checks?.length ? m.checks : undefined, note: young?.todo ?? m.hint };
+      const note = [young?.todo, m.hint].filter(Boolean).join(". ") || undefined;
+      const more = { address: m.address, checks: m.checks?.length ? m.checks : undefined, note };
       if (fix && m.ask) return step({ key: "mail", name, state: "waiting", who: "us", todo: `${works}. ${fix.name}: ${fix.todo}`, ask: m.ask, ...more });
       return step({ key: "mail", name, state: "done", who: "us", todo: works, ...more });
     }

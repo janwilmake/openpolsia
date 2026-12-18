@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MAIL_DNS_BATCH, applyMailDns, cleanSpf, mailDnsHint, knownRegisteredAt, mailDnsTick, mergeSpf, planMailDns, wasCopied, type MailDnsFacts, type ZoneRecord } from "../src/capabilities/email/mail-dns";
+import { MAIL_DNS_BATCH, applyMailDns, cleanSpf, mailDnsAsk, mailDnsHint, knownRegisteredAt, mailDnsTick, mergeSpf, planMailDns, wasCopied, type MailDnsFacts, type ZoneRecord } from "../src/capabilities/email/mail-dns";
 import { domainProgress } from "../src/capabilities/domains/domain-progress";
 import type { MailRecord } from "../src/capabilities/email/mail-domain";
 
@@ -80,6 +80,8 @@ await test("moved zone with mijndomein leftovers, the site here: our DMARC at th
   assert.ok(planMailDns(facts({ dmarcSeen: "v=DMARC1; p=none; rua=mailto:dmarc@reportdmarc.nl" })).fixes.some((f) => f.content === "v=DMARC1; p=none"));
   // Applied to part of the mail (pct): ours too
   assert.ok(planMailDns(facts({ dmarcSeen: "v=DMARC1; p=reject; pct=25" })).fixes.some((f) => f.content === "v=DMARC1; p=reject; pct=25"));
+  // Subdomains as they were (sp), never weaker nor stricter
+  assert.ok(planMailDns(facts({ dmarcSeen: "v=DMARC1; p=quarantine; sp=none" })).fixes.some((f) => f.content === "v=DMARC1; p=quarantine; sp=none"));
   // DNS didn't answer for the old policy: nothing replaced yet (never weaker by accident)
   const unknown = planMailDns(facts({ dmarcSeen: null }));
   assert.ok(!unknown.fixes.some((f) => f.group === "dmarc"));
@@ -216,6 +218,23 @@ await test("domain steps: verified email with a record to fix stays open with on
   assert.equal(step.state, "done");
   assert.equal(step.ask, undefined);
   assert.match(step.note!, /^DMARC: No DMARC policy at _dmarc\.letter\.example \(add TXT _dmarc\.letter\.example: v=DMARC1; p=none\)$/);
+  // The first day doesn't hide the hint
+  const young = planMailDns(facts({ ours: false, copied: [], records: without("r5"), dmarcSeen: "", registeredAt: new Date(NOW - 3 * 3600_000).toISOString() }));
+  const both = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: young.checks, dnsHere: false, hint: mailDnsHint(young.checks) } });
+  assert.match(both.steps.find((s) => s.key === "mail")!.note!, /^Registered 3 hours ago: .*\. DMARC: No DMARC policy/);
+  // A Resend record missing in a zone we host: ours to put right (setupEmail domain), the step waits on us, naming it
+  const lost = planMailDns(facts({ copied: [], records: without("r5").concat([{ id: "r6", type: "TXT", name: `_dmarc.${D}`, content: "v=DMARC1; p=none" }]), dmarcSeen: "v=DMARC1; p=none", wanted: wanted().map((r) => (r.purpose === "DKIM" ? { ...r, status: "not_started" } : r)) }));
+  assert.equal(mailDnsAsk(D, lost.checks, true), `Fix the email records of ${D}.`);
+  const waits = domainProgress({ ...base, mail: { domain: D, address: `hello@${D}`, status: "verified", receiving: true, records: [], checks: lost.checks, dnsHere: true, ask: mailDnsAsk(D, lost.checks, true) } }).steps.find((s) => s.key === "mail")!;
+  assert.equal(waits.state, "waiting");
+  assert.equal(waits.who, "us");
+  assert.match(waits.todo, /\. DKIM: The DKIM record isn't verified yet$/);
+  // At the founder's provider: advice
+  const theirs = planMailDns(facts({ ours: false, copied: [], records: without("r5"), dmarcSeen: "", wanted: wanted().map((r) => (r.purpose === "DKIM" ? { ...r, status: "not_started" } : r)) }));
+  assert.equal(mailDnsAsk(D, theirs.checks, false), undefined);
+  // The step names the check we write, not the first one to fix: SPF (ours) after an MX that isn't
+  const order = planMailDns(facts({ records: movedZone().concat([{ id: "x1", type: "MX", name: D, content: "mx.other.example", priority: 20 }]) }));
+  assert.equal(order.checks.find((c) => c.key === "mx")!.weFix, undefined);
 });
 
 // ---------- End to end: D1, Cloudflare, DNS and RDAP faked ----------
@@ -258,7 +277,7 @@ function freshDb() {
 
 /** Cloudflare's zones, by id: their records */
 const zones: Record<string, { name: string; records: ZoneRecord[] }> = {};
-const net = { cf: [] as string[], rdap: 0, rdapTimeout: false, n: 0, fail: [] as { when: (method: string, path: string) => boolean; status: number }[] };
+const net = { cf: [] as string[], rdap: 0, rdapTimeout: false, n: 0, fail: [] as { when: (method: string, path: string) => boolean; status: number; done?: boolean }[] };
 const realFetch = globalThis.fetch;
 const T: Record<string, number> = { A: 1, CNAME: 5, MX: 15, TXT: 16, AAAA: 28 };
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -275,12 +294,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = url.pathname.replace("/client/v4", "");
     net.cf.push(`${method} ${path}`);
     const f = net.fail.findIndex((x) => x.when(method, path));
-    if (f >= 0) {
-      const status = net.fail.splice(f, 1)[0].status;
-      return json({ success: false, errors: [{ message: `refused ${status}` }] }, status);
-    }
     const m = path.match(/^\/zones\/([^/]+)\/dns_records(?:\/([^/]+))?$/);
     const z = m && zones[m[1]];
+    if (f >= 0) {
+      const { status, done } = net.fail.splice(f, 1)[0];
+      // Gone through, but the answer was lost (cf() sees no answer)
+      if (done && z && method === "DELETE") z.records = z.records.filter((r) => r.id !== m![2]);
+      if (status === 0) throw new TypeError("fetch failed");
+      return json({ success: false, errors: [{ message: `refused ${status}` }] }, status);
+    }
     if (!z) return json({ success: false, errors: [{ message: "not found" }] }, 404);
     if (method === "GET") return json({ success: true, result: z.records.filter((r) => r.name === url.searchParams.get("name")) });
     const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -467,6 +489,28 @@ await test("the old host's DMARC deleted, ours refused: the next run writes ours
   const row = db.prepare(`SELECT dmarc_pending, dmarc_set_at FROM mail_domain WHERE domain = ?`).get(D) as any;
   assert.equal(row.dmarc_pending, null);
   assert.ok(row.dmarc_set_at);
+});
+
+await test("the old host's DMARC delete gone through without an answer: the value meant stays, retried within the hour; a DMARC of the founder's clears it", async () => {
+  resetNet();
+  const { db, d1 } = freshDb();
+  net.fail.push({ when: (m) => m === "DELETE", status: 0, done: true });
+  const first = (await applyMailDns(env(d1), "c1", D, { now: NOW }))!;
+  assert.equal(first.failed.length, 1);
+  assert.deepEqual(at("z1", `_dmarc.${D}`), [], "it went, though cf() heard nothing");
+  assert.equal((db.prepare(`SELECT dmarc_pending FROM mail_domain WHERE domain = ?`).get(D) as any).dmarc_pending, "v=DMARC1; p=quarantine");
+  // The hourly run picks it first, though it was checked just now
+  net.cf = [];
+  await mailDnsTick(env(d1), { now: NOW + 3600_000, all: true });
+  assert.deepEqual(at("z1", `_dmarc.${D}`), ["TXT v=DMARC1; p=quarantine"]);
+  assert.equal((db.prepare(`SELECT dmarc_pending FROM mail_domain WHERE domain = ?`).get(D) as any).dmarc_pending, null);
+  // A value meant, but the founder put their own in meanwhile: cleared, never written over theirs
+  db.prepare(`UPDATE mail_domain SET dmarc_pending = 'v=DMARC1; p=reject', dmarc_set_at = NULL WHERE domain = ?`).run(D);
+  zones.z1.records = zones.z1.records.filter((r) => r.name !== `_dmarc.${D}`).concat([{ id: "f1", type: "TXT", name: `_dmarc.${D}`, content: "v=DMARC1; p=none; rua=mailto:me@letter.example" }]);
+  const before = writes();
+  await applyMailDns(env(d1), "c1", D, { now: NOW });
+  assert.equal(writes(), before);
+  assert.equal((db.prepare(`SELECT dmarc_pending FROM mail_domain WHERE domain = ?`).get(D) as any).dmarc_pending, null);
 });
 
 await test("the founder puts the old SPF back after we cleaned it: it stays", async () => {
