@@ -44,7 +44,7 @@ import { connectableByAnyone } from "../../platform/business-fit";
 import { liveGrant } from "../../mcp/grants";
 import { chatGptNetworks, chatGptRefusal } from "../../mcp/mcp-chatgpt";
 import { readCapped } from "../../mcp/mcp-secret";
-import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
+import { NETWORK_FORM_ACTION, SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { activeOwnDomains, appAddress, websiteAddress } from "../hosting/app-address";
 import { sendPlatformEmail } from "../email/mail";
 import type { Env } from "../../platform/types";
@@ -200,10 +200,11 @@ export const gridDone = (grid: GridBusiness[]) => {
 
 const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
 const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
-/** The grid: its copy buttons' script (a nonce), the logos from the businesses' own sites */
+/** The grid: its copy buttons' script (a nonce), the logos from the
+ *  businesses' own sites, its Connect forms on to the networks */
 const gridHeaders = (nonce: string) => ({
   ...SECRET_PAGE_HEADERS,
-  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https:; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
+  "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https:; script-src 'nonce-${nonce}'; ${NETWORK_FORM_ACTION}; frame-ancestors 'none'; base-uri 'none'`
 });
 const PATH = /^\/connect\/social-link\/([A-Za-z0-9_-]{1,80})$/;
 

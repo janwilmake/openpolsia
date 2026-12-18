@@ -45,6 +45,17 @@ export const SECRET_PAGE_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow"
 };
 
+/** form-action of a page whose form posts to us and whose answer sends the
+ *  browser on to a network's own sign-in (an invite, a social link,
+ *  Mastodon's server): the browser checks form-action on every redirect
+ *  after the post, and a network may go on to a host of its own (a country
+ *  or login site), so any https site. */
+export const NETWORK_FORM_ACTION = "form-action 'self' https:";
+export const NETWORK_FORM_HEADERS = {
+  ...SECRET_PAGE_HEADERS,
+  "Content-Security-Policy": SECRET_PAGE_HEADERS["Content-Security-Policy"].replace("form-action 'self'", NETWORK_FORM_ACTION)
+};
+
 /** A page in this look (also the connect pages: pages/social-connect.ts) */
 export function page(title: string, body: string): string {
   return `<!doctype html>
