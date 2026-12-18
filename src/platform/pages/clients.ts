@@ -361,11 +361,11 @@ export const CLIENTS: ClientGuide[] = [
     connects: "A message to your Bot, or Connect apps",
     auth: "OAuth sign-in",
     apps: "yes",
-    connect: { text: "Send this to your Bot. Tap <strong>Connect</strong> on its card and sign in. The button fills it in, when the app has a Bot already.", label: "Message", box: `Add this MCP server: ${urlFor("grok-bot")}` },
+    connect: { text: "Send this to your Bot. Tap <strong>Authorize</strong> on its card and sign in. The button fills it in, when the app has a Bot already.", label: "Message", box: `Add this MCP server: ${urlFor("grok-bot")}` },
     ask: { prompt: "Start a company for my idea: custom phone cases. Put a landing page live.", reply: "<b>Casework</b> has a landing page with an order form. The preview passed its test. Shall I put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
         <li>Send your Bot the message from step 1, on your phone or a computer.</li>
-        <li>Tap <strong>Connect</strong> on the card it shows, within about 10 minutes. ${signIn}</li>
+        <li>Tap <strong>Authorize</strong> on the card it shows, within about 10 minutes. ${signIn}</li>
         <li>The tools are there from your next message.</li>
       </ol>`,
     more: `<p><strong>Or in the desktop app</strong>: <strong>Connect apps → Add a custom connector</strong> (at the bottom). Name: OpenPolsia. Type: <strong>Remote HTTPS</strong>. Server URL: <code>${urlFor("grok-bot")}</code>. Then <strong>Add plugin</strong>.</p>

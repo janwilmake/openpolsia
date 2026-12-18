@@ -148,7 +148,7 @@ Ask: "Does this fit? Anything to change?"
 
 Ask: "Shall I save this plan and build day 1 with you? For that, add the OpenPolsia connector (free to start)." With their yes:
 - You are Claude (web, desktop or phone): give them ${site}${addPath("claude")}: sign in to claude.ai, a button to Claude's form, then Allow.
-- You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. On your card they tap Connect, sign in and Allow (within 10 minutes). Stuck: ${site}${addPath("grok-bot")}
+- You are Grok Bot: add the MCP server ${urlFor("interview")} yourself. On your card they tap Authorize, sign in and Allow (within 10 minutes). Stuck: ${site}${addPath("grok-bot")}
 - Any other AI: ${site}${CONNECT_PATH}
 
 After Allow, they come back to this chat and say "I connected": then check it (whoami). No tools in Claude? Turn it on here (+ menu) or start a new chat with the plan.

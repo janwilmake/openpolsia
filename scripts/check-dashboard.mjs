@@ -705,12 +705,17 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
+  // plan-mail.ts: the interview's plan by email; only the plan is kept, not the mail
+  for (const f of ["privacy.html", "privacy-2027-02-01.html"]) {
+    const p = readFileSync(join(root, "public", f), "utf8");
+    check(`${f}: the interview plan by email, only the plan kept`, p.includes("by email (to plan@ our domain") && p.includes("Of an email we keep only the plan, not the email itself.") && !p.includes("If you paste it on the plan page"));
+  }
 }
 
 // ---------- Terms and privacy: who runs it, for the MCP-only product ----------
 {
   const text = (f) => readFileSync(join(root, "public", f), "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  for (const [path, file, updated] of [["/terms", "terms.html", "17 December 2026"], ["/privacy", "privacy.html", "15 December 2026"]]) {
+  for (const [path, file, updated] of [["/terms", "terms.html", "17 December 2026"], ["/privacy", "privacy.html", "18 December 2026"]]) {
     const t = text(file);
     check(`${path}: run by W, KvK 64843769, both brands`, t.includes("made and run by W, a sole proprietorship in Groningen") && t.includes("KvK 64843769") && t.includes("&#79;penPolsia and Firmkit"));
     check(`${path}: no company AI, dashboard, credits or human advisors`, !/company AI|dashboard|credits|advisor/i.test(t), t.match(/.{0,60}(company AI|dashboard|credits|advisor).{0,60}/i)?.[0]);

@@ -308,7 +308,7 @@ Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz 
     addClaude2: "Toca {button} abajo. Se abre el formulario de Claude, ya relleno: toca Añadir.",
     addClaude3: "Toca Conectar si te lo pide y luego Allow, para que Claude pueda conectarse con {brand}.",
     addGrokBot1: "En el mismo chat, Grok Bot ofrece añadir {brand}. Si no, envíale el mensaje de abajo.",
-    addGrokBot2: "Toca Connect en la tarjeta que muestra, en unos 10 minutos.",
+    addGrokBot2: "Toca Authorize en la tarjeta que muestra, en unos 10 minutos.",
     addGrokBot3: "Inicia sesión en {brand} si te lo pide y toca Allow.",
     addGrokBotAsk: "Añade este servidor MCP: {link}",
     addBack: "Vuelve al mismo chat con {ai} y di: Ya lo conecté",
