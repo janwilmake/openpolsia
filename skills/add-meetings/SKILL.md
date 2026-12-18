@@ -12,7 +12,7 @@ Rules:
 - Ask before you build, and show the founder the preview before anything goes live.
 - The pages follow the company's "Brand" document (colors, font, logo): in config.js `brand` where it has one, else as CSS variables; none yet: write it first (start-my-business skill, "Every app in the company's brand").
 - Only the founder's facts: the room's name, the hosts' addresses. Don't promise guests anything the founder didn't say.
-- Recording stays off until a host turns it on; while it records, everyone sees "This call is being recorded" and anyone in the call can stop it. Never change that, and never make a meeting that records from the start.
+- Recording stays off until a host turns it on, and runs only while someone else is in the call: pressed alone it waits, and it stops when one person is left (and goes on when someone is back). While it records, everyone sees "This call is being recorded" and anyone in the call can stop it. Never change that, and never make a meeting that records from the start.
 - Video calls need a saved card with a monthly top-up or auto-recharge (`whoami` autoCharge shows it). Without one, `deployApp` answers with paywall: ask the founder once to add one, as that answer says.
 
 ## 1. The facts
@@ -23,7 +23,7 @@ Ask in one message, with defaults: the room's name ("Call with <business>"), who
 
 1. Write the four files to apps/meet/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js: `business`, `title`, `hosts` (lowercase addresses).
 2. `deployApp` "meet". `testApp` "/" (the join form). `testAppWrite` POST /api/join with contentType application/json and body `{"name":"Test"}`: a 200 with a token (a guest, who would wait in the waiting room). `appLogs` when something fails.
-3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google, Microsoft or an email link; `appLogs emails` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop. A preview call holds 3 people.
+3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google, Microsoft or an email link; `appLogs emails` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop (Record before the guest is in waits for them). A preview call holds 3 people.
 4. With their yes: `promoteApp` "meet". It answers with the live address: that is the room.
 
 ## /meet on the website

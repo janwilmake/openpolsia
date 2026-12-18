@@ -38,8 +38,11 @@ export const TEXT = {
   left: "You left the call.",
   recording: "This call is being recorded and transcribed.",
   stop: "Stop recording",
+  stopping: "Stopping the recording…",
+  armed: "Recording starts when someone else is in the call.",
+  cancel: "Cancel",
   record: "Record",
-  recordAsk: "Record and transcribe this call? Everyone in it sees that, and anyone can stop it. The notes cover only what is said from now on.",
+  recordAsk: "Record and transcribe this call? Everyone in it sees that, and anyone can stop it. It starts once someone else is in the call. The notes cover only what is said from then on.",
   recordNote: "If the host records the call, you see it here and can stop it.",
   stopped: "Recording stopped.",
   nameNeeded: "Please enter your name.",
@@ -101,15 +104,25 @@ const D = JSON.parse(document.getElementById("data").textContent);
 const T = D.t;
 const $ = (id) => document.getElementById(id);
 let S = null; // this visit's place in the call: { meetingId, ticket, host }
-let rec = "IDLE", joined = false, waiting = false, synced = false, busy = false, note = "";
-const recording = () => rec === "RECORDING" || rec === "PAUSED" || rec === "STARTING";
+let M = null; // the call (RealtimeKit's meeting)
+let rec = "IDLE", joined = false, waiting = false, synced = false, busy = "", note = "";
+let armed = false; // the host asked to record: it starts when someone else is in the call
+let was = false; // the last stop found a recording to stop
+let news = 0; // how often the call said something about recording
+let ended = false; // stopped from this page, the call's own word for it is on its way
+const recording = () => !ended && (rec === "RECORDING" || rec === "PAUSED" || rec === "STARTING");
+const others = () => (M ? M.participants.joined.toArray() : []);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The bar: red for everyone while the call records, with the button that stops it
 function bar() {
   const on = recording();
   let text = "", button = "";
-  if (on) (text = "\\u25CF " + T.recording), (button = T.stop);
+  if (busy === "stop") text = T.stopping;
+  else if (on && waiting) text = T.waiting + " " + T.recording; // only people in the call can stop it
+  else if (on) (text = "\\u25CF " + T.recording + (note ? " " + note : "")), (button = T.stop);
   else if (waiting) text = T.waiting;
+  else if (joined && armed) (text = T.armed), (button = T.cancel);
   else if (joined && S && S.host) (text = note), (button = "\\u25CF " + T.record);
   else if (joined) text = note;
   $("bar").className = on ? "on" : "";
@@ -123,28 +136,103 @@ function bar() {
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || T.error), { login: j.login });
+  if (!r.ok) throw Object.assign(new Error(j.error || T.error), { login: j.login, status: r.status });
   return j;
 }
 
-async function setRecording(action) {
-  busy = true;
+async function setRecording(action, extra) {
+  const s = S;
+  busy = action;
+  note = "";
+  bar();
+  let ok = false;
   try {
-    const j = await post("/api/record", { meetingId: S.meetingId, ticket: S.ticket, action });
+    const body = { meetingId: s.meetingId, ticket: s.ticket, action, people: others().map((p) => p.customParticipantId), ...extra };
+    let j;
+    for (let i = 0; !j; i++) {
+      try {
+        j = await post("/api/record", body);
+      } catch (e) {
+        // The server hears a few seconds late that someone came in: who just
+        // joined can stop the recording too
+        if (action !== "stop" || e.status !== 403 || i >= 10 || S !== s) throw e;
+        await sleep(1000);
+      }
+    }
     synced = j.recording;
-    if (action === "stop") note = T.stopped;
+    if (!j.recording) {
+      // (none was running: no word of its end will come)
+      if (j.was) ended = rec !== "IDLE";
+      else (rec = "IDLE"), (ended = false);
+      note = j.was ? T.stopped : "";
+    }
+    was = !!j.was;
+    ok = true;
   } catch (e) {
     note = e.message;
   } finally {
-    busy = false;
+    busy = "";
     bar();
   }
+  return ok && S === s;
 }
 
-$("barbtn").onclick = () => {
-  if (recording()) return setRecording("stop");
-  if (S && S.host && confirm(T.recordAsk)) setRecording("start");
+$("barbtn").onclick = async () => {
+  if (recording()) {
+    armed = false;
+    if (await setRecording("stop")) company();
+  } else if (armed) {
+    armed = false;
+    bar();
+  } else if (S && S.host && confirm(T.recordAsk)) {
+    armed = true;
+    company();
+  }
 };
+
+// Nobody is recorded alone in the call. With someone else in it, what the host
+// asked for starts; with nobody else, a recording stops (after a few seconds:
+// the list isn't complete right after joining) and, on the host's page, starts
+// again when someone is back.
+let aloneTimer = 0;
+function company() {
+  clearTimeout(aloneTimer);
+  bar();
+  if (!S || !joined || busy) return;
+  if (others().length) {
+    if (armed && rec === "IDLE") {
+      armed = false;
+      return setRecording("start").then((ok) => ok && company());
+    }
+    // Started from the call's own controls: transcription goes on with it
+    // (sync: only when the server knows it too, it never starts one)
+    if (S.host && recording() && !synced) setRecording("start", { sync: true }).then((ok) => ok && company());
+    return;
+  }
+  if (!recording()) return;
+  const s = S;
+  aloneTimer = setTimeout(async () => {
+    if (S !== s || !recording() || others().length) return company();
+    if ((await setRecording("stop", { alone: true })) && s.host && was) armed = true;
+    if (S === s) company();
+  }, 4000);
+}
+
+// Who comes in can be told of a recording that ended before (RealtimeKit keeps
+// its state): the server knows. Red until it said twice that there is none.
+async function check() {
+  const s = S;
+  const n = ++news;
+  for (let i = 0; i < 2; i++) {
+    if (i) await sleep(5000);
+    const here = () => S === s && news === n && recording() && !busy;
+    if (!here()) return;
+    const j = await post("/api/record", { meetingId: s.meetingId, ticket: s.ticket, action: "status" }).catch(() => null);
+    if (!here() || !j || j.recording) return;
+  }
+  rec = "IDLE";
+  company();
+}
 
 function load() {
   const sdk = window.RealtimeKitClient ? null : new Promise((ok, no) => {
@@ -158,20 +246,25 @@ function load() {
 }
 
 function watch(m) {
-  m.self.on("waitlisted", () => ((waiting = true), bar()));
+  m.self.on("waitlisted", () => ((waiting = true), bar(), check()));
   m.self.on("roomJoined", () => {
     waiting = false;
     joined = true;
     rec = m.recording.recordingState;
     bar();
-    if (S.host && recording() && !synced) setRecording("start");
+    company();
+    check();
   });
+  m.participants.joined.on("participantJoined", company);
+  m.participants.joined.on("participantLeft", company);
   m.self.on("roomLeft", (e) => {
     const state = e && e.state;
     if (state === "disconnected") return;
     waiting = joined = false;
     rec = "IDLE";
-    S = null;
+    armed = ended = synced = false;
+    S = M = null;
+    clearTimeout(aloneTimer);
     bar();
     $("call").hidden = true;
     $("start").hidden = false;
@@ -179,14 +272,15 @@ function watch(m) {
     for (const b of $("join").querySelectorAll("button")) b.disabled = false;
   });
   m.recording.on("recordingUpdate", (state) => {
+    if (state !== rec) note = "";
     rec = state;
-    note = "";
-    bar();
+    ended = false;
+    news++;
+    if (waiting) check();
     // The host's page keeps transcription in step with recording, also when
-    // it was started or stopped from the call's own controls
-    if (!S || !S.host || busy) return;
-    if (recording() && !synced) setRecording("start");
-    else if (state === "IDLE" && synced) setRecording("stop");
+    // it was started or stopped from the call's own controls (company)
+    if (S && S.host && !busy && state === "IDLE" && synced) setRecording("stop").then((ok) => ok && company());
+    else company();
   });
 }
 
@@ -200,13 +294,14 @@ $("join").onsubmit = async (e) => {
     S = await post("/api/join", { room: D.room, as: D.host ? "host" : "guest", name: f.name || "", email: f.email || "" });
     await load();
     const meeting = await window.RealtimeKitClient.init({ authToken: S.token, defaults: { audio: true, video: true } });
+    M = meeting;
     watch(meeting);
     $("start").hidden = true;
     $("call").hidden = false;
     $("meeting").meeting = meeting;
     bar();
   } catch (x) {
-    S = null;
+    S = M = null;
     if (x.login) return (location.href = x.login);
     $("err").textContent = x.message || T.error;
     button.disabled = false;
