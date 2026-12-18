@@ -95,6 +95,7 @@ import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inboxLine, settleConfirmation } from "../platform/confirmations";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
+import { chatGptRefusal } from "./mcp-chatgpt";
 import { linkSite } from "../platform/brand";
 import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
@@ -1088,6 +1089,8 @@ export interface AppToolContext {
   fromView?: boolean;
   /** A connection for this one company (mcp-oauth.ts isBoundGrant) */
   bound?: boolean;
+  /** A ChatGPT connection (mcp-chatgpt.ts) */
+  chatgpt?: boolean;
 }
 
 /** tools/call of an app tool; null: not one of them. */
@@ -1149,7 +1152,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
     case "connectUnipile":
       return connectUnipileCall(x.env, { userId: x.userId, grantId: x.grantId, origin: x.origin, companyId: company.id, panel: !!x.panel, fromView: !!x.fromView }, a);
     case SOCIAL_APP_NAME:
-      return socialAppCall(x.env, { company, panel: !!x.panel });
+      return socialAppCall(x.env, { company, panel: !!x.panel, chatgpt: x.chatgpt });
   }
   return null;
 }
@@ -1217,6 +1220,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
     return fail(`This card closes when the key is added: uploadSecretLink {"name": "${String((card.payload as any)?.name || "")}"} gives the founder a one-time link to paste it.`);
   }
+  // Its confirm page sells the ads: not from ChatGPT (mcp-chatgpt.ts)
+  if (x.chatgpt && decision === "approve" && action === ADS_CAMPAIGN_ACTION) return fail(chatGptRefusal(x.origin, "decideCard"));
   // A live Stripe request or an app's live Stripe rule: only the founder's
   // click on a confirm link approves it (stripe-approval-link.ts). A tool
   // call can't tell the founder's tap in the view from the model's own

@@ -44,6 +44,7 @@ import { brandOf, type Brand } from "../../platform/brand";
 import { companyWithRole, withMembers } from "../../platform/members";
 import { connectableByAnyone } from "../../platform/business-fit";
 import { liveGrant } from "../../mcp/grants";
+import { chatGptNetworks, chatGptRefusal } from "../../mcp/mcp-chatgpt";
 import { readCapped } from "../../mcp/mcp-secret";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { activeOwnDomains, appAddress, websiteAddress } from "../hosting/app-address";
@@ -471,7 +472,10 @@ export function socialLinkTools(ctx: ToolContext) {
             }))
           };
         }
-        const wanted = networks?.length ? SOCIAL_NETWORKS.filter((n) => networks.includes(n)) : [...DEFAULT_LINK_NETWORKS];
+        const asked = networks?.length ? SOCIAL_NETWORKS.filter((n) => networks.includes(n)) : [...DEFAULT_LINK_NETWORKS];
+        // No page that asks for a password or a token from ChatGPT (mcp-chatgpt.ts)
+        const wanted = ctx.mcp.chatgpt ? chatGptNetworks(asked) : asked;
+        if (asked.length && !wanted.length) return { error: chatGptRefusal(ctx.mcp.origin, "socialLink") };
         if (!wanted.length) return { error: "networks: one or more networks." };
         let chosen: { id: string; slug: string; name: string }[] = [];
         if (companies?.length) {

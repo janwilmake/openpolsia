@@ -32,12 +32,18 @@ export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "st
   // A key or password the founder pastes, also on our own page (OpenAI's
   // plugin guidelines 4.2b); setRoutineTrigger's link takes a token
   "uploadSecretLink", "setRoutineTrigger",
+  // A page that shows a token for the whole account
+  "connectionToken",
   // Digital goods and services sold, and credit for them (5.1): ads
   "adCampaign"];
 
 /** The networks whose account is connected with a pasted password, token or
  *  webhook address (social-connect.ts); the others sign in there. */
 const PASTED_KEY_NETWORKS = ["bluesky", "telegram", "discord"];
+/** Which of these networks a ChatGPT connection may open a page for: the
+ *  social link, a colleague's invite and the panel (social-link.ts,
+ *  social-team.ts, social-app.ts) leave the others out. */
+export const chatGptNetworks = <T extends string>(networks: readonly T[]): T[] => networks.filter((n) => !PASTED_KEY_NETWORKS.includes(n));
 
 const is = (v: unknown, ...of: string[]) => typeof v === "string" && of.includes(v.trim());
 
@@ -60,12 +66,16 @@ export function chatGptHides(tool: string, args: Record<string, unknown> = {}): 
       return is(action, "buy", "release");
     case "phone":
       return is(action, "close", "whatsappOff");
+    // US texting: the registrations cost the company fees
+    case "phoneCompliance":
+      return is(action, "a2p", "campaign");
     case "ads":
       return is(action, "resume");
     case "adBalance":
       return !is(action, "status");
     case "connectSocial":
-      return is(args.network, ...PASTED_KEY_NETWORKS);
+      // inbox alone (an account connected before): no password asked
+      return is(args.network, ...PASTED_KEY_NETWORKS) && (args.inbox === undefined || args.inbox === null);
     default:
       return false;
   }
@@ -106,13 +116,27 @@ export const pricingUrl = (origin: string) => `${origin}/pricing`;
 export const BILLING_PATH = "/billing";
 export const billingUrl = (origin: string) => `${origin}${BILLING_PATH}`;
 
-const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial"];
-const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "ads", "adCampaign", "adBalance"];
+const KEY_TOOLS = ["uploadSecretLink", "setRoutineTrigger", "connectSocial", "socialLink", "inviteSocial", "connectionToken"];
+const BUY_TOOLS = ["checkDomain", "domains", "phoneNumber", "phone", "phoneCompliance", "ads", "adCampaign", "adBalance", "decideCard"];
 
 /** A ChatGPT connection's answer for a call it may not make (chatGptHides). */
 export function chatGptRefusal(origin: string, tool = ""): string {
   const elsewhere = `The founder can do it with another AI app connected to their account: ${origin}/agents.`;
   if (KEY_TOOLS.includes(tool)) return `Not available in ChatGPT: adding an API key, token or password. Never ask for one in this chat. ${elsewhere}`;
-  if (BUY_TOOLS.includes(tool)) return `Not available in ChatGPT: buying, renewing or giving up a domain or a phone number, and starting or paying for ads. ${elsewhere}`;
+  if (BUY_TOOLS.includes(tool)) return `Not available in ChatGPT: buying, renewing or giving up a domain or a phone number, registering for US texting, and starting or paying for ads. ${elsewhere}`;
   return `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;
+}
+
+/** What an answer or a skill may tell the AI to call that ChatGPT hasn't:
+ *  the texts are the same for every client. */
+const NAMES_HIDDEN = /\b(?:uploadSecretLink|buyDomain|buyPhoneNumber|adBalance|adCampaign (?:draft|propose|launch|resume))\b/g;
+
+/** A ChatGPT connection's answer that names such a tool says so after it
+ *  (mcp.ts), so the AI doesn't promise the founder what it can't do. */
+export function withHiddenNote<T>(answer: T, origin: string): T {
+  const content = (answer as { content?: { type: string; text?: string }[] }).content;
+  if (!Array.isArray(content) || (answer as { isError?: boolean }).isError && content.some((c) => c.text?.startsWith("Not available in ChatGPT"))) return answer;
+  const named = [...new Set(content.flatMap((c) => (c.type === "text" ? (c.text ?? "").match(NAMES_HIDDEN) ?? [] : [])))];
+  if (!named.length) return answer;
+  return { ...answer, content: [...content, { type: "text", text: `Not available in ChatGPT: ${named.join(", ")}. The founder can do that with another AI app connected to their account: ${origin}/agents.` }] };
 }

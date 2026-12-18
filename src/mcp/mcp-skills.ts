@@ -240,8 +240,9 @@ export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Reco
 
 /** What readSkill answers (tools/skill.ts in the company DO; mcp.ts for a
  *  founder without a company, who needs start-my-business most). */
-export async function skillText(brand: Brand, skill?: string, file?: string): Promise<Record<string, unknown>> {
-  const skills = await servedSkills(brand);
+export async function skillText(brand: Brand, skill?: string, file?: string, chatgpt = false): Promise<Record<string, unknown>> {
+  // Ads aren't sold in ChatGPT (mcp-chatgpt.ts), so their skill isn't there
+  const skills = (await servedSkills(brand)).filter((x) => !chatgpt || x.name !== "run-ads");
   if (!skill) {
     return {
       skills: skills.map((s) => ({ skill: s.name, for: s.frontmatter.description })),
@@ -249,7 +250,7 @@ export async function skillText(brand: Brand, skill?: string, file?: string): Pr
     };
   }
   const s = skills.find((x) => x.name === skill);
-  if (!s) return { error: `No skill ${skill}.` };
+  if (!s) return { error: chatgpt && skill === "run-ads" ? "Not available in ChatGPT: starting or paying for ads. The founder can do it with another AI app connected to their account." : `No skill ${skill}.` };
   const path = String(file || "SKILL.md").replace(/^\.?\/+/, "").replace(new RegExp(`^${s.name}/`), "");
   const f = s.files.find((x) => x.path === path);
   const others = s.files.filter((x) => x.path !== "SKILL.md").map((x) => x.path);

@@ -90,7 +90,7 @@ import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
 import { FIRST_PLAN_FILE } from "../platform/first-run";
 import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
-import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
+import { CHATGPT_HIDDEN_TOOLS, chatGptHides, chatGptRefusal, isChatGptClient, pricingUrl, withHiddenNote } from "./mcp-chatgpt";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
 import { offerConfirm } from "./confirm-in-chat";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
@@ -830,7 +830,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // Not for ChatGPT (mcp-chatgpt.ts): a short error, no call
       // (by the tool that does the work: adCampaign's pause and stop are ads')
-      if (chatgpt && (chatGptHides(name, args) || chatGptHides(name, sentArgs) || (wrong && CHATGPT_HIDDEN_TOOLS.includes(called)))) {
+      if (chatgpt && (chatGptHides(name, args) || chatGptHides(name, sentArgs))) {
         return done({ content: [{ type: "text", text: chatGptRefusal(issuer, name) }], isError: true });
       }
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
@@ -972,7 +972,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant) }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who, panel: !!state.showsApps, fromView: msg.params?._meta?.[VIEW_CALL] === true, bound: isBoundGrant(grant), chatgpt }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) {
@@ -1002,7 +1002,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         } else if (name === "readSkill") {
           // No company yet: start-my-business is the guide to the first one
           skillUse("tool");
-          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined);
+          const out = await skillText(brand, callArgs.skill as string | undefined, callArgs.file as string | undefined, chatgpt);
           answer = { content: [{ type: "text", text: JSON.stringify(out, null, 1) }], isError: "error" in out };
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
@@ -1032,7 +1032,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       }
       // ChatGPT sees no pay text: a limit's "Paying lifts this limit" line
       // made where the client isn't known goes (paid-limits.ts)
-      if (chatgpt) answer = withoutPayLines(answer);
+      if (chatgpt) answer = withHiddenNote(withoutPayLines(answer), issuer);
       // Every company tool's answer names its company: an agent whose chat
       // meant another one sees it
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);

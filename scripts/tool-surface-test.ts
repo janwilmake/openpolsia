@@ -267,13 +267,20 @@ await test("ChatGPT: no adding of keys or passwords, no buying of domains, phone
     ["adCampaign", { action: "resume", campaign: "adc_1" }],
     ["ads", { action: "resume", campaign: "adc_1" }],
     ["adBalance", { action: "topup", amountUsd: 50 }],
-    ["adBalance", {}]
+    ["adBalance", {}],
+    ["setupPhone", { action: "a2p" }],
+    ["setupPhone", { action: "campaign" }],
+    ["account", { action: "token", label: "Other AI" }],
+    ["connectionToken", { label: "Other AI" }]
   ] as [string, Record<string, unknown>][]) assert.ok(refused(name, args), `${name} ${JSON.stringify(args)}`);
   for (const [name, args] of [
     ["checkDomain", { name: "a.com" }],
     ["checkDomain", { name: "a.com", buy: false }],
     ["connectSocial", { action: "connect", network: "linkedin" }],
     ["connectSocial", {}],
+    ["connectSocial", { network: "telegram", inbox: false }],
+    ["setupPhone", { action: "profile" }],
+    ["account", { action: "disconnect", id: "g1" }],
     ["adsStatus", { action: "balance" }],
     ["adsStatus", {}],
     ["adCampaign", { action: "pause", campaign: "adc_1" }],

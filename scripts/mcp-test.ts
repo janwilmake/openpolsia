@@ -312,7 +312,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
-for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team", "0149_social_link"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 // The outreach lists and the shared breaker first contacts check (outreach.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
@@ -4382,7 +4382,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(HIDDEN.every((n) => ct.some((t) => t.name === n)), "Claude still has them");
     assert.equal(gt.length, ct.length - HIDDEN.length);
     for (const t of gt) assert.doesNotMatch(JSON.stringify(t), TOOL_MENTIONS, t.name);
-    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign"].includes(t.name)) assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
+    for (const t of gt) if (!["createCompany", "manageTeam", "team", "adCampaign", "setupPhone", "account"].includes(t.name)) assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /Companies are free and unlimited\.$/);
     // members: the seats without paying (mcp-members.ts MEMBERS_SEATS_TEXT_CHATGPT), the rest the same
     const gm = gt.find((t) => t.name === "manageTeam");
@@ -4464,6 +4464,100 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     // A company tool's plan answer (the company DO): u1 on the free plan
     const gpt1 = await rawConnect(founder, CHATGPT_CLIENT_ID);
     grants.push(gpt1);
+    // Selling and keys, through the real call: refused before any tool runs,
+    // by the listed name and an old one
+    const ran = doCalls.length;
+    const cards = () => [...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM card")][0] as any;
+    const cardsBefore = cards().n;
+    for (const [name, args] of [
+      ["checkDomain", { name: "acme-shop.com", buy: true }],
+      ["buyDomain", { action: "buy", domain: "acme-shop.com" }],
+      ["domains", { action: "autoRenew", domain: "acme-shop.com", on: true }],
+      ["buyPhoneNumber", { action: "buy", number: "+14155550123" }],
+      ["phoneNumber", { action: "buy", number: "+14155550123" }],
+      ["setupPhone", { action: "a2p" }],
+      ["phoneCompliance", { action: "campaign" }],
+      ["ads", { action: "resume", campaign: "adc_1" }],
+      ["adCampaign", { action: "launch", campaign: "adc_1" }],
+      ["adBalance", { action: "topup", amountUsd: 50 }],
+      ["uploadSecretLink", { name: "OPENAI_API_KEY" }],
+      ["account", { action: "token", label: "Other AI" }],
+      ["connectSocial", { action: "connect", network: "bluesky" }],
+      ["connectSocial", { network: "telegram" }]
+    ] as [string, Record<string, unknown>][]) {
+      freshMinute();
+      const r = await rawCall(gpt1.access_token, "", name, { ...args, ...(name === "account" ? {} : { company: "acme" }) });
+      assert.equal(r.isError, true, name);
+      assert.match(r.content[0].text, /^Not available in ChatGPT: /, `${name} ${JSON.stringify(args)}`);
+    }
+    assert.equal(doCalls.length, ran, "nothing reached the company");
+    assert.equal(cards().n, cardsBefore);
+    // Stopping ads stays: without its campaign, the arguments' own error
+    assert.match((await rawCall(gpt1.access_token, "", "adCampaign", { action: "stop", company: "acme" })).content[0].text, /campaign/);
+    // The pages that connect accounts never ask for a password or token: the
+    // social link, a colleague's invite and the panel, by any name
+    Object.assign(env, { X_CLIENT_ID: "x-client", X_CLIENT_SECRET: "x-secret" });
+    const claude1 = await rawConnect(founder, stepClient);
+    grants.push(claude1);
+    const KEYED = /bluesky|telegram|discord/i;
+    try {
+      for (const [name, args] of [
+        ["connectSocial", { action: "link", networks: ["bluesky"] }],
+        ["socialLink", { networks: ["bluesky", "telegram"] }],
+        ["connectSocial", { action: "invite", name: "Ann", networks: ["bluesky"] }],
+        ["inviteSocial", { name: "Ann", networks: ["discord"] }]
+      ] as [string, Record<string, unknown>][]) {
+        freshMinute();
+        const r = await rawCall(gpt1.access_token, "", name, { ...args, company: "acme" });
+        assert.equal(r.isError, true, `${name} ${JSON.stringify(args)}`);
+        assert.match(r.content[0].text, /Not available in ChatGPT: adding an API key, token or password/);
+      }
+      for (const [name, args] of [
+        ["connectSocial", { action: "link", companies: ["acme"] }],
+        ["connectSocial", { action: "link", companies: ["acme"], networks: ["x", "bluesky"] }],
+        ["connectSocial", { action: "invite", name: "Ann" }]
+      ] as [string, Record<string, unknown>][]) {
+        freshMinute();
+        const of = async (token: string) => JSON.parse((await rawCall(token, "", name, { ...args, company: "acme" })).content[0].text);
+        const g = await of(gpt1.access_token);
+        assert.ok(g.url && g.networks.length, JSON.stringify(g));
+        assert.doesNotMatch(g.networks.join(), KEYED, `${name} ${JSON.stringify(args)}`);
+        assert.ok((await of(claude1.access_token)).networks.includes("bluesky"), "Claude: as it was");
+        // The stored link, which the page and its sign-ins go by
+        if (args.action === "link") assert.doesNotMatch(q(`SELECT networks FROM social_link WHERE id = ?`, g.link)[0].networks, KEYED);
+        else assert.doesNotMatch(q(`SELECT networks FROM social_invite WHERE id = ?`, g.invite)[0].networks, KEYED);
+      }
+      const panel = async (token: string) => (await rawCall(token, "", "connectSocial", { company: "acme" })).structuredContent.networks.map((n: any) => n.network) as string[];
+      assert.ok(!(await panel(gpt1.access_token)).includes("bluesky"));
+      assert.ok((await panel(claude1.access_token)).includes("bluesky"));
+    } finally {
+      q(`UPDATE social_link SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
+      q(`UPDATE social_invite SET revoked_at = ? WHERE revoked_at IS NULL RETURNING id`, Date.now());
+    }
+    // An ad campaign's card, made by another AI: no confirm link (its page
+    // sells the ads), rejecting it stays
+    companies.c1.sql.exec(
+      `INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('card-ads', 'decision', 'Ad campaign: Shoes', '', ?, 'pending', 'mcp', ?)`,
+      JSON.stringify({ network: "Google Ads", total_cap: "$110.00", _action: "ads_campaign", _campaign: "adc_none", _hash: "x" }), new Date().toISOString()
+    );
+    freshMinute();
+    const links = () => Number(q(`SELECT COUNT(*) AS n FROM stripe_approval_link`)[0].n);
+    const linksBefore = links();
+    const pay = await rawCall(gpt1.access_token, "", "decideApproval", { company: "acme", id: "card-ads", decision: "approve" });
+    assert.equal(pay.isError, true);
+    assert.match(JSON.stringify(pay), /Not available in ChatGPT: buying/);
+    assert.doesNotMatch(JSON.stringify(pay), /\/mcp\/approve\//);
+    assert.equal(links(), linksBefore, "no confirm link made");
+    assert.match(JSON.stringify(await rawCall(claude1.access_token, "", "decideApproval", { company: "acme", id: "card-ads", decision: "approve" })), /\/mcp\/approve\//, "Claude: the link, as it was");
+    companies.c1.sql.exec(`DELETE FROM card WHERE id = 'card-ads'`);
+    // The skills: none for ads; one that names a tool it hasn't says so after it
+    const skills = await rawCall(gpt1.access_token, "", "readSkill", { company: "acme" });
+    assert.doesNotMatch(JSON.stringify(skills), /"run-ads/);
+    assert.equal((await rawCall(gpt1.access_token, "", "readSkill", { company: "acme", skill: "run-ads" })).isError, true);
+    main.prepare(`DELETE FROM mcp_skill_use WHERE grant_id = ?`).run(gpt1.grant); // counted in a test below
+    const secrets = await rawCall(gpt1.access_token, "", "listSecrets", { company: "acme" });
+    assert.match(secrets.content.at(-1).text, /^Not available in ChatGPT: uploadSecretLink\. .*\/agents\.$/);
+    assert.doesNotMatch(JSON.stringify(await rawCall(claude1.access_token, "", "listSecrets", { company: "acme" })), /Not available in ChatGPT/);
     const gptWho = await sessionTool(gpt1.access_token, "", "whoami");
     assert.equal(gptWho.isError, false, JSON.stringify(gptWho.json));
     assert.equal(gptWho.json.planSettings, undefined, "whoami: no billing page on ChatGPT");

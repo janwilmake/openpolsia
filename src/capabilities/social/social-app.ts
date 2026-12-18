@@ -21,6 +21,7 @@
 //   button asks the founder's AI in the chat, which then shows the risk.
 import type { Env } from "../../platform/types";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
+import { chatGptNetworks } from "../../mcp/mcp-chatgpt";
 import { companyBrand } from "../../platform/brand";
 import { NETWORK_LABEL, companyAccounts, type AccountRow, type SocialNetwork } from "./social";
 import { linkConnectable, ownAccount, whoOf } from "./social-link";
@@ -88,8 +89,10 @@ const rowText = (r: SocialRow) =>
       : `${r.label}: ${r.again ? "connect again" : "not connected"} (no account yet? ${r.signUp})`;
 
 /** connectSocial with nothing else, for a company the caller may see. */
-export async function socialAppCall(env: Env, x: { company: { id: string; slug: string; name: string }; panel: boolean }): Promise<McpCallAnswer> {
-  const rows = socialRows(env, await companyAccounts(env.DB, x.company.id));
+export async function socialAppCall(env: Env, x: { company: { id: string; slug: string; name: string }; panel: boolean; chatgpt?: boolean }): Promise<McpCallAnswer> {
+  const all = socialRows(env, await companyAccounts(env.DB, x.company.id));
+  // ChatGPT: no row to connect a network with a pasted password (mcp-chatgpt.ts)
+  const rows = x.chatgpt ? all.filter((r) => r.state === "connected" || chatGptNetworks([r.network]).length) : all;
   const signup = await signupAddress(env.DB, { id: x.company.id, slug: x.company.slug }, await companyBrand(env.DB, x.company.id)).catch(() => null);
   const open = rows.filter((r) => r.state === "connect").map((r) => r.network);
   const connected = rows.filter((r) => r.state === "connected").length;
