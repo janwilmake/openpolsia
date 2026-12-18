@@ -20,8 +20,10 @@ import { NETWORK_STATUS } from "./capabilities";
 import { joinForm as join } from "./join";
 import { MARK, NETWORK_LOGOS, appLd, esc, faqBlock, faqLd, hero, icon, page, section, type FooterLinks } from "./site-kit";
 
-/** The waiting list's form as on the home page (join.ts; POST /waitlist,
- *  waitlist.ts), in English. Also /for/teams' (for-teams.ts), with JOIN_CSS */
+/** The waiting list's form (join.ts; POST /waitlist, waitlist.ts), in
+ *  English: the door pages keep it (Jan onboards them by call); the home
+ *  page has Start since 18 Dec 2026 (first-run.ts). Also /for/teams'
+ *  (for-teams.ts), with JOIN_CSS */
 export const joinForm = (placeholder: string): string => join("en", { placeholder });
 
 /** The agency's plans (EUR a month, excl. VAT), as the founder set them;

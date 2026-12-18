@@ -10,8 +10,10 @@ export const fr: Strings = {
     url: "Votre site web ou URL de réseau social (ex. LinkedIn)",
     isEmail: "Il nous faut un site web ou un réseau social, pas un e-mail",
     phName: "votrenom",
-    noBiz: "Pas encore d'entreprise ? Collez votre LinkedIn. Une fois connecté, vous façonnerez votre idée avec votre IA.",
+    noBiz: "Pas encore d'entreprise ? Pas de souci : pendant l'entretien, votre IA vous aide à en choisir une.",
     cta: "GO",
+    start: "Commencer",
+    startNote: "Connectez-vous avec Google ou par e-mail. Ensuite, votre propre IA vous interviewe 5 minutes et fait un plan de 7 jours pour votre entreprise.",
     badUrl: "Votre site web ou un profil de réseau social, comme linkedin.com/in/votrenom ou example.com.",
     thanksTitle: "Vous êtes sur la liste d'attente.",
     thanks: "Nous ouvrons l'accès petit à petit et vous écrirons quand ce sera votre tour.",
@@ -298,5 +300,31 @@ Pour la modifier ou la mettre en ligne :
 - Ou répondez à cet e-mail avec ce que vous voulez, et Jan le fait.
 
 Jan est toujours membre de votre entreprise, pour vous aider. Pour y mettre fin, cliquez sur "Remove Jan" : {site}/dashboard`
+  },
+  interview: {
+    title: "Laissez votre IA vous interviewer",
+    sub: "5 minutes. Elle regarde votre entreprise ou votre idée, pose quelques questions et fait un plan de 7 jours : une étape par jour, environ 15 minutes chacune.",
+    claudeHint: "Web, ordinateur ou application mobile",
+    grokBotHint: "L'application Grok Bot",
+    message: "Lis {url} et suis-le : interviewe-moi sur mon entreprise et fais mon plan de 7 jours. Si tu ne peux pas ouvrir de liens, dis-le-moi et je le colle.",
+    send: "Elle s'ouvre avec le premier message déjà écrit. Appuyez sur envoyer.",
+    other: "Une autre IA ? Copiez ce message",
+    whole: "Elle n'ouvre pas les liens ? Copiez tout l'entretien",
+    person: "Vous préférez parler à quelqu'un ?",
+    call: "Réserver un appel",
+    number: "Laisser votre numéro",
+    pasteAsk: "Votre IA a fait le plan, mais vous ne l'avez pas connectée ?",
+    pasteLink: "Enregistrez le plan ici",
+    planTitle: "Enregistrez votre plan",
+    planSub: "Collez le résumé et le plan de 7 jours écrits par votre IA. Seuls vous et Jan le voyez, et votre IA le lit dès que vous la connectez.",
+    summaryLabel: "Votre entreprise en un paragraphe",
+    planLabel: "Votre plan de 7 jours",
+    save: "Enregistrer",
+    saved: "Enregistré. Jan le voit et vous contactera peut-être. Ensuite : connectez votre IA, pour qu'elle enregistre le plan dans votre entreprise et construise le jour 1 avec vous.",
+    connect: "Connecter votre IA",
+    tooLong: "Trop long : {max} caractères au plus.",
+    empty: "Collez les deux : le résumé et le plan.",
+    failed: "Ce n'a pas été enregistré, désolé. Réessayez dans un moment.",
+    back: "Retour"
   }
 };

@@ -2,9 +2,9 @@
 // sign-in.ts firstStop, start-flow.ts, pages/landing.ts waitlistBlock):
 // node scripts/check.mjs start. The real worker with every migration on
 // Node's SQLite; Google, Microsoft and Resend faked. Covered: the first
-// sign-in of a new account lands on the waiting list's page, every later one
+// sign-in of a new account lands on the interview (first-run.ts), every later one
 // where it was going; places of their own aren't touched; /dashboard shows
-// the same block to who waits, /start still has its steps; with a company, a
+// who waits the interview, /start sends them there; with a company, a
 // team or an AI both as before; the links (add, several at once, remove, the
 // limit, duplicates, escaping, two tabs); the welcome and the notes, once.
 // (The home page's form, the phone number and the old flow: start-test.ts.)
@@ -18,6 +18,7 @@ import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { LINKS_MAX } from "../src/platform/founder-intro";
 import { SETTLE_MS, WELCOME_FROM, janWelcome, linkKey, parseLinks, waitlistForAdmin, waitlistTick } from "../src/platform/waitlist";
 import { waitlistBlock } from "../src/platform/pages/landing";
+import { interviewCard } from "../src/platform/pages/interview-card";
 import { BRANDS } from "../src/platform/brand";
 import { LANGS, LANG_CODES } from "../src/platform/strings";
 import { en } from "../src/platform/strings/en";
@@ -175,15 +176,17 @@ const to = (email: string, from = 0) => mails.slice(from).filter((m) => m.to ===
 const oldUser = (id: string, email: string) => run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, 'Old', ?, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`, id, email);
 const later = (ms: number) => Date.now() + ms;
 const LIST = "You're on the waiting list.";
+/** The dashboard of who has nothing yet: the interview (first-run.ts, 18 Dec 2026) */
+const DASH = en.interview.title;
 
 // ---------- Where a sign-in goes ----------
 
-await test("the first sign-in of a new account goes to the waiting list's page; every later one to the dashboard: Google, Microsoft, an emailed link, also in another browser", async () => {
+await test("the first sign-in of a new account goes to the interview (first-run.ts); every later one to the dashboard: Google, Microsoft, an emailed link, also in another browser", async () => {
   for (const way of ["google", "microsoft", "email", "email elsewhere"] as Way[]) {
     const email = `first-${way.replace(" ", "-")}@example.com`;
     const first = await signIn(email, way);
-    assert.equal(first.to, "/waitlist/thanks", way);
-    assert.ok(plain(await (await first.b.get("/waitlist/thanks")).text()).includes(LIST), way);
+    assert.equal(first.to, "/start/interview", way);
+    assert.ok(plain(await (await first.b.get("/start/interview")).text()).includes(DASH), way);
     assert.equal((await signIn(email, way)).to, "/dashboard", way + ", again");
   }
   // Another way in for the same account isn't a first one
@@ -261,11 +264,11 @@ await test("an open invite (member, admin, or to take a company over) to their v
     // Not any more: on the list like anyone
     if (role === "admin") {
       run(`UPDATE company_invite SET revoked_at = ? WHERE id = ?`, Date.now(), id);
-      assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "withdrawn");
+      assert.ok(plain(await (await b.get("/dashboard")).text()).includes(DASH), "withdrawn");
     }
     if (role === "owner") {
       run(`UPDATE company_invite SET expires_at = ? WHERE id = ?`, Date.now() - 2000, id);
-      assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "run out");
+      assert.ok(plain(await (await b.get("/dashboard")).text()).includes(DASH), "run out");
     }
   }
   // An invite to an address they haven't proved is not theirs
@@ -273,7 +276,7 @@ await test("an open invite (member, admin, or to take a company over) to their v
   invite("inv_unproved", "unproved@example.com", "member");
   const { b } = await signIn("unproved@example.com", "email");
   run(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u-unproved'`);
-  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST), "not proved");
+  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(DASH), "not proved");
   assert.equal((await b.get("/invite/inv_unproved")).status, 404);
 });
 
@@ -341,37 +344,37 @@ await test("an admin's or the owner's invite is never accepted from the dashboar
 
 // ---------- The dashboard and /start ----------
 
-await test("who waits: /dashboard has the same block as the waiting list's page, Use another account and no Get started; /start and its steps are theirs anyway", async () => {
+await test("who waits: /dashboard has the interview (first-run.ts) with a person under it, Use another account and no Get started; /start goes to the interview, its steps work (the connector after it)", async () => {
   const { b } = await signIn("back@example.com", "google");
   await b.get("/waitlist/thanks");
   await b.post("/waitlist/links", { links: "rose.example" });
   const dash = plain(await (await b.get("/dashboard")).text());
-  const block = plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null, from: "dashboard" }));
-  assert.ok(dash.includes(block), "the component as it is");
-  assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))));
+  assert.ok(dash.includes(plain(interviewCard("en"))), "the component as it is");
+  assert.ok(dash.includes('<a class="cta big" href="/start/interview">Start</a>') && dash.includes('<a href="/call">Book a call</a> · <a href="/waitlist/call">Leave your number</a>'));
+  assert.ok(plain(await (await b.get("/waitlist/thanks")).text()).includes(plain(waitlistBlock("en", { links: ["https://rose.example/"], phone: null }))), "the door pages' thank-you page as it was");
   assert.ok(dash.includes("Use another account") && dash.includes("back@example.com") && !dash.includes("Get started") && !dash.includes('href="/start"'));
-  // Who comes to /start asks for its steps: never the waiting list
-  assert.equal(at(await b.get("/start")), "/start/ai");
-  assert.ok(plain(await (await b.get("/start/ai")).text()).includes("Which AI do you use?"));
+  assert.equal(at(await b.get("/start")), "/start/interview");
+  for (const p of ["/start/ai", "/start/connect/claude"]) assert.equal((await b.get(p)).status, 200, p);
+  assert.equal(at(await b.get("/start/done")), "/start");
+  // The questions' old addresses: /start, and so the interview
   for (const p of ["/start/new", "/start/grow"]) assert.equal(at(await b.get(p)), "/start", p);
   assert.equal(at(await b.post("/start/ai", { ai: "claude" })), "/start/connect/claude");
-  assert.ok(!plain(await (await b.get("/start/connect/claude")).text()).includes(LIST));
-  // Its forms come back to the page they are on
+  // The waiting list's forms still come back to the page they are on
   assert.equal(at(await b.post("/waitlist/links", { links: "shop.example", from: "dashboard" })), "/dashboard");
   assert.equal(at(await b.post("/waitlist/phone", { phone: "0612345678", record: "1", from: "dashboard" })), "/dashboard");
   assert.equal(at(await b.post("/waitlist/links", { links: "x.example", from: "https://evil.example" })), "/waitlist/thanks", "a name, never an address");
   // In their language; the rest of the dashboard is English
   const nl = await (await b.req("/dashboard", { headers: { "accept-language": "nl" } })).text();
-  assert.ok(nl.includes('<div class="wl" lang="nl">') && nl.includes(LANGS.nl.landing.linksAsk));
+  assert.ok(nl.includes('<div class="empty" lang="nl">') && plain(nl).includes(LANGS.nl.interview.title));
 });
 
-await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; /start has its steps, the dashboard the block", async () => {
+await test("an old page's line, sent before they signed in (until 16 December 2026): nothing kept; they land on the interview", async () => {
   const b = new Browser();
   assert.equal(at(await b.post("/start/new", { onboarding: "idea", onboarding_text: "Zebra yoga" })), "/start");
   assert.equal((await signIn("typed@example.com", "google", "/start", b)).to, "/start");
-  assert.equal(at(await b.get("/start")), "/start/ai");
+  assert.equal(at(await b.get("/start")), "/start/interview");
   assert.equal(q(`SELECT onboarding FROM "user" WHERE email = 'typed@example.com'`)[0].onboarding, null);
-  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST));
+  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(DASH));
 });
 
 await test("with a company (from Jan, say), a team or a connected AI: /dashboard and /start as they were", async () => {
@@ -456,7 +459,7 @@ await test("a new account: the admins' note at once, the welcome by the cron aft
     assert.equal(to("admin@example.com", m).length, 1, "one note");
     assert.equal(
       to(email, m)[0].text,
-      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number on that same page and I'll ring you.\n\nCheers,\nJan\n"
+      "Hey Kim,\n\nJan here, the guy behind Firmkit. Saw you signed up, cool!\n\nCurious what you're working on. Got a website or socials? Drop them here: https://firmkit.ai/waitlist/call\n\nEasiest is a quick call: grab a time here https://firmkit.ai/call, or leave your number on that same page and I'll ring you.\n\nRather start right away? In 5 minutes, let your own AI interview you and make a 7-day plan for your business: https://firmkit.ai/start/interview\n\nCheers,\nJan\n"
     );
     const row = (await waitlistForAdmin(DB)).find((r) => r.email === email)!;
     assert.deepEqual(row.links, []);
@@ -513,7 +516,7 @@ await test("an account from before: the block on the dashboard and a place in th
   const m = mails.length;
   const { to: where, b } = await signIn("old@example.com", "email");
   assert.equal(where, "/dashboard");
-  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(LIST));
+  assert.ok(plain(await (await b.get("/dashboard")).text()).includes(DASH));
   await b.get("/waitlist/thanks");
   await b.post("/waitlist/links", { links: "old.example" });
   await waitlistTick(env, later(SETTLE_MS + 1000));
@@ -537,7 +540,7 @@ await test("no account from before WELCOME_FROM is ever welcomed or noted: one a
   const m = mails.length;
   for (const email of ["floor-opens@example.com", "floor-new@example.com"]) {
     const { b } = await signIn(email, "email");
-    for (const p of ["/dashboard", "/waitlist/thanks"]) assert.ok(plain(await (await b.get(p)).text()).includes(LIST));
+    for (const [p, has] of [["/dashboard", DASH], ["/waitlist/thanks", LIST]]) assert.ok(plain(await (await b.get(p)).text()).includes(has), p);
     await b.post("/waitlist/links", { links: "floor.example" });
   }
   for (const min of [11, 60, 300, 900, 1300]) await waitlistTick(env, later(min * MIN));
@@ -647,7 +650,8 @@ await test("an address that names our other site stays what they typed, on the p
   const { b } = await signIn("names@example.com", "google");
   const typed = ["https://openpolsia.com/", "https://rose.openpolsia.app/", "https://github.com/me/OpenPolsia"];
   await b.post("/waitlist/links", { links: typed.join(" ") });
-  for (const path of ["/waitlist/thanks", "/dashboard"]) {
+  // (the dashboard shows the interview now, not the links: first-run.ts)
+  for (const path of ["/waitlist/thanks"]) {
     const html = plain(await (await b.get(path)).text());
     for (const l of typed) assert.ok(html.includes(`<a href="${l}"`) && html.includes(`name="remove" value="${l}"`), `${path} ${l}`);
   }

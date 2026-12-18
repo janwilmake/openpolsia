@@ -10,8 +10,10 @@ export const nl: Strings = {
     url: "Je website of social-URL (bijv. LinkedIn)",
     isEmail: "We hebben een website of social nodig, geen e-mail",
     phName: "jouwnaam",
-    noBiz: "Nog geen bedrijf? Plak je LinkedIn. Na het inloggen werk je je idee uit met je AI.",
+    noBiz: "Nog geen bedrijf? Prima: in het interview helpt je AI je er een te kiezen.",
     cta: "GA",
+    start: "Start",
+    startNote: "Log in met Google of e-mail. Daarna interviewt je eigen AI je 5 minuten en maakt een 7-dagenplan voor je bedrijf.",
     badUrl: "Je website of een social-media-profiel, zoals linkedin.com/in/jouwnaam of example.com.",
     thanksTitle: "Je staat op de wachtlijst.",
     thanks: "We laten mensen stap voor stap toe en mailen je zodra je aan de beurt bent.",
@@ -298,5 +300,31 @@ Iets wijzigen, of live zetten:
 - Of beantwoord deze e-mail met wat je wilt, dan doet Jan het.
 
 Jan is nog lid van je bedrijf, om te helpen. Wil je dat niet meer, klik dan op "Remove Jan": {site}/dashboard`
+  },
+  interview: {
+    title: "Laat je AI je interviewen",
+    sub: "5 minuten. Hij bekijkt je bedrijf of idee, stelt een paar vragen en maakt een 7-dagenplan: elke dag één stap van ongeveer 15 minuten.",
+    claudeHint: "Web, desktop of telefoon-app",
+    grokBotHint: "De app van Grok Bot",
+    message: "Lees {url} en volg het: interview me over mijn bedrijf en maak mijn 7-dagenplan. Kun je geen links openen, zeg het dan, dan plak ik het.",
+    send: "Hij opent met het eerste bericht al ingevuld. Druk op verzenden.",
+    other: "Een andere AI? Kopieer dit bericht",
+    whole: "Kan hij geen links openen? Kopieer het hele interview",
+    person: "Liever iemand spreken?",
+    call: "Plan een gesprek",
+    number: "Laat je nummer achter",
+    pasteAsk: "Heeft je AI het plan gemaakt, maar heb je hem niet gekoppeld?",
+    pasteLink: "Bewaar het plan hier",
+    planTitle: "Bewaar je plan",
+    planSub: "Plak de samenvatting en het 7-dagenplan dat je AI schreef. Alleen jij en Jan zien het, en je AI leest het zodra je hem koppelt.",
+    summaryLabel: "Je bedrijf in één alinea",
+    planLabel: "Je 7-dagenplan",
+    save: "Bewaren",
+    saved: "Bewaard. Jan ziet het en neemt misschien contact op. Volgende stap: koppel je AI, dan bewaart hij het plan in je bedrijf en bouwt dag 1 met je.",
+    connect: "Koppel je AI",
+    tooLong: "Te lang: hooguit {max} tekens.",
+    empty: "Plak ze allebei: de samenvatting en het plan.",
+    failed: "Dat is niet bewaard, sorry. Probeer het zo nog eens.",
+    back: "Terug"
   }
 };

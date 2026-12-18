@@ -58,6 +58,8 @@ export interface OnboardingRow {
   ai: string | null;
   companies: string | null;
   phone: boolean;
+  /** The plan and summary they pasted after the interview (first-run.ts), their own text */
+  firstPlan?: { summary: string; plan: string; at: string } | null;
   plan: string | null;
   signupLinks: string[];
   profile: Profile | null;
@@ -166,6 +168,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
               s.step, s.since, s.stuck, s.reason, fi.links AS signup_links, (w.phone IS NOT NULL) AS phone, b.subscription_status AS plan,
               (SELECT g.client_name FROM mcp_grant g WHERE g.user_id = u.id AND g.revoked_at IS NULL ORDER BY COALESCE(g.last_used_at, g.created_at) DESC LIMIT 1) AS ai,
               (SELECT GROUP_CONCAT(c.name, ' · ') FROM company c WHERE c.user_id = u.id) AS companies,
+              fp.summary AS first_summary, fp.plan AS first_plan, fp.updated_at AS first_plan_at,
               p.user_id AS has_profile, p.headline, p.business, p.niche, p.fit, p.finding, p.next, p.links, p.photo, p.photo_source, p.updated_at
          FROM "user" u
          LEFT JOIN founder_step s ON s.user_id = u.id
@@ -173,6 +176,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
          LEFT JOIN waitlist_contact w ON w.user_id = u.id
          LEFT JOIN user_billing b ON b.user_id = u.id
          LEFT JOIN founder_profile p ON p.user_id = u.id
+         LEFT JOIN first_plan fp ON fp.user_id = u.id
         WHERE ${notEvalUser("u.id")} AND (u."createdAt" >= ? OR p.user_id IS NOT NULL)
         ORDER BY (p.user_id IS NOT NULL) DESC, u."createdAt" DESC LIMIT ${ROWS_MAX}`
     )
@@ -198,6 +202,7 @@ export async function onboardingRows(db: D1Database, leaveOut: string[] = [], no
       phone: !!r.phone,
       plan: r.plan ?? null,
       signupLinks: linksOf(r.signup_links).map((l) => httpsUrl(l)).filter((l): l is string => !!l),
+      firstPlan: r.first_plan ? { summary: String(r.first_summary ?? ""), plan: String(r.first_plan), at: String(r.first_plan_at ?? "") } : null,
       profile: r.has_profile ? profileOf(r) : null
     }));
 }
@@ -253,6 +258,7 @@ ${p?.headline ? `<p class="head">${esc(p.headline)}</p>` : ""}
 ${p?.business ? `<p>${esc(p.business)}</p>` : ""}
 ${p?.finding ? `<p><b>Found:</b> ${esc(p.finding)}</p>` : ""}
 ${p?.next ? `<p><b>Next:</b> ${esc(p.next)}</p>` : ""}
+${r.firstPlan ? `<details class="fp"><summary>Interview plan · ${esc(day(r.firstPlan.at))}</summary><p>${esc(r.firstPlan.summary)}</p><pre>${esc(r.firstPlan.plan)}</pre></details>` : ""}
 <p class="st"><b>${esc(step)}</b>${r.stuck ? " · stuck" : ""}${r.reason ? ` <small>${esc(r.reason)}</small>` : ""}</p>
 <p class="facts">${[r.ai ? `AI: ${r.ai}` : "no AI", r.companies ? `Companies: ${r.companies}` : null, r.phone ? "left a number" : null, r.plan ? `plan: ${r.plan}` : null]
       .filter(Boolean)
@@ -287,6 +293,7 @@ small{color:#777}
 .fit{color:#fff}.niche{border:1px solid #ccc}
 .card p{margin:8px 0 0}.head{font-weight:600}
 .facts{color:#555}.links a{margin-right:8px;color:#2f5d46}
+.fp summary{cursor:pointer;color:#2f5d46;font-weight:600}.fp pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,Menlo,monospace;background:#f6f5f0;padding:8px;border-radius:6px;max-height:320px;overflow:auto}
 </style></head><body><main>
 <h1>Onboarding</h1>
 <p class="note">${rows.length} people: who signed up in the last 60 days, and everyone researched. ${researched} researched.${rows.length >= ROWS_MAX ? ` Cut at ${ROWS_MAX}: the oldest sign-ups without research are left out.` : ""} The founder research adds to this (POST /admin/api/onboarding/&lt;user id&gt;).</p>

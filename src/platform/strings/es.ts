@@ -10,8 +10,10 @@ export const es: Strings = {
     url: "Tu web o URL de red social (p. ej. LinkedIn)",
     isEmail: "Necesitamos una web o una red social, no un correo",
     phName: "tunombre",
-    noBiz: "¿Aún sin negocio? Pega tu LinkedIn. Después de entrar, darás forma a tu idea con tu IA.",
+    noBiz: "¿Aún sin negocio? No pasa nada: en la entrevista tu IA te ayuda a elegir uno.",
     cta: "IR",
+    start: "Empezar",
+    startNote: "Entra con Google o con tu correo. Luego tu propia IA te entrevista 5 minutos y hace un plan de 7 días para tu negocio.",
     badUrl: "Tu web o un perfil de redes sociales, como linkedin.com/in/tunombre o example.com.",
     thanksTitle: "Estás en la lista de espera.",
     thanks: "Iremos dando acceso poco a poco y te escribiremos cuando sea tu turno.",
@@ -298,5 +300,31 @@ Para cambiarla o publicarla:
 - O responde a este correo con lo que quieres, y Jan lo hace.
 
 Jan sigue siendo miembro de tu empresa, para ayudar. Para terminar con eso, haz clic en "Remove Jan": {site}/dashboard`
+  },
+  interview: {
+    title: "Deja que tu IA te entreviste",
+    sub: "5 minutos. Mira tu negocio o tu idea, te hace unas preguntas y arma un plan de 7 días: un paso al día, unos 15 minutos cada uno.",
+    claudeHint: "Web, escritorio o app del móvil",
+    grokBotHint: "La app de Grok Bot",
+    message: "Lee {url} y síguelo: entrevístame sobre mi negocio y haz mi plan de 7 días. Si no puedes abrir enlaces, dímelo y lo pego.",
+    send: "Se abre con el primer mensaje ya escrito. Pulsa enviar.",
+    other: "¿Otra IA? Copia este mensaje",
+    whole: "¿No abre enlaces? Copia la entrevista entera",
+    person: "¿Prefieres hablar con una persona?",
+    call: "Reservar una llamada",
+    number: "Dejar tu número",
+    pasteAsk: "¿Tu IA hizo el plan pero no la conectaste?",
+    pasteLink: "Guarda el plan aquí",
+    planTitle: "Guarda tu plan",
+    planSub: "Pega el resumen y el plan de 7 días que escribió tu IA. Solo lo veis tú y Jan, y tu IA lo lee en cuanto la conectes.",
+    summaryLabel: "Tu negocio en un párrafo",
+    planLabel: "Tu plan de 7 días",
+    save: "Guardar",
+    saved: "Guardado. Jan lo ve y quizá te escriba. Siguiente: conecta tu IA, para que guarde el plan en tu empresa y construya el día 1 contigo.",
+    connect: "Conectar tu IA",
+    tooLong: "Demasiado largo: como mucho {max} caracteres.",
+    empty: "Pega los dos: el resumen y el plan.",
+    failed: "No se guardó, lo siento. Inténtalo de nuevo en un rato.",
+    back: "Volver"
   }
 };

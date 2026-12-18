@@ -1,6 +1,11 @@
-// The waiting list's form and its sign-in window: one source for the home
-// page (public/mcp.html, landing.ts) and the door pages (for-doors.ts,
-// for-teams.ts; the page shell adds the window: site-kit.ts page).
+// The home page's Start button, the door pages' waiting-list form, and the
+// sign-in window they open: one source for the home page (public/mcp.html,
+// landing.ts) and the door pages (for-doors.ts, for-teams.ts; the page shell
+// adds the window: site-kit.ts page).
+//
+// Start (startButton, the home page since 18 Dec 2026): signed in, on to
+// the interview (first-run.ts); signed out, the window, then the interview.
+// Without a script: a link to the interview, which asks to sign in first.
 //
 // The form (POST /waitlist, waitlist.ts): a website or social URL (LinkedIn
 // first), and GO. The field says so above it and looks like one for a web
@@ -48,6 +53,16 @@ export function joinForm(lang: Lang, v: JoinField): string {
     <p class="err" id="w-err" role="alert" data-email="${esc(s.isEmail)}"${v.error ? "" : " hidden"}>${esc(v.error ?? "")}</p></div>`;
 }
 
+/** The home page's main button: Start, then the interview with their own
+ *  AI (first-run.ts), and the line under it */
+export function startButton(lang: Lang): string {
+  const s = stringsOf(lang).landing;
+  return `<div class="joins"><div class="join"><a class="cta start" href="${FIRST_RUN}" data-sign-in data-next="${FIRST_RUN}">${esc(s.start)}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a></div>
+    <p class="snote">${esc(s.startNote)}</p></div>`;
+}
+/** (first-run.ts FIRST_RUN_PATH: not imported, so this page's code stays small) */
+const FIRST_RUN = "/start/interview";
+
 /** Its look. The colours are the page's: --j-text (the label and what goes
  *  under it), --j-bg, --j-ink, --j-ph and --j-line (the field), --j-ring */
 export const JOIN_FORM_CSS = `
@@ -65,6 +80,8 @@ export const JOIN_FORM_CSS = `
 .join .cta:disabled{opacity:.4;cursor:not-allowed}
 .join .f input[aria-invalid=true]{border-color:#c4362c;box-shadow:0 0 0 3px rgba(196,54,44,.18)}
 .join .f input[aria-invalid=true]+svg,.join .f:has(input[aria-invalid=true]) svg{stroke:#c4362c}
+.join a.cta{height:56px;padding:0 34px;font-size:18px;text-decoration:none}
+.snote{margin:12px 0 0;font:16px/1.45 var(--sans);color:var(--j-text)}
 .err[hidden]{display:none}
 .err{margin:12px 0 0;font:600 15px/1.45 var(--sans);color:#b3261e}
 @media (prefers-color-scheme:dark){.join .f input[aria-invalid=true]{border-color:#ff8a7e;box-shadow:0 0 0 3px rgba(255,138,126,.2)}.join .f:has(input[aria-invalid=true]) svg{stroke:#ff8a7e}.err{color:#ff9d92}}
@@ -72,7 +89,8 @@ export const JOIN_FORM_CSS = `
 @media (max-width:420px){.join .f input{font-size:16px;padding:14px 14px 14px 42px}.join .f svg{left:15px;width:18px;height:18px}.join .cta{padding:0 18px}}
 `;
 
-/** The window. Microsoft when it is on where the page is served. */
+/** The window. Microsoft when it is on where the page is served. Its next
+ *  is set by what opens it (the script); without one: the waiting list's */
 export function signInWindow(lang: Lang): string {
   const s = stringsOf(lang);
   return `<dialog class="si" id="si" aria-label="${esc(s.signIn.title)}" data-app="${esc(IN_APP_SOURCE)}">
@@ -99,8 +117,7 @@ ${SIGN_IN_CHOICES_CSS}
 export const JOIN_SCRIPT = `(function () {
   var d = document.getElementById("si"), f = document.querySelector("form.join"), u = document.getElementById("w-url");
   var err = document.getElementById("w-err"), b = f && f.querySelector(".cta");
-  if (!d || !f || !u || !err || !b) return;
-  var EMAIL = ${EMAIL_TYPED.toString()}, NO_EMAIL = err.getAttribute("data-email");
+  if (!d) return;
   // X's newer app says nothing of itself: its links come from t.co
   var app = new RegExp(d.getAttribute("data-app")).test(navigator.userAgent) || (/iPhone|iPad|Android/.test(navigator.userAgent) && /^https:\\/\\/(t\\.co|(mobile\\.)?(x|twitter)\\.com)\\//.test(document.referrer));
   var can = !app && typeof d.showModal === "function" && !!window.fetch && !!window.URLSearchParams;
@@ -119,8 +136,27 @@ export const JOIN_SCRIPT = `(function () {
   });
   var other = d.querySelector(".other"), mail = d.querySelector("input[type=email]");
   // (a phone's keyboard only when they tap the field: Microsoft is under it)
-  other.addEventListener("toggle", function () { if (other.open && d.open && !mail.value && matchMedia("(pointer: fine)").matches) mail.focus(); });
-  // ---- The field: an email address there goes no further ----
+  if (other) other.addEventListener("toggle", function () { if (other.open && d.open && !mail.value && matchMedia("(pointer: fine)").matches) mail.focus(); });
+  // ---- Sign in, and the home page's Start: signed in, on; else the window ----
+  document.querySelectorAll("a[data-sign-in]").forEach(function (a) {
+    if (can) a.addEventListener("click", function (e) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+      e.preventDefault();
+      var gone = false, t = setTimeout(go, 2500);
+      function go() { if (!gone) { gone = true; location.href = a.href; } }
+      fetch("/api/auth/get-session", { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (r) { return r.ok ? r.json() : Promise.reject(); }).then(function (s) {
+        clearTimeout(t);
+        if (gone) return;
+        if (s && s.user) return go();
+        gone = true;
+        a.focus();
+        open(a.getAttribute("data-next") || "/dashboard");
+      }).catch(function () { clearTimeout(t); go(); });
+    });
+  });
+  // ---- The door pages' field: an email address there goes no further ----
+  if (!f || !u || !err || !b) return;
+  var EMAIL = ${EMAIL_TYPED.toString()}, NO_EMAIL = err.getAttribute("data-email");
   function say(text) { err.textContent = text; err.hidden = !text; }
   function post(body) { return fetch("/waitlist", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" }, body: body, keepalive: true }); }
   // Counted once: that it was an email address, not which
@@ -159,21 +195,5 @@ export const JOIN_SCRIPT = `(function () {
       else if (r.ok) { b.focus(); open("/waitlist/thanks"); }
       else { say(r.error || ""); look(); u.focus(); }
     }).catch(function () { f.submit(); });
-  });
-  // ---- Sign in (the home page) ----
-  var a = document.querySelector("a[data-sign-in]");
-  if (a && can) a.addEventListener("click", function (e) {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
-    e.preventDefault();
-    var gone = false, t = setTimeout(go, 2500);
-    function go() { if (!gone) { gone = true; location.href = a.href; } }
-    fetch("/api/auth/get-session", { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (r) { return r.ok ? r.json() : Promise.reject(); }).then(function (s) {
-      clearTimeout(t);
-      if (gone) return;
-      if (s && s.user) return go();
-      gone = true;
-      a.focus();
-      open("/dashboard");
-    }).catch(function () { clearTimeout(t); go(); });
   });
 })();`;

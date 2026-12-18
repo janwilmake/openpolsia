@@ -53,7 +53,7 @@ db.exec(`
   CREATE TABLE admin_token (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
   CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT, detail TEXT);
 `);
-for (const m of ["0068_user_country", "0127_founder_intro", "0151_waitlist_contact", "0164_founder_step", "0170_company_step", "0172_founder_profile"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0068_user_country", "0127_founder_intro", "0151_waitlist_contact", "0164_founder_step", "0170_company_step", "0172_founder_profile", "0176_first_plan"]) db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 
 const now = Date.now();
 const daysAgo = (n: number) => new Date(now - n * 86_400_000).toISOString();
@@ -167,6 +167,14 @@ async function main() {
     assert.ok(!JSON.stringify(dave).includes("+31600000000"), "the phone number itself isn't shown");
     assert.deepEqual(dave.signupLinks, ["https://dave.example/"]);
     assert.equal(dave.profile, null);
+    // The interview's pasted plan (first-run.ts): here only that there is one, its size and date; the text on the page
+    db.exec(`INSERT INTO first_plan (user_id, summary, plan, created_at, updated_at) VALUES ('u2', 'Dave sells secret sauce', 'Day 1: the secret recipe page', '2026-12-18T00:00:00.000Z', '2026-12-18T00:00:00.000Z')`);
+    const withPlan = await call("GET", "/admin/api/onboarding");
+    const fp = withPlan.data.people.find((p: any) => p.id === "u2").firstPlan;
+    assert.deepEqual(fp, { summaryLength: 23, planLength: 29, at: "2026-12-18T00:00:00.000Z", text: "on the page" });
+    assert.ok(!withPlan.text.includes("secret sauce") && !withPlan.text.includes("secret recipe"), "no plan text in the JSON");
+    assert.ok((await call("GET", "/admin/onboarding")).text.includes("Day 1: the secret recipe page"), "the page shows it");
+    db.exec(`DELETE FROM first_plan WHERE user_id = 'u2'`);
   });
 
   await test("the page: escaped, with photos, filters and a strict CSP", async () => {

@@ -7,8 +7,8 @@
 //   /start/done           the first message to send
 //
 // Nothing is asked about a first company here (16 December 2026). There
-// are two ways in: the home page (a website or social profile, sign-in, the
-// waiting list: waitlist.ts), and straight from an AI (OAuth: sign in, Allow,
+// are two ways in: the home page (sign in, then the interview by their own
+// AI: first-run.ts), and straight from an AI (OAuth: sign in, Allow,
 // back to the AI, which asks in the chat: onboarding.ts). The questions'
 // old addresses, /start/new and /start/grow, go to /start.
 //
@@ -22,9 +22,11 @@
 // reached /start signed in. They are done when an AI is connected (a live
 // mcp_grant).
 //
-// While there is a waiting list (waitlist.ts standing) the home page's form
-// puts people on it, but /start stays the steps for everyone signed in: who
-// comes here asks for them. Only an open invite goes to the dashboard.
+// Someone without a company, a team or an AI (waitlist.ts standing): /start
+// is the interview with their own AI (first-run.ts, from 18 Dec 2026; the
+// waiting list's block before), the steps after it work as for anyone (the
+// interview's connector links to /start/ai). With an open invite: the
+// dashboard, which shows it.
 //
 // Someone who joined a company by an invite (startForMember) gets the same
 // steps, and the last page names that company and its first message.
@@ -49,6 +51,7 @@ import { ipPrefix, linkNext, signInRedirect } from "./sign-in";
 import { reserveDailyLimit } from "./caps";
 import { firstTouchCookie, firstTouchHeader, firstTouchOf, readFirstTouch, recordSignupSource, referrerParts, sourceOfView, withFirstTouch, type FirstTouch } from "./signup-source";
 import { clientOf } from "./trial-funnel";
+import { FIRST_RUN_PATH } from "./first-run";
 import { WAITLIST_THANKS_PATH, standing, waitlistCookie, waitlistGiven, waitlistUrl } from "./waitlist";
 import { notEvalUser } from "./evals";
 import { IN_APPS } from "./in-app";
@@ -315,9 +318,12 @@ export async function handleStart(request: Request, env: Env, ctx: Pick<Executio
   if (!flow && humanAgent(request)) ctx.waitUntil(countDevice(env.DB, "in", request, brand));
   const lang = visitorLang(request, flow?.lang);
   const drop = dropStartAnswer(request, url);
-  // An open invite (waitlist.ts): the dashboard shows it. Who waits gets the
-  // steps here too: coming to /start is asking for them
-  if ((await hasNoCompany(env.DB, userId)) && (await standing(env, userId)) === "invited") return see("/dashboard", drop);
+  // Without a company, a team or an AI (waitlist.ts standing): /start is the
+  // interview with their own AI (first-run.ts); its steps stay, for the
+  // connector after it. With an open invite: the dashboard shows it
+  const stands = (await hasNoCompany(env.DB, userId)) ? await standing(env, userId) : "in";
+  if (stands === "invited") return see("/dashboard", drop);
+  if (stands === "waiting" && !step) return see(FIRST_RUN_PATH, drop);
   // New here, or another language from the menu (the reminders use it)
   if (!flow || flow.lang !== lang) {
     await noteFlow(env.DB, userId, { lang, brand });

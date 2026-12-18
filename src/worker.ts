@@ -169,6 +169,7 @@ import { landingServer } from "./platform/pages/landing";
 import { WAITLIST_PATH, handleWaitlist, invitesOf, seenWaiting, standing, waitingView, waitlistTick } from "./platform/waitlist";
 import { landingLangOf, langOf, langSwitch } from "./platform/strings";
 import { handleHelpStuck } from "./platform/help-count";
+import { handleFirstRun } from "./platform/first-run";
 import { START_PATH, countLanding, dropStartAnswer, handleStart, isPhone, landingLang } from "./platform/start-flow";
 import { remindJan, removeBuilder } from "./platform/start-build";
 import { INFO_PAGES, inSiteLook, withSiteFooter } from "./platform/pages/info-pages";
@@ -750,6 +751,11 @@ const worker = {
     // the phone number left there (waitlist.ts; the POSTs same-origin only, above) ---
     const waitlistRes = await handleWaitlist(request, env, url, auth, (r, u, l, f) => landingPage(r, u, l, microsoftOn(env), f), ctx);
     if (waitlistRes) return waitlistRes;
+
+    // --- The first run: /start.md (public), the interview page after sign-in
+    // and the page that keeps its plan (first-run.ts; its POST same-origin only, above) ---
+    const firstRunRes = await handleFirstRun(request, env, ctx, url, auth);
+    if (firstRunRes) return firstRunRes;
 
     // --- "Get started": what to do, sign in, which AI, connected
     // (start-flow.ts; its POSTs same-origin only, above) ---

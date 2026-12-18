@@ -1,7 +1,8 @@
 // The landing page (public/mcp.html, at / and at /mcp for browsers): one
-// promise, the AIs it works with, and the waiting list's form with its
-// sign-in window (join.ts): a website or social URL (LinkedIn first) and GO (POST /waitlist,
-// waitlist.ts: sign in, then the thank-you page; no AI to connect yet, Jan onboards people one by one);
+// promise, the AIs it works with, and Start with its sign-in window
+// (join.ts startButton): sign in, then their own AI interviews them and makes
+// a 7-day plan (first-run.ts; until 18 Dec 2026 a website field for the
+// waiting list, waitlist.ts, which the door pages keep);
 // under it a chat that shows what it does. /start stays for invites,
 // MCP sign-ups and the links people have. Its texts
 // come from strings/, a page per language (/nl, /pt-br, ...; English is /);
@@ -13,7 +14,7 @@ import { sitePage } from "../site-seo";
 import { LINKS_MAX } from "../founder-intro";
 import { DEFAULT_LANG, LANG_CODES, LANG_MENU_CSS, chosenLang, fill, landingPath, langCookie, langMenu, langTag, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow } from "./join";
+import { JOIN_FORM_CSS, JOIN_SCRIPT, SIGN_IN_WINDOW_CSS, joinForm, signInWindow, startButton } from "./join";
 import { withMicrosoft } from "./sign-in-choices";
 import { LOGOS_CSS, SITE, esc, logo } from "./site-kit";
 
@@ -143,10 +144,11 @@ export function landingHTML(page: string, lang: Lang = DEFAULT_LANG, form?: Land
   const eur = new Intl.NumberFormat(langTag(lang), { style: "currency", currency: "EUR" });
   DEMO_PRICES.forEach((p, i) => (parts[`price${i + 1}`] = esc(eur.format(p))));
   parts.siteLabel = esc(DEMO_SITE.label);
-  // The URL field's example per scene: the demo's site, then a profile on each
-  // LinkedIn first (Jan, 16 Dec 2026), then a website, then Instagram
+  // Start (18 Dec 2026): sign in, then the interview by their own AI
+  // (first-run.ts). The waiting list's field (the door pages' form) only
+  // comes back here to fix what a POST to /waitlist sent (form)
   const phs = [`linkedin.com/in/${s.phName}`, DEMO_SITE.label, `instagram.com/${s.phName}`];
-  parts.joinForm = joinForm(lang, { placeholder: phs[0], examples: phs, value: form?.url, error: form?.error });
+  parts.joinForm = form ? joinForm(lang, { placeholder: phs[0], examples: phs, value: form.url, error: form.error }) : startButton(lang);
   parts.joinCss = JOIN_FORM_CSS + SIGN_IN_WINDOW_CSS;
   parts.signInWindow = signInWindow(lang);
   parts.joinScript = JOIN_SCRIPT;

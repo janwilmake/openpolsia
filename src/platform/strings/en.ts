@@ -15,8 +15,11 @@ export const en = {
     url: "Your website or social URL (e.g. LinkedIn)",
     isEmail: "We need a website or social, no email",
     phName: "yourname",
-    noBiz: "No business yet? Paste your LinkedIn. You'll shape your idea with your AI after signing in.",
+    noBiz: "No business yet? Fine: in the interview your AI helps you pick one.",
     cta: "GO",
+    // The home page's main button (pages/join.ts startButton): the sign-in window, then the interview (first-run.ts)
+    start: "Start",
+    startNote: "Sign in with Google or email. Then your own AI interviews you for 5 minutes and makes a 7-day plan for your business.",
     badUrl: "Your website or a social media profile, like linkedin.com/in/yourname or example.com.",
     thanksTitle: "You're on the waiting list.",
     thanks: "We'll onboard people gradually and email you when it's your turn.",
@@ -317,6 +320,33 @@ To change it or put it live:
 - Or reply to this email with what you want, and Jan does it.
 
 Jan is still a member of your company, to help. To end that, click "Remove Jan": {site}/dashboard`
+  },
+  // The first run (first-run.ts, pages/first-run-pages.ts): the interview by the founder's own AI after sign-in, and the page that keeps its plan. {url}: our start.md; {max}: a number
+  interview: {
+    title: "Let your AI interview you",
+    sub: "5 minutes. It looks at your business or idea, asks a few questions and makes a 7-day plan: one step a day, about 15 minutes each.",
+    claudeHint: "Web, desktop or phone app",
+    grokBotHint: "Grok Bot's app",
+    message: "Read {url} and follow it: interview me about my business and make my 7-day plan. If you can't open links, tell me and I'll paste it.",
+    send: "It opens with the first message filled in. Press send.",
+    other: "Another AI? Copy this message",
+    whole: "Can't it open links? Copy the whole interview",
+    person: "Rather talk to a person?",
+    call: "Book a call",
+    number: "Leave your number",
+    pasteAsk: "Your AI made the plan but you didn't connect it?",
+    pasteLink: "Save the plan here",
+    planTitle: "Save your plan",
+    planSub: "Paste the summary and the 7-day plan your AI wrote. Only you and Jan see it, and your AI reads it once you connect it.",
+    summaryLabel: "Your business in one paragraph",
+    planLabel: "Your 7-day plan",
+    save: "Save",
+    saved: "Saved. Jan sees it and may reach out. Next: connect your AI, so it saves the plan in your company and builds day 1 with you.",
+    connect: "Connect your AI",
+    tooLong: "Too long: at most {max} characters.",
+    empty: "Paste both: the summary and the plan.",
+    failed: "That wasn't saved, sorry. Try again in a bit.",
+    back: "Back"
   }
 };
 

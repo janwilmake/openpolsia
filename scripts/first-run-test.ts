@@ -1,0 +1,335 @@
+// The first run (src/platform/first-run.ts, pages/first-run-pages.ts):
+// node scripts/check.mjs start (also alone: first-run). The real worker with
+// every migration on Node's SQLite; Resend faked. Covered: /start.md on both
+// brands (its brand words, its size to paste whole, the rules it must say,
+// robots.txt lets AIs read it); the message the buttons fill in (only the
+// address, in every language, short enough for a link); /start/interview
+// signed out and in (the two AIs, a person under them, the copy boxes, the
+// paste page; a company or a team: the dashboard); the two buttons (the
+// AI's own link, counted, nothing personal in it); /start/plan (empty, too
+// long, saved, shown again, only theirs, same-origin only, never in an
+// address); what the founder's AI is told (firstPlan, firstCompanyStep);
+// the admins' view and the numbers; the export and the deletion.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setClock } from "./test-clock";
+import worker from "../src/worker";
+import { BRANDS } from "../src/platform/brand";
+import { FIRST_PLAN_FILE, PLAN_MAX, START_SKILL_MAX, SUMMARY_MAX, checkPlan, firstPlanOf, firstRunCounts, interviewMessage, openIn, startSkill } from "../src/platform/first-run";
+import { firstCompanyStep } from "../src/platform/onboarding";
+import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
+import { LANGS, LANG_CODES } from "../src/platform/strings";
+
+setClock(true);
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const stmt = (sql: string, args: any[] = []): any => {
+    const exec = () => {
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(sql) && !/\bRETURNING\b/i.test(sql)) {
+        const r = db.prepare(sql).run(...args);
+        return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+      }
+      return { success: true, results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })), meta: { changes: 0, last_row_id: 0 } };
+    };
+    return { bind: (...a: unknown[]) => stmt(sql, a.map(conv)), first: async (col?: string) => { const r = exec().results[0] as any; return r ? (col ? r[col] : r) : null; }, all: async () => exec(), run: async () => exec(), _exec: exec };
+  };
+  return {
+    prepare: (sql: string) => stmt(sql),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (sql: string) => db.exec(sql)
+  } as unknown as D1Database;
+}
+const main = new DatabaseSync(":memory:");
+for (const f of readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort()) main.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+run(`INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, published_at) VALUES ('2026-12-01', '2026-12-01T00:00:00.000Z', 'x', 'y', '')`);
+
+const ORIGIN = "https://openpolsia.com";
+const FIRMKIT = "https://firmkit.ai";
+const env: any = {
+  DB,
+  COMPANY_DO: { idFromName: (id: string) => id, get: () => new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : async () => Response.json({})) }) },
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: "test-better-auth-secret-0123456789abcdef",
+  GOOGLE_CLIENT_ID: "google-client",
+  GOOGLE_CLIENT_SECRET: "google-secret",
+  RESEND_API_KEY: "re_test",
+  ADMIN_EMAILS: "admin@example.com",
+  SIGNIN_RATE: { limit: async () => ({ success: true }) }
+};
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+const mails: { to: string; subject: string; text: string }[] = [];
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url === "https://api.resend.com/emails") {
+    const b = JSON.parse(String(init?.body));
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+let browsers = 0;
+class Browser {
+  ip = `198.51.100.${++browsers}`;
+  jar = new Map<string, string>();
+  constructor(public origin = ORIGIN, public lang = "") {}
+  async req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
+    const url = new URL(path, this.origin);
+    const headers: Record<string, string> = { "user-agent": "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0 Safari/537.36", accept: "text/html", "sec-fetch-mode": "navigate", "cf-connecting-ip": this.ip, ...(this.lang ? { "accept-language": this.lang } : {}), ...init.headers };
+    if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const res = await worker.fetch(new Request(url, { redirect: "manual", ...init, headers }), env, ctx);
+    await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(";");
+      const i = pair.indexOf("=");
+      if (/Max-Age=0/i.test(c)) this.jar.delete(pair.slice(0, i));
+      else this.jar.set(pair.slice(0, i), pair.slice(i + 1));
+    }
+    return res;
+  }
+  get = (path: string) => this.req(path);
+  post = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) =>
+    this.req(path, { method: "POST", body: new URLSearchParams(fields).toString(), headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", ...headers } });
+}
+const at = (res: Response) => {
+  const to = res.headers.get("location");
+  if (!to) return null;
+  const u = new URL(to, ORIGIN);
+  return u.origin === ORIGIN || u.origin === FIRMKIT ? u.pathname + u.search : u.href;
+};
+const plain = (html: string) => html.replaceAll("&#39;", "'").replaceAll("&amp;", "&").replaceAll("&quot;", '"');
+
+/** A new account signed in by an emailed link; where it went */
+async function signIn(email: string, next = "/dashboard", b = new Browser()): Promise<{ to: string | null; b: Browser }> {
+  assert.equal((await b.post("/sign-in", { via: "email", email, next })).status, 200);
+  const link = new URL(mails.filter((m) => m.to === email).at(-1)!.text.match(/https:\/\/\S+\/sign-in\/link\S+/)![0]);
+  const page = await (await b.get(link.pathname + link.search)).text();
+  const fields = Object.fromEntries([...page.matchAll(/type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], plain(m[2])]));
+  return { to: at(await b.post("/sign-in/link", fields)), b };
+}
+const idOf = (email: string) => q(`SELECT id FROM "user" WHERE email = ?`, email)[0]?.id as string;
+
+// ---------- /start.md ----------
+
+await test("/start.md: public on both brands, markdown, each brand's words only; short enough to paste whole; the rules it must say; robots.txt lets AIs read it", async () => {
+  const op = await new Browser().get("/start.md");
+  assert.equal(op.status, 200);
+  assert.equal(op.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(op.headers.get("access-control-allow-origin"), "*");
+  const text = await op.text();
+  assert.equal(text, startSkill(BRANDS.openpolsia));
+  assert.ok(text.length <= START_SKILL_MAX, `${text.length} characters`);
+  for (const must of [
+    "OpenPolsia's interview",
+    "Which business or accounts should we work on? Your website, your Instagram, TikTok, LinkedIn or X handle, or just an idea.",
+    "search the web",
+    "numbered options",
+    "voice",
+    "Never invent",
+    "No promises about revenue",
+    "Ask before you save",
+    "Day 1 to Day 7",
+    "about 15 minutes",
+    "Summary: one paragraph: what the business is, for whom, its stage.",
+    "Shall I save this plan and build day 1 with you?",
+    "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dinterview",
+    "https://openpolsia.com/grok-bot",
+    "https://openpolsia.com/start/ai",
+    "start-my-business",
+    FIRST_PLAN_FILE,
+    "FIRM.md",
+    "https://openpolsia.com/start/plan",
+    "Never put the plan or anything personal in a link.",
+    "https://openpolsia.com/call",
+    "https://openpolsia.com/waitlist/call"
+  ])
+    assert.ok(text.includes(must), must);
+  assert.doesNotMatch(text, /^\|/m, "no tables: it is read out loud");
+  const fk = await (await new Browser(FIRMKIT).get("/start.md")).text();
+  assert.ok(fk.includes("Firmkit's interview") && fk.includes("https://firmkit.ai/start/plan") && fk.includes("connectorName=Firmkit&connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3Dinterview"));
+  assert.doesNotMatch(fk, /open ?polsia/i);
+  assert.equal((await new Browser().req("/start.md", { method: "POST" })).status, 405);
+  const robots = await (await new Browser().get("/robots.txt")).text();
+  assert.ok(robots.indexOf("Allow: /start.md") > -1 && robots.indexOf("Allow: /start.md") < robots.indexOf("Disallow: /start"), "the Allow before the Disallow it is an exception to");
+  assert.ok((await (await new Browser().get("/llms.txt")).text()).includes("https://openpolsia.com/start.md"));
+});
+
+await test("the message the buttons fill in: only start.md's address, in every language, on both brands; a short link", () => {
+  for (const lang of LANG_CODES) {
+    for (const brand of [BRANDS.openpolsia, BRANDS.firmkit]) {
+      const m = interviewMessage(brand, lang);
+      assert.ok(m.includes(`https://${brand.siteDomain}/start.md`) && !/\{\w+\}/.test(m), lang);
+      for (const ai of ["claude", "grok-bot"] as const) assert.ok(openIn(ai, m).length < 1000, `${lang} ${ai}`);
+    }
+  }
+  assert.equal(openIn("claude", "hi"), "https://claude.ai/new?q=hi");
+  assert.equal(openIn("grok-bot", "hi"), "https://cursor.com/grok-bot/link/v1/prompt?text=hi");
+});
+
+// ---------- /start/interview ----------
+
+await test("/start/interview: signed out, sign in first and back; a new account's first stop: Claude and Grok Bot, a person right under them, the message and the interview to copy, the paste page; noindex, a strict CSP", async () => {
+  const out = await new Browser().get("/start/interview");
+  assert.equal(new URL(out.headers.get("location")!, ORIGIN).search, "?next=%2Fstart%2Finterview");
+  const { to, b } = await signIn("first@example.com");
+  assert.equal(to, "/start/interview");
+  const res = await b.get("/start/interview");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-security-policy")!, /script-src 'nonce-[^']+'/);
+  assert.equal(res.headers.get("x-robots-tag"), "noindex");
+  const raw = await res.text();
+  // OP_SHOTS=<folder>: keeps the page, for screenshots (with the site's own files)
+  if (process.env.OP_SHOTS) writeFileSync(join(process.env.OP_SHOTS, "interview.html"), raw.replace("<head>", `<head><base href="${ORIGIN}/">`));
+  const html = plain(raw);
+  const s = LANGS.en.interview;
+  assert.ok(html.includes(`<h1>${s.title}</h1>`) && html.includes(s.sub));
+  const claude = html.indexOf('href="/start/interview/go/claude"'), grok = html.indexOf('href="/start/interview/go/grok-bot"'), person = html.indexOf('<p class="person">');
+  assert.ok(claude > 0 && claude < grok && grok < person, "the two AIs first, a person right under them");
+  assert.ok(html.includes(`${s.person} <a href="/call">${s.call}</a> · <a href="/waitlist/call">${s.number}</a>`));
+  assert.ok(html.includes(interviewMessage(BRANDS.openpolsia, "en")) && html.includes("# OpenPolsia: the 5-minute interview"), "both to copy");
+  assert.ok(html.includes('<a href="/start/plan">'));
+  // The admins' list and Jan's welcome, as the waiting list's page did
+  assert.ok(q(`SELECT 1 FROM waitlist_contact WHERE user_id = ?`, idOf("first@example.com")).length === 1);
+  // Dutch
+  const nl = plain(await (await b.req("/start/interview", { headers: { "accept-language": "nl" } })).text());
+  assert.ok(nl.includes(LANGS.nl.interview.title) && nl.includes(interviewMessage(BRANDS.openpolsia, "nl")));
+});
+
+await test("the two buttons: the AI's own link with the message filled in, counted per AI; nothing personal in it; a company or a team: the dashboard", async () => {
+  const { b } = await signIn("buttons@example.com");
+  const c = await b.get("/start/interview/go/claude");
+  assert.equal(c.status, 303);
+  assert.equal(c.headers.get("location"), "https://claude.ai/new?q=" + encodeURIComponent(interviewMessage(BRANDS.openpolsia, "en")));
+  const g = await new Browser(FIRMKIT).get("/start/interview/go/grok-bot");
+  assert.match(g.headers.get("location")!, /\/sign-in\?next=%2Fstart%2Finterview$/, "signed out: sign in, back to the page");
+  const g2 = await b.get("/start/interview/go/grok-bot");
+  assert.ok(g2.headers.get("location")!.startsWith("https://cursor.com/grok-bot/link/v1/prompt?text=") && !g2.headers.get("location")!.includes("buttons"));
+  await b.get("/start/interview/go/claude");
+  assert.deepEqual(q(`SELECT feature, hits FROM funnel_event WHERE user_id = ? AND kind = 'interview_ai' ORDER BY feature`, idOf("buttons@example.com")), [{ feature: "claude", hits: 2 }, { feature: "grok-bot", hits: 1 }]);
+  assert.equal((await b.get("/start/interview/go/chatgpt")).status, 404);
+  // Someone with a company of their own, or in a team: where they went before
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c-fr', ?, 'Rose', 'rose-fr', 'describe', ?, 1)`, idOf("buttons@example.com"), new Date().toISOString());
+  assert.equal(at(await b.get("/start/interview")), "/dashboard");
+  const m = (await signIn("member-fr@example.com")).b;
+  run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c-fr', ?, 'member', ?)`, idOf("member-fr@example.com"), new Date().toISOString());
+  assert.equal(at(await m.get("/start/interview")), "/dashboard");
+  // An open invite: the dashboard (where it shows), also with the waiting list off
+  const inv = (await signIn("invited-fr@example.com")).b;
+  run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv-fr', 'h-fr', 'c-fr', 'invited-fr@example.com', 'member', ?, ?, ?)`, idOf("buttons@example.com"), new Date().toISOString(), Date.now() + 86400_000);
+  for (const w of [undefined, "off"]) {
+    env.WAITLIST = w;
+    assert.equal(at(await inv.get("/start/interview")), "/dashboard", String(w));
+  }
+  delete env.WAITLIST;
+});
+
+// ---------- /start/plan ----------
+
+await test("/start/plan: empty or too long is said, with what they pasted; saved for their account only, shown again; same-origin only; never in an address", async () => {
+  const { b } = await signIn("plan@example.com");
+  const s = LANGS.en.interview;
+  const form = plain(await (await b.get("/start/plan")).text());
+  assert.ok(form.includes('<form method="post" action="/start/plan">') && form.includes('name="summary"') && form.includes('name="plan"') && form.includes(s.planSub) && form.includes('<a href="/call">'));
+  const empty = await b.post("/start/plan", { summary: "A bakery", plan: " " });
+  assert.equal(empty.status, 400);
+  const e = plain(await empty.text());
+  assert.ok(e.includes(s.empty) && e.includes(">A bakery</textarea>"));
+  const long = await b.post("/start/plan", { summary: "A bakery", plan: "x".repeat(PLAN_MAX + 1) });
+  assert.equal(long.status, 400);
+  assert.ok(plain(await long.text()).includes("Too long: at most 8,000 characters."));
+  assert.equal(checkPlan("y".repeat(SUMMARY_MAX + 1), "p").error, "summaryLong");
+  // Any script, both boxes full: saved (9 encoded characters each); past the body's cap: too long, never "empty"
+  const cjk = await b.post("/start/plan", { summary: "面包店".repeat(600), plan: "第一天：网页。".repeat(1100) });
+  assert.equal(at(cjk), "/start/plan?saved=1");
+  assert.equal((await firstPlanOf(DB, idOf("plan@example.com")))?.plan.length, 7700);
+  const huge = await b.post("/start/plan", { summary: "x", plan: "😀".repeat(20_000) });
+  assert.equal(huge.status, 413);
+  assert.ok(plain(await huge.text()).includes("Too long: at most 8,000 characters."));
+  // No maxlength: the browser never cuts a paste short (the server says it)
+  assert.ok(!form.includes("maxlength"));
+  const plan = "Day 1: a page that takes pre-orders\nDay 2: <b>post</b> the menu";
+  const ok = await b.post("/start/plan", { summary: "Rose Bakery: sourdough for the neighbourhood, first customers.", plan });
+  assert.equal(at(ok), "/start/plan?saved=1", "a flag, never the text");
+  const mine = await firstPlanOf(DB, idOf("plan@example.com"));
+  assert.equal(mine?.plan, plan);
+  const shown = await (await b.get("/start/plan?saved=1")).text();
+  assert.ok(shown.includes(s.saved) && shown.includes("&lt;b&gt;post&lt;/b&gt;") && !shown.includes("<b>post</b>") && shown.includes('href="/start/ai"'));
+  // Saved again: the last one wins
+  await b.post("/start/plan", { summary: "Rose Bakery", plan: "Day 1: menu" });
+  assert.equal((await firstPlanOf(DB, idOf("plan@example.com")))?.plan, "Day 1: menu");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM first_plan`)[0].n, 1);
+  // Someone else sees their own (empty) page; another site can't post; signed out: sign in
+  const other = (await signIn("other-plan@example.com")).b;
+  assert.ok(!(await (await other.get("/start/plan")).text()).includes("Rose Bakery"));
+  assert.equal((await b.post("/start/plan", { summary: "x", plan: "y" }, { "sec-fetch-site": "cross-site" })).status, 403);
+  assert.match(at(await new Browser().post("/start/plan", { summary: "x", plan: "y" }))!, /^\/sign-in/);
+  assert.equal((await firstPlanOf(DB, idOf("plan@example.com")))?.plan, "Day 1: menu");
+  assert.deepEqual(q(`SELECT feature FROM funnel_event WHERE user_id = ? AND kind = 'first_plan'`, idOf("plan@example.com")), [{ feature: "paste" }]);
+});
+
+// ---------- Their AI, the admins, the account ----------
+
+await test("their AI: told to skip the question when the interview's plan is there, and where to save it", () => {
+  const step = firstCompanyStep();
+  assert.ok(step.includes("firstPlan") && step.includes(FIRST_PLAN_FILE) && step.includes("FIRM.md") && step.includes("What's your website or LinkedIn"));
+  const src = readFileSync(join(ROOT, "src/mcp/mcp-account.ts"), "utf8");
+  assert.ok(src.includes("firstPlan: { summary: first.summary, plan: first.plan"), "whoami without a company gives it");
+});
+
+await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbers per day of sign-up", async () => {
+  const rows = await onboardingRows(DB);
+  const row = rows.find((r) => r.email === "plan@example.com")!;
+  assert.deepEqual([row.firstPlan?.summary, row.firstPlan?.plan], ["Rose Bakery", "Day 1: menu"]);
+  run(`UPDATE first_plan SET plan = '<script>x</script>' WHERE user_id = ?`, idOf("plan@example.com"));
+  const html = adminOnboardingHTML(await onboardingRows(DB));
+  assert.ok(html.includes("Interview plan") && html.includes("&lt;script&gt;x&lt;/script&gt;") && !html.includes("<script>x</script>"));
+  // Who connected, whose AI saved the plan in a company
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g-fr', ?, NULL, 'full', 'cl', 'Claude', ?)`, idOf("buttons@example.com"), new Date().toISOString());
+  run(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at, hits) VALUES (?, 'first_plan', 'company', ?, ?, 1)`, idOf("buttons@example.com"), new Date().toISOString(), new Date().toISOString());
+  const [today] = await firstRunCounts(DB, 30, Date.now(), ["other-plan@example.com", "invited-fr@example.com"]);
+  assert.equal(today.day, new Date().toISOString().slice(0, 10));
+  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 4, opened: 1, pasted: 1, saved: 1, connected: 1 });
+  // The route is the admins' only
+  const { b } = await signIn("nosy@example.com");
+  assert.notEqual((await b.req("/admin/api/first-run", { headers: { accept: "application/json" } })).status, 200);
+});
+
+await test("the account: the plan in their export, gone with the account", () => {
+  const src = readFileSync(join(ROOT, "src/platform/account.ts"), "utf8");
+  assert.ok(src.includes("FROM first_plan WHERE user_id = ?`, userId)") && src.includes("`DELETE FROM first_plan WHERE user_id = ?`"));
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

@@ -490,6 +490,7 @@ export function llmsTxt(origin: string): string {
 - MCP server: https://openpolsia.com/mcp
 - Transport: Streamable HTTP. Sign-in: OAuth in the browser (the client registers itself; no API key).
 - It acts for the person who signs in. Ask them before you add it.
+- New here? Interview the person first (5 minutes, a 7-day plan, no connector needed): https://openpolsia.com/start.md
 `,
     brand
   );
@@ -508,7 +509,8 @@ export function llmsTxt(origin: string): string {
 }
 
 /** /robots.txt, the same on every brand host: everything but the signed-in
- *  and API paths, and where the sitemap is (on SEO_HOME) */
+ *  and API paths (/start.md, the interview founders' AIs read, is public:
+ *  first-run.ts), and where the sitemap is (on SEO_HOME) */
 export function robotsTxt(): string {
-  return `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nAllow: /start.md\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /connect\nDisallow: /start\n\nSitemap: ${SEO_HOME}/sitemap.xml\n`;
 }

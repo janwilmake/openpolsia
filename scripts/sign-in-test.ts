@@ -461,7 +461,7 @@ await test("Microsoft on firmkit.cc: firmkit.cc's own callback", async () => {
   const s = await msStart("/dashboard", FIRMKIT);
   assert.equal(s.url.searchParams.get("redirect_uri"), FIRMKIT + "/api/auth/callback/microsoft");
   const back = await msCallback(s, (nonce) => ({ nonce, email: "kit@outlook.example" }), s.cookies, FIRMKIT);
-  assert.equal(locOf(back, FIRMKIT), FIRMKIT + "/waitlist/thanks", "a new account's first sign-in (waiting-test.ts)");
+  assert.equal(locOf(back, FIRMKIT), FIRMKIT + "/start/interview", "a new account's first sign-in (waiting-test.ts)");
   assert.equal(q(`SELECT brand FROM "user" WHERE email = 'kit@outlook.example'`)[0].brand, "firmkit");
 });
 
@@ -561,7 +561,7 @@ await test("the link for a new address: a new user with the address verified (as
   const raw = new URL(link).searchParams.get("token")!;
   const res = await post("/sign-in/link", `token=${raw}&next=${encodeURIComponent("https://evil.example/x")}`);
   assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), ORIGIN + "/waitlist/thanks", "a next that isn't ours: as the dashboard's, so a new account's first page");
+  assert.equal(res.headers.get("location"), ORIGIN + "/start/interview", "a next that isn't ours: as the dashboard's, so a new account's first page");
   const [fresh] = usersOf("fresh@example.com");
   assert.equal(fresh.emailVerified, 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "account" WHERE "userId" = ?`, fresh.id)[0].n, 0, "no provider account");

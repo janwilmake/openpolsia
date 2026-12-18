@@ -87,6 +87,7 @@ import { NEW_DOMAIN_SKILLS, SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, ty
 import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
 import { newInClaude } from "./mcp-clients";
 import { CLAUDE_CONNECTORS_URL } from "../platform/pages/clients";
+import { FIRST_PLAN_FILE } from "../platform/first-run";
 import { firstCompanyStep, onboardingStep, onboardingForAgent, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { CONFIRM_LABEL } from "../platform/confirm-switch";
@@ -1070,6 +1071,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       if (ok && companyId && wentLive) {
         const app = (args as Record<string, unknown>).app;
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
+      }
+      // The interview's plan saved in a company (first-run.ts FIRST_PLAN_FILE): the first run's last count
+      if (ok && companyId && (name === "writeFile" || name === "editFile") && (args as Record<string, unknown>).title === FIRST_PLAN_FILE) {
+        ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "first_plan", { feature: "company", companyId }));
       }
       // A new own domain or its email: the skill step that comes next (a
       // company's first app live says it itself: apps.ts promote)
